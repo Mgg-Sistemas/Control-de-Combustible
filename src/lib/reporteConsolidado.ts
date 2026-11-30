@@ -73,6 +73,24 @@ export const GRUPOS_META: Record<GrupoKey, { icon: string; label: string; fuente
 };
 export const GRUPOS_ORDEN: GrupoKey[] = ['maquinaria', 'acarreo'];
 
+export type TurnoConsolidadoKey = 'day' | 'night';
+
+/**
+ * Desglose por turno (☀️ día / 🌙 noche) de una fila diaria (`DiaCrudoConsolidado`),
+ * para detectar y rellenar cuando un turno tuvo horómetro y el otro solo jornada.
+ * Opcional: si no viene (pruebas o llamadas por día entero), opera por día completo.
+ */
+export type DetalleTurnosConsolidado = {
+  horoDiaCubierto: boolean;
+  horoNocheCubierto: boolean;
+  motivoHoroDia?: string;
+  motivoHoroNoche?: string;
+  jornadaSoloDiaHoras: number;
+  jornadaSoloDiaMonto: number;
+  jornadaSoloNocheHoras: number;
+  jornadaSoloNocheMonto: number;
+};
+
 /** Una máquina con su monto por fuente (solo las fuentes donde cobró algo). */
 export type FilaConsolidada = {
   id: string;
@@ -129,6 +147,12 @@ export type FilaConsolidada = {
    *  evita que un camión con asignación vigente en otro frente se lleve sus
    *  viajes de aquí (o viceversa). */
   acarreoPorFrente?: Record<string, { viajes?: number; viajesCant?: number; peso?: number; pesoKg?: number }>;
+  /** ☀️🌙 Desglose por turno del día (solo en `DiaCrudoConsolidado.filas`). */
+  turnos?: DetalleTurnosConsolidado;
+  /** Marca interna puesta por `rellenoAutomaticoDia`: indica que `montos.jornadas`
+   *  contiene únicamente los días/turnos sin horómetro (sin solape), de modo que
+   *  `costoPorTonelada` y `solapesConsolidado` saben que no hay pago doble. */
+  rellenadoSinSolape?: boolean;
 };
 
 /** La cantidad en palabras del jefe: «36 h», «11,37 h», «12 viajes», «48,50 t». */
@@ -464,33 +488,111 @@ function celdaColumna(c: ColumnaPapel, m: MontosF, q: MontosF, conCant: boolean,
  * Un día sin horómetro Y sin jornada (la máquina de verdad no trabajó) no es
  * un hueco: no hay nada que avisar ni rellenar.
  */
+type ItemHuecoMaquina = {
+  jornada: string;
+  horas: number;
+  monto: number;
+  turno?: TurnoConsolidadoKey;
+  motivo?: string;
+};
+
 function huecosDeMaquina(
   id: string,
   dias: readonly DiaCrudoConsolidado[] | null | undefined,
-): { horas: number; monto: number; porDia: { jornada: string; horas: number; monto: number }[] } {
-  const porDia: { jornada: string; horas: number; monto: number }[] = [];
+): { horas: number; monto: number; porDia: ItemHuecoMaquina[] } {
+  const porDia: ItemHuecoMaquina[] = [];
   let horas = 0, monto = 0;
   for (const d of dias ?? []) {
     const f = (d?.filas ?? []).find((x) => x.id === id);
     if (!f) continue;
+    const fechaIso = String(d.jornada ?? '').slice(0, 10);
+
+    // ☀️🌙 Si el día trae desglose por turno, evaluamos Día y Noche por separado:
+    // así un día que tuvo horómetro de día y jornada de noche (o viceversa) detecta
+    // y rellena exactamente el turno faltante sin perderlo ni duplicar el otro.
+    if (f.turnos) {
+      const t = f.turnos;
+      if (t.horoDiaCubierto && t.horoNocheCubierto) continue; // ambos turnos cubiertos por horómetro
+
+      if (!t.horoDiaCubierto && !t.horoNocheCubierto) {
+        // Ningún turno cubierto por horómetro ese día → hueco de día completo (igual que antes).
+        const mJ = f.montos.jornadas ?? 0;
+        const hJ = f.cant?.jornadas ?? 0;
+        if (mJ === 0 && hJ === 0) continue;
+        const motivoDiaNoche = [t.motivoHoroDia, t.motivoHoroNoche].filter(Boolean).join(' · ');
+        horas = r2(horas + hJ);
+        monto = r2(monto + mJ);
+        porDia.push({
+          jornada: fechaIso,
+          horas: r2(hJ),
+          monto: r2(mJ),
+          ...(motivoDiaNoche ? { motivo: motivoDiaNoche } : {}),
+        });
+        continue;
+      }
+
+      if (t.horoDiaCubierto && !t.horoNocheCubierto) {
+        // Día con horómetro, Noche sin horómetro → revisar si hubo jornada en la noche.
+        const mN = t.jornadaSoloNocheMonto ?? 0;
+        const hN = t.jornadaSoloNocheHoras ?? 0;
+        if (mN === 0 && hN === 0) continue;
+        horas = r2(horas + hN);
+        monto = r2(monto + mN);
+        porDia.push({
+          jornada: fechaIso,
+          turno: 'night',
+          horas: r2(hN),
+          monto: r2(mN),
+          ...(t.motivoHoroNoche ? { motivo: t.motivoHoroNoche } : {}),
+        });
+        continue;
+      }
+
+      if (!t.horoDiaCubierto && t.horoNocheCubierto) {
+        // Noche con horómetro, Día sin horómetro → revisar si hubo jornada en el día.
+        const mD = t.jornadaSoloDiaMonto ?? 0;
+        const hD = t.jornadaSoloDiaHoras ?? 0;
+        if (mD === 0 && hD === 0) continue;
+        horas = r2(horas + hD);
+        monto = r2(monto + mD);
+        porDia.push({
+          jornada: fechaIso,
+          turno: 'day',
+          horas: r2(hD),
+          monto: r2(mD),
+          ...(t.motivoHoroDia ? { motivo: t.motivoHoroDia } : {}),
+        });
+        continue;
+      }
+    }
+
     if ((f.montos.horometros ?? 0) !== 0) continue; // ese día SÍ tiene horómetro: no es hueco
     const mJ = f.montos.jornadas ?? 0;
     const hJ = f.cant?.jornadas ?? 0;
     if (mJ === 0 && hJ === 0) continue; // tampoco hay jornada ese día: no hay nada que rellenar
     horas = r2(horas + hJ);
     monto = r2(monto + mJ);
-    porDia.push({ jornada: String(d.jornada ?? '').slice(0, 10), horas: r2(hJ), monto: r2(mJ) });
+    porDia.push({ jornada: fechaIso, horas: r2(hJ), monto: r2(mJ) });
   }
   return { horas, monto, porDia };
 }
 
 /**
  * ⚠️ La lista de huecos para el cuadro del resumen: una fila por máquina y día
- * donde faltó el horómetro pero la jornada sí tiene algo que decir. Solo mira
- * máquinas que FACTURAN por horómetro en el rango (si no, su jornada ya se
+ * (o turno ☀️/🌙) donde faltó el horómetro pero la jornada sí tiene algo que decir.
+ * Solo mira máquinas que FACTURAN por horómetro en el rango (si no, su jornada ya se
  * suma normal — no hay «hueco» que avisar).
  */
-export type HuecoHorometro = { id: string; code: string; placa: string; jornada: string; horas: number; monto: number };
+export type HuecoHorometro = {
+  id: string;
+  code: string;
+  placa: string;
+  jornada: string;
+  horas: number;
+  monto: number;
+  turno?: TurnoConsolidadoKey;
+  motivo?: string;
+};
 export function huecosHorometro(
   filas: readonly FilaConsolidada[],
   op: OpcionesConsolidado,
@@ -501,10 +603,24 @@ export function huecosHorometro(
   for (const f of filas ?? []) {
     if ((f.montos.horometros ?? 0) === 0) continue; // no factura por horómetro: nada que avisar
     for (const d of huecosDeMaquina(f.id, dias).porDia) {
-      out.push({ id: f.id, code: f.code, placa: f.placa, jornada: d.jornada, horas: d.horas, monto: d.monto });
+      out.push({
+        id: f.id,
+        code: f.code,
+        placa: f.placa,
+        jornada: d.jornada,
+        horas: d.horas,
+        monto: d.monto,
+        ...(d.turno ? { turno: d.turno } : {}),
+        ...(d.motivo ? { motivo: d.motivo } : {}),
+      });
     }
   }
-  return out.sort((a, b) => a.jornada.localeCompare(b.jornada) || cmpTx(a.code, b.code));
+  return out.sort(
+    (a, b) =>
+      a.jornada.localeCompare(b.jornada) ||
+      cmpTx(a.code, b.code) ||
+      (a.turno ?? '').localeCompare(b.turno ?? '')
+  );
 }
 
 /**
@@ -577,12 +693,13 @@ function conSeleccionAutomatica(
     if (!tieneHoro || (mJor === 0 && (f.cant?.jornadas ?? 0) === 0)) return f;
     if (op.rellenoAutomaticoDia && dias?.length) {
       const hueco = huecosDeMaquina(f.id, dias);
-      const descartado = r2(mJor - hueco.monto);
-      const horasDesc = r2((f.cant?.jornadas ?? 0) - hueco.horas);
+      const descartado = r2(Math.max(0, mJor - hueco.monto));
+      const horasDesc = r2(Math.max(0, (f.cant?.jornadas ?? 0) - hueco.horas));
       return {
         ...f,
         montos: { ...f.montos, jornadas: hueco.monto },
-        cant: f.cant ? { ...f.cant, jornadas: hueco.horas } : f.cant,
+        cant: f.cant ? { ...f.cant, jornadas: hueco.horas } : (hueco.horas > 0 ? { jornadas: hueco.horas } : f.cant),
+        rellenadoSinSolape: hueco.monto > 0 || hueco.horas > 0,
         ...(descartado > 0 ? { jornadaDescartada: descartado } : {}),
         ...(horasDesc > 0 ? { jornadaHorasDescartadas: horasDesc } : {}),
       };
@@ -763,9 +880,9 @@ export function solapesConsolidado(filas: readonly FilaConsolidada[], op: Opcion
     .map((f) => ({
       fila: f,
       // La selección automática ya resolvió jornada+horómetro (descartada
-      // entera, o rellenada día por día — nunca el MISMO día dos veces): no
-      // es pago doble aunque las dos sigan con plata (22-oct-2026).
-      fuentes: suman.filter((k) => (f.montos[k] ?? 0) > 0 && !(k === 'jornadas' && f.jornadaDescartada != null)),
+      // entera, o rellenada día/turno por día/turno — nunca el MISMO turno dos
+      // veces): no es pago doble aunque las dos sigan con plata.
+      fuentes: suman.filter((k) => (f.montos[k] ?? 0) > 0 && !(k === 'jornadas' && (f.jornadaDescartada != null || f.rellenadoSinSolape))),
       monto: totalFila(f, op),
     }))
     .filter((x) => x.fuentes.length >= 2)
@@ -897,12 +1014,17 @@ export function costoPorTonelada(
       }
       continue;
     }
-    // ⭐ UNO U OTRO, nunca la suma: con horómetro manda el horómetro (el exacto,
-    //    el confiable — «jornada dice 12, horómetro dice 11,5: se toma 11,5»);
-    //    sin horómetro, vale la jornada.
+    // ⭐ UNO U OTRO, nunca la suma del mismo turno/día: con horómetro manda el
+    //    horómetro; sin horómetro, vale la jornada. Y cuando `rellenoAutomaticoDia`
+    //    ya dejó en `jornadas` únicamente los días o turnos SIN horómetro
+    //    (`rellenadoSinSolape`), se suman ambos lados porque no se pisan.
     const usaHoro = mHoro !== 0 || (hayHoro && (f.cant?.horometros ?? 0) > 0);
-    const c = usaHoro ? mHoro : mJor;
-    const h = usaHoro ? (hayHoro ? (f.cant?.horometros ?? 0) : 0) : (hayJor ? (f.cant?.jornadas ?? 0) : 0);
+    const c = f.rellenadoSinSolape && hayHoro && hayJor
+      ? r2(mHoro + mJor)
+      : (usaHoro ? mHoro : mJor);
+    const h = f.rellenadoSinSolape && hayHoro && hayJor
+      ? r2((f.cant?.horometros ?? 0) + (f.cant?.jornadas ?? 0))
+      : (usaHoro ? (hayHoro ? (f.cant?.horometros ?? 0) : 0) : (hayJor ? (f.cant?.jornadas ?? 0) : 0));
     if (c === 0 && h === 0) continue;
     costo = r2(costo + c);
     horas = r2(horas + h);
@@ -1016,9 +1138,11 @@ export function diasConsolidados(
   // la jornada donde mandó el horómetro, y viajes/jornada/horómetro del camión
   // donde mandó el peso. Los días obedecen esa misma decisión.
   const aCero = new Map<string, FuenteKey[]>();
+  const rellenadasIds = new Set<string>();
   if (op.seleccionAutomatica) {
     for (const f of filasElegidas(filasRango ?? [], op, dias)) {
       const ks: FuenteKey[] = [];
+      if (f.rellenadoSinSolape) rellenadasIds.add(f.id);
       // Monto O horas: una jornada sin precio en Control se descarta con $0 pero
       // sus horas también se van (03-nov-2026: sumaba 6,64 h de más en el día).
       if ((f.jornadaDescartada ?? 0) !== 0 || (f.jornadaHorasDescartadas ?? 0) !== 0) ks.push('jornadas');
@@ -1035,15 +1159,48 @@ export function diasConsolidados(
   // Los días NO vuelven a decidir: ya se decidió arriba.
   const opDia: OpcionesConsolidado = { ...op, seleccionAutomatica: false };
   const comoElPapel = (filas: readonly FilaConsolidada[]): readonly FilaConsolidada[] =>
-    aCero.size === 0 ? filas : filas.map((f) => {
+    (aCero.size === 0 && rellenadasIds.size === 0) ? filas : filas.map((f) => {
       const ks = aCero.get(f.id);
-      if (!ks) return f;
-      // 🔁 RELLENO POR DÍA (22-oct-2026): si lo único que hay que poner en cero
-      // es la jornada (el caso horómetro-vs-jornada, no el de peso-camión) y el
-      // relleno automático está prendido, la jornada de ESTE día SOLO se
-      // descarta si ESTE día SÍ tuvo horómetro — un día sin horómetro es un
-      // hueco y la jornada de ese día se queda tal cual llegó.
-      if (op.rellenoAutomaticoDia && ks.length === 1 && ks[0] === 'jornadas' && (f.montos.horometros ?? 0) === 0) return f;
+      if (!ks) {
+        return rellenadasIds.has(f.id) ? { ...f, rellenadoSinSolape: true } : f;
+      }
+      // 🔁 RELLENO POR DÍA Y POR TURNO (☀️/🌙): si lo único que hay que ajustar
+      // es la jornada (caso horómetro-vs-jornada, no peso-camión) y el relleno
+      // automático está prendido:
+      //  · Si trae desglose `f.turnos`, conserva únicamente el turno que NO tuvo
+      //    horómetro (día entero, solo noche o solo día).
+      //  · Si no trae `f.turnos`, conserva la jornada solo cuando el día entero
+      //    tuvo horómetro en $0.
+      if (op.rellenoAutomaticoDia && ks.length === 1 && ks[0] === 'jornadas') {
+        if (f.turnos) {
+          const t = f.turnos;
+          if (!t.horoDiaCubierto && !t.horoNocheCubierto) {
+            return { ...f, rellenadoSinSolape: true };
+          }
+          if (t.horoDiaCubierto && !t.horoNocheCubierto) {
+            const mN = r2(t.jornadaSoloNocheMonto ?? 0);
+            const hN = r2(t.jornadaSoloNocheHoras ?? 0);
+            return {
+              ...f,
+              montos: { ...f.montos, jornadas: mN },
+              cant: f.cant ? { ...f.cant, jornadas: hN } : (hN > 0 ? { jornadas: hN } : f.cant),
+              rellenadoSinSolape: mN > 0 || hN > 0,
+            };
+          }
+          if (!t.horoDiaCubierto && t.horoNocheCubierto) {
+            const mD = r2(t.jornadaSoloDiaMonto ?? 0);
+            const hD = r2(t.jornadaSoloDiaHoras ?? 0);
+            return {
+              ...f,
+              montos: { ...f.montos, jornadas: mD },
+              cant: f.cant ? { ...f.cant, jornadas: hD } : (hD > 0 ? { jornadas: hD } : f.cant),
+              rellenadoSinSolape: mD > 0 || hD > 0,
+            };
+          }
+        } else if ((f.montos.horometros ?? 0) === 0) {
+          return { ...f, rellenadoSinSolape: true };
+        }
+      }
       const montos = { ...f.montos };
       const cant = f.cant ? { ...f.cant } : f.cant;
       for (const k of ks) { montos[k] = 0; if (cant) cant[k] = 0; }
@@ -1411,10 +1568,18 @@ export function resumenConsolidado(d: {
         titulo: op.rellenoAutomaticoDia
           ? `✅ Días sin horómetro, rellenados con su jornada (${huecos.length})`
           : `⚠️ Días sin horómetro que la jornada sí cubriría (${huecos.length}) — revisa con 🔁 Cambio de horómetro`,
-        filas: huecos.map((h) => ({
-          clave: `${h.code}${h.placa ? ` · ${h.placa}` : ''} — ${dmy(h.jornada)}${op.rellenoAutomaticoDia ? ': se le sumó su jornada' : ': sin horómetro ese día; su jornada no se sumó'}`,
-          n: h.monto,
-        })),
+        filas: huecos.map((h) => {
+          const etqTurno = h.turno === 'day' ? '☀️ Turno día' : h.turno === 'night' ? '🌙 Turno noche' : '';
+          const detalleExtra = [etqTurno, h.motivo].filter(Boolean).join(' · ');
+          const sufijoDetalle = detalleExtra ? ` (${detalleExtra})` : '';
+          const accionTxt = op.rellenoAutomaticoDia
+            ? (h.turno ? ': se le sumó la jornada de ese turno' : ': se le sumó su jornada')
+            : (h.turno ? ': sin horómetro en ese turno; su jornada no se sumó' : ': sin horómetro ese día; su jornada no se sumó');
+          return {
+            clave: `${h.code}${h.placa ? ` · ${h.placa}` : ''} — ${dmy(h.jornada)}${sufijoDetalle}${accionTxt}`,
+            n: h.monto,
+          };
+        }),
       });
     }
   }

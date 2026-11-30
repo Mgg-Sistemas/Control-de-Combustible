@@ -598,6 +598,164 @@ export function filasPagoHorometro(opts: {
   return filas.sort((a, b) => cmp(a.maquina.empresa, b.maquina.empresa) || cmp(a.maquina.code, b.maquina.code) || cmp(a.maquina.placa, b.maquina.placa));
 }
 
+/**
+ * Desglose por TURNO (☀️ día / 🌙 noche) de qué turnos quedaron efectivamente
+ * cubiertos (con horas y monto pagado) por horómetro en cada fecha del rango.
+ *
+ * Sirve al Consolidado para detectar y rellenar cuando un día tuvo horómetro en
+ * un turno y jornada en el otro (ej. día por horómetro y noche por jornada), sin
+ * alterar `horasDelDia` ni `DiaPago` del módulo independiente.
+ */
+export type CoberturaTurnosDiaHorometro = {
+  diaCubierto: boolean;
+  nocheCubierto: boolean;
+  motivoDia: string;
+  motivoNoche: string;
+};
+
+export function coberturaTurnosHorometro(opts: {
+  lecturas: readonly LecturaDia[];
+  precios: readonly PrecioHorometro[];
+  desde: string;
+  hasta: string;
+  ajustes?: readonly AjusteHorometro[] | null;
+  cierres?: readonly CierreHorometro[] | null;
+  cambios?: readonly CambioHorometro[] | null;
+}): Map<string, CoberturaTurnosDiaHorometro> {
+  const out = new Map<string, CoberturaTurnosDiaHorometro>();
+  const dias = diasDelRango(opts.desde, opts.hasta);
+  if (dias.length === 0) return out;
+  const primero = dias[0], ultimo = dias[dias.length - 1];
+  const enRango = new Set(dias);
+
+  const cerrados = new Set<string>();
+  const foto = new Map<string, DiaPago>();
+  for (const c of opts.cierres ?? []) {
+    if (!c || c.anulada_at) continue;
+    const a = dia(c.desde) < primero ? primero : dia(c.desde);
+    const b = dia(c.hasta) > ultimo ? ultimo : dia(c.hasta);
+    for (const f of diasDelRango(a, b)) cerrados.add(f);
+    for (const fila of c.detalle ?? []) {
+      if (!fila?.maquina?.id) continue;
+      for (const d of fila.dias ?? []) {
+        const f = dia(d?.fecha);
+        if (!enRango.has(f) || f < dia(c.desde) || f > dia(c.hasta)) continue;
+        foto.set(`${fila.maquina.id}|${f}`, diaDeFoto(d, f));
+      }
+    }
+  }
+
+  const porClaveLect = new Map<string, LecturaEfectiva[]>();
+  for (const l of lecturasEfectivas(opts.lecturas, opts.ajustes)) {
+    if (!l) continue;
+    const f = dia(l.roundDate);
+    if (!enRango.has(f)) continue;
+    const k = `${l.machineryId}|${f}`;
+    const arr = porClaveLect.get(k);
+    if (arr) arr.push(l);
+    else porClaveLect.set(k, [l]);
+  }
+
+  const porCambioTurno = new Map<string, { day: number; night: number }>();
+  for (const c of opts.cambios ?? []) {
+    if (!c || c.anulada_at) continue;
+    const f = dia(c.round_date);
+    if (!enRango.has(f)) continue;
+    const k = `${c.machinery_id}|${f}`;
+    const prev = porCambioTurno.get(k) ?? { day: 0, night: 0 };
+    if (c.shift === 'night') prev.night = r2(prev.night + num(c.horas_ajuste));
+    else prev.day = r2(prev.day + num(c.horas_ajuste));
+    porCambioTurno.set(k, prev);
+  }
+
+  const claves = new Set<string>([
+    ...foto.keys(),
+    ...porClaveLect.keys(),
+    ...porCambioTurno.keys(),
+  ]);
+
+  for (const k of claves) {
+    const [machineryId, fecha] = k.split('|');
+    if (!machineryId || !fecha) continue;
+    const ls = porClaveLect.get(k) ?? [];
+
+    if (cerrados.has(fecha)) {
+      const df = foto.get(k);
+      if (!df || (df.monto === 0 && df.horas === 0)) {
+        out.set(k, { diaCubierto: false, nocheCubierto: false, motivoDia: '', motivoNoche: '' });
+        continue;
+      }
+      const lecDiaOk = ls.some((l) => l.shift !== 'night' && l.valida && l.inicial != null && l.final != null && num(l.final) - num(l.inicial) > 0);
+      const lecNocheOk = ls.some((l) => l.shift === 'night' && l.valida && l.inicial != null && l.final != null && num(l.final) - num(l.inicial) > 0);
+      if (lecDiaOk || lecNocheOk) {
+        out.set(k, { diaCubierto: lecDiaOk, nocheCubierto: lecNocheOk, motivoDia: '', motivoNoche: '' });
+      } else {
+        // Cierre histórico sin lecturas sueltas por turno: el día cerrado cubre ambos turnos.
+        out.set(k, { diaCubierto: true, nocheCubierto: true, motivoDia: '', motivoNoche: '' });
+      }
+      continue;
+    }
+
+    const p = precioHoraEn(opts.precios, machineryId, fecha);
+    const conPrecio = p != null && num(p.precio_hora) > 0;
+    const malas = ls.filter((l) => !l.valida);
+    const ccT = porCambioTurno.get(k) ?? { day: 0, night: 0 };
+
+    if (malas.length > 0) {
+      // En `horasDelDia`, una lectura inválida anula las horas del día hasta corregirse
+      // (salvo ± horas positivas de cambio de horómetro).
+      const mDia = malas.find((l) => l.shift !== 'night');
+      const mNoche = malas.find((l) => l.shift === 'night');
+      const razonDia = mDia
+        ? `horómetro inválido${limpio(mDia.motivoInvalida) ? `: ${limpio(mDia.motivoInvalida)}` : ''}`
+        : ls.some((l) => l.shift !== 'night')
+        ? 'anulado por horómetro nocturno inválido'
+        : '';
+      const razonNoche = mNoche
+        ? `horómetro inválido${limpio(mNoche.motivoInvalida) ? `: ${limpio(mNoche.motivoInvalida)}` : ''}`
+        : ls.some((l) => l.shift === 'night')
+        ? 'anulado por horómetro diurno inválido'
+        : '';
+      out.set(k, {
+        diaCubierto: conPrecio && ccT.day > 0,
+        nocheCubierto: conPrecio && ccT.night > 0,
+        motivoDia: razonDia,
+        motivoNoche: razonNoche,
+      });
+      continue;
+    }
+
+    const evalTurno = (shift: 'day' | 'night', horasCambioShift: number): { cubierto: boolean; motivo: string } => {
+      const l = ls.find((x) => (shift === 'night' ? x.shift === 'night' : x.shift !== 'night'));
+      let h = 0;
+      let motivo = '';
+      if (l) {
+        if (l.inicial != null && l.final != null) {
+          h = Math.max(0, num(l.final) - num(l.inicial));
+        } else if (l.inicial != null || l.final != null) {
+          motivo = `horómetro incompleto: falta el ${l.final == null ? 'final' : 'inicial'}`;
+        }
+      }
+      const totalH = Math.max(0, r2(h + horasCambioShift));
+      if (totalH > 0 && !conPrecio) {
+        return { cubierto: false, motivo: motivo || 'horómetro sin precio vigente' };
+      }
+      return { cubierto: totalH > 0 && conPrecio, motivo };
+    };
+
+    const resDia = evalTurno('day', ccT.day);
+    const resNoche = evalTurno('night', ccT.night);
+    out.set(k, {
+      diaCubierto: resDia.cubierto,
+      nocheCubierto: resNoche.cubierto,
+      motivoDia: resDia.motivo,
+      motivoNoche: resNoche.motivo,
+    });
+  }
+
+  return out;
+}
+
 /** Las filas de la FOTO de un cierre, para su PDF del histórico. Los totales se
  *  recalculan de los días guardados (no se confía en un número suelto).
  *

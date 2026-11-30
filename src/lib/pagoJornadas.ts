@@ -175,3 +175,98 @@ export function montosJornadaPorMaquina(opts: {
   });
   return filas.sort((x, y) => x.empresa.localeCompare(y.empresa, 'es') || x.code.localeCompare(y.code, 'es', { numeric: true }));
 }
+
+export type DesgloseTurnosDiaJornada = {
+  /** Horas cobrables si SOLO falta cubrir el turno de DÍA (porque la noche sí tuvo horómetro). */
+  soloDiaHoras: number;
+  /** Monto en USD de `soloDiaHoras` con el precio efectivo de ese día/semana. */
+  soloDiaMonto: number;
+  /** Horas cobrables si SOLO falta cubrir el turno de NOCHE (porque el día sí tuvo horómetro). */
+  soloNocheHoras: number;
+  /** Monto en USD de `soloNocheHoras` con el precio efectivo de ese día/semana. */
+  soloNocheMonto: number;
+};
+
+/**
+ * Desglose por TURNO (☀️ día / 🌙 noche) de las horas y monto de jornada por
+ * `machineryId|fecha`, con la misma regla de precios de `montosJornadaPorMaquina`.
+ *
+ * Regla para día mixto (un turno con horómetro y el otro por jornada):
+ *  - Si en `machine_rounds` trabajaron AMBOS turnos (`day > 0 && night > 0`), el
+ *    turno que va por jornada toma sus horas limpias (`day` o `night`) sin volver
+ *    a restar paradas ni sumar extras (porque el horómetro del otro turno ya las midió).
+ *  - Si en `machine_rounds` solo trabajó ESE turno (`otroTurno === 0`), las paradas
+ *    y extras anotadas pertenecen íntegras a ese turno (`workedFromShifts`).
+ */
+export function desgloseTurnosJornadaPorDia(opts: {
+  rounds: readonly RondaJornada[] | null | undefined;
+  hist: HistorialPrecios | null | undefined;
+  desde: string;
+  hasta: string;
+}): Map<string, DesgloseTurnosDiaJornada> {
+  const { hist, desde, hasta } = opts;
+  const out = new Map<string, DesgloseTurnosDiaJornada>();
+
+  const rangePriceWk = new Map<string, number>();
+  for (const r of opts.rounds ?? []) {
+    const mid = r.machinery?.id;
+    if (!mid || !r.round_date) continue;
+    const fp = Number(r.frozen_price);
+    if (r.frozen_price != null && Number.isFinite(fp) && fp > 0) {
+      rangePriceWk.set(`${mid}|${periodStartISO(r.round_date)}`, fp);
+    }
+  }
+
+  type AggDia = {
+    priceActual: number | null;
+    perDay: Record<string, DiaJ>;
+    pricePerDay: Record<string, number | null>;
+  };
+  const porMaquina = new Map<string, AggDia>();
+  for (const r of opts.rounds ?? []) {
+    const m = r.machinery;
+    const fecha = String(r.round_date ?? '').slice(0, 10);
+    if (!m?.id || !fecha || fecha < INICIO_JORNADAS || fecha < desde || fecha > hasta) continue;
+    const price = m.price_per_hour != null && Number.isFinite(Number(m.price_per_hour)) ? Number(m.price_per_hour) : null;
+    const a = porMaquina.get(m.id) ?? { priceActual: price, perDay: {}, pricePerDay: {} };
+    const prev = a.perDay[fecha] ?? { day: 0, night: 0, stopped: 0, overtime: 0 };
+    a.perDay[fecha] = {
+      day: Math.max(prev.day, num(r.day_hours)),
+      night: Math.max(prev.night, num(r.night_hours)),
+      stopped: Math.max(prev.stopped, num(r.hours_stopped)),
+      overtime: Math.max(prev.overtime, num(r.overtime_hours)),
+    };
+    a.pricePerDay[fecha] = precioVigenteEn(hist, m.id, fecha, price);
+    porMaquina.set(m.id, a);
+  }
+
+  porMaquina.forEach((a, mid) => {
+    for (const [fecha, d] of Object.entries(a.perDay)) {
+      if (d.day + d.night <= 0) continue;
+      const rango = rangePriceWk.get(`${mid}|${periodStartISO(fecha)}`);
+      const p = rango != null && rango > 0 ? rango : (a.pricePerDay[fecha] !== undefined ? a.pricePerDay[fecha] : a.priceActual);
+
+      const hSoloDia =
+        d.day <= 0
+          ? 0
+          : d.night > 0
+          ? Math.max(0, d.day)
+          : workedFromShifts(d.day, 0, d.stopped, d.overtime);
+      const hSoloNoche =
+        d.night <= 0
+          ? 0
+          : d.day > 0
+          ? Math.max(0, d.night)
+          : workedFromShifts(0, d.night, d.stopped, d.overtime);
+
+      out.set(`${mid}|${fecha}`, {
+        soloDiaHoras: r2(hSoloDia),
+        soloDiaMonto: p != null && hSoloDia > 0 ? r2(p * (hSoloDia / 12)) : 0,
+        soloNocheHoras: r2(hSoloNoche),
+        soloNocheMonto: p != null && hSoloNoche > 0 ? r2(p * (hSoloNoche / 12)) : 0,
+      });
+    }
+  });
+
+  return out;
+}

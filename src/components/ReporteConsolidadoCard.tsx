@@ -33,8 +33,8 @@ import { supabase, selectAllRows } from '../lib/supabase';
 import { listAsignacionesHasta, listFrentes, FRENTES_MAQUINARIA, FRENTES_VIAJES } from '../lib/camionViajes';
 import { vigentesAlDia } from '../lib/frentesReporte';
 import { cargarHistorialPrecios } from '../lib/precioHistorialDb';
-import { montosJornadaPorMaquina, weekStartISO, addDaysISO, periodStartISO, periodEndISO, type RondaJornada } from '../lib/pagoJornadas';
-import { filasPagoHorometro } from '../lib/pagoHorometro';
+import { montosJornadaPorMaquina, desgloseTurnosJornadaPorDia, weekStartISO, addDaysISO, periodStartISO, periodEndISO, type RondaJornada } from '../lib/pagoJornadas';
+import { filasPagoHorometro, coberturaTurnosHorometro } from '../lib/pagoHorometro';
 import { cargarMaquinasPagoHorometro, cargarPreciosHorometro, cargarAjustesHorometro, cargarCierresHorometro, cargarCambiosHorometro } from '../lib/pagoHorometroDb';
 import { cargarLecturasHorometro } from '../lib/horometroTrabajoDb';
 import { calcularPagoViajes, viajesEnRango, indexarModos, indexarMarcas } from '../lib/pagoViajes';
@@ -401,19 +401,55 @@ export function ReporteConsolidadoCard() {
       //    consulta nueva y ni una receta duplicada. El tope es el del gráfico:
       //    más allá serían barras ilegibles y recalcular 90 veces congelaría la
       //    pantalla por nada.
+      const MAX_DIAS_DESGLOSE_DIARIO = 92;
       const porDiaNuevo: DiaCrudoConsolidado[] = [];
-      if (dias <= MAX_DIAS_GRAFICO_CONSOLIDADO) {
+      if (dias <= MAX_DIAS_DESGLOSE_DIARIO) {
+        const coberturaHoro = coberturaTurnosHorometro({
+          lecturas,
+          precios: precios.precios,
+          desde,
+          hasta,
+          ajustes: ajustes.ajustes,
+          cierres: cierres.cierres,
+          cambios: cambios.cambios,
+        });
+        const desgloseJornada = desgloseTurnosJornadaPorDia({
+          rounds: rounds as unknown as RondaJornada[],
+          hist,
+          desde,
+          hasta,
+        });
         for (let i = 0; i < dias; i += 1) {
           const dd = addDaysISO(desde, i);
           porDiaNuevo.push({
             jornada: dd,
-            filas: armar(dd, dd),
+            filas: armar(dd, dd).map((fd) => {
+              const key = `${fd.id}|${dd}`;
+              const cobH = coberturaHoro.get(key);
+              const desJ = desgloseJornada.get(key);
+              return {
+                ...fd,
+                turnos: {
+                  horoDiaCubierto: cobH?.diaCubierto ?? false,
+                  horoNocheCubierto: cobH?.nocheCubierto ?? false,
+                  ...(cobH?.motivoDia ? { motivoHoroDia: cobH.motivoDia } : {}),
+                  ...(cobH?.motivoNoche ? { motivoHoroNoche: cobH.motivoNoche } : {}),
+                  jornadaSoloDiaHoras: desJ?.soloDiaHoras ?? 0,
+                  jornadaSoloDiaMonto: desJ?.soloDiaMonto ?? 0,
+                  jornadaSoloNocheHoras: desJ?.soloNocheHoras ?? 0,
+                  jornadaSoloNocheMonto: desJ?.soloNocheMonto ?? 0,
+                },
+              };
+            }),
             viajes: viajesEnRango((vDatos as any).viajes, dd, dd)
               .map((v: any) => ({ frente_nombre: frenteDeViaje(v), peso_neto_kg: v.peso_neto_kg ?? null })),
           });
         }
+        if (!(dias <= MAX_DIAS_GRAFICO_CONSOLIDADO)) {
+          nuevosAvisos.push(`📈 El gráfico de barras diario sale hasta ${MAX_DIAS_GRAFICO_CONSOLIDADO} días por rango (la tabla diaria y la detección por turno siguen activas).`);
+        }
       } else {
-        nuevosAvisos.push(`📅 El día por día (tabla y gráfico) sale hasta ${MAX_DIAS_GRAFICO_CONSOLIDADO} días por rango.`);
+        nuevosAvisos.push(`📅 El desglose diario y relleno por día/turno sale hasta ${MAX_DIAS_DESGLOSE_DIARIO} días por rango.`);
       }
       setPorDia(porDiaNuevo);
       setCatalogoFrentes(Array.from(new Set([
@@ -931,8 +967,8 @@ export function ReporteConsolidadoCard() {
           horómetro, a mano y con motivo). */}
       {op.seleccionAutomatica ? (
         <>
-          <Toggle on={op.avisoHuecosHorometro} label="⚠️ Avisar días sin horómetro que la jornada sí cubriría" onPress={() => setOp((p) => ({ ...p, avisoHuecosHorometro: !p.avisoHuecosHorometro }))} />
-          <Toggle on={op.rellenoAutomaticoDia} label="🔁 Rellenar esos días automáticamente con su jornada" onPress={() => setOp((p) => ({ ...p, rellenoAutomaticoDia: !p.rellenoAutomaticoDia }))} />
+          <Toggle on={op.avisoHuecosHorometro} label="⚠️ Avisar días sin horómetro que la jornada sí cubriría" ayuda="También detecta turnos sueltos (☀️ Día con horómetro y 🌙 Noche solo con jornada, o al revés)." onPress={() => setOp((p) => ({ ...p, avisoHuecosHorometro: !p.avisoHuecosHorometro }))} />
+          <Toggle on={op.rellenoAutomaticoDia} label="🔁 Rellenar esos días automáticamente con su jornada" ayuda="Completa tanto días enteros sin horómetro como el turno específico (☀️ Día o 🌙 Noche) que solo haya tenido jornada, sin duplicar nunca el turno que sí tuvo horómetro." onPress={() => setOp((p) => ({ ...p, rellenoAutomaticoDia: !p.rellenoAutomaticoDia }))} />
         </>
       ) : null}
       <Toggle on={!op.sinCantidades} label="📏 Lo que respalda cada monto (horas, viajes, toneladas)" onPress={() => setOp((p) => ({ ...p, sinCantidades: !p.sinCantidades }))} />
