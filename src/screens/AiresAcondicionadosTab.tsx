@@ -12,6 +12,7 @@ import { useConfirm } from '../components/ConfirmProvider';
 import { useTable } from '../hooks/useTable';
 import { Company, Supplier, ServicioRecord, ServicioItem, Machinery, Vehicle, Cuenta } from '../types/database';
 import { generalCompanies } from '../lib/companies';
+import { SupplierListPicker } from '../components/SelectoresComprasList';
 import { pickAndUploadDocFile, pickAndUploadDocFiles, takeAndUploadDocPhoto } from '../lib/photo';
 import { exportPdf } from '../lib/pdf';
 import { spacing, radius } from '../theme';
@@ -1065,14 +1066,16 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
     setMaintUnits((prev) => (prev.includes(code) ? prev.filter((x) => x !== code) : [...prev, code]));
   };
 
-  const crearProveedorRapido = async () => {
-    const nombre = nuevoProv.trim().toUpperCase();
+  const crearProveedorRapido = async (nombreRaw: string) => {
+    const nombre = nombreRaw.trim().toUpperCase();
     if (!nombre) return;
     setCreandoProv(true);
     const { data, error } = await supabase.from('suppliers').insert({ name: nombre }).select('id').single();
     setCreandoProv(false);
-    if (error) return toast.error(error.message);
-    setNuevoProv('');
+    if (error) {
+      toast.error(error.message);
+      return;
+    }
     await refetchSuppliers();
     if (data?.id) setMaintSupplier(data.id);
     toast.success('Proveedor creado.');
@@ -2555,36 +2558,16 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>
                 Proveedor / Técnico de refrigeración
               </Text>
-              <TextInput
-                value={provQ}
-                onChangeText={setProvQ}
-                placeholder="🔎 Buscar proveedor…"
-                placeholderTextColor={colors.muted}
-                style={[inputStyle, { marginBottom: 6 }]}
+              <SupplierListPicker
+                items={suppliers}
+                value={maintSupplier || null}
+                onChange={(id) => setMaintSupplier(id ?? '')}
+                allowNone
+                noneLabel="— Ninguno / Interno (Camión de lavado)"
+                onCreateNew={crearProveedorRapido}
+                creatingNew={creandoProv}
+                createPlaceholder="Crear nuevo proveedor…"
               />
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                {chip('— Ninguno / Interno (Camión de lavado)', !maintSupplier, () => setMaintSupplier(''))}
-                {suppliers
-                  .filter((s) => !provQ.trim() || s.name.toLowerCase().includes(provQ.trim().toLowerCase()) || maintSupplier === s.id)
-                  .map((s) => chip(s.name, maintSupplier === s.id, () => setMaintSupplier(s.id)))}
-              </View>
-              <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
-                <TextInput
-                  value={nuevoProv}
-                  onChangeText={setNuevoProv}
-                  placeholder="Crear nuevo proveedor…"
-                  placeholderTextColor={colors.muted}
-                  autoCapitalize="characters"
-                  style={[inputStyle, { flex: 1 }]}
-                />
-                <TouchableOpacity
-                  onPress={crearProveedorRapido}
-                  disabled={creandoProv || !nuevoProv.trim()}
-                  style={{ backgroundColor: colors.brand, borderRadius: radius.md, paddingHorizontal: spacing.md, justifyContent: 'center', opacity: creandoProv || !nuevoProv.trim() ? 0.5 : 1 }}
-                >
-                  <Text style={{ color: colors.brandContrast, fontWeight: '800' }}>{creandoProv ? '…' : '+ Crear'}</Text>
-                </TouchableOpacity>
-              </View>
 
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: spacing.sm, marginBottom: 4 }}>
                 <Text style={{ color: colors.muted, fontSize: 12 }}>

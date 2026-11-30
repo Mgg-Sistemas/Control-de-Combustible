@@ -23,6 +23,7 @@ import { useConfirm } from '../components/ConfirmProvider';
 import { useTable } from '../hooks/useTable';
 import { Company, Supplier, ServicioRecord, ServicioItem, ServiceCategory, ServiceKind } from '../types/database';
 import { generalCompanies } from '../lib/companies';
+import { SupplierListPicker } from '../components/SelectoresComprasList';
 import { pickAndUploadDocFile } from '../lib/photo';
 import { spacing, radius } from '../theme';
 import { useTheme } from '../theme/ThemeContext';
@@ -154,14 +155,16 @@ export function ServiciosTab({ canWrite, onGoToAires }: { canWrite: boolean; onG
     setOpen(true);
   };
 
-  const crearProveedor = async () => {
-    const nombre = nuevoProv.trim();
+  const crearProveedorRapido = async (nombreRaw: string) => {
+    const nombre = nombreRaw.trim().toUpperCase();
     if (!nombre) return;
     setCreandoProv(true);
-    const { data, error } = await supabase.from('suppliers').insert({ name: nombre.toUpperCase() }).select('id').single();
+    const { data, error } = await supabase.from('suppliers').insert({ name: nombre }).select('id').single();
     setCreandoProv(false);
-    if (error) return toast.error(error.message);
-    setNuevoProv('');
+    if (error) {
+      toast.error(error.message);
+      return;
+    }
     await refetchSuppliers();
     if (data?.id) setSupplier(data.id);
     toast.success('Proveedor creado.');
@@ -589,24 +592,16 @@ export function ServiciosTab({ canWrite, onGoToAires }: { canWrite: boolean; onG
 
             <Card>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Proveedor (opcional · quién prestó el servicio)</Text>
-              <View style={{ marginBottom: spacing.xs }}>{input(provQ, setProvQ, '🔎 Buscar proveedor…')}</View>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
-                {chip('— Ninguno', !supplier, () => setSupplier(''))}
-                {(() => {
-                  const q = provQ.trim().toLowerCase();
-                  const shown = q ? suppliers.filter((s) => s.name.toLowerCase().includes(q) || supplier === s.id) : suppliers;
-                  if (q && shown.length === 0) return <Text style={{ color: colors.muted, fontSize: 13, alignSelf: 'center' }}>Sin resultados para “{provQ.trim()}”.</Text>;
-                  return shown.map((s) => chip(s.name, supplier === s.id, () => setSupplier(s.id)));
-                })()}
-              </View>
-              {canWrite ? (
-                <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: spacing.sm }}>
-                  <View style={{ flex: 1 }}>{input(nuevoProv, setNuevoProv, 'Nuevo proveedor…', { autoCapitalize: 'characters' })}</View>
-                  <TouchableOpacity onPress={crearProveedor} disabled={creandoProv || !nuevoProv.trim()} style={{ backgroundColor: colors.brand, borderRadius: radius.md, paddingHorizontal: spacing.md, justifyContent: 'center', opacity: creandoProv || !nuevoProv.trim() ? 0.5 : 1 }}>
-                    <Text style={{ color: colors.brandContrast, fontWeight: '800' }}>{creandoProv ? '…' : '+ Crear'}</Text>
-                  </TouchableOpacity>
-                </View>
-              ) : null}
+              <SupplierListPicker
+                items={suppliers}
+                value={supplier || null}
+                onChange={(id) => setSupplier(id ?? '')}
+                allowNone
+                noneLabel="— Ninguno"
+                onCreateNew={canWrite ? crearProveedorRapido : undefined}
+                creatingNew={creandoProv}
+                createPlaceholder="Nuevo proveedor…"
+              />
             </Card>
 
             <Card>

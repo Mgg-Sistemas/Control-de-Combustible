@@ -38,6 +38,7 @@ import { rawCaseField } from '../lib/fonts';
 import { ComprasViewToggle, useComprasVista } from '../components/compras/ComprasViewToggle';
 import { ComprasListaTable } from '../components/compras/ComprasListaTable';
 import { ComprasDetalleModal } from '../components/compras/ComprasDetalleModal';
+import { SupplierListPicker } from '../components/SelectoresComprasList';
 import { OrdenVistaItem, construirFilasLista } from '../lib/comprasVista';
 
 const usd = (n: number) => `$${(Math.round((Number(n) || 0) * 100) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -1022,14 +1023,16 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
 
   // Crear un proveedor NUEVO sin salir de la compra (se guarda en `suppliers` y
   // queda elegido). Antes había que ir a la pestaña Proveedores primero.
-  const crearProveedor = async () => {
-    const nombre = nuevoProv.trim();
+  const crearProveedorRapido = async (nombreRaw: string) => {
+    const nombre = nombreRaw.trim().toUpperCase();
     if (!nombre) return;
     setCreandoProv(true);
     const { data, error } = await supabase.from('suppliers').insert({ name: nombre }).select('id').single();
     setCreandoProv(false);
-    if (error) return toast.error(error.message);
-    setNuevoProv('');
+    if (error) {
+      toast.error(error.message);
+      return;
+    }
     await refetchSuppliers();
     if (data?.id) setSupplier(data.id);
     toast.success('Proveedor creado.');
@@ -1474,33 +1477,15 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
             </Card>
             <Card>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Proveedor (a quién se le paga)</Text>
-              <TextInput value={provQ} onChangeText={setProvQ} placeholder="🔎 Buscar proveedor…" placeholderTextColor={colors.muted}
-                style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.sm, paddingVertical: spacing.sm, color: colors.text, marginBottom: spacing.xs }} />
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
-                {(() => {
-                  const q = provQ.trim().toLowerCase();
-                  const shown = q ? suppliers.filter((s) => s.name.toLowerCase().includes(q) || supplier === s.id) : suppliers;
-                  if (suppliers.length === 0) return <Text style={{ color: colors.muted, fontSize: 13 }}>Aún no hay proveedores. Crea uno abajo.</Text>;
-                  if (shown.length === 0) return <Text style={{ color: colors.muted, fontSize: 13 }}>Sin resultados para “{provQ.trim()}”.</Text>;
-                  return shown.map((s) => {
-                    const on = supplier === s.id;
-                    return (
-                      <TouchableOpacity key={s.id} onPress={() => setSupplier(s.id)} style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
-                        <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{s.name}</Text>
-                      </TouchableOpacity>
-                    );
-                  });
-                })()}
-              </View>
-              <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: spacing.sm }}>
-                <View style={{ flex: 1 }}>
-                  <TextInput value={nuevoProv} onChangeText={setNuevoProv} autoCapitalize="words" placeholder="Nuevo proveedor…" placeholderTextColor={colors.muted}
-                    style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.sm, paddingVertical: spacing.sm, color: colors.text }} />
-                </View>
-                <TouchableOpacity onPress={crearProveedor} disabled={creandoProv || !nuevoProv.trim()} style={{ backgroundColor: colors.brand, borderRadius: radius.md, paddingHorizontal: spacing.md, justifyContent: 'center', opacity: creandoProv || !nuevoProv.trim() ? 0.5 : 1 }}>
-                  <Text style={{ color: colors.brandContrast, fontWeight: '800' }}>{creandoProv ? '…' : '+ Crear'}</Text>
-                </TouchableOpacity>
-              </View>
+              <SupplierListPicker
+                items={suppliers}
+                value={supplier || null}
+                onChange={(id) => setSupplier(id ?? '')}
+                onCreateNew={crearProveedorRapido}
+                creatingNew={creandoProv}
+                createPlaceholder="Nuevo proveedor…"
+                emptyMessage="Aún no hay proveedores. Crea uno abajo."
+              />
             </Card>
             <Card>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Categoría del gasto</Text>
@@ -1908,17 +1893,13 @@ function OrdenesTab({ canWrite }: { canWrite: boolean }) {
             <SectionTitle>{readOnly ? 'Orden de compra' : 'Completar orden'}</SectionTitle>
             <Card>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Proveedor</Text>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
-                {suppliers.map((s) => {
-                  const on = supplier === s.id;
-                  return (
-                    <TouchableOpacity key={s.id} disabled={readOnly} onPress={() => setSupplier(s.id)} style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
-                      <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{s.name}</Text>
-                    </TouchableOpacity>
-                  );
-                })}
-                {suppliers.length === 0 ? <Text style={{ color: colors.muted, fontSize: 13 }}>Registra proveedores en su pestaña.</Text> : null}
-              </View>
+              <SupplierListPicker
+                items={suppliers}
+                value={supplier || null}
+                onChange={(id) => setSupplier(id ?? '')}
+                disabled={readOnly}
+                emptyMessage="Registra proveedores en su pestaña."
+              />
             </Card>
             <Card>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.xs }}>Renglones (precio unitario)</Text>

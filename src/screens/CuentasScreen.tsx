@@ -22,6 +22,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Screen, Card, SectionTitle, EmptyState, ExpandableCard, SkeletonList } from '../components/ui';
 import { NotasEsperaCuenta } from '../components/NotasEsperaCuenta';
 import { DesgloseProveedoresCxp } from '../components/DesgloseProveedoresCxp';
+import { OrderLinkPicker, SupplierListPicker } from '../components/SelectoresComprasList';
 import { NotaEspera, TABLA_NOTAS_ESPERA, notasPorCuenta, ultimaNotaActiva } from '../lib/cuentaNotasEspera';
 import { ConfigBanner } from '../components/ConfigBanner';
 import { supabase } from '../lib/supabase';
@@ -969,8 +970,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   // Maestro de contrapartes: proveedores para pagar, empresas para cobrar.
   const maestro = useMemo(
     () => (cfg.maestro === 'suppliers'
-      ? suppliers.map((s) => ({ id: s.id, name: s.name }))
-      : generalCompanies(companies).map((c) => ({ id: c.id, name: c.name }))
+      ? suppliers.map((s) => ({ id: s.id, name: s.name, rif: s.rif, tags: s.tags }))
+      : generalCompanies(companies).map((c) => ({ id: c.id, name: c.name, rif: null, tags: null }))
     ).slice().sort((a, b) => cmpText(a.name, b.name)),
     [cfg.maestro, suppliers, companies],
   );
@@ -5126,21 +5127,23 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
             <Card>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>{cfg.contraparteLabel}</Text>
               <Text style={{ color: colors.muted, fontSize: 11, marginBottom: spacing.xs }}>{proveedorBloqueado ? '🔒 La cuenta ya está pagada: el proveedor queda como se pagó. Para cambiarlo, primero revierte el pago.' : cfg.contraparteHint}</Text>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
-                {maestro.map((m) => {
-                  const on = contraparteId === m.id;
-                  return (
-                    <TouchableOpacity key={m.id} disabled={proveedorBloqueado} onPress={() => setContraparteId(m.id)} style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
-                      <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{m.name}</Text>
-                    </TouchableOpacity>
-                  );
-                })}
-                {maestro.length === 0 ? (
-                  <Text style={{ color: colors.muted, fontSize: 13 }}>
-                    {tipo === 'por_pagar' ? 'No hay proveedores registrados. Créalos en Compras → Proveedores.' : 'No hay empresas registradas.'}
-                  </Text>
-                ) : null}
-              </View>
+              <SupplierListPicker
+                items={maestro}
+                value={contraparteId}
+                onChange={setContraparteId}
+                disabled={proveedorBloqueado}
+                icon={tipo === 'por_pagar' ? '🏭' : '🏢'}
+                placeholder={
+                  tipo === 'por_pagar'
+                    ? '🔎 Toca para buscar y elegir proveedor…'
+                    : '🔎 Toca para buscar y elegir empresa…'
+                }
+                emptyMessage={
+                  tipo === 'por_pagar'
+                    ? 'No hay proveedores registrados. Créalos en Compras → Proveedores.'
+                    : 'No hay empresas registradas.'
+                }
+              />
             </Card>
 
             {/* Empresa asociada a la cuenta (para compras: qué empresa gasta / para cobros: empresa receptora) */}
@@ -5432,27 +5435,23 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
               </View>
             </Card>
 
-            {/* Atar a una orden de compra (opcional) */}
+            {/* Atar a una orden de compra / solicitud (opcional, desplegable compacto) */}
             <Card>
-              <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Atar a una compra (orden, opcional)</Text>
+              <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Atar a una compra / solicitud (orden, opcional)</Text>
               {atadaReq ? (
                 <Text style={{ color: colors.muted, fontSize: 13 }}>🔗 Atada a la orden de {reqAtado?.code || 'su requerimiento'}: el vínculo no se cambia aquí.</Text>
               ) : orders.length === 0 ? (
                 <Text style={{ color: colors.muted, fontSize: 13 }}>No hay órdenes de compra registradas todavía.</Text>
               ) : (
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
-                  <TouchableOpacity onPress={() => setOrderId(null)} style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: !orderId ? colors.brand : colors.border, backgroundColor: !orderId ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
-                    <Text style={{ color: !orderId ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>Sin orden</Text>
-                  </TouchableOpacity>
-                  {orders.map((o) => {
-                    const on = orderId === o.id;
-                    return (
-                      <TouchableOpacity key={o.id} onPress={() => setOrderId(o.id)} style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
-                        <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{ordenLabel(o)}</Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
+                <OrderLinkPicker
+                  orders={orders}
+                  requirements={requirements}
+                  suppliers={suppliers}
+                  companies={companies}
+                  contraparteId={contraparteId}
+                  value={orderId}
+                  onChange={setOrderId}
+                />
               )}
             </Card>
 
@@ -6004,40 +6003,45 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                         </Text>
                       </TouchableOpacity>
                       {facProvOpen ? (
-                        <View style={{ marginTop: 6, padding: 8, borderRadius: radius.md, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}>
+                        <View style={{ marginTop: 6, borderRadius: radius.md, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, overflow: 'hidden' }}>
                           <TextInput
                             value={facProvQ}
                             onChangeText={setFacProvQ}
-                            placeholder="Buscar proveedor…"
+                            placeholder="🔎 Buscar proveedor por nombre o RIF…"
                             placeholderTextColor={colors.muted}
-                            style={[inputStyle, { paddingVertical: 4, fontSize: 12, marginBottom: 6 }]}
+                            style={[inputStyle, { margin: 6, paddingVertical: 6, fontSize: 12.5 }]}
                           />
-                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, maxHeight: 140 }}>
+                          <ScrollView style={{ maxHeight: 180 }} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
                             {suppliers
-                              .filter((s) => !facProvQ || matchNorm(norm(facProvQ), s.name))
-                              .slice(0, 25)
-                              .map((s) => (
-                                <TouchableOpacity
-                                  key={s.id}
-                                  onPress={() => {
-                                    setFacEmpresa(s.name);
-                                    setFacProvOpen(false);
-                                  }}
-                                  style={{
-                                    borderRadius: radius.pill,
-                                    borderWidth: 1,
-                                    borderColor: norm(facEmpresa) === norm(s.name) ? colors.brand : colors.border,
-                                    backgroundColor: norm(facEmpresa) === norm(s.name) ? colors.brand : colors.surface,
-                                    paddingHorizontal: spacing.sm,
-                                    paddingVertical: 4,
-                                  }}
-                                >
-                                  <Text style={{ color: norm(facEmpresa) === norm(s.name) ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 11 }}>
-                                    {s.name}
-                                  </Text>
-                                </TouchableOpacity>
-                              ))}
-                          </View>
+                              .filter((s) => !facProvQ || matchNorm(norm(facProvQ), `${s.name} ${s.rif ?? ''}`))
+                              .map((s) => {
+                                const activo = norm(facEmpresa) === norm(s.name);
+                                return (
+                                  <TouchableOpacity
+                                    key={s.id}
+                                    onPress={() => {
+                                      setFacEmpresa(s.name);
+                                      setFacProvOpen(false);
+                                    }}
+                                    style={{
+                                      paddingVertical: 9,
+                                      paddingHorizontal: spacing.md,
+                                      borderBottomWidth: 1,
+                                      borderBottomColor: colors.border,
+                                      backgroundColor: activo ? colors.brand : 'transparent',
+                                      flexDirection: 'row',
+                                      alignItems: 'center',
+                                      justifyContent: 'space-between',
+                                    }}
+                                  >
+                                    <Text style={{ color: activo ? colors.brandContrast : colors.text, fontWeight: activo ? '800' : '600', fontSize: 12.5, flex: 1 }} numberOfLines={1}>
+                                      🏭 {s.name}{s.rif ? ` · ${s.rif}` : ''}
+                                    </Text>
+                                    {activo ? <Text style={{ color: colors.brandContrast, fontWeight: '900', fontSize: 12 }}>✓</Text> : null}
+                                  </TouchableOpacity>
+                                );
+                              })}
+                          </ScrollView>
                         </View>
                       ) : null}
                     </View>

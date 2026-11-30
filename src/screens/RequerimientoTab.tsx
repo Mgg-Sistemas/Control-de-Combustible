@@ -72,6 +72,8 @@ import { machineLabel, machineMatches } from '../lib/machineLabel';
 // 👤 Quién solicitó / quién autorizó, para qué (vehículo o maquinaria), a qué
 //    área, y las observaciones del final (20-oct-2026, a pedido).
 import { PersonaNominaPicker } from '../components/PersonaNominaPicker';
+import { AreaDepartmentPicker } from '../components/SelectoresComprasList';
+import { construirCatalogoAreas } from '../lib/selectoresCompras';
 import {
   areasSugeridas, camposRequerimiento, contactoDesdeNombre, destinoLabel, personasDeNomina,
   DESTINOS, SIN_PERSONA, faltaColumnaNueva,
@@ -816,6 +818,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
   const [observaciones, setObservaciones] = useState('');
   const [personas, setPersonas] = useState<PersonaNomina[]>([]);
   const [contactosLista, setContactosLista] = useState<{ id: string; name: string }[]>([]);
+  const [payrollAreas, setPayrollAreas] = useState<string[]>([]);
   const [cargandoNomina, setCargandoNomina] = useState(false);
   useEffect(() => {
     if (!createOpen) return;
@@ -825,21 +828,23 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       // puede escribir a mano, así que el formulario nunca se queda trancado.
       // Ojo: el builder de supabase-js es un `PromiseLike`, no una `Promise` — no
       // tiene `.catch`. El segundo callback de `then` es el que atrapa el fallo.
-      const [emp, cont] = await Promise.all([
+      const [emp, cont, pComps] = await Promise.all([
         supabase.from('employees').select('id, first_name, last_name, cedula, cargo, department, status')
           .then((r) => r.data ?? [], () => [] as any[]),
         supabase.from('contactos').select('id, name').then((r) => r.data ?? [], () => [] as any[]),
+        supabase.from('payroll_companies').select('name, active').eq('active', true)
+          .then((r) => r.data ?? [], () => [] as any[]),
       ]);
       setPersonas(personasDeNomina(emp as any[]));
       setContactosLista((cont as any[]).map((c) => ({ id: String(c.id), name: String(c.name ?? '') })));
+      setPayrollAreas((pComps as any[]).map((c) => String(c?.name ?? '')));
       setCargandoNomina(false);
     })();
   }, [createOpen]);
-  // Las áreas que se ofrecen: las de la nómina + las ya usadas en requerimientos.
-  // No hay catálogo nuevo que mantener (dos listas se desincronizan en una semana).
+  // Las áreas que se ofrecen: las de la nómina + empresas filtro nómina (ej. CDT) + las ya usadas en requerimientos.
   const areas = React.useMemo(
-    () => areasSugeridas(personas.map((p) => p.area), (reqs ?? []).map((r) => r.area)),
-    [personas, reqs],
+    () => construirCatalogoAreas(personas.map((p) => p.area), payrollAreas, (reqs ?? []).map((r) => r.area)),
+    [personas, payrollAreas, reqs],
   );
   /**
    * Guarda en CONTACTOS un nombre escrito a mano. Devuelve el aviso si NO quedó.
@@ -5922,29 +5927,16 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                 })}
               </View>
 
-              {/* 🏢 Área a la que va dirigido. La lista sale de las áreas que YA
-                  existen (nómina + requerimientos anteriores); si falta una, se
-                  escribe con «✏️ Otra» — sin catálogo nuevo que mantener. */}
+              {/* 🏢 Área a la que va dirigido: lista buscable con autocompletado y opción de crear nueva. */}
               <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, marginBottom: 4 }}>Área a la que va dirigido</Text>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                <TouchableOpacity onPress={() => { setArea(''); setAreaLibre(false); }} style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: !area && !areaLibre ? colors.brand : colors.border, backgroundColor: !area && !areaLibre ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
-                  <Text style={{ color: !area && !areaLibre ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>Sin área</Text>
-                </TouchableOpacity>
-                {areas.map((a) => {
-                  const on = !areaLibre && area === a;
-                  return (
-                    <TouchableOpacity key={a} onPress={() => { setArea(a); setAreaLibre(false); }} style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
-                      <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>🏢 {a}</Text>
-                    </TouchableOpacity>
-                  );
-                })}
-                <TouchableOpacity onPress={() => { setAreaLibre(true); }} style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: areaLibre ? colors.brand : colors.border, backgroundColor: areaLibre ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
-                  <Text style={{ color: areaLibre ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>✏️ Otra</Text>
-                </TouchableOpacity>
-              </View>
-              {areaLibre ? (
-                <TextInput value={area} onChangeText={setArea} placeholder="Escribe el área (ej. ADMINISTRACIÓN)" placeholderTextColor={colors.muted} autoCapitalize="characters" style={[inp, { marginTop: 6 }]} />
-              ) : null}
+              <AreaDepartmentPicker
+                value={area}
+                onChange={(v) => { setArea(v); setAreaLibre(false); }}
+                areas={areas}
+                allowClear
+                clearLabel="— Sin área específica"
+                placeholder="Ej: CDT, ADMINISTRACIÓN, TALLER MECÁNICO…"
+              />
             </Card>
 
             <ContadorLimiteItemsBar

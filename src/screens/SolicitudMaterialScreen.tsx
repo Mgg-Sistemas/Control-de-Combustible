@@ -40,6 +40,8 @@ import {
 } from '../types/database';
 import { pickAndUploadRequirementFile, captureAndUploadPhoto } from '../lib/photo';
 import { PersonaNominaPicker } from '../components/PersonaNominaPicker';
+import { AreaDepartmentPicker } from '../components/SelectoresComprasList';
+import { construirCatalogoAreas } from '../lib/selectoresCompras';
 import {
   areasSugeridas,
   contactoDesdeNombre,
@@ -199,6 +201,9 @@ export default function SolicitudMaterialScreen() {
   const { data: vehicles } = useTable<Vehicle>('vehicles', { orderBy: 'plate' });
   const { data: employees } = useTable<Employee>('employees', { orderBy: 'first_name' });
   const { data: contacts } = useTable<Contacto>('contactos', { orderBy: 'name' });
+  const { data: payrollCompanies } = useTable<{ id: string; name: string; active: boolean }>('payroll_companies', {
+    orderBy: 'name',
+  });
 
   // Solicitudes existentes
   const {
@@ -464,6 +469,17 @@ export default function SolicitudMaterialScreen() {
 
   const personasNomina = useMemo(() => personasDeNomina(employees), [employees]);
   const contactosSimples = useMemo(() => (contacts || []).map((c) => ({ id: c.id, name: c.name })), [contacts]);
+  const catalogoAreas = useMemo(
+    () =>
+      construirCatalogoAreas(
+        (employees || []).map((e) => e.department),
+        (employees || []).map((e) => e.grupo),
+        (payrollCompanies || []).filter((c) => c.active !== false).map((c) => c.name),
+        (requirements || []).map((r) => r.area),
+        (stockRequests || []).map((s) => s.area)
+      ),
+    [employees, payrollCompanies, requirements, stockRequests]
+  );
 
   // Guardar contacto escrito a mano
   const guardarContacto = async (nombre: string): Promise<string | null> => {
@@ -1706,12 +1722,11 @@ export default function SolicitudMaterialScreen() {
                 <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 3 }}>
                   Área o Departamento:
                 </Text>
-                <TextInput
+                <AreaDepartmentPicker
                   value={areaTexto}
-                  onChangeText={(t) => setAreaTexto(t.toUpperCase())}
-                  placeholder="Ej: TALLER MECÁNICO, PLANTA, CANTERA…"
-                  placeholderTextColor={colors.muted}
-                  style={inp}
+                  onChange={setAreaTexto}
+                  areas={catalogoAreas}
+                  placeholder="Ej: CDT, TALLER MECÁNICO, PLANTA, CANTERA…"
                 />
               </View>
             )}
@@ -4297,16 +4312,15 @@ export default function SolicitudMaterialScreen() {
               />
 
               {!editTarget?.destino_tipo ? (
-                <>
-                  <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>Área</Text>
-                  <TextInput
+                <View style={{ marginBottom: spacing.sm }}>
+                  <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>Área o Departamento</Text>
+                  <AreaDepartmentPicker
                     value={editAreaTxt}
-                    onChangeText={setEditAreaTxt}
-                    placeholder="Ej. Taller general"
-                    placeholderTextColor={colors.muted}
-                    style={{ backgroundColor: colors.background, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, padding: 8, color: colors.text, marginBottom: spacing.sm }}
+                    onChange={setEditAreaTxt}
+                    areas={catalogoAreas}
+                    placeholder="Ej. CDT, TALLER GENERAL, PLANTA…"
                   />
-                </>
+                </View>
               ) : null}
 
               <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>Motivo y especificaciones</Text>

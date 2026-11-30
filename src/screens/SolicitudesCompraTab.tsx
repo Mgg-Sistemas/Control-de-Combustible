@@ -63,6 +63,8 @@ import { ComprasViewToggle, useComprasVista } from '../components/compras/Compra
 import { ComprasKanbanBoard } from '../components/compras/ComprasKanbanBoard';
 import { ComprasListaTable } from '../components/compras/ComprasListaTable';
 import { ComprasDetalleModal } from '../components/compras/ComprasDetalleModal';
+import { AreaDepartmentPicker } from '../components/SelectoresComprasList';
+import { construirCatalogoAreas } from '../lib/selectoresCompras';
 import {
   OrdenVistaItem,
   construirColumnasKanban,
@@ -299,6 +301,20 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
   const { data: companies } = useTable<Company>('companies', { orderBy: 'name' });
   const { data: machines } = useTable<Machinery>('machinery', { orderBy: 'code' });
   const { data: vehicles } = useTable<Vehicle>('vehicles', { orderBy: 'plate' });
+  const { data: employees } = useTable<Employee>('employees', { orderBy: 'first_name' });
+  const { data: payrollCompanies } = useTable<{ id: string; name: string; active: boolean }>('payroll_companies', {
+    orderBy: 'name',
+  });
+  const catalogoAreas = useMemo(
+    () =>
+      construirCatalogoAreas(
+        (employees || []).map((e) => e.department),
+        (employees || []).map((e) => e.grupo),
+        (payrollCompanies || []).filter((c) => c.active !== false).map((c) => c.name),
+        (allReqs || []).map((r) => r.area)
+      ),
+    [employees, payrollCompanies, allReqs]
+  );
   const [configAprobacion, setConfigAprobacion] = useState<ReglaAprobacionMonto>(obtenerConfigAprobacionMonto);
   const uid = session?.user?.id ?? null;
   const permisosAprob = usePermisosAprobacion(uid);
@@ -3265,12 +3281,12 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
                   <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>
                     📍 Área operativa:
                   </Text>
-                  <TextInput
+                  <AreaDepartmentPicker
                     value={editArea}
-                    onChangeText={setEditArea}
-                    placeholder="Ej. Taller, Cantera, Mina..."
-                    placeholderTextColor={colors.muted}
-                    style={inp}
+                    onChange={setEditArea}
+                    areas={catalogoAreas}
+                    allowClear
+                    placeholder="Ej. CDT, Taller, Cantera…"
                   />
                 </View>
               </View>
