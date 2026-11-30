@@ -352,7 +352,22 @@ export interface Employee {
     fechaNacimiento?: string;
     edadManual?: number | null;
     sexo?: 'M' | 'F' | '';
+    cedula?: string;
+    estudia?: boolean;
+    condicionMedica?: boolean;
+    observacion?: string;
+    soportes?: {
+      id: string;
+      tipo: 'partida_nacimiento' | 'cedula' | 'informe_medico' | 'otro';
+      nombre: string;
+      url: string;
+      kind: 'image' | 'pdf';
+      fecha: string;
+      anulado?: boolean;
+    }[];
   }[] | null;
+  /** 📋 Expediente integral RRHH (RIF, carnet_vence, Pago Móvil, Binance/TRC20, salud, instrucción, vivienda y soportes). */
+  expediente_rrhh?: Record<string, unknown> | null;
   created_by: string | null;
   created_at: string;
 }

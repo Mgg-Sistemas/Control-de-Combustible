@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, TouchableOpacity, Image } from 'react-native';
+import { View, Text, TouchableOpacity, Image, Linking } from 'react-native';
 import { Screen, Card, Loading, SkeletonList } from '../components/ui';
 import { supabase } from '../lib/supabase';
 import { machineLabel } from '../lib/machineLabel';
@@ -33,6 +33,22 @@ import { MEMBRETE_POR_DEFECTO } from '../lib/constancia';
 import { CartaBancoTerceroModal } from '../components/CartaBancoTerceroModal';
 import { estadoCartaBancoTercero, MapaCartasBancoTercero } from '../lib/cartaBancoTercero';
 import { leerMapaCartasBancoTercero } from '../lib/cartaBancoTerceroStorage';
+import { ExpedienteRrhhModal } from '../components/ExpedienteRrhhModal';
+import {
+  CONDICIONES_INMUEBLE_RRHH,
+  ExpedienteRrhhData,
+  MapaExpedienteRrhh,
+  TIPOS_METODO_PAGO_RRHH,
+  TIPOS_VIVIENDA_RRHH,
+  componerDireccionCompleta,
+  estadoVigenciaCarnet,
+  etiquetaGradoInstruccionRrhh,
+  leerExpedienteRrhhEmpleado,
+  resumenRecaudosExpediente,
+  soportesActivosExpediente,
+  textoCondicionSalud,
+} from '../lib/expedienteRrhh';
+import { leerMapaExpedienteRrhh } from '../lib/expedienteRrhhStorage';
 
 const LOGO = require('../../assets/logo.png');
 const FICHA_BG = require('../../assets/ficha-bg.jpg');
@@ -78,6 +94,8 @@ export default function EmployeeCardScreen(props: { employeeId?: string; onExit?
   const [actaOrigenInicial, setActaOrigenInicial] = useState<EmployeeCommitmentAct | null>(null);
   const [cartaBancoOpen, setCartaBancoOpen] = useState(false);
   const [mapaCartasTercero, setMapaCartasTercero] = useState<MapaCartasBancoTercero>({});
+  const [expedienteModalOpen, setExpedienteModalOpen] = useState(false);
+  const [expedienteRrhh, setExpedienteRrhh] = useState<ExpedienteRrhhData | null>(null);
   const [isAnonSession, setIsAnonSession] = useState(true);
 
   // isRefresh=true (pull-to-refresh) no vuelve a registrar el escaneo en la
@@ -97,6 +115,7 @@ export default function EmployeeCardScreen(props: { employeeId?: string; onExit?
     let mapaHabs = {};
     let mapaCartas: MapaCartasBancoTercero = {};
     let mapaCarga: MapaCargaFamiliar = {};
+    let mapaExp: MapaExpedienteRrhh = {};
     try { mapaHabs = await leerMapaHabilidades(); } catch {}
     if (!anon) {
       try {
@@ -106,7 +125,12 @@ export default function EmployeeCardScreen(props: { employeeId?: string; onExit?
       try {
         mapaCarga = await leerMapaCargaFamiliar();
       } catch {}
+      try {
+        mapaExp = await leerMapaExpedienteRrhh();
+      } catch {}
     }
+    const expCargado = !anon && data ? leerExpedienteRrhhEmpleado(data as any, mapaExp) : null;
+    setExpedienteRrhh(expCargado);
     const e = data
       ? ({
           ...(data as any),
@@ -114,6 +138,7 @@ export default function EmployeeCardScreen(props: { employeeId?: string; onExit?
           habilidades: leerHabilidadesEmpleado(data as any, mapaHabs),
           carga_familiar: !anon ? leerCargaFamiliarEmpleado(data as any, mapaCarga) : [],
           carta_banco_tercero: !anon && (data as any)?.id ? (mapaCartas[(data as any).id] ?? (data as any).carta_banco_tercero ?? null) : null,
+          expediente_rrhh: expCargado ?? undefined,
         })
       : null;
     setEmp(e);
@@ -330,21 +355,110 @@ export default function EmployeeCardScreen(props: { employeeId?: string; onExit?
       <Section title="🪪 Identificación">
         <Row k="N° de ficha" v={emp.ficha_number} />
         <Row k="Cédula" v={emp.cedula} />
+        <Row k="RIF personal" v={!isAnonSession ? expedienteRrhh?.rif || null : null} />
         <Row k="Grupo sanguíneo" v={emp.blood_type} />
         <Row k="Fecha de nacimiento" v={emp.birth_date} />
         <Row k="Edad" v={age != null ? `${age} años` : null} />
         <Row k="Género" v={emp.gender} />
         <Row k="Nacionalidad" v={emp.nationality} />
+        <Row k="País de nacimiento" v={!isAnonSession ? expedienteRrhh?.paisNacimiento || null : null} />
         <Row k="Estado civil" v={emp.marital_status} />
+        <Row
+          k="Vigencia del carnet"
+          v={
+            !isAnonSession && expedienteRrhh?.carnetVence
+              ? estadoVigenciaCarnet(expedienteRrhh.carnetVence).etiqueta
+              : null
+          }
+        />
       </Section>
 
       <Section title="📞 Contacto">
         <Row k="Teléfono" v={emp.phone} />
+        <Row k="Teléfono habitación" v={!isAnonSession ? expedienteRrhh?.telefonoHabitacion || null : null} />
         <Row k="Correo" v={emp.email} />
-        <Row k="Dirección" v={emp.address} />
-        <Row k="Ciudad" v={emp.city} />
-        <Row k="Estado" v={emp.state} />
+        <Row
+          k="Dirección"
+          v={
+            !isAnonSession && expedienteRrhh?.domicilio && componerDireccionCompleta(expedienteRrhh.domicilio)
+              ? componerDireccionCompleta(expedienteRrhh.domicilio)
+              : emp.address
+          }
+        />
+        <Row k="Ciudad" v={(!isAnonSession && expedienteRrhh?.domicilio?.ciudad) || emp.city} />
+        <Row
+          k="Municipio / Parroquia"
+          v={
+            !isAnonSession && expedienteRrhh?.domicilio
+              ? [expedienteRrhh.domicilio.municipio, expedienteRrhh.domicilio.parroquia].filter(Boolean).join(' / ') || null
+              : null
+          }
+        />
+        <Row k="Estado" v={(!isAnonSession && expedienteRrhh?.domicilio?.estado) || emp.state} />
+        <Row k="Zona postal" v={!isAnonSession ? expedienteRrhh?.domicilio?.zonaPostal || null : null} />
+        <Row
+          k="Vivienda"
+          v={
+            !isAnonSession && expedienteRrhh?.domicilio
+              ? [
+                  TIPOS_VIVIENDA_RRHH.find((t) => t.key === expedienteRrhh.domicilio.tipoVivienda)?.label,
+                  CONDICIONES_INMUEBLE_RRHH.find((c) => c.key === expedienteRrhh.domicilio.condicionInmueble)?.label,
+                  expedienteRrhh.domicilio.tiempoResidencia
+                    ? `Reside hace: ${expedienteRrhh.domicilio.tiempoResidencia}`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || null
+              : null
+          }
+        />
       </Section>
+
+      {!isAnonSession &&
+      expedienteRrhh &&
+      (expedienteRrhh.gradoInstruccion ||
+        expedienteRrhh.tituloObtenido ||
+        expedienteRrhh.ultimoTrabajo.empresa ||
+        expedienteRrhh.ultimoTrabajo.cargo) ? (
+        <Section title="🎓 Instrucción y experiencia previa">
+          <Row k="Grado de instrucción" v={etiquetaGradoInstruccionRrhh(expedienteRrhh.gradoInstruccion) || null} />
+          <Row k="Título obtenido" v={expedienteRrhh.tituloObtenido || null} />
+          <Row k="Última empresa" v={expedienteRrhh.ultimoTrabajo.empresa || null} />
+          <Row k="Último cargo" v={expedienteRrhh.ultimoTrabajo.cargo || null} />
+          <Row k="Duración" v={expedienteRrhh.ultimoTrabajo.duracion || null} />
+          <Row
+            k="Último sueldo"
+            v={
+              expedienteRrhh.ultimoTrabajo.sueldo !== null
+                ? `${expedienteRrhh.ultimoTrabajo.moneda === 'Bs' ? 'Bs.' : '$'} ${expedienteRrhh.ultimoTrabajo.sueldo.toFixed(2)}`
+                : null
+            }
+          />
+        </Section>
+      ) : null}
+
+      {!isAnonSession &&
+      expedienteRrhh &&
+      (expedienteRrhh.salud.tieneAlergias !== null || expedienteRrhh.salud.tieneEnfermedad !== null) ? (
+        <Section title="🩺 Salud">
+          <Row
+            k="Alergias"
+            v={
+              expedienteRrhh.salud.tieneAlergias !== null
+                ? textoCondicionSalud(expedienteRrhh.salud.tieneAlergias, expedienteRrhh.salud.alergiasDetalle)
+                : null
+            }
+          />
+          <Row
+            k="Condición / enfermedad médica"
+            v={
+              expedienteRrhh.salud.tieneEnfermedad !== null
+                ? textoCondicionSalud(expedienteRrhh.salud.tieneEnfermedad, expedienteRrhh.salud.enfermedadDetalle)
+                : null
+            }
+          />
+        </Section>
+      ) : null}
 
       {!isAnonSession && leerCargaFamiliarEmpleado(emp).length > 0 ? (
         <Section title={`👨‍👩‍👧‍👦 Carga familiar / Hijos (${leerCargaFamiliarEmpleado(emp).length})`}>
@@ -353,8 +467,50 @@ export default function EmployeeCardScreen(props: { employeeId?: string; onExit?
             const nacPartes = String(f.fechaNacimiento || '').split('-');
             const nacDmy = nacPartes.length === 3 ? `Nac.: ${nacPartes[2]}/${nacPartes[1]}/${nacPartes[0]}` : '';
             const sexoTxt = f.sexo === 'M' ? 'Masculino' : f.sexo === 'F' ? 'Femenino' : '';
-            const detalle = [f.nombre, edadTxt, nacDmy, sexoTxt].filter(Boolean).join(' · ');
-            return <Row key={`fam-${idx}`} k={etiquetaParentescoFamiliar(f)} v={detalle} />;
+            const ciTxt = f.cedula ? `C.I. ${f.cedula}` : '';
+            const flags = [f.estudia ? '📚 Estudia' : '', f.condicionMedica ? '🩺 Condición médica' : '']
+              .filter(Boolean)
+              .join(' · ');
+            const obsTxt = f.observacion ? `(${f.observacion})` : '';
+            const detalle = [f.nombre, ciTxt, edadTxt, nacDmy, sexoTxt, flags, obsTxt].filter(Boolean).join(' · ');
+            const linksFam = (f.soportes ?? [])
+              .filter((s) => !s.anulado)
+              .map((s) => ({
+                label:
+                  s.tipo === 'partida_nacimiento'
+                    ? 'Partida nac.'
+                    : s.tipo === 'cedula'
+                    ? 'Cédula'
+                    : s.tipo === 'informe_medico'
+                    ? 'Informe médico'
+                    : s.nombre || 'Soporte',
+                url: s.url,
+              }));
+            return (
+              <View key={`fam-${idx}`}>
+                <Row k={etiquetaParentescoFamiliar(f)} v={detalle} />
+                {linksFam.length > 0 ? (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingVertical: 4 }}>
+                    {linksFam.map((lf, li) => (
+                      <TouchableOpacity
+                        key={`lf-${idx}-${li}`}
+                        onPress={() => Linking.openURL(lf.url).catch(() => {})}
+                        style={{
+                          paddingHorizontal: 8,
+                          paddingVertical: 3,
+                          borderRadius: radius.pill,
+                          backgroundColor: '#EEF2F7',
+                          borderWidth: 1,
+                          borderColor: FICHA.border,
+                        }}
+                      >
+                        <Text style={{ color: FICHA.brand, fontWeight: '800', fontSize: 11 }}>👁️ {lf.label}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+            );
           })}
         </Section>
       ) : null}
@@ -382,6 +538,19 @@ export default function EmployeeCardScreen(props: { employeeId?: string; onExit?
           <Row k="N° de cuenta" v={emp.bank_account} />
           <Row k="Titular" v={emp.bank_holder} />
           <Row k="Cédula del titular" v={emp.bank_cedula} />
+          {(expedienteRrhh?.metodosPago ?? []).map((m, idx) => {
+            const meta = TIPOS_METODO_PAGO_RRHH.find((t) => t.tipo === m.tipo);
+            const titulo = `${meta?.icono ?? '💳'} ${meta?.label ?? m.tipo} (${meta?.moneda ?? ''})${m.principal ? ' ⭐' : ''}`;
+            const val =
+              m.tipo === 'pago_movil'
+                ? [m.banco, m.telefono, m.cedula ? `C.I. ${m.cedula}` : ''].filter(Boolean).join(' · ')
+                : m.tipo === 'transferencia'
+                ? [m.banco, m.cuenta ? `Cta. ${m.cuenta}` : '', m.titular].filter(Boolean).join(' · ')
+                : m.tipo === 'binance'
+                ? m.binanceUsuario || null
+                : m.trc20Direccion || null;
+            return <Row key={m.id || `mp-${idx}`} k={titulo} v={val} />;
+          })}
           {(() => {
             const estBco = estadoCartaBancoTercero(emp, mapaCartasTercero);
             return (
@@ -663,6 +832,84 @@ export default function EmployeeCardScreen(props: { employeeId?: string; onExit?
         }}
         onSaved={() => load(true)}
       />
+
+      {!isAnonSession ? (
+        <Section
+          title={(() => {
+            const rec = resumenRecaudosExpediente(expedienteRrhh);
+            return `📋 Expediente RRHH y Soportes Digitales (${rec.cargadosBasicos}/${rec.totalBasicos} básicos)`;
+          })()}
+        >
+          {soportesActivosExpediente(expedienteRrhh).length === 0 ? (
+            <Text style={{ color: FICHA.muted, fontSize: 12.5 }}>
+              Aún no se han adjuntado soportes digitales (Cédula, RIF, CV, Tipiaje, Informes).
+            </Text>
+          ) : (
+            <View style={{ gap: 6, marginBottom: 4 }}>
+              {soportesActivosExpediente(expedienteRrhh).map((s) => (
+                <View
+                  key={s.id}
+                  style={{
+                    flexDirection: 'row',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                    paddingVertical: 5,
+                    borderBottomWidth: 1,
+                    borderBottomColor: FICHA.border,
+                  }}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: FICHA.text, fontSize: 12.5, fontWeight: '800' }}>{s.etiqueta}</Text>
+                    <Text style={{ color: FICHA.muted, fontSize: 11 }}>
+                      {s.nombreArchivo}
+                      {s.fecha ? ` · ${s.fecha}` : ''}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => Linking.openURL(s.url).catch(() => {})}
+                    style={{
+                      backgroundColor: FICHA.brand,
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: radius.sm,
+                    }}
+                  >
+                    <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>👁️ Ver</Text>
+                  </TouchableOpacity>
+                </View>
+              ))}
+            </View>
+          )}
+          <TouchableOpacity
+            onPress={() => setExpedienteModalOpen(true)}
+            style={{
+              marginTop: 8,
+              backgroundColor: '#0284C7',
+              paddingVertical: 9,
+              paddingHorizontal: 12,
+              borderRadius: radius.md,
+              alignItems: 'center',
+            }}
+          >
+            <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12.5 }}>
+              📋 Abrir / Editar Expediente RRHH, Soportes y Hoja de Ingreso
+            </Text>
+          </TouchableOpacity>
+        </Section>
+      ) : null}
+
+      {!isAnonSession ? (
+        <ExpedienteRrhhModal
+          visible={expedienteModalOpen}
+          emp={emp}
+          expedienteActual={expedienteRrhh}
+          cargaFamiliarActual={leerCargaFamiliarEmpleado(emp)}
+          companyName={emp.companyName}
+          onClose={() => setExpedienteModalOpen(false)}
+          onSaved={() => load(true)}
+        />
+      ) : null}
 
       {!isAnonSession ? (
         <CartaBancoTerceroModal

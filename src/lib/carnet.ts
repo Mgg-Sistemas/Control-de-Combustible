@@ -1,8 +1,13 @@
 import { LOGO_DATA_URI } from './logoData';
 import { GOLDEN_TOUCH_LOGO_DATA_URI } from './logoGoldenTouchData';
 import type { Employee } from '../types/database';
+import { leerExpedienteRrhhEmpleado } from './expedienteRrhh';
 
 const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const fmtCarnetDMY = (iso?: string | null) => {
+  const m = String(iso ?? '').trim().slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
+};
 
 /** Nombre completo del empleado. */
 export function fullName(e: Pick<Employee, 'first_name' | 'last_name'>): string {
@@ -51,9 +56,14 @@ export const carnetStyles = `
 /** Solo el <div class="card"> del carnet (sin <html>), para reutilizarlo también
  *  al exportarlo como imagen. `photoOverride` reemplaza la foto (p. ej. por su
  *  versión en data-URI cuando se genera la imagen). */
-export function carnetCard(e: Employee, opts: { companyName?: string; qrSvg: string; photoOverride?: string }): string {
+export function carnetCard(
+  e: Employee,
+  opts: { companyName?: string; qrSvg: string; photoOverride?: string; carnetVence?: string | null }
+): string {
   const name = fullName(e);
   const src = opts.photoOverride ?? e.photo_url;
+  const venceIso = opts.carnetVence !== undefined ? opts.carnetVence : leerExpedienteRrhhEmpleado(e).carnetVence;
+  const venceTxt = fmtCarnetDMY(venceIso);
   const photo = src
     ? `<div class="photoBox"><img class="photo" src="${esc(src)}"/></div>`
     : `<div class="photoBox ph">👤</div>`;
@@ -69,6 +79,7 @@ export function carnetCard(e: Employee, opts: { companyName?: string; qrSvg: str
         ${row('N° de ficha', e.ficha_number)}
         ${row('Cédula', e.cedula)}
         ${row('Grupo sanguíneo', e.blood_type)}
+        ${row('Vence', venceTxt || null)}
       </div>
       <div class="qr">${opts.qrSvg}</div>
       <div class="foot">Carnet de Identificación</div>
@@ -77,9 +88,9 @@ export function carnetCard(e: Employee, opts: { companyName?: string; qrSvg: str
 
 /**
  * Carnet imprimible en formato credencial 54×86 mm (vertical). Logo + foto +
- * nombre + cargo + N° de ficha + cédula + grupo sanguíneo + QR.
+ * nombre + cargo + N° de ficha + cédula + grupo sanguíneo (+ vencimiento si aplica) + QR.
  */
-export function carnetHtml(e: Employee, opts: { companyName?: string; qrSvg: string }): string {
+export function carnetHtml(e: Employee, opts: { companyName?: string; qrSvg: string; carnetVence?: string | null }): string {
   return `<!doctype html><html><head><meta charset="utf-8"><title></title><style>
     @page{size:${CARNET_MM.w}mm ${CARNET_MM.h}mm;margin:0}
     body{display:flex;justify-content:center;align-items:flex-start}

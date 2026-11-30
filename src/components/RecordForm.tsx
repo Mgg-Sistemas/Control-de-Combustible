@@ -1767,6 +1767,61 @@ function CargaFamiliarField({
                     );
                   })}
                 </View>
+
+                {/* Detalles opcionales de Carga Familiar (Cédula, Estudia, Condición médica y Observación) */}
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, alignItems: 'flex-end', marginTop: 2 }}>
+                  <View style={{ flex: 1, minWidth: 130, gap: 2 }}>
+                    <Text style={typography.muted}>Cédula (si es cedulado)</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={fam.cedula ?? ''}
+                      onChangeText={(t) => actualizarItem(i, { cedula: t.toUpperCase() })}
+                      placeholder="OPCIONAL"
+                      placeholderTextColor={colors.muted}
+                    />
+                  </View>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingBottom: 2 }}>
+                    <TouchableOpacity
+                      onPress={() => actualizarItem(i, { estudia: !fam.estudia })}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 7,
+                        borderRadius: radius.pill,
+                        borderWidth: 1,
+                        borderColor: fam.estudia ? colors.primary : colors.border,
+                        backgroundColor: fam.estudia ? colors.primary : colors.surface,
+                      }}
+                    >
+                      <Text style={{ color: fam.estudia ? colors.primaryContrast : colors.text, fontWeight: '700', fontSize: 11.5 }}>
+                        {fam.estudia ? '✓ ' : ''}📚 Estudia
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => actualizarItem(i, { condicionMedica: !fam.condicionMedica })}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 7,
+                        borderRadius: radius.pill,
+                        borderWidth: 1,
+                        borderColor: fam.condicionMedica ? '#D97706' : colors.border,
+                        backgroundColor: fam.condicionMedica ? '#D97706' : colors.surface,
+                      }}
+                    >
+                      <Text style={{ color: fam.condicionMedica ? '#fff' : colors.text, fontWeight: '700', fontSize: 11.5 }}>
+                        {fam.condicionMedica ? '✓ ' : ''}🩺 Condición médica
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                <Text style={typography.muted}>Observación (si estudia, trabaja o detalle médico · opcional)</Text>
+                <TextInput
+                  style={styles.input}
+                  value={fam.observacion ?? ''}
+                  onChangeText={(t) => actualizarItem(i, { observacion: t })}
+                  placeholder="EJ. CURSA 3ER GRADO / TRABAJA / ASMA LEVE…"
+                  placeholderTextColor={colors.muted}
+                />
               </View>
             );
           })}

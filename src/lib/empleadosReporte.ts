@@ -21,10 +21,14 @@ export type OpcionesReporteEmpleados = {
   empleado: boolean;
   /** 🪪 Columna «Cédula». */
   cedula: boolean;
+  /** 🆔 Columna «RIF» personal (opcional, apagada por defecto). */
+  rif?: boolean;
   /** 🔢 Columna «Ficha» (N° de carnet/ficha). */
   ficha: boolean;
   /** 🏷️ Columna «Cargo». */
   cargo: boolean;
+  /** 🎓 Columna «Grado de instrucción» (opcional, apagada por defecto). */
+  gradoInstruccion?: boolean;
   /** 🛠️ Columna «Habilidades» (muestra las habilidades cargadas o «—»). */
   habilidades: boolean;
   /** 👨‍👩‍👧‍👦 Columna «Hijos / Carga familiar» (muestra hijos y familiares registrados o «—»). */
@@ -91,8 +95,10 @@ export const OPCIONES_REPORTE_EMPLEADOS_DEFECTO: OpcionesReporteEmpleados = {
   numeracion: true,
   empleado: true,
   cedula: true,
+  rif: false,
   ficha: true,
   cargo: true,
+  gradoInstruccion: false,
   habilidades: true,
   cargaFamiliar: false,
   empresa: true,
@@ -124,8 +130,10 @@ export type EmpleadoParaReporte = {
   first_name?: string | null;
   last_name?: string | null;
   cedula?: string | null;
+  rif?: string | null;
   ficha_number?: string | null;
   cargo?: string | null;
+  grado_instruccion?: string | null;
   department?: string | null;
   grupo?: string | null;
   status?: string | null;
@@ -430,8 +438,10 @@ export function contarColumnasActivasEmpleados(parcial?: Partial<OpcionesReporte
   if (op.numeracion) n++;
   if (op.empleado) n++;
   if (op.cedula) n++;
+  if (op.rif) n++;
   if (op.ficha) n++;
   if (op.cargo) n++;
+  if (op.gradoInstruccion) n++;
   if (op.habilidades) n++;
   if (op.cargaFamiliar) n++;
   if (op.empresa) n++;
@@ -947,8 +957,10 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
     if (op.numeracion) ths.push('<th class="r nw" style="width:34px">#</th>');
     if (op.empleado !== false) ths.push('<th>Empleado</th>');
     if (op.cedula) ths.push('<th class="nw">Cédula</th>');
+    if (op.rif) ths.push('<th class="nw">RIF</th>');
     if (op.ficha) ths.push('<th class="nw">Ficha</th>');
     if (op.cargo) ths.push('<th>Cargo</th>');
+    if (op.gradoInstruccion) ths.push('<th>Instrucción</th>');
     if (op.departamento) ths.push('<th>Departamento</th>');
     if (op.habilidades) ths.push('<th>Habilidades</th>');
     if (op.cargaFamiliar) ths.push('<th>Hijos / Carga familiar</th>');
@@ -1003,12 +1015,14 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
 
         const tds: string[] = [];
         if (op.numeracion) tds.push(`<td class="r nw">${i + 1}</td>`);
-        if (op.empleado !== false || (tds.length === 0 && !op.cedula && !op.ficha && !op.cargo && !op.departamento && !op.habilidades && !op.cargaFamiliar && !op.empresa && !op.empresaReal && !op.estado && !op.fechaIngreso && !op.fechaEgreso && !op.telefono && !op.salarioDiario && !op.salarioNocturno && !op.salarioSemanal && !op.salarioQuincenal && !op.salarioMensual && !op.datosBancarios)) {
+        if (op.empleado !== false || (tds.length === 0 && !op.cedula && !op.rif && !op.ficha && !op.cargo && !op.gradoInstruccion && !op.departamento && !op.habilidades && !op.cargaFamiliar && !op.empresa && !op.empresaReal && !op.estado && !op.fechaIngreso && !op.fechaEgreso && !op.telefono && !op.salarioDiario && !op.salarioNocturno && !op.salarioSemanal && !op.salarioQuincenal && !op.salarioMensual && !op.datosBancarios)) {
           tds.push(`<td><b>${esc(nombreCompleto)}</b></td>`);
         }
         if (op.cedula) tds.push(`<td class="nw">${esc(e.cedula || '—')}</td>`);
+        if (op.rif) tds.push(`<td class="nw">${esc(e.rif || '—')}</td>`);
         if (op.ficha) tds.push(`<td class="nw">${esc(e.ficha_number || '—')}</td>`);
         if (op.cargo) tds.push(`<td>${esc(e.cargo || 'Sin cargo')}</td>`);
+        if (op.gradoInstruccion) tds.push(`<td>${esc(e.grado_instruccion || '—')}</td>`);
         if (op.departamento) tds.push(`<td>${esc(deptoSolo)}</td>`);
         if (op.habilidades) tds.push(`<td>${habsCell}</td>`);
         if (op.cargaFamiliar) tds.push(`<td>${famsCell}</td>`);

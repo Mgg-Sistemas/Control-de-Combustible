@@ -17,6 +17,16 @@ export const PREFIX_CARGA_FAMILIAR = '__carga_familiar__:';
 export type ParentescoCargaFamiliar = 'hijo' | 'pareja' | 'padres' | 'otro';
 export type SexoCargaFamiliar = 'M' | 'F' | '';
 
+export interface SoporteFamiliar {
+  id: string;
+  tipo: 'partida_nacimiento' | 'cedula' | 'informe_medico' | 'otro';
+  nombre: string;
+  url: string;
+  kind: 'image' | 'pdf';
+  fecha: string;
+  anulado?: boolean;
+}
+
 export interface FamiliarEmpleado {
   nombre: string;
   parentesco: ParentescoCargaFamiliar;
@@ -27,6 +37,16 @@ export interface FamiliarEmpleado {
   edadManual?: number | null;
   /** Sexo opcional ('M' = Niño/Masculino, 'F' = Niña/Femenino, '' = sin especificar). */
   sexo?: SexoCargaFamiliar;
+  /** Cédula de identidad si el familiar ya es cedulado (opcional). */
+  cedula?: string;
+  /** Indica si el hijo/familiar estudia actualmente. */
+  estudia?: boolean;
+  /** Indica si presenta alguna condición médica o discapacidad. */
+  condicionMedica?: boolean;
+  /** Observación adicional (grado que estudia, si trabaja, detalle médico, etc.). */
+  observacion?: string;
+  /** Soportes digitales del familiar (partida de nacimiento, cédula, informe médico). */
+  soportes?: SoporteFamiliar[];
 }
 
 export type MapaCargaFamiliar = Record<string, FamiliarEmpleado[]>;
@@ -142,6 +162,27 @@ export function normalizarFamiliar(raw: unknown): FamiliarEmpleado {
     .replace(/\s+/g, ' ')
     .trim()
     .toUpperCase();
+  const cedula = String(o.cedula ?? '').replace(/[^0-9VEJGP-]/gi, '').trim().toUpperCase();
+  const estudia = Boolean(o.estudia);
+  const condicionMedica = Boolean(o.condicionMedica ?? o.discapacidad);
+  const observacion = String(o.observacion ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const soportesRaw = Array.isArray(o.soportes) ? o.soportes : [];
+  const soportes: SoporteFamiliar[] = soportesRaw
+    .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object' && (s as Record<string, unknown>).url))
+    .map((s, idx) => ({
+      id: String(s.id || `sfam-${idx}`),
+      tipo:
+        s.tipo === 'partida_nacimiento' || s.tipo === 'cedula' || s.tipo === 'informe_medico'
+          ? s.tipo
+          : 'otro',
+      nombre: String(s.nombre || 'Soporte familiar').trim(),
+      url: String(s.url).trim(),
+      kind: s.kind === 'pdf' ? 'pdf' : 'image',
+      fecha: String(s.fecha || '').slice(0, 10),
+      ...(s.anulado ? { anulado: true } : {}),
+    }));
 
   return {
     nombre,
@@ -150,6 +191,11 @@ export function normalizarFamiliar(raw: unknown): FamiliarEmpleado {
     ...(fechaNorm ? { fechaNacimiento: fechaNorm } : {}),
     edadManual,
     sexo,
+    ...(cedula ? { cedula } : {}),
+    ...(estudia ? { estudia: true } : {}),
+    ...(condicionMedica ? { condicionMedica: true } : {}),
+    ...(observacion ? { observacion } : {}),
+    ...(soportes.length > 0 ? { soportes } : {}),
   };
 }
 
@@ -237,6 +283,21 @@ export function formatearDetalleFamiliar(
   const edadTxt = formatearEdadFamiliar(f, hoyIso);
   const meta = [par, edadTxt].filter(Boolean).join(' · ');
   return meta ? `${f.nombre} (${meta})` : f.nombre;
+}
+
+/** Incluye también cédula, si estudia, condición médica y observación para la Ficha y Hoja de Ingreso. */
+export function formatearDetalleCompletoFamiliar(
+  f: FamiliarEmpleado,
+  hoyIso?: string
+): string {
+  const edadTxt = formatearEdadFamiliar(f, hoyIso);
+  const ciTxt = f.cedula ? `C.I. ${f.cedula}` : '';
+  const estTxt = f.estudia ? 'Estudia' : '';
+  const medTxt = f.condicionMedica ? 'Condición médica' : '';
+  const obsTxt = f.observacion ? f.observacion : '';
+  const sopsActivos = (f.soportes ?? []).filter((s) => !s.anulado).length;
+  const sopTxt = sopsActivos > 0 ? `${sopsActivos} soporte(s)` : '';
+  return [f.nombre, edadTxt, ciTxt, estTxt, medTxt, obsTxt, sopTxt].filter(Boolean).join(' · ');
 }
 
 /** Resumen corto del conteo, p. ej. `2 hijo(s)` o `2 hijo(s) + 1 familiar`. */

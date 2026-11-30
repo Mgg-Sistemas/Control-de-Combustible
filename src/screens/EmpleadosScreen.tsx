@@ -66,6 +66,16 @@ import {
   estadoCartaBancoTercero,
 } from '../lib/cartaBancoTercero';
 import { leerMapaCartasBancoTercero } from '../lib/cartaBancoTerceroStorage';
+import { ExpedienteRrhhModal, TabExpedienteRrhh } from '../components/ExpedienteRrhhModal';
+import {
+  MapaExpedienteRrhh,
+  etiquetaGradoInstruccionRrhh,
+  extraerMapaExpedienteDeEmpresas,
+  leerExpedienteRrhhEmpleado,
+  obtenerCumpleanerosHoy,
+  resumenRecaudosExpediente,
+} from '../lib/expedienteRrhh';
+import { leerMapaExpedienteRrhh } from '../lib/expedienteRrhhStorage';
 import { useAuth } from '../context/AuthContext';
 import { montoQuincenal, montoQuincenalTexto } from '../lib/montoQuincenal';
 import { exportPdf, pdfDocument } from '../lib/pdf';
@@ -195,8 +205,11 @@ export default function EmpleadosScreen({ navigation, route }: any) {
   const [nuevoColor, setNuevoColor] = useState('#D97706');
   const [mapaHabsLocal, setMapaHabsLocal] = useState<MapaHabilidades>({});
   const [mapaCargaLocal, setMapaCargaLocal] = useState<MapaCargaFamiliar>({});
+  const [mapaExpLocal, setMapaExpLocal] = useState<MapaExpedienteRrhh>({});
   const [docsFor, setDocsFor] = useState<Employee | null>(null);
   const [photoFor, setPhotoFor] = useState<Employee | null>(null);
+  const [expedienteFor, setExpedienteFor] = useState<Employee | null>(null);
+  const [expedienteTabInicial, setExpedienteTabInicial] = useState<TabExpedienteRrhh>('identificacion');
 
   // Configuración modificable del 📊 Reporte (persistida en AsyncStorage)
   const CLAVE_REPORTE_EMPLEADOS = 'reporteEmpleados.opciones.v1';
@@ -212,6 +225,7 @@ export default function EmpleadosScreen({ navigation, route }: any) {
     leerMapaHabilidades().then(setMapaHabsLocal);
     leerMapaCargaFamiliar().then(setMapaCargaLocal);
     leerMapaCartasBancoTercero().then(setMapaCartasLocal);
+    leerMapaExpedienteRrhh().then(setMapaExpLocal);
     contarActasPorEmpleado().then(setActasCounts);
     contarAmonestacionesPorEmpleado().then(setAmonestCounts);
     AsyncStorage.getItem(CLAVE_REPORTE_EMPLEADOS)
@@ -256,6 +270,7 @@ export default function EmpleadosScreen({ navigation, route }: any) {
     leerMapaHabilidades().then(setMapaHabsLocal);
     leerMapaCargaFamiliar().then(setMapaCargaLocal);
     leerMapaCartasBancoTercero().then(setMapaCartasLocal);
+    leerMapaExpedienteRrhh().then(setMapaExpLocal);
     contarActasPorEmpleado().then(setActasCounts);
     contarAmonestacionesPorEmpleado().then(setAmonestCounts);
     refetchPayroll();
@@ -277,6 +292,13 @@ export default function EmpleadosScreen({ navigation, route }: any) {
     () => ({ ...mapaCartasLocal, ...extraerMapaCartasDeEmpresas(payrollCompanies) }),
     [mapaCartasLocal, payrollCompanies]
   );
+
+  const mapaExpedienteRrhh = useMemo(
+    () => ({ ...mapaExpLocal, ...extraerMapaExpedienteDeEmpresas(payrollCompanies) }),
+    [mapaExpLocal, payrollCompanies]
+  );
+  const expedienteDe = (e: Employee) => leerExpedienteRrhhEmpleado(e, mapaExpedienteRrhh);
+  const cumpleanerosHoy = useMemo(() => obtenerCumpleanerosHoy(employees), [employees]);
 
   const [cargoSel, setCargoSel] = useState<Set<string>>(new Set()); // vacío = todos los cargos
   const [cargosOpen, setCargosOpen] = useState(false);
@@ -349,10 +371,10 @@ export default function EmpleadosScreen({ navigation, route }: any) {
       pasaEstado(e) &&
       pasaFiltroFechaIngreso(e.hire_date, hireDesde, hireHasta) &&
       // La regla vive en `src/lib/empleadosBuscar.ts` para poder probarla; acá
-      // solo se le pasan los dos nombres de empresa ya resueltos, habilidades y carga familiar.
-      coincideEmpleado({ ...(e as any), habilidades: habilidadesDe(e), carga_familiar: cargaFamiliarDe(e) }, query, [companyName(e.company_id), nominaName((e as any).payroll_company_id)])
+      // solo se le pasan los dos nombres de empresa ya resueltos, habilidades, carga familiar y RIF.
+      coincideEmpleado({ ...(e as any), rif: expedienteDe(e).rif, habilidades: habilidadesDe(e), carga_familiar: cargaFamiliarDe(e) }, query, [companyName(e.company_id), nominaName((e as any).payroll_company_id)])
     ),
-    [employees, q, statusFilter, inactivoGrupoSel, enVistaInactivos, hireDesde, hireHasta, companies, payrollCompanies, mapaHabilidades, mapaCargaFamiliar, gruposConfig]
+    [employees, q, statusFilter, inactivoGrupoSel, enVistaInactivos, hireDesde, hireHasta, companies, payrollCompanies, mapaHabilidades, mapaCargaFamiliar, mapaExpedienteRrhh, gruposConfig]
   );
 
   // Coincidencias en el Apartado de Inactivos cuando el usuario busca un nombre/cédula desde las listas activas
@@ -361,12 +383,12 @@ export default function EmpleadosScreen({ navigation, route }: any) {
     return employees.filter(
       (e) =>
         esInactivo(e) &&
-        coincideEmpleado({ ...(e as any), habilidades: habilidadesDe(e), carga_familiar: cargaFamiliarDe(e) }, query, [
+        coincideEmpleado({ ...(e as any), rif: expedienteDe(e).rif, habilidades: habilidadesDe(e), carga_familiar: cargaFamiliarDe(e) }, query, [
           companyName(e.company_id),
           nominaName((e as any).payroll_company_id),
         ])
     ).length;
-  }, [employees, query, enVistaInactivos, companies, payrollCompanies, mapaHabilidades, mapaCargaFamiliar]);
+  }, [employees, query, enVistaInactivos, companies, payrollCompanies, mapaHabilidades, mapaCargaFamiliar, mapaExpedienteRrhh]);
 
   // Conteo por empresa (para los chips-filtro): [clave, nombre, cantidad].
   const empresaCounts = useMemo(() => {
@@ -615,7 +637,8 @@ export default function EmpleadosScreen({ navigation, route }: any) {
     setBusy(e.id + '-carnet');
     let svg = '';
     try { svg = await qrSvg(employeeQrUrl(e.id), 220); } catch { }
-    const html = carnetHtml(e, { companyName: companyName(e.company_id), qrSvg: svg });
+    const exp = expedienteDe(e);
+    const html = carnetHtml(e, { companyName: companyName(e.company_id), qrSvg: svg, carnetVence: exp.carnetVence || null });
     await exportPdf(html, `Carnet - ${fullName(e)}`);
     setBusy(null);
   };
@@ -895,15 +918,20 @@ export default function EmpleadosScreen({ navigation, route }: any) {
       : null;
 
     const { body, extraCss, totalCargos } = cuerpoReporteEmpleados({
-      empleados: list.map((e) => ({
-        ...e,
-        cargo: e.cargo ? canonicalCargo(e.cargo) : 'Sin cargo',
-        empresaNomina: nominaName((e as any).payroll_company_id),
-        empresaContratista: companyName(e.company_id),
-        habilidades: habilidadesDe(e),
-        carta_banco_tercero: mapaCartasTercero[e.id] ?? (e as any).carta_banco_tercero ?? null,
-        carga_familiar: cargaFamiliarDe(e),
-      })),
+      empleados: list.map((e) => {
+        const exp = expedienteDe(e);
+        return {
+          ...e,
+          rif: exp.rif || null,
+          cargo: e.cargo ? canonicalCargo(e.cargo) : 'Sin cargo',
+          grado_instruccion: etiquetaGradoInstruccionRrhh(exp.gradoInstruccion) || null,
+          empresaNomina: nominaName((e as any).payroll_company_id),
+          empresaContratista: companyName(e.company_id),
+          habilidades: habilidadesDe(e),
+          carta_banco_tercero: mapaCartasTercero[e.id] ?? (e as any).carta_banco_tercero ?? null,
+          carga_familiar: cargaFamiliarDe(e),
+        };
+      }),
       estadoTxt,
       empresaTxt,
       departamentoTxt,
@@ -1576,8 +1604,10 @@ export default function EmpleadosScreen({ navigation, route }: any) {
                         numeracion: true,
                         empleado: true,
                         cedula: true,
+                        rif: true,
                         ficha: true,
                         cargo: true,
+                        gradoInstruccion: true,
                         habilidades: true,
                         cargaFamiliar: true,
                         empresa: true,
@@ -1628,8 +1658,10 @@ export default function EmpleadosScreen({ navigation, route }: any) {
                   ['numeracion', '1️⃣ Numeración (#)'],
                   ['empleado', '👤 Empleado'],
                   ['cedula', '🪪 Cédula'],
+                  ['rif', '🆔 RIF'],
                   ['ficha', '🔢 N° de Ficha'],
                   ['cargo', '🏷️ Cargo'],
+                  ['gradoInstruccion', '🎓 Grado de instrucción'],
                   ['habilidades', '🛠️ Habilidades'],
                   ['cargaFamiliar', '👨‍👩‍👧‍👦 Hijos / Carga familiar'],
                   ['empresa', '🏢 Empresa filtro nómina'],
@@ -2099,6 +2131,44 @@ export default function EmpleadosScreen({ navigation, route }: any) {
         )}
       </Card>
 
+      {!enVistaInactivos && cumpleanerosHoy.length > 0 ? (
+        <Card
+          style={{
+            borderColor: '#F59E0B',
+            backgroundColor: colors.surfaceAlt,
+            paddingVertical: spacing.sm,
+          }}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.xs }}>
+            <Text style={{ color: colors.text, fontWeight: '900', fontSize: 13 }}>
+              🎂 Cumpleañero{cumpleanerosHoy.length === 1 ? '' : 's'} de hoy ({cumpleanerosHoy.length}):
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, flex: 1 }}>
+              {cumpleanerosHoy.map((c) => (
+                <TouchableOpacity
+                  key={`bday-${c.id}`}
+                  onPress={() => navigation.navigate('Ficha', { employeeId: c.id })}
+                  style={{
+                    paddingHorizontal: 9,
+                    paddingVertical: 4,
+                    borderRadius: radius.pill,
+                    backgroundColor: colors.surface,
+                    borderWidth: 1,
+                    borderColor: '#F59E0B',
+                  }}
+                >
+                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>
+                    🎉 {fullName(c)}
+                    {c.edadCumplida !== null ? ` (${c.edadCumplida} años)` : ''}
+                    {c.cargo ? ` · ${canonicalCargo(c.cargo)}` : ''}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </View>
+        </Card>
+      ) : null}
+
       {loading && employees.length === 0 ? (
         <Loading />
       ) : shown.length === 0 ? (
@@ -2401,6 +2471,23 @@ export default function EmpleadosScreen({ navigation, route }: any) {
         }}
       />
 
+      <ExpedienteRrhhModal
+        visible={!!expedienteFor}
+        emp={expedienteFor}
+        expedienteActual={expedienteFor ? expedienteDe(expedienteFor) : null}
+        cargaFamiliarActual={expedienteFor ? cargaFamiliarDe(expedienteFor) : []}
+        companyName={expedienteFor ? companyName(expedienteFor.company_id) : null}
+        currentUserName={authFullName || null}
+        initialTab={expedienteTabInicial}
+        onClose={() => setExpedienteFor(null)}
+        onSaved={({ mapaExpediente }) => {
+          setMapaExpLocal(mapaExpediente);
+          leerMapaCargaFamiliar().then(setMapaCargaLocal);
+          refetch();
+          refetchPayroll();
+        }}
+      />
+
       <RecordForm
         visible={formOpen}
         title={editing ? `Editar: ${fullName(editing)}` : 'Nuevo empleado'}
@@ -2418,7 +2505,7 @@ export default function EmpleadosScreen({ navigation, route }: any) {
         // "Empresa" en vez del nombre que la persona acababa de escribir — y solo
         // se arreglaba recargando la app entera. (Reporte del cliente 21-ago-2026:
         // «ni me muestra el nombre de la empresa que creé».)
-        onSaved={() => { refetch(); refetchPayroll(); leerMapaHabilidades().then(setMapaHabsLocal); leerMapaCargaFamiliar().then(setMapaCargaLocal); leerMapaCartasBancoTercero().then(setMapaCartasLocal); }}
+        onSaved={() => { refetch(); refetchPayroll(); leerMapaHabilidades().then(setMapaHabsLocal); leerMapaCargaFamiliar().then(setMapaCargaLocal); leerMapaCartasBancoTercero().then(setMapaCartasLocal); leerMapaExpedienteRrhh().then(setMapaExpLocal); }}
       />
 
       {/* CONSTANCIA DE TRABAJO — ¿lleva el sueldo o no?
@@ -3167,6 +3254,70 @@ export default function EmpleadosScreen({ navigation, route }: any) {
 
             {docsFor ? (
               <ScrollView style={{ marginTop: spacing.xs }} contentContainerStyle={{ gap: spacing.sm, paddingBottom: spacing.xs }}>
+                {/* GRUPO 0: Expediente Integral RRHH y Soportes Digitales */}
+                {(() => {
+                  const expDoc = expedienteDe(docsFor);
+                  const recDoc = resumenRecaudosExpediente(expDoc);
+                  return (
+                    <View style={{ gap: spacing.xs }}>
+                      <Text style={{ color: colors.muted, fontSize: 11.5, fontWeight: '800', letterSpacing: 0.3 }}>
+                        📋 EXPEDIENTE RRHH Y SOPORTES DIGITALES
+                      </Text>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                        <TouchableOpacity
+                          onPress={() => {
+                            const target = docsFor;
+                            setDocsFor(null);
+                            setExpedienteTabInicial('identificacion');
+                            setExpedienteFor(target);
+                          }}
+                          style={{
+                            flexGrow: 1,
+                            flexBasis: 210,
+                            minWidth: 180,
+                            padding: spacing.sm + 2,
+                            borderRadius: radius.md,
+                            backgroundColor: '#0284C7',
+                            gap: 2,
+                          }}
+                        >
+                          <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13.5 }}>
+                            📋 Expediente RRHH y Soportes ({recDoc.cargadosBasicos}/{recDoc.totalBasicos})
+                          </Text>
+                          <Text style={{ color: 'rgba(255,255,255,0.88)', fontSize: 11 }}>
+                            RIF, Pago Móvil / Binance / TRC20, Salud, Estudios, Vivienda, Familia y Soportes (Cédula, RIF, CV, Tipiaje)
+                          </Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          onPress={() => {
+                            const target = docsFor;
+                            setDocsFor(null);
+                            setExpedienteTabInicial('soportes');
+                            setExpedienteFor(target);
+                          }}
+                          style={{
+                            flexGrow: 1,
+                            flexBasis: 210,
+                            minWidth: 180,
+                            padding: spacing.sm + 2,
+                            borderRadius: radius.md,
+                            backgroundColor: '#0D9488',
+                            gap: 2,
+                          }}
+                        >
+                          <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13.5 }}>
+                            📄 Hoja de Ingreso + Checklist (PDF)
+                          </Text>
+                          <Text style={{ color: 'rgba(255,255,255,0.88)', fontSize: 11 }}>
+                            Planilla imprimible de 2 páginas llena o en blanco + lista de recaudos a consignar
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  );
+                })()}
+
                 {/* GRUPO 1: Constancias y Autorización Bancaria */}
                 <View style={{ gap: spacing.xs }}>
                   <Text style={{ color: colors.muted, fontSize: 11.5, fontWeight: '800', letterSpacing: 0.3 }}>

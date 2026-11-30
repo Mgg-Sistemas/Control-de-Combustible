@@ -37,8 +37,9 @@ export type EmpleadoBuscable = {
   email?: string | null;
   bank_holder?: string | null;
   bank_account?: string | null;
+  rif?: string | null;
   habilidades?: readonly string[] | string | null;
-  carga_familiar?: readonly { nombre?: string | null }[] | null;
+  carga_familiar?: readonly { nombre?: string | null; cedula?: string | null }[] | null;
 };
 
 /**
@@ -52,10 +53,12 @@ export type EmpleadoBuscable = {
  */
 export function textoBuscableEmpleado(e: EmpleadoBuscable, empresas: (string | null | undefined)[] = []): string {
   const habs = Array.isArray(e.habilidades) ? e.habilidades : e.habilidades ? [e.habilidades] : [];
-  const fams = Array.isArray(e.carga_familiar) ? e.carga_familiar.map((f) => f?.nombre).filter(Boolean) : [];
+  const fams = Array.isArray(e.carga_familiar)
+    ? e.carga_familiar.flatMap((f) => [f?.nombre, f?.cedula]).filter(Boolean)
+    : [];
   const partes = [
     e.first_name, e.last_name,
-    e.cedula, e.ficha_number,
+    e.cedula, e.rif, e.ficha_number,
     e.cargo, e.department, e.grupo,
     e.phone, e.email,
     e.bank_holder, e.bank_account,

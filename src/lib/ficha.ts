@@ -13,6 +13,17 @@ import {
 } from './empleadosCargaFamiliar';
 import { formatearSalarioSemanalReporte, leerSalarioSemanalEmpleado } from './empleadosReporte';
 import { estadoCartaBancoTercero } from './cartaBancoTercero';
+import {
+  CONDICIONES_INMUEBLE_RRHH,
+  ExpedienteRrhhData,
+  TIPOS_METODO_PAGO_RRHH,
+  TIPOS_VIVIENDA_RRHH,
+  componerDireccionCompleta,
+  etiquetaGradoInstruccionRrhh,
+  leerExpedienteRrhhEmpleado,
+  soportesActivosExpediente,
+  textoCondicionSalud,
+} from './expedienteRrhh';
 
 const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const nombre = (e: { first_name?: string | null; last_name?: string | null }) => `${e.first_name ?? ''} ${e.last_name ?? ''}`.trim() || 'Sin nombre';
@@ -56,6 +67,7 @@ type FichaOpts = {
   photoDataUri?: string | null;
   habilidades?: string[];
   cargaFamiliar?: FamiliarEmpleado[];
+  expedienteRrhh?: ExpedienteRrhhData | null;
 };
 
 /** Ficha COMPLETA de un trabajador (todos los datos) en PDF. */
@@ -63,6 +75,12 @@ export function fichaEmpleadoHtml(e: Employee & { companyName?: string }, opts?:
   const photo = opts?.photoDataUri || e.photo_url || '';
   const habs = opts?.habilidades?.length ? opts.habilidades : leerHabilidadesEmpleado(e);
   const cargaFam = opts?.cargaFamiliar?.length ? opts.cargaFamiliar : leerCargaFamiliarEmpleado(e);
+  const exp = opts?.expedienteRrhh ?? leerExpedienteRrhhEmpleado(e);
+  const dom = exp.domicilio;
+  const dirDetallada = componerDireccionCompleta(dom);
+  const condInm = CONDICIONES_INMUEBLE_RRHH.find((c) => c.key === dom.condicionInmueble)?.label || '';
+  const tipoViv = TIPOS_VIVIENDA_RRHH.find((t) => t.key === dom.tipoVivienda)?.label || '';
+  const sopsActivos = soportesActivosExpediente(exp);
   const header = `<div class="fx-head">
       ${photo ? `<img class="fx-photo" src="${photo}"/>` : ''}
       <div class="fx-meta">
@@ -74,17 +92,50 @@ export function fichaEmpleadoHtml(e: Employee & { companyName?: string }, opts?:
     </div>`;
   const body = header
     + section('🪪 Identificación', [
-        ['Cédula', e.cedula], ['Grupo sanguíneo', e.blood_type], ['Fecha de nacimiento', fmtDMY(e.birth_date)],
-        ['Edad', edad(e.birth_date)], ['Género', e.gender], ['Nacionalidad', e.nationality], ['Estado civil', e.marital_status],
+        ['Cédula', e.cedula],
+        ['RIF personal', exp.rif || null],
+        ['Grupo sanguíneo', e.blood_type],
+        ['Fecha de nacimiento', fmtDMY(e.birth_date)],
+        ['Edad', edad(e.birth_date)],
+        ['Género', e.gender],
+        ['Nacionalidad', e.nationality],
+        ['País de nacimiento', exp.paisNacimiento || null],
+        ['Estado civil', e.marital_status],
+        ['Vigencia del carnet', exp.carnetVence ? fmtDMY(exp.carnetVence) : null],
       ])
     + section('💼 Datos laborales', [
         ['Empresa', opts?.companyName ?? e.companyName], ['Cargo', e.cargo], ['Departamento', e.department],
         ['Grupo / zona', e.grupo], ['Fecha de ingreso', fmtDMY(e.hire_date)],
         ['Fecha hasta cuando trabajó', fmtDMY(e.fecha_egreso)],
       ])
+    + section('🎓 Instrucción y experiencia previa', [
+        ['Grado de instrucción', etiquetaGradoInstruccionRrhh(exp.gradoInstruccion) || null],
+        ['Título obtenido', exp.tituloObtenido || null],
+        ['Última empresa donde trabajó', exp.ultimoTrabajo.empresa || null],
+        ['Cargo desempeñado', exp.ultimoTrabajo.cargo || null],
+        ['Duración', exp.ultimoTrabajo.duracion || null],
+        [
+          'Último sueldo devengado',
+          exp.ultimoTrabajo.sueldo !== null
+            ? `${exp.ultimoTrabajo.moneda === 'Bs' ? 'Bs.' : '$'} ${exp.ultimoTrabajo.sueldo.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+            : null,
+        ],
+      ])
+    + section('🩺 Salud', [
+        ['Alergias', exp.salud.tieneAlergias !== null ? textoCondicionSalud(exp.salud.tieneAlergias, exp.salud.alergiasDetalle) : null],
+        ['Condición o enfermedad médica', exp.salud.tieneEnfermedad !== null ? textoCondicionSalud(exp.salud.tieneEnfermedad, exp.salud.enfermedadDetalle) : null],
+      ])
     + (habs.length ? section('🛠️ Habilidades', habs.map((h, i) => [`Habilidad ${i + 1}`, h] as [string, any])) : '')
-    + section('📞 Contacto', [
-        ['Teléfono', e.phone], ['Correo', e.email], ['Dirección', e.address], ['Ciudad', e.city], ['Estado', e.state],
+    + section('📞 Contacto y vivienda', [
+        ['Teléfono móvil', e.phone],
+        ['Teléfono de habitación', exp.telefonoHabitacion || null],
+        ['Correo', e.email],
+        ['Dirección', dirDetallada || e.address],
+        ['Ciudad', dom.ciudad || e.city],
+        ['Municipio / Parroquia', [dom.municipio, dom.parroquia].filter(Boolean).join(' / ') || null],
+        ['Estado / Región', [dom.estado || e.state, dom.region].filter(Boolean).join(' · ') || null],
+        ['Zona postal', dom.zonaPostal || null],
+        ['Tipo y condición de vivienda', [tipoViv, condInm, dom.tiempoResidencia ? `Reside hace: ${dom.tiempoResidencia}` : ''].filter(Boolean).join(' · ') || null],
       ])
     + (cargaFam.length
         ? section(
@@ -94,7 +145,10 @@ export function fichaEmpleadoHtml(e: Employee & { companyName?: string }, opts?:
               const edadTxt = formatearEdadFamiliar(f);
               const nacTxt = f.fechaNacimiento ? `Nac.: ${fmtDMY(f.fechaNacimiento)}` : '';
               const sexoTxt = f.sexo === 'M' ? 'Masculino' : f.sexo === 'F' ? 'Femenino' : '';
-              const detalle = [f.nombre, edadTxt, nacTxt, sexoTxt].filter(Boolean).join(' · ');
+              const ciTxt = f.cedula ? `C.I. ${f.cedula}` : '';
+              const flags = [f.estudia ? 'Estudia' : '', f.condicionMedica ? 'Condición médica' : ''].filter(Boolean).join(', ');
+              const obsTxt = f.observacion ? `(${f.observacion})` : '';
+              const detalle = [f.nombre, ciTxt, edadTxt, nacTxt, sexoTxt, flags, obsTxt].filter(Boolean).join(' · ');
               return [par, detalle] as [string, any];
             })
           )
@@ -107,7 +161,20 @@ export function fichaEmpleadoHtml(e: Employee & { companyName?: string }, opts?:
       ])).join('')
     + (() => {
       const estBco = estadoCartaBancoTercero(e);
-      return section('🏦 Datos bancarios', [
+      const metodosExtra: [string, any][] = exp.metodosPago.map((m, idx) => {
+        const meta = TIPOS_METODO_PAGO_RRHH.find((t) => t.tipo === m.tipo);
+        const titulo = `${meta?.icono ?? '💳'} ${meta?.label ?? m.tipo} (${meta?.moneda ?? ''})${m.principal ? ' · Principal' : ''} #${idx + 1}`;
+        const valor =
+          m.tipo === 'pago_movil'
+            ? [m.banco, m.telefono, m.cedula ? `C.I. ${m.cedula}` : ''].filter(Boolean).join(' · ')
+            : m.tipo === 'transferencia'
+            ? [m.banco, m.cuenta ? `Cta. ${m.cuenta}` : '', m.titular, m.cedula ? `C.I. ${m.cedula}` : ''].filter(Boolean).join(' · ')
+            : m.tipo === 'binance'
+            ? `Usuario/ID: ${m.binanceUsuario || '—'}`
+            : `Dirección TRC20: ${m.trc20Direccion || '—'}`;
+        return [titulo, valor];
+      });
+      return section('🏦 Datos bancarios y métodos de pago', [
         ['Salario Semanal', leerSalarioSemanalEmpleado(e) !== null ? formatearSalarioSemanalReporte(e) : null],
         ['Banco', e.bank_name || estBco.bancoNombre || null],
         ['N° de cuenta', e.bank_account || estBco.numeroCuenta || null],
@@ -120,12 +187,19 @@ export function fichaEmpleadoHtml(e: Employee & { companyName?: string }, opts?:
               ['Pago Móvil autorizado', estBco.pagoMovilTelefono || null],
             ] as [string, any][])
           : []),
+        ...metodosExtra,
       ]);
     })()
     + section('👕 Uniformes (tallas)', [
         ['Camisa', e.talla_camisa], ['Pantalón', e.talla_pantalon], ['Zapatos', e.talla_zapatos],
         ['Braga', e.talla_braga], ['Chaqueta', e.talla_chaqueta],
       ])
+    + (sopsActivos.length
+        ? section(
+            `📎 Soportes digitales en expediente (${sopsActivos.length})`,
+            sopsActivos.map((s) => [s.etiqueta, `${s.nombreArchivo}${s.fecha ? ` · ${fmtDMY(s.fecha)}` : ''}`] as [string, any])
+          )
+        : '')
     + (e.notes ? `<h3 class="sec">📝 Notas</h3><div class="note">${esc(e.notes)}</div>` : '');
   return pdfDocument({ title: 'Ficha del trabajador', subtitle: nombre(e), body, extraCss: FICHA_CSS });
 }
