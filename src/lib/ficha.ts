@@ -5,6 +5,12 @@ import { pdfDocument } from './pdf';
 import { Employee, Aliado } from '../types/database';
 import { leerContactos, tituloContacto } from './contactosEmergencia';
 import { leerHabilidadesEmpleado } from './empleadosHabilidades';
+import {
+  FamiliarEmpleado,
+  etiquetaParentescoFamiliar,
+  formatearEdadFamiliar,
+  leerCargaFamiliarEmpleado,
+} from './empleadosCargaFamiliar';
 import { formatearSalarioSemanalReporte, leerSalarioSemanalEmpleado } from './empleadosReporte';
 import { estadoCartaBancoTercero } from './cartaBancoTercero';
 
@@ -45,12 +51,18 @@ function section(title: string, pairs: [string, any][]): string {
   return body ? `<h3 class="sec">${title}</h3><table class="ft"><tbody>${body}</tbody></table>` : '';
 }
 
-type FichaOpts = { companyName?: string | null; photoDataUri?: string | null; habilidades?: string[] };
+type FichaOpts = {
+  companyName?: string | null;
+  photoDataUri?: string | null;
+  habilidades?: string[];
+  cargaFamiliar?: FamiliarEmpleado[];
+};
 
 /** Ficha COMPLETA de un trabajador (todos los datos) en PDF. */
 export function fichaEmpleadoHtml(e: Employee & { companyName?: string }, opts?: FichaOpts): string {
   const photo = opts?.photoDataUri || e.photo_url || '';
   const habs = opts?.habilidades?.length ? opts.habilidades : leerHabilidadesEmpleado(e);
+  const cargaFam = opts?.cargaFamiliar?.length ? opts.cargaFamiliar : leerCargaFamiliarEmpleado(e);
   const header = `<div class="fx-head">
       ${photo ? `<img class="fx-photo" src="${photo}"/>` : ''}
       <div class="fx-meta">
@@ -74,6 +86,19 @@ export function fichaEmpleadoHtml(e: Employee & { companyName?: string }, opts?:
     + section('📞 Contacto', [
         ['Teléfono', e.phone], ['Correo', e.email], ['Dirección', e.address], ['Ciudad', e.city], ['Estado', e.state],
       ])
+    + (cargaFam.length
+        ? section(
+            `👨‍👩‍👧‍👦 Carga familiar / Hijos (${cargaFam.length})`,
+            cargaFam.map((f) => {
+              const par = etiquetaParentescoFamiliar(f);
+              const edadTxt = formatearEdadFamiliar(f);
+              const nacTxt = f.fechaNacimiento ? `Nac.: ${fmtDMY(f.fechaNacimiento)}` : '';
+              const sexoTxt = f.sexo === 'M' ? 'Masculino' : f.sexo === 'F' ? 'Femenino' : '';
+              const detalle = [f.nombre, edadTxt, nacTxt, sexoTxt].filter(Boolean).join(' · ');
+              return [par, detalle] as [string, any];
+            })
+          )
+        : '')
     // Varios contactos por persona (08-sep-2026): una sección por contacto, en orden.
     // `leerContactos` reconstruye el nº 1 desde las columnas viejas si la lista viene
     // vacía, así que las fichas de antes salen igual que siempre.

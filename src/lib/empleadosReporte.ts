@@ -2,6 +2,7 @@
 // Arma el cuerpo HTML, estilos y resumen del reporte PDF permitiendo elegir
 // qué columnas y bloques salen (incluyendo 🛠️ Habilidades).
 import { limpiarHabilidades } from './empleadosHabilidades';
+import { formatearDetalleFamiliar, limpiarCargaFamiliar } from './empleadosCargaFamiliar';
 import { estadoCartaBancoTercero } from './cartaBancoTercero';
 
 export type OrdenReporteEmpleados =
@@ -26,6 +27,8 @@ export type OpcionesReporteEmpleados = {
   cargo: boolean;
   /** 🛠️ Columna «Habilidades» (muestra las habilidades cargadas o «—»). */
   habilidades: boolean;
+  /** 👨‍👩‍👧‍👦 Columna «Hijos / Carga familiar» (muestra hijos y familiares registrados o «—»). */
+  cargaFamiliar?: boolean;
   /** 🏢 Columna «Empresa filtro nómina». Si se apaga, tampoco sale en la cabecera. */
   empresa: boolean;
   /** 🏛️ Columna «Empresa contratista / real». */
@@ -91,6 +94,7 @@ export const OPCIONES_REPORTE_EMPLEADOS_DEFECTO: OpcionesReporteEmpleados = {
   ficha: true,
   cargo: true,
   habilidades: true,
+  cargaFamiliar: false,
   empresa: true,
   empresaReal: false,
   departamento: false,
@@ -142,6 +146,7 @@ export type EmpleadoParaReporte = {
   empresaNomina?: string | null;
   empresaContratista?: string | null;
   habilidades?: readonly string[] | string | null;
+  carga_familiar?: unknown;
 };
 
 export type EntradaReporteEmpleados = {
@@ -428,6 +433,7 @@ export function contarColumnasActivasEmpleados(parcial?: Partial<OpcionesReporte
   if (op.ficha) n++;
   if (op.cargo) n++;
   if (op.habilidades) n++;
+  if (op.cargaFamiliar) n++;
   if (op.empresa) n++;
   if (op.empresaReal) n++;
   if (op.departamento) n++;
@@ -945,6 +951,7 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
     if (op.cargo) ths.push('<th>Cargo</th>');
     if (op.departamento) ths.push('<th>Departamento</th>');
     if (op.habilidades) ths.push('<th>Habilidades</th>');
+    if (op.cargaFamiliar) ths.push('<th>Hijos / Carga familiar</th>');
     if (op.empresa) ths.push('<th>Empresa filtro nómina</th>');
     if (op.empresaReal) ths.push('<th>Empresa contratista</th>');
     if (op.estado) ths.push('<th class="c nw">Estado</th>');
@@ -971,6 +978,11 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
           habs.length > 0
             ? habs.map((h) => `<span class="hab-chip">${esc(h)}</span>`).join(' ')
             : '—';
+        const fams = limpiarCargaFamiliar(e.carga_familiar);
+        const famsCell =
+          fams.length > 0
+            ? fams.map((f) => `<span class="hab-chip">${esc(formatearDetalleFamiliar(f))}</span>`).join(' ')
+            : '—';
         // ⭐ SOLO DEPARTAMENTO: nunca concatena `e.grupo` ni dirección
         const deptoSolo = limpiarSoloDepartamento(e.department, e.grupo) || '—';
         const sals = calcularSalariosEmpleadoReporte(e, { preferirNocturno });
@@ -991,7 +1003,7 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
 
         const tds: string[] = [];
         if (op.numeracion) tds.push(`<td class="r nw">${i + 1}</td>`);
-        if (op.empleado !== false || (tds.length === 0 && !op.cedula && !op.ficha && !op.cargo && !op.departamento && !op.habilidades && !op.empresa && !op.empresaReal && !op.estado && !op.fechaIngreso && !op.fechaEgreso && !op.telefono && !op.salarioDiario && !op.salarioNocturno && !op.salarioSemanal && !op.salarioQuincenal && !op.salarioMensual && !op.datosBancarios)) {
+        if (op.empleado !== false || (tds.length === 0 && !op.cedula && !op.ficha && !op.cargo && !op.departamento && !op.habilidades && !op.cargaFamiliar && !op.empresa && !op.empresaReal && !op.estado && !op.fechaIngreso && !op.fechaEgreso && !op.telefono && !op.salarioDiario && !op.salarioNocturno && !op.salarioSemanal && !op.salarioQuincenal && !op.salarioMensual && !op.datosBancarios)) {
           tds.push(`<td><b>${esc(nombreCompleto)}</b></td>`);
         }
         if (op.cedula) tds.push(`<td class="nw">${esc(e.cedula || '—')}</td>`);
@@ -999,6 +1011,7 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
         if (op.cargo) tds.push(`<td>${esc(e.cargo || 'Sin cargo')}</td>`);
         if (op.departamento) tds.push(`<td>${esc(deptoSolo)}</td>`);
         if (op.habilidades) tds.push(`<td>${habsCell}</td>`);
+        if (op.cargaFamiliar) tds.push(`<td>${famsCell}</td>`);
         if (op.empresa) tds.push(`<td>${esc(e.empresaNomina || 'Sin empresa')}</td>`);
         if (op.empresaReal) tds.push(`<td>${esc(e.empresaContratista || 'Sin empresa')}</td>`);
         if (op.estado) tds.push(`<td class="c nw">${esc(e.status || '—')}</td>`);

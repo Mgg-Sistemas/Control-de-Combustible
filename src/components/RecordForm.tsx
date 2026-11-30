@@ -20,6 +20,19 @@ import { DateField } from './DateField';
 import { ContactoEmergencia, MAX_CONTACTOS, contactosParaGuardar, leerContactos, normalizarContacto, tituloContacto, PASOS_SIN_MIGRACION, quitarColumnas } from '../lib/contactosEmergencia';
 import { MAX_HABILIDADES, leerHabilidadesEmpleado, limpiarHabilidades } from '../lib/empleadosHabilidades';
 import { guardarHabilidadesEmpleado } from '../lib/empleadosHabilidadesStorage';
+import {
+  FamiliarEmpleado,
+  MAX_CARGA_FAMILIAR,
+  OPCIONES_PARENTESCO_FAMILIAR,
+  ParentescoCargaFamiliar,
+  SexoCargaFamiliar,
+  calcularEdadDesdeFecha,
+  leerCargaFamiliarEmpleado,
+  limpiarCargaFamiliar,
+  normalizarEdadManual,
+  normalizarFamiliar,
+} from '../lib/empleadosCargaFamiliar';
+import { guardarCargaFamiliarEmpleado } from '../lib/empleadosCargaFamiliarStorage';
 
 /** Predicado opcional: el campo solo se muestra si devuelve true. */
 type ShowIf = (values: Record<string, string>) => boolean;
@@ -32,6 +45,8 @@ export type Field =
   | { key: string; label: string; type: 'contactos'; required?: boolean; showIf?: ShowIf }
   /** Lista REPETIBLE de habilidades / destrezas cargadas manualmente (1 o más). */
   | { key: string; label: string; type: 'habilidades'; required?: boolean; placeholder?: string; showIf?: ShowIf }
+  /** Interruptor No/Sí + lista repetible de hijos o carga familiar del trabajador. */
+  | { key: string; label: string; type: 'carga_familiar'; required?: boolean; showIf?: ShowIf }
   | { key: string; label: string; type: 'text' | 'textarea' | 'number' | 'date'; required?: boolean; placeholder?: string; showIf?: ShowIf; defaultValue?: string } // 'textarea' = texto multilínea
   | { key: string; label: string; type: 'switch'; required?: boolean; showIf?: ShowIf; defaultValue?: boolean } // check Sí/No (booleano)
   | { key: string; label: string; type: 'select'; options: { label: string; value: string }[]; required?: boolean; showIf?: ShowIf; dropdown?: boolean; placeholder?: string }
@@ -196,6 +211,7 @@ export function RecordForm({
       if (f.type === 'date') o[f.key] = todayISO();
       else if (f.type === 'contactos') o[f.key] = '[]';
       else if (f.type === 'habilidades') o[f.key] = '[]';
+      else if (f.type === 'carga_familiar') o[f.key] = '[]';
       else if (f.type === 'switch') o[f.key] = f.defaultValue ? 'true' : 'false';
       else if ('defaultValue' in f && f.defaultValue) o[f.key] = f.defaultValue as string;
     });
@@ -223,6 +239,7 @@ export function RecordForm({
         // reconstruye el contacto nº 1 de los empleados viejos) y viajan como JSON.
         if (f.type === 'contactos') { pre[f.key] = JSON.stringify(leerContactos(record as any)); return; }
         if (f.type === 'habilidades') { pre[f.key] = JSON.stringify(leerHabilidadesEmpleado(record as any)); return; }
+        if (f.type === 'carga_familiar') { pre[f.key] = JSON.stringify(leerCargaFamiliarEmpleado(record as any)); return; }
         const v = record[f.key];
         if (v !== null && v !== undefined) pre[f.key] = String(v);
       });
@@ -361,6 +378,13 @@ export function RecordForm({
         }
         continue;
       }
+      if (f.type === 'carga_familiar') {
+        if (f.required && !limpiarCargaFamiliar(effectiveValues[f.key] || '[]').length) {
+          setError('Agrega al menos un hijo(a) o familiar.');
+          return;
+        }
+        continue;
+      }
       if (f.required && !effectiveValues[f.key]) {
         setError(`El campo "${f.label}" es obligatorio.`);
         return;
@@ -383,6 +407,10 @@ export function RecordForm({
       }
       if (f.type === 'habilidades') {
         // Las habilidades se guardan tras confirmar el id en guardarHabilidadesEmpleado()
+        return;
+      }
+      if (f.type === 'carga_familiar') {
+        // La carga familiar se guarda tras confirmar el id en guardarCargaFamiliarEmpleado()
         return;
       }
       if (raw === '') {
@@ -460,8 +488,11 @@ export function RecordForm({
     if (!error && savedId) {
       for (const f of visibleFields) {
         if (f.type === 'habilidades') {
-          const habs = limpiarHabilidades(values[f.key] || '[]');
+          const habs = limpiarHabilidades(effectiveValues[f.key] || '[]');
           await guardarHabilidadesEmpleado(savedId, habs);
+        } else if (f.type === 'carga_familiar') {
+          const listaFam = limpiarCargaFamiliar(effectiveValues[f.key] || '[]');
+          await guardarCargaFamiliarEmpleado(savedId, listaFam);
         }
       }
     }
@@ -622,6 +653,14 @@ export function RecordForm({
                     onChange={(v) => set(f.key, v)}
                     placeholder={f.placeholder}
                     colors={colors}
+                    styles={styles}
+                  />
+                ) : f.type === 'carga_familiar' ? (
+                  <CargaFamiliarField
+                    value={values[f.key] ?? '[]'}
+                    onChange={(v) => set(f.key, v)}
+                    colors={colors}
+                    typography={typography}
                     styles={styles}
                   />
                 ) : f.type === 'switch' ? (
@@ -1473,6 +1512,289 @@ function HabilidadesField({ value, onChange, placeholder, colors, styles }: {
       ) : (
         <Text style={{ color: colors.muted, fontSize: 11 }}>Máximo {MAX_HABILIDADES} habilidades por persona.</Text>
       )}
+    </View>
+  );
+}
+
+/** Interruptor limpio [ No ] / [ Sí ] + lista REPETIBLE de hijos o carga familiar.
+ *  Definido en el nivel superior del módulo para que ningún TextInput pierda el foco al teclear. */
+function CargaFamiliarField({
+  value,
+  onChange,
+  colors,
+  typography,
+  styles,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  colors: AppColors;
+  typography: any;
+  styles: any;
+}) {
+  let lista: FamiliarEmpleado[] = [];
+  try {
+    const p = JSON.parse(value || '[]');
+    if (Array.isArray(p)) lista = p.map(normalizarFamiliar);
+  } catch {
+    lista = [];
+  }
+
+  const tieneCarga = lista.length > 0;
+  const emitir = (l: FamiliarEmpleado[]) => onChange(JSON.stringify(l));
+
+  const activarSi = () => {
+    if (lista.length === 0) {
+      emitir([{ nombre: '', parentesco: 'hijo', edadManual: null, sexo: '' }]);
+    }
+  };
+  const marcarNo = () => {
+    emitir([]);
+  };
+
+  const actualizarItem = (idx: number, cambios: Partial<FamiliarEmpleado>) => {
+    emitir(lista.map((item, j) => (j === idx ? { ...item, ...cambios } : item)));
+  };
+
+  return (
+    <View style={{ gap: spacing.sm }}>
+      {/* Interruptor rápido No / Sí apto para PC y teléfono (flexWrap) */}
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+        <TouchableOpacity
+          onPress={marcarNo}
+          style={{
+            flex: 1,
+            minWidth: 120,
+            paddingVertical: 10,
+            paddingHorizontal: spacing.md,
+            borderRadius: radius.md,
+            borderWidth: 1.5,
+            borderColor: !tieneCarga ? colors.primary : colors.border,
+            backgroundColor: !tieneCarga ? colors.primary : colors.surface,
+            alignItems: 'center',
+          }}
+        >
+          <Text style={{ color: !tieneCarga ? colors.primaryContrast : colors.text, fontWeight: '800', fontSize: 13.5 }}>
+            {!tieneCarga ? '● ' : '○ '}No tiene
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={activarSi}
+          style={{
+            flex: 1,
+            minWidth: 150,
+            paddingVertical: 10,
+            paddingHorizontal: spacing.md,
+            borderRadius: radius.md,
+            borderWidth: 1.5,
+            borderColor: tieneCarga ? colors.primary : colors.border,
+            backgroundColor: tieneCarga ? colors.primary : colors.surface,
+            alignItems: 'center',
+          }}
+        >
+          <Text style={{ color: tieneCarga ? colors.primaryContrast : colors.text, fontWeight: '800', fontSize: 13.5 }}>
+            {tieneCarga ? '● ' : '○ '}Sí (Hijos / Carga familiar)
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {tieneCarga ? (
+        <View style={{ gap: spacing.sm }}>
+          {lista.map((fam, i) => {
+            const edadCalc = calcularEdadDesdeFecha(fam.fechaNacimiento);
+            const edadMostrada =
+              edadCalc !== null
+                ? String(edadCalc)
+                : fam.edadManual !== null && fam.edadManual !== undefined
+                ? String(fam.edadManual)
+                : '';
+            return (
+              <View
+                key={i}
+                style={{
+                  gap: 6,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  borderRadius: radius.md,
+                  padding: spacing.sm,
+                  backgroundColor: colors.surfaceAlt,
+                }}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12.5 }}>
+                    👨‍👩‍👧‍👦 Familiar / Hijo(a) #{i + 1}
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => emitir(lista.filter((_, j) => j !== i))}
+                    style={{
+                      paddingHorizontal: spacing.sm,
+                      paddingVertical: 4,
+                      borderRadius: radius.sm,
+                      borderWidth: 1,
+                      borderColor: colors.danger,
+                      backgroundColor: 'rgba(220,38,38,0.08)',
+                    }}
+                  >
+                    <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 11.5 }}>🗑 Quitar</Text>
+                  </TouchableOpacity>
+                </View>
+
+                {/* Vínculo / Parentesco (Hijo/a preseleccionado por defecto, flexWrap para PC y móvil) */}
+                <Text style={typography.muted}>Vínculo / Parentesco</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {OPCIONES_PARENTESCO_FAMILIAR.map((op) => {
+                    const activo = fam.parentesco === op.key;
+                    return (
+                      <TouchableOpacity
+                        key={op.key}
+                        onPress={() =>
+                          actualizarItem(i, {
+                            parentesco: op.key as ParentescoCargaFamiliar,
+                            ...(op.key !== 'otro' ? { parentescoOtro: '' } : {}),
+                          })
+                        }
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 7,
+                          borderRadius: radius.pill,
+                          borderWidth: 1,
+                          borderColor: activo ? colors.primary : colors.border,
+                          backgroundColor: activo ? colors.primary : colors.surface,
+                        }}
+                      >
+                        <Text style={{ color: activo ? colors.primaryContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
+                          {op.icon} {op.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                {fam.parentesco === 'otro' ? (
+                  <View style={{ gap: 2 }}>
+                    <Text style={typography.muted}>Especificar parentesco</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={fam.parentescoOtro ?? ''}
+                      onChangeText={(t) => actualizarItem(i, { parentescoOtro: t.toUpperCase() })}
+                      autoCapitalize="characters"
+                      placeholder="EJ. HERMANO(A), NIETO(A), SOBRINO(A)…"
+                      placeholderTextColor={colors.muted}
+                    />
+                  </View>
+                ) : null}
+
+                {/* Nombre y Apellido */}
+                <Text style={typography.muted}>Nombre y apellido</Text>
+                <TextInput
+                  style={styles.input}
+                  value={fam.nombre}
+                  onChangeText={(t) => actualizarItem(i, { nombre: t.toUpperCase() })}
+                  autoCapitalize="characters"
+                  placeholder={fam.parentesco === 'hijo' ? 'EJ. MATEO ALONZO PÉREZ' : 'EJ. MARÍA PÉREZ'}
+                  placeholderTextColor={colors.muted}
+                />
+
+                {/* Edad manual O Fecha de nacimiento (lo que se tenga a mano) */}
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, alignItems: 'flex-start' }}>
+                  <View style={{ flex: 1, minWidth: 120, gap: 2 }}>
+                    <Text style={typography.muted}>
+                      {edadCalc !== null ? 'Edad actual (calculada)' : 'Edad (años)'}
+                    </Text>
+                    <TextInput
+                      style={styles.input}
+                      value={edadMostrada}
+                      editable={edadCalc === null}
+                      onChangeText={(t) => {
+                        const limpio = onlyDigits(t);
+                        actualizarItem(i, { edadManual: limpio === '' ? null : normalizarEdadManual(limpio) });
+                      }}
+                      keyboardType="numeric"
+                      inputMode="numeric"
+                      placeholder="EJ. 7"
+                      placeholderTextColor={colors.muted}
+                    />
+                  </View>
+                  <View style={{ flex: 1.5, minWidth: 180, gap: 2 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                      <Text style={typography.muted}>Fecha de nacimiento (opcional)</Text>
+                      {fam.fechaNacimiento ? (
+                        <TouchableOpacity onPress={() => actualizarItem(i, { fechaNacimiento: '' })}>
+                          <Text style={{ color: colors.danger, fontSize: 11, fontWeight: '800' }}>✕ Limpiar</Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+                    <DateField
+                      value={fam.fechaNacimiento ?? ''}
+                      onChange={(iso) => {
+                        const nuevaEdad = calcularEdadDesdeFecha(iso);
+                        actualizarItem(i, {
+                          fechaNacimiento: iso,
+                          ...(nuevaEdad !== null ? { edadManual: nuevaEdad } : {}),
+                        });
+                      }}
+                      placeholder="Opcional"
+                    />
+                  </View>
+                </View>
+
+                {/* Sexo opcional (útil para listados de juguetes / dotación infantil) */}
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                  <Text style={[typography.muted, { marginRight: 4 }]}>Sexo (opcional):</Text>
+                  {(
+                    [
+                      ['M', fam.parentesco === 'hijo' ? '👦 Niño (M)' : '👨 Masculino (M)'],
+                      ['F', fam.parentesco === 'hijo' ? '👧 Niña (F)' : '👩 Femenino (F)'],
+                    ] as const
+                  ).map(([sxKey, sxLbl]) => {
+                    const onSx = fam.sexo === sxKey;
+                    return (
+                      <TouchableOpacity
+                        key={sxKey}
+                        onPress={() => actualizarItem(i, { sexo: (onSx ? '' : sxKey) as SexoCargaFamiliar })}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                          borderRadius: radius.pill,
+                          borderWidth: 1,
+                          borderColor: onSx ? colors.primary : colors.border,
+                          backgroundColor: onSx ? colors.primary : colors.surface,
+                        }}
+                      >
+                        <Text style={{ color: onSx ? colors.primaryContrast : colors.text, fontWeight: '700', fontSize: 11.5 }}>
+                          {sxLbl}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            );
+          })}
+
+          {lista.length < MAX_CARGA_FAMILIAR ? (
+            <TouchableOpacity
+              onPress={() => emitir([...lista, { nombre: '', parentesco: 'hijo', edadManual: null, sexo: '' }])}
+              style={{
+                alignSelf: 'flex-start',
+                borderWidth: 1,
+                borderColor: colors.primary,
+                borderStyle: 'dashed',
+                borderRadius: radius.md,
+                paddingHorizontal: spacing.md,
+                paddingVertical: spacing.xs + 2,
+              }}
+            >
+              <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 12.5 }}>
+                ＋ Agregar otro hijo(a) o familiar
+              </Text>
+            </TouchableOpacity>
+          ) : (
+            <Text style={{ color: colors.muted, fontSize: 11 }}>
+              Máximo {MAX_CARGA_FAMILIAR} familiares registrados por trabajador.
+            </Text>
+          )}
+        </View>
+      ) : null}
     </View>
   );
 }

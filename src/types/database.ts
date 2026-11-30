@@ -344,6 +344,15 @@ export interface Employee {
   notes: string | null;
   /** 🛠️ Habilidades / destrezas del trabajador (1 o varias cargadas manualmente). */
   habilidades?: string[] | null;
+  /** 👨‍👩‍👧‍👦 Carga familiar / hijos del trabajador (lista opcional de hijos o dependientes). */
+  carga_familiar?: {
+    nombre: string;
+    parentesco: 'hijo' | 'pareja' | 'padres' | 'otro';
+    parentescoOtro?: string;
+    fechaNacimiento?: string;
+    edadManual?: number | null;
+    sexo?: 'M' | 'F' | '';
+  }[] | null;
   created_by: string | null;
   created_at: string;
 }

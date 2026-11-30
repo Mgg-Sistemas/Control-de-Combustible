@@ -15,6 +15,14 @@ import { leerGruposApartados, guardarGruposApartados } from '../lib/nominaGrupos
 import { leerHabilidadesEmpleado, extraerMapaHabilidadesDeEmpresas, MapaHabilidades } from '../lib/empleadosHabilidades';
 import { leerMapaHabilidades } from '../lib/empleadosHabilidadesStorage';
 import {
+  MapaCargaFamiliar,
+  extraerMapaCargaFamiliarDeEmpresas,
+  formatearDetalleFamiliar,
+  leerCargaFamiliarEmpleado,
+  resumenConteoCargaFamiliar,
+} from '../lib/empleadosCargaFamiliar';
+import { leerMapaCargaFamiliar } from '../lib/empleadosCargaFamiliarStorage';
+import {
   OpcionesReporteEmpleados,
   OPCIONES_REPORTE_EMPLEADOS_DEFECTO,
   FirmanteReporteEmpleados,
@@ -106,6 +114,8 @@ const FIELDS: Field[] = [
   { key: 'gender', label: 'Género', type: 'select', options: GENDER },
   { key: 'nationality', label: 'Nacionalidad', type: 'text', defaultValue: 'Venezolana' },
   { key: 'marital_status', label: 'Estado civil', type: 'select', options: MARITAL },
+  { key: '__sec_carga_familiar', label: '👨‍👩‍👧‍👦 Carga Familiar / Hijos', type: 'section' },
+  { key: 'carga_familiar', label: '¿Tiene hijos o carga familiar?', type: 'carga_familiar' },
   { key: 'phone', label: 'Teléfono', type: 'text' },
   { key: 'email', label: 'Correo', type: 'text' },
   { key: 'address', label: 'Dirección (dónde vive)', type: 'text' },
@@ -184,6 +194,9 @@ export default function EmpleadosScreen({ navigation, route }: any) {
   const [nuevoValor, setNuevoValor] = useState('');
   const [nuevoColor, setNuevoColor] = useState('#D97706');
   const [mapaHabsLocal, setMapaHabsLocal] = useState<MapaHabilidades>({});
+  const [mapaCargaLocal, setMapaCargaLocal] = useState<MapaCargaFamiliar>({});
+  const [docsFor, setDocsFor] = useState<Employee | null>(null);
+  const [photoFor, setPhotoFor] = useState<Employee | null>(null);
 
   // Configuración modificable del 📊 Reporte (persistida en AsyncStorage)
   const CLAVE_REPORTE_EMPLEADOS = 'reporteEmpleados.opciones.v1';
@@ -197,6 +210,7 @@ export default function EmpleadosScreen({ navigation, route }: any) {
   useEffect(() => {
     leerGruposApartados().then(setGruposConfig);
     leerMapaHabilidades().then(setMapaHabsLocal);
+    leerMapaCargaFamiliar().then(setMapaCargaLocal);
     leerMapaCartasBancoTercero().then(setMapaCartasLocal);
     contarActasPorEmpleado().then(setActasCounts);
     contarAmonestacionesPorEmpleado().then(setAmonestCounts);
@@ -240,6 +254,7 @@ export default function EmpleadosScreen({ navigation, route }: any) {
   useRealtimeRefresh(['payroll_companies', 'employee_commitment_acts', 'employee_amonestaciones'], () => {
     leerGruposApartados().then(setGruposConfig);
     leerMapaHabilidades().then(setMapaHabsLocal);
+    leerMapaCargaFamiliar().then(setMapaCargaLocal);
     leerMapaCartasBancoTercero().then(setMapaCartasLocal);
     contarActasPorEmpleado().then(setActasCounts);
     contarAmonestacionesPorEmpleado().then(setAmonestCounts);
@@ -251,6 +266,12 @@ export default function EmpleadosScreen({ navigation, route }: any) {
     [mapaHabsLocal, payrollCompanies]
   );
   const habilidadesDe = (e: Employee) => leerHabilidadesEmpleado(e, mapaHabilidades);
+
+  const mapaCargaFamiliar = useMemo(
+    () => ({ ...mapaCargaLocal, ...extraerMapaCargaFamiliarDeEmpresas(payrollCompanies) }),
+    [mapaCargaLocal, payrollCompanies]
+  );
+  const cargaFamiliarDe = (e: Employee) => leerCargaFamiliarEmpleado(e, mapaCargaFamiliar);
 
   const mapaCartasTercero = useMemo(
     () => ({ ...mapaCartasLocal, ...extraerMapaCartasDeEmpresas(payrollCompanies) }),
@@ -328,10 +349,10 @@ export default function EmpleadosScreen({ navigation, route }: any) {
       pasaEstado(e) &&
       pasaFiltroFechaIngreso(e.hire_date, hireDesde, hireHasta) &&
       // La regla vive en `src/lib/empleadosBuscar.ts` para poder probarla; acá
-      // solo se le pasan los dos nombres de empresa ya resueltos y sus habilidades.
-      coincideEmpleado({ ...(e as any), habilidades: habilidadesDe(e) }, query, [companyName(e.company_id), nominaName((e as any).payroll_company_id)])
+      // solo se le pasan los dos nombres de empresa ya resueltos, habilidades y carga familiar.
+      coincideEmpleado({ ...(e as any), habilidades: habilidadesDe(e), carga_familiar: cargaFamiliarDe(e) }, query, [companyName(e.company_id), nominaName((e as any).payroll_company_id)])
     ),
-    [employees, q, statusFilter, inactivoGrupoSel, enVistaInactivos, hireDesde, hireHasta, companies, payrollCompanies, mapaHabilidades, gruposConfig]
+    [employees, q, statusFilter, inactivoGrupoSel, enVistaInactivos, hireDesde, hireHasta, companies, payrollCompanies, mapaHabilidades, mapaCargaFamiliar, gruposConfig]
   );
 
   // Coincidencias en el Apartado de Inactivos cuando el usuario busca un nombre/cédula desde las listas activas
@@ -340,12 +361,12 @@ export default function EmpleadosScreen({ navigation, route }: any) {
     return employees.filter(
       (e) =>
         esInactivo(e) &&
-        coincideEmpleado({ ...(e as any), habilidades: habilidadesDe(e) }, query, [
+        coincideEmpleado({ ...(e as any), habilidades: habilidadesDe(e), carga_familiar: cargaFamiliarDe(e) }, query, [
           companyName(e.company_id),
           nominaName((e as any).payroll_company_id),
         ])
     ).length;
-  }, [employees, query, enVistaInactivos, companies, payrollCompanies, mapaHabilidades]);
+  }, [employees, query, enVistaInactivos, companies, payrollCompanies, mapaHabilidades, mapaCargaFamiliar]);
 
   // Conteo por empresa (para los chips-filtro): [clave, nombre, cantidad].
   const empresaCounts = useMemo(() => {
@@ -493,13 +514,15 @@ export default function EmpleadosScreen({ navigation, route }: any) {
       ...e,
       base_salary: e.base_salary ?? e.precio_semana ?? null,
       habilidades: habilidadesDe(e),
+      carga_familiar: cargaFamiliarDe(e),
     });
     setFormOpen(true);
   };
 
-  const subirFoto = async (e: Employee) => {
+  const subirFoto = async (e: Employee, mode: 'auto' | 'camera' | 'gallery' = 'auto') => {
+    setPhotoFor(null);
     setBusy(e.id + '-photo');
-    const r = await captureAndUploadEmployeePhoto(e.id, 'empleados');
+    const r = await captureAndUploadEmployeePhoto(e.id, 'empleados', mode);
     if (r.ok && r.url) {
       const { error } = await supabase.from('employees').update({ photo_url: r.url }).eq('id', e.id);
       if (error) toast.error(error.message); else refetch();
@@ -510,6 +533,7 @@ export default function EmpleadosScreen({ navigation, route }: any) {
   };
 
   const borrarFoto = async (e: Employee) => {
+    setPhotoFor(null);
     const ok = await confirm({ title: 'Quitar foto', message: `¿Quitar la foto de ${fullName(e)}?`, confirmText: 'Quitar', cancelText: 'Cancelar', danger: true });
     if (!ok) return;
     setBusy(e.id + '-photo');
@@ -878,6 +902,7 @@ export default function EmpleadosScreen({ navigation, route }: any) {
         empresaContratista: companyName(e.company_id),
         habilidades: habilidadesDe(e),
         carta_banco_tercero: mapaCartasTercero[e.id] ?? (e as any).carta_banco_tercero ?? null,
+        carga_familiar: cargaFamiliarDe(e),
       })),
       estadoTxt,
       empresaTxt,
@@ -1065,7 +1090,7 @@ export default function EmpleadosScreen({ navigation, route }: any) {
       onPress={onPress}
       disabled={disabled}
       style={{
-        flexGrow: 1, flexBasis: 128, minWidth: 104, maxWidth: 210, minHeight: 40,
+        flexGrow: 1, flexBasis: 128, minWidth: 104, maxWidth: 235, minHeight: 40,
         paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, borderRadius: radius.md,
         alignItems: 'center', justifyContent: 'center',
         backgroundColor: color, opacity: disabled ? 0.6 : 1,
@@ -1554,6 +1579,7 @@ export default function EmpleadosScreen({ navigation, route }: any) {
                         ficha: true,
                         cargo: true,
                         habilidades: true,
+                        cargaFamiliar: true,
                         empresa: true,
                         empresaReal: true,
                         departamento: true,
@@ -1605,6 +1631,7 @@ export default function EmpleadosScreen({ navigation, route }: any) {
                   ['ficha', '🔢 N° de Ficha'],
                   ['cargo', '🏷️ Cargo'],
                   ['habilidades', '🛠️ Habilidades'],
+                  ['cargaFamiliar', '👨‍👩‍👧‍👦 Hijos / Carga familiar'],
                   ['empresa', '🏢 Empresa filtro nómina'],
                   ['empresaReal', '🏛️ Empresa contratista'],
                   ['departamento', '🗂️ Departamento'],
@@ -2089,18 +2116,47 @@ export default function EmpleadosScreen({ navigation, route }: any) {
             ) : null}
             {g.empleados.map((e) => {
               const habsEmp = habilidadesDe(e);
+              const cargaEmp = cargaFamiliarDe(e);
               return (
                 <ExpandableCard
                   key={e.id}
                   summary={
                     <View style={{ flexDirection: 'row', gap: spacing.sm, alignItems: 'center' }}>
-                      {e.photo_url ? (
-                        <Image source={{ uri: e.photo_url }} style={{ width: 44, height: 52, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt }} resizeMode="cover" />
-                      ) : (
-                        <View style={{ width: 44, height: 52, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt, alignItems: 'center', justifyContent: 'center' }}>
-                          <Text style={{ fontSize: 24 }}>👤</Text>
+                      <TouchableOpacity
+                        activeOpacity={0.75}
+                        disabled={busy === e.id + '-photo'}
+                        onPress={(ev: any) => {
+                          ev?.stopPropagation?.();
+                          setPhotoFor(e);
+                        }}
+                        accessibilityLabel={`Foto de ${fullName(e)}`}
+                        style={{ position: 'relative' }}
+                      >
+                        {e.photo_url ? (
+                          <Image source={{ uri: e.photo_url }} style={{ width: 46, height: 54, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt }} resizeMode="cover" />
+                        ) : (
+                          <View style={{ width: 46, height: 54, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' }}>
+                            <Text style={{ fontSize: 23 }}>👤</Text>
+                          </View>
+                        )}
+                        <View
+                          style={{
+                            position: 'absolute',
+                            right: -4,
+                            bottom: -4,
+                            width: 20,
+                            height: 20,
+                            borderRadius: 10,
+                            backgroundColor: colors.surface,
+                            borderWidth: 1,
+                            borderColor: colors.border,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Text style={{ fontSize: 10 }}>{busy === e.id + '-photo' ? '⏳' : '📷'}</Text>
                         </View>
-                      )}
+                      </TouchableOpacity>
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.xs, flexWrap: 'wrap' }}>
                           <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15, flex: 1, minWidth: 120 }} numberOfLines={1}>{fullName(e)}</Text>
@@ -2254,8 +2310,44 @@ export default function EmpleadosScreen({ navigation, route }: any) {
                           ))}
                         </View>
                       ) : null}
+                      {cargaEmp.length > 0 ? (
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6, alignItems: 'center' }}>
+                          <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700' }}>
+                            👨‍👩‍👧‍👦 Carga familiar ({resumenConteoCargaFamiliar(cargaEmp)}):
+                          </Text>
+                          {cargaEmp.map((fam, idx) => (
+                            <View
+                              key={`fam-${idx}`}
+                              style={{
+                                paddingHorizontal: 8,
+                                paddingVertical: 3,
+                                borderRadius: radius.pill,
+                                backgroundColor: colors.surfaceAlt,
+                                borderWidth: 1,
+                                borderColor: colors.border,
+                              }}
+                            >
+                              <Text style={{ color: colors.text, fontSize: 11, fontWeight: '700' }}>
+                                {formatearDetalleFamiliar(fam)}
+                              </Text>
+                            </View>
+                          ))}
+                        </View>
+                      ) : null}
                       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm }}>
                         <Btn label="✎ Editar" color="#475569" onPress={() => openEdit(e)} />
+                        <Btn label="🪪 Ficha" color="#2563EB" onPress={() => navigation.navigate('EmployeeCard', { employeeId: e.id })} />
+                        <Btn
+                          label={(() => {
+                            const estBco = estadoCartaBancoTercero(e, mapaCartasTercero);
+                            const nDocs = (actasCounts[e.id] ?? 0) + (amonestCounts[e.id] ?? 0);
+                            const alertaBco = estBco.esTercero && !estBco.tieneSoporteFirmado ? ' ⚠️' : '';
+                            const badgeCnt = nDocs > 0 ? ` (${nDocs})` : '';
+                            return `📂 Documentos y Actas${badgeCnt}${alertaBco} ▾`;
+                          })()}
+                          color="#1E3A5F"
+                          onPress={() => setDocsFor(e)}
+                        />
                         {esInactivo(e) ? (
                           <Btn
                             label={busy === e.id + '-status' ? 'Reactivando…' : '✅ Reactivar (Pasar a Activo)'}
@@ -2271,44 +2363,6 @@ export default function EmpleadosScreen({ navigation, route }: any) {
                             onPress={() => cambiarEstadoEmpleado(e, 'inactivo')}
                           />
                         )}
-                        <Btn label="🪪 Ficha" color="#2563EB" onPress={() => navigation.navigate('EmployeeCard', { employeeId: e.id })} />
-                        <Btn
-                          label={(() => {
-                            const est = estadoCartaBancoTercero(e, mapaCartasTercero);
-                            if (est.esTercero && est.tieneSoporteFirmado) return '🤝 Banco Tercero (✅)';
-                            if (est.esTercero) return '🤝 Banco Tercero (⚠️)';
-                            return '🤝 Carta Banco Tercero';
-                          })()}
-                          color="#7C3AED"
-                          onPress={() => setCartaBancoFor(e)}
-                        />
-                        <Btn label={busy === e.id + '-const' ? 'Generando…' : '📄 Const. carnet'} color="#0F766E" disabled={busy === e.id + '-const'} onPress={() => imprimirConstancia(e)} />
-                        <Btn label={busy === e.id + '-const-trab' ? 'Generando…' : '📃 Constancia de trabajo'} color="#1E3A5F" disabled={busy === e.id + '-const-trab'} onPress={() => { setConstanciaFor(e); setConstanciaConMonto(false); setConstanciaConCondiciones(false); setConstanciaConUbicacion(false); setConstanciaLugarTrabajo(''); setConstanciaTelefono('0416-5658832'); }} />
-                        <Btn
-                          label={amonestCounts[e.id] ? `⚠️ Amonestación (${amonestCounts[e.id]})` : '⚠️ Amonestación'}
-                          color="#B45309"
-                          onPress={() => abrirAmonestacion(e)}
-                        />
-                        <Btn
-                          label={actasCounts[e.id] ? `🤝 Acta de compromiso (${actasCounts[e.id]})` : '🤝 Acta de compromiso'}
-                          color="#0369A1"
-                          onPress={() => {
-                            setActaTipoInicial('entrega');
-                            setActaFor(e);
-                          }}
-                        />
-                        <Btn
-                          label="📥 Acta de recepción"
-                          color="#0F766E"
-                          onPress={() => {
-                            setActaTipoInicial('recepcion');
-                            setActaFor(e);
-                          }}
-                        />
-                        <Btn label={busy === e.id + '-photo' ? 'Subiendo…' : '📷 Foto'} color={colors.success} disabled={busy === e.id + '-photo'} onPress={() => subirFoto(e)} />
-                        {e.photo_url ? (
-                          <Btn label="🗑️ Quitar foto" color={colors.danger} disabled={busy === e.id + '-photo'} onPress={() => borrarFoto(e)} />
-                        ) : null}
                       </View>
                     </>
                   }
@@ -2364,7 +2418,7 @@ export default function EmpleadosScreen({ navigation, route }: any) {
         // "Empresa" en vez del nombre que la persona acababa de escribir — y solo
         // se arreglaba recargando la app entera. (Reporte del cliente 21-ago-2026:
         // «ni me muestra el nombre de la empresa que creé».)
-        onSaved={() => { refetch(); refetchPayroll(); leerMapaHabilidades().then(setMapaHabsLocal); leerMapaCartasBancoTercero().then(setMapaCartasLocal); }}
+        onSaved={() => { refetch(); refetchPayroll(); leerMapaHabilidades().then(setMapaHabsLocal); leerMapaCargaFamiliar().then(setMapaCargaLocal); leerMapaCartasBancoTercero().then(setMapaCartasLocal); }}
       />
 
       {/* CONSTANCIA DE TRABAJO — ¿lleva el sueldo o no?
@@ -2985,6 +3039,317 @@ export default function EmpleadosScreen({ navigation, route }: any) {
                 <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>🚫 Confirmar Inactivo</Text>
               </TouchableOpacity>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal: 📷 Foto del trabajador (tocar avatar de la tarjeta → Cámara, Galería o Quitar foto) */}
+      <Modal visible={Boolean(photoFor)} transparent animationType="fade" onRequestClose={() => setPhotoFor(null)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', alignItems: 'center', padding: spacing.md }}>
+          <View style={{ width: '100%', maxWidth: 420, backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, padding: spacing.md, gap: spacing.sm }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm }}>
+              <Text style={{ color: colors.text, fontWeight: '900', fontSize: 15, flex: 1 }} numberOfLines={1}>
+                📷 Foto del trabajador
+              </Text>
+              <TouchableOpacity onPress={() => setPhotoFor(null)} style={{ paddingHorizontal: 8, paddingVertical: 4 }}>
+                <Text style={{ color: colors.muted, fontWeight: '900', fontSize: 16 }}>✕</Text>
+              </TouchableOpacity>
+            </View>
+            {photoFor ? (
+              <>
+                <View style={{ alignItems: 'center', gap: spacing.xs, paddingVertical: spacing.xs }}>
+                  {photoFor.photo_url ? (
+                    <Image
+                      source={{ uri: photoFor.photo_url }}
+                      style={{ width: 110, height: 132, borderRadius: radius.md, backgroundColor: colors.surfaceAlt, borderWidth: 2, borderColor: colors.brand }}
+                      resizeMode="cover"
+                    />
+                  ) : (
+                    <View style={{ width: 110, height: 132, borderRadius: radius.md, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' }}>
+                      <Text style={{ fontSize: 44 }}>👤</Text>
+                    </View>
+                  )}
+                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 14, textAlign: 'center' }}>
+                    {fullName(photoFor)}
+                  </Text>
+                  <Text style={{ color: colors.muted, fontSize: 11.5, textAlign: 'center' }}>
+                    Elige si deseas tomar la foto con la cámara o seleccionarla desde la galería / archivo.
+                  </Text>
+                </View>
+
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                  <TouchableOpacity
+                    disabled={busy === photoFor.id + '-photo'}
+                    onPress={() => subirFoto(photoFor, 'camera')}
+                    style={{
+                      flex: 1,
+                      minWidth: 150,
+                      paddingVertical: 11,
+                      paddingHorizontal: spacing.sm,
+                      borderRadius: radius.md,
+                      backgroundColor: colors.success,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      opacity: busy === photoFor.id + '-photo' ? 0.6 : 1,
+                    }}
+                  >
+                    <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>📷 Tomar foto (Cámara)</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    disabled={busy === photoFor.id + '-photo'}
+                    onPress={() => subirFoto(photoFor, 'gallery')}
+                    style={{
+                      flex: 1,
+                      minWidth: 150,
+                      paddingVertical: 11,
+                      paddingHorizontal: spacing.sm,
+                      borderRadius: radius.md,
+                      backgroundColor: '#2563EB',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      opacity: busy === photoFor.id + '-photo' ? 0.6 : 1,
+                    }}
+                  >
+                    <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>🖼️ Elegir de galería</Text>
+                  </TouchableOpacity>
+                </View>
+
+                {photoFor.photo_url ? (
+                  <TouchableOpacity
+                    disabled={busy === photoFor.id + '-photo'}
+                    onPress={() => borrarFoto(photoFor)}
+                    style={{
+                      paddingVertical: 10,
+                      borderRadius: radius.md,
+                      borderWidth: 1,
+                      borderColor: colors.danger,
+                      backgroundColor: 'rgba(220,38,38,0.08)',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 13 }}>🗑️ Quitar foto actual</Text>
+                  </TouchableOpacity>
+                ) : null}
+
+                <TouchableOpacity
+                  onPress={() => setPhotoFor(null)}
+                  style={{ paddingVertical: 9, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, alignItems: 'center' }}
+                >
+                  <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>Cerrar</Text>
+                </TouchableOpacity>
+              </>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal: 📂 Documentos y Actas del trabajador (agrupa los 6 documentos/actas sin saturar la tarjeta) */}
+      <Modal visible={Boolean(docsFor)} transparent animationType="fade" onRequestClose={() => setDocsFor(null)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', alignItems: 'center', padding: spacing.md }}>
+          <View style={{ width: '100%', maxWidth: 540, maxHeight: '90%', backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, padding: spacing.md }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, marginBottom: 4 }}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={{ color: colors.text, fontWeight: '900', fontSize: 16 }}>
+                  📂 Documentos y Actas
+                </Text>
+                {docsFor ? (
+                  <Text style={{ color: colors.muted, fontSize: 12.5, marginTop: 1 }} numberOfLines={2}>
+                    {fullName(docsFor)}
+                    {docsFor.cedula ? ` · C.I. ${docsFor.cedula}` : ''}
+                    {docsFor.cargo ? ` · ${canonicalCargo(docsFor.cargo)}` : ''}
+                  </Text>
+                ) : null}
+              </View>
+              <TouchableOpacity onPress={() => setDocsFor(null)} style={{ paddingHorizontal: 8, paddingVertical: 4 }}>
+                <Text style={{ color: colors.muted, fontWeight: '900', fontSize: 17 }}>✕</Text>
+              </TouchableOpacity>
+            </View>
+
+            {docsFor ? (
+              <ScrollView style={{ marginTop: spacing.xs }} contentContainerStyle={{ gap: spacing.sm, paddingBottom: spacing.xs }}>
+                {/* GRUPO 1: Constancias y Autorización Bancaria */}
+                <View style={{ gap: spacing.xs }}>
+                  <Text style={{ color: colors.muted, fontSize: 11.5, fontWeight: '800', letterSpacing: 0.3 }}>
+                    📄 CONSTANCIAS Y BANCO
+                  </Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                    <TouchableOpacity
+                      disabled={busy === docsFor.id + '-const-trab'}
+                      onPress={() => {
+                        const target = docsFor;
+                        setDocsFor(null);
+                        setConstanciaFor(target);
+                        setConstanciaConMonto(false);
+                        setConstanciaConCondiciones(false);
+                        setConstanciaConUbicacion(false);
+                        setConstanciaLugarTrabajo('');
+                        setConstanciaTelefono('0416-5658832');
+                      }}
+                      style={{
+                        flexGrow: 1,
+                        flexBasis: 210,
+                        minWidth: 180,
+                        padding: spacing.sm + 2,
+                        borderRadius: radius.md,
+                        backgroundColor: '#1E3A5F',
+                        gap: 2,
+                      }}
+                    >
+                      <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13.5 }}>📃 Constancia de trabajo</Text>
+                      <Text style={{ color: 'rgba(255,255,255,0.82)', fontSize: 11 }}>
+                        Membrete, monto opcional, condiciones y ubicación
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      disabled={busy === docsFor.id + '-const'}
+                      onPress={() => {
+                        const target = docsFor;
+                        setDocsFor(null);
+                        imprimirConstancia(target);
+                      }}
+                      style={{
+                        flexGrow: 1,
+                        flexBasis: 210,
+                        minWidth: 180,
+                        padding: spacing.sm + 2,
+                        borderRadius: radius.md,
+                        backgroundColor: '#0F766E',
+                        gap: 2,
+                      }}
+                    >
+                      <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13.5 }}>
+                        {busy === docsFor.id + '-const' ? 'Generando…' : '📄 Const. carnet'}
+                      </Text>
+                      <Text style={{ color: 'rgba(255,255,255,0.82)', fontSize: 11 }}>
+                        Constancia de entrega y uso personal del carnet
+                      </Text>
+                    </TouchableOpacity>
+
+                    {(() => {
+                      const estBco = estadoCartaBancoTercero(docsFor, mapaCartasTercero);
+                      const tituloBco =
+                        estBco.esTercero && estBco.tieneSoporteFirmado
+                          ? '🤝 Carta Banco Tercero (✅)'
+                          : estBco.esTercero
+                          ? '🤝 Carta Banco Tercero (⚠️)'
+                          : '🤝 Carta Banco Tercero';
+                      const subBco = estBco.esTercero
+                        ? estBco.etiqueta
+                        : 'Autorización para pago de nómina en cuenta de tercero';
+                      return (
+                        <TouchableOpacity
+                          onPress={() => {
+                            const target = docsFor;
+                            setDocsFor(null);
+                            setCartaBancoFor(target);
+                          }}
+                          style={{
+                            flexGrow: 1,
+                            flexBasis: 210,
+                            minWidth: 180,
+                            padding: spacing.sm + 2,
+                            borderRadius: radius.md,
+                            backgroundColor: '#7C3AED',
+                            gap: 2,
+                          }}
+                        >
+                          <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13.5 }}>{tituloBco}</Text>
+                          <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 11 }}>{subBco}</Text>
+                        </TouchableOpacity>
+                      );
+                    })()}
+                  </View>
+                </View>
+
+                {/* GRUPO 2: Custodia de Equipos y Disciplina */}
+                <View style={{ gap: spacing.xs, marginTop: 4 }}>
+                  <Text style={{ color: colors.muted, fontSize: 11.5, fontWeight: '800', letterSpacing: 0.3 }}>
+                    🛠️ CUSTODIA DE EQUIPOS Y DISCIPLINA
+                  </Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                    <TouchableOpacity
+                      onPress={() => {
+                        const target = docsFor;
+                        setDocsFor(null);
+                        setActaTipoInicial('entrega');
+                        setActaFor(target);
+                      }}
+                      style={{
+                        flexGrow: 1,
+                        flexBasis: 210,
+                        minWidth: 180,
+                        padding: spacing.sm + 2,
+                        borderRadius: radius.md,
+                        backgroundColor: '#0369A1',
+                        gap: 2,
+                      }}
+                    >
+                      <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13.5 }}>
+                        {actasCounts[docsFor.id] ? `🤝 Acta de compromiso (${actasCounts[docsFor.id]})` : '🤝 Acta de compromiso'}
+                      </Text>
+                      <Text style={{ color: 'rgba(255,255,255,0.82)', fontSize: 11 }}>
+                        Entrega y resguardo de herramientas o equipos
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      onPress={() => {
+                        const target = docsFor;
+                        setDocsFor(null);
+                        setActaTipoInicial('recepcion');
+                        setActaFor(target);
+                      }}
+                      style={{
+                        flexGrow: 1,
+                        flexBasis: 210,
+                        minWidth: 180,
+                        padding: spacing.sm + 2,
+                        borderRadius: radius.md,
+                        backgroundColor: '#0F766E',
+                        gap: 2,
+                      }}
+                    >
+                      <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13.5 }}>📥 Acta de recepción</Text>
+                      <Text style={{ color: 'rgba(255,255,255,0.82)', fontSize: 11 }}>
+                        Devolución y solvencia de herramientas entregadas
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      onPress={() => {
+                        const target = docsFor;
+                        setDocsFor(null);
+                        abrirAmonestacion(target);
+                      }}
+                      style={{
+                        flexGrow: 1,
+                        flexBasis: 210,
+                        minWidth: 180,
+                        padding: spacing.sm + 2,
+                        borderRadius: radius.md,
+                        backgroundColor: '#B45309',
+                        gap: 2,
+                      }}
+                    >
+                      <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13.5 }}>
+                        {amonestCounts[docsFor.id] ? `⚠️ Amonestación (${amonestCounts[docsFor.id]})` : '⚠️ Amonestación'}
+                      </Text>
+                      <Text style={{ color: 'rgba(255,255,255,0.82)', fontSize: 11 }}>
+                        Emitir llamado de atención o ver historial
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              </ScrollView>
+            ) : null}
+
+            <TouchableOpacity
+              onPress={() => setDocsFor(null)}
+              style={{ marginTop: spacing.sm, paddingVertical: 10, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, alignItems: 'center' }}
+            >
+              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>Cerrar</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>

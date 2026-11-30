@@ -16,6 +16,13 @@ import QrInactive from '../components/QrInactive';
 import { leerContactos, tituloContacto } from '../lib/contactosEmergencia';
 import { leerHabilidadesEmpleado } from '../lib/empleadosHabilidades';
 import { leerMapaHabilidades } from '../lib/empleadosHabilidadesStorage';
+import {
+  MapaCargaFamiliar,
+  etiquetaParentescoFamiliar,
+  formatearEdadFamiliar,
+  leerCargaFamiliarEmpleado,
+} from '../lib/empleadosCargaFamiliar';
+import { leerMapaCargaFamiliar } from '../lib/empleadosCargaFamiliarStorage';
 import { listarActasCompromisoEmpleado } from '../lib/actasCompromisoDb';
 import { actaCompromisoHtml, totalValorReposicionUsd, esActaRecepcion } from '../lib/actaCompromiso';
 import { amonestacionHtml } from '../lib/amonestacion';
@@ -89,11 +96,15 @@ export default function EmployeeCardScreen(props: { employeeId?: string; onExit?
     const companyName = anon ? (data as any)?.company_name : (data as any)?.company?.name;
     let mapaHabs = {};
     let mapaCartas: MapaCartasBancoTercero = {};
+    let mapaCarga: MapaCargaFamiliar = {};
     try { mapaHabs = await leerMapaHabilidades(); } catch {}
     if (!anon) {
       try {
         mapaCartas = await leerMapaCartasBancoTercero();
         setMapaCartasTercero(mapaCartas);
+      } catch {}
+      try {
+        mapaCarga = await leerMapaCargaFamiliar();
       } catch {}
     }
     const e = data
@@ -101,6 +112,7 @@ export default function EmployeeCardScreen(props: { employeeId?: string; onExit?
           ...(data as any),
           companyName: companyName ?? 'Sin empresa',
           habilidades: leerHabilidadesEmpleado(data as any, mapaHabs),
+          carga_familiar: !anon ? leerCargaFamiliarEmpleado(data as any, mapaCarga) : [],
           carta_banco_tercero: !anon && (data as any)?.id ? (mapaCartas[(data as any).id] ?? (data as any).carta_banco_tercero ?? null) : null,
         })
       : null;
@@ -208,7 +220,7 @@ export default function EmployeeCardScreen(props: { employeeId?: string; onExit?
   };
   useEffect(() => { load(); }, [employeeId]);
   // isRefresh=true: no vuelve a registrar el escaneo en la bitácora al recargar por realtime.
-  useRealtimeRefresh(['employees', 'operator_assignments', 'uniform_deliveries', 'inventory_movements', 'inventory_items', 'employee_commitment_acts', 'employee_amonestaciones'], () => { load(true); });
+  useRealtimeRefresh(['employees', 'payroll_companies', 'operator_assignments', 'uniform_deliveries', 'inventory_movements', 'inventory_items', 'employee_commitment_acts', 'employee_amonestaciones'], () => { load(true); });
 
   const onRefresh = async () => { setRefreshing(true); await load(true); setRefreshing(false); };
 
@@ -333,6 +345,19 @@ export default function EmployeeCardScreen(props: { employeeId?: string; onExit?
         <Row k="Ciudad" v={emp.city} />
         <Row k="Estado" v={emp.state} />
       </Section>
+
+      {!isAnonSession && leerCargaFamiliarEmpleado(emp).length > 0 ? (
+        <Section title={`👨‍👩‍👧‍👦 Carga familiar / Hijos (${leerCargaFamiliarEmpleado(emp).length})`}>
+          {leerCargaFamiliarEmpleado(emp).map((f, idx) => {
+            const edadTxt = formatearEdadFamiliar(f);
+            const nacPartes = String(f.fechaNacimiento || '').split('-');
+            const nacDmy = nacPartes.length === 3 ? `Nac.: ${nacPartes[2]}/${nacPartes[1]}/${nacPartes[0]}` : '';
+            const sexoTxt = f.sexo === 'M' ? 'Masculino' : f.sexo === 'F' ? 'Femenino' : '';
+            const detalle = [f.nombre, edadTxt, nacDmy, sexoTxt].filter(Boolean).join(' · ');
+            return <Row key={`fam-${idx}`} k={etiquetaParentescoFamiliar(f)} v={detalle} />;
+          })}
+        </Section>
+      ) : null}
 
       {/* Varios contactos por persona (08-sep-2026): una tarjeta por contacto. */}
       {leerContactos(emp).map((c, i, todos) => (

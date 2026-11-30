@@ -516,22 +516,75 @@ export async function pickAndUploadDocFiles(
  */
 export async function captureAndUploadEmployeePhoto(
   employeeId: string,
-  folder = 'empleados'
+  folder = 'empleados',
+  mode: 'auto' | 'camera' | 'gallery' = 'auto'
 ): Promise<{ ok: boolean; url?: string; error?: string }> {
   const web = Platform.OS === 'web';
   let res: ImagePicker.ImagePickerResult | null = null;
-  try {
-    const cam = await ImagePicker.requestCameraPermissionsAsync();
-    if (cam.granted) {
-      res = await pick(() => ImagePicker.launchCameraAsync({ quality: 0.85, base64: false, allowsEditing: !web, aspect: [5, 6] }));
+
+  // En WEB con modo explícito 'camera', usamos <input type="file" capture="environment">
+  // para abrir directamente la cámara en navegadores móviles (o selector en PC) y pasar por el recortador 5:6.
+  if (web && mode === 'camera') {
+    const file = await new Promise<File | null>((resolve) => {
+      const d: any = (globalThis as any).document;
+      if (!d) {
+        resolve(null);
+        return;
+      }
+      const input = d.createElement('input');
+      input.type = 'file';
+      input.accept = 'image/*';
+      input.setAttribute('capture', 'environment');
+      let done = false;
+      const finish = (f: File | null) => {
+        if (done) return;
+        done = true;
+        window.removeEventListener('focus', onFocus);
+        resolve(f);
+      };
+      const onFocus = () => setTimeout(() => finish(null), 1500);
+      input.onchange = () => {
+        const f = input.files?.[0] ?? null;
+        finish(f);
+      };
+      window.addEventListener('focus', onFocus);
+      input.click();
+    });
+    if (!file) return { ok: false };
+    const blobUrl = URL.createObjectURL(file);
+    try {
+      const blob = await cropImageWeb(blobUrl);
+      if (!blob) return { ok: false };
+      const path = `${employeeId}/${folder}/${Date.now()}.jpg`;
+      return await uploadToMachinery(path, blob);
+    } finally {
+      try {
+        URL.revokeObjectURL(blobUrl);
+      } catch {}
     }
-  } catch {
-    res = null;
   }
-  if (!res || res.canceled || !res.assets?.[0]) {
+
+  if (mode !== 'gallery') {
+    try {
+      const cam = await ImagePicker.requestCameraPermissionsAsync();
+      if (cam.granted) {
+        res = await pick(() =>
+          ImagePicker.launchCameraAsync({ quality: 0.85, base64: false, allowsEditing: !web, aspect: [5, 6] })
+        );
+      } else if (mode === 'camera') {
+        return { ok: false, error: 'Permiso de cámara denegado.' };
+      }
+    } catch {
+      res = null;
+    }
+  }
+
+  if (mode !== 'camera' && (!res || res.canceled || !res.assets?.[0])) {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) return { ok: false, error: 'Permiso de cámara/galería denegado.' };
-    res = await pick(() => ImagePicker.launchImageLibraryAsync({ quality: 0.85, base64: false, allowsEditing: !web, aspect: [5, 6] }));
+    if (!perm.granted) return { ok: false, error: 'Permiso de galería denegado.' };
+    res = await pick(() =>
+      ImagePicker.launchImageLibraryAsync({ quality: 0.85, base64: false, allowsEditing: !web, aspect: [5, 6] })
+    );
   }
   if (!res || res.canceled || !res.assets?.[0]) return { ok: false };
 
