@@ -4,6 +4,7 @@
 // usa internamente para convertir a US$ los ítems cargados en bolívares).
 import { pdfDocument } from './pdf';
 import { FIRMA_DATA_URI, FIRMA2_DATA_URI } from './firmaData';
+import { limpiarBoilerplateNotaSolicitud } from './solicitudJustificacion';
 
 export type ReqPdfItem = {
   name: string;
@@ -476,7 +477,12 @@ function reqBodyHtml(d: ReqPdfData, heading?: string): string {
           </table>
           ${reqTotalsBlockHtml(tableRes, d.rate)}
           ${reqDesgloseHtml(d)}
-          ${d.note ? `<div class="note"><b>Nota:</b> ${esc(d.note)}</div>` : ''}
+          ${(() => {
+            const notaLimpia = limpiarBoilerplateNotaSolicitud(d.note);
+            return notaLimpia
+              ? `<div class="note" style="white-space:pre-line"><b>📝 Motivo / Justificación:</b> ${esc(notaLimpia)}</div>`
+              : '';
+          })()}
           ${reqObsHtml(d)}
         </div>
         <div class="push"></div>

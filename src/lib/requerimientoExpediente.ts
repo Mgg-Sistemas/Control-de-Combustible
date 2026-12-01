@@ -13,6 +13,7 @@ import { LOGO_DATA_URI } from './logoData';
 import { FIRMA_DATA_URI, FIRMA2_DATA_URI } from './firmaData';
 import type { InventoryRequirement, RequirementLine } from '../types/database';
 import { precioUnitarioUsdLinea, totalUsdLinea } from './requerimientoFlujo';
+import { limpiarBoilerplateNotaSolicitud } from './solicitudJustificacion';
 
 export type EmpresaFactura = string;
 
@@ -582,6 +583,7 @@ export function expedienteCompletoHtml(d: ExpedienteCompletoPdfData): string {
   const totalUsd = items.reduce((sum, it) => sum + totalUsdLinea(it), 0);
 
   // 1. Sección Requerimiento y Destino
+  const notaJustificacion = limpiarBoilerplateNotaSolicitud(r.note);
   const obsLimpias = limpiarObservacionesUsuario(r.observaciones);
   const provSugerido = extraerProveedorSugerido(r.observaciones);
   const seccionRequerimiento = `
@@ -628,6 +630,7 @@ export function expedienteCompletoHtml(d: ExpedienteCompletoPdfData): string {
             </div>
           </div>` : ''}
         </div>
+        ${notaJustificacion ? `<div style="margin-top:8px;padding:7px 10px;background:#EFF6FF;border:1px solid #93C5FD;border-left:3.5px solid #2563EB;border-radius:4px;font-size:10.5px;color:#1E3A8A;white-space:pre-line;"><b>📝 Motivo / Justificación de la Compra:</b>\n${esc(notaJustificacion)}</div>` : ''}
         ${obsLimpias ? `<div style="margin-top:8px;padding-top:6px;border-top:1px dashed #CBD5E1;font-size:10px;color:#475569;"><b>Observaciones iniciales:</b> ${esc(obsLimpias)}</div>` : ''}
       </div>
     </div>

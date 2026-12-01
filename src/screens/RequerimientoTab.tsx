@@ -20,6 +20,7 @@ import { useTable } from '../hooks/useTable';
 import { levelMeets } from '../lib/permissions';
 import { norm, onlyDecimal } from '../lib/text';
 import { leerNumero } from '../lib/numeros';
+import { limpiarBoilerplateNotaSolicitud } from '../lib/solicitudJustificacion';
 import { rawCaseField } from '../lib/fonts';
 import { InventoryRequirement, RequirementLine, InventoryLevel, Company, Supplier, RequirementStatus, Machinery, Vehicle, Employee, Cuenta, AuditLog } from '../types/database';
 import { exportPdf, urlToDataUri } from '../lib/pdf';
@@ -3215,7 +3216,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
   const abrirEditar = async (r: InventoryRequirement) => {
     setEditId(r.id);
     setTitle(r.title ?? '');
-    setNote(r.note ?? '');
+    setNote(limpiarBoilerplateNotaSolicitud(r.note));
     setCompanyId(r.company_id ?? null);
     setSupplierId(r.supplier_id ?? null);
     setEmpresaPagadoraId(r.empresa_pagadora_id ?? null);
@@ -4760,6 +4761,21 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                   </Text>
                                 </View>
                               ) : null}
+
+                              {(() => {
+                                const justifReq = limpiarBoilerplateNotaSolicitud(r.note);
+                                if (!justifReq) return null;
+                                return (
+                                  <View style={{ marginTop: 6, paddingHorizontal: 9, paddingVertical: 6, borderRadius: radius.sm, backgroundColor: colors.infoSoftBg, borderWidth: 1, borderColor: colors.infoSoftBorder, borderLeftWidth: 3.5, borderLeftColor: '#2563EB', gap: 2 }}>
+                                    <Text style={{ color: colors.infoSoftText, fontSize: 11, fontWeight: '900' }}>
+                                      📝 Motivo / Justificación:
+                                    </Text>
+                                    <Text selectable style={{ color: colors.text, fontSize: 12, lineHeight: 17 }}>
+                                      {justifReq}
+                                    </Text>
+                                  </View>
+                                );
+                              })()}
 
                               {(() => {
                                 const condReq = extraerCondicionesPago(r.observaciones);

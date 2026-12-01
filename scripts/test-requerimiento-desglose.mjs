@@ -16,9 +16,11 @@ const cargar = (rel, stubs) => {
   });
   return mod.exports;
 };
+const SJ = cargar('src/lib/solicitudJustificacion.ts', {});
 const R = cargar('src/lib/requerimiento.ts', {
   './pdf': { pdfDocument: (o) => `<html>${o.title}|${o.subtitle}|${o.body}</html>` },
   './firmaData': { FIRMA_DATA_URI: 'x', FIRMA2_DATA_URI: 'y' },
+  './solicitudJustificacion': SJ,
 });
 
 let pass = 0, fail = 0; const fallos = [];

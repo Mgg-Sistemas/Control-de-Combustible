@@ -11,6 +11,7 @@ import { useToast } from '../components/ToastProvider';
 import { useTable } from '../hooks/useTable';
 import { norm, onlyDecimal } from '../lib/text';
 import { leerNumero } from '../lib/numeros';
+import { limpiarBoilerplateNotaSolicitud } from '../lib/solicitudJustificacion';
 import { InventoryRequirement, RequirementLine, Company, Supplier, Machinery, Vehicle, Employee } from '../types/database';
 import { useBcvRate, bsFromUsd, usdFromBs, fmtBs } from '../lib/bcv';
 import { pickAndUploadRequirementFile, captureAndUploadPhoto } from '../lib/photo';
@@ -790,7 +791,7 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
     const primerItem = r.items[0];
     setConvertPrice('');
     setConvertCurrency((primerItem?.currency as 'USD' | 'VES') || 'USD');
-    setConvertNote(r.note || '');
+    setConvertNote(limpiarBoilerplateNotaSolicitud(r.note));
 
     // Precargar proveedores individuales de los renglones si ya tenían
     const itemSups: Record<number, string | null> = {};
@@ -861,7 +862,7 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
         empresa_pagadora_id: convertEmpresaPagadoraId || null,
         empresa_pagadora_nombre: empPagadora?.name || null,
         items: updatedItems,
-        note: convertNote.trim() || convertTarget.note || null,
+        note: convertNote.trim() || limpiarBoilerplateNotaSolicitud(convertTarget.note) || null,
         observaciones: marcarObservacionesComoConvertidaEnReq(convertTarget.observaciones),
         decision_note: '[CONVERTIDO_EN_REQ] Solicitud convertida en Requerimiento oficial.',
       };
@@ -1043,7 +1044,7 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
     setEditDestinoOrig(destText);
     setEditMachineSearch('');
     setEditVehicleSearch('');
-    setEditNote(r.note || '');
+    setEditNote(limpiarBoilerplateNotaSolicitud(r.note));
 
     setEditItems(
       (r.items || []).map((it, idx) => ({
@@ -2212,6 +2213,34 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
                 );
               })()}
 
+              {/* Motivo / Justificación de la compra escrito por el solicitante */}
+              {(() => {
+                const justifTxt = limpiarBoilerplateNotaSolicitud(r.note);
+                if (!justifTxt) return null;
+                return (
+                  <View
+                    style={{
+                      backgroundColor: isDark ? 'rgba(37,99,235,0.16)' : '#EFF6FF',
+                      borderWidth: 1,
+                      borderColor: isDark ? '#60A5FA' : '#93C5FD',
+                      borderLeftWidth: 3.5,
+                      borderLeftColor: '#2563EB',
+                      borderRadius: radius.sm,
+                      paddingVertical: 7,
+                      paddingHorizontal: 10,
+                      gap: 2,
+                    }}
+                  >
+                    <Text style={{ color: isDark ? '#93C5FD' : '#1E40AF', fontSize: 11, fontWeight: '900' }}>
+                      📝 Motivo / Justificación del Solicitante:
+                    </Text>
+                    <Text selectable style={{ color: colors.text, fontSize: 12.5, lineHeight: 18 }}>
+                      {justifTxt}
+                    </Text>
+                  </View>
+                );
+              })()}
+
               {/* Productos visibles de una vez cuando está PLEGADO */}
               {!isAbierto && (
                 <View
@@ -3038,18 +3067,18 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
                 ) : null}
               </View>
 
-              {/* Notas de compra */}
-              <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>
-                Observaciones o notas de compra:
+              {/* Motivo / Justificación que pasa al Requerimiento */}
+              <Text style={{ color: colors.muted, fontSize: 11.5, fontWeight: '700', marginBottom: 4 }}>
+                📝 Motivo / Justificación (viene del solicitante y pasa al Requerimiento y PDF):
               </Text>
               <TextInput
                 value={convertNote}
                 onChangeText={setConvertNote}
-                placeholder="Tiempo de entrega, condiciones de pago, etc."
+                placeholder="Motivo de la compra, urgencia, tiempo de entrega o condiciones adicionales…"
                 placeholderTextColor={colors.muted}
                 multiline
-                numberOfLines={2}
-                style={[inp, { height: 60, textAlignVertical: 'top', marginBottom: spacing.md }]}
+                numberOfLines={3}
+                style={[inp, { minHeight: 74, textAlignVertical: 'top', marginBottom: spacing.md }]}
               />
 
               <View style={{ flexDirection: 'row', gap: spacing.sm }}>

@@ -28,6 +28,12 @@ import { levelMeets } from '../lib/permissions';
 import { norm, onlyDecimal } from '../lib/text';
 import { leerNumero } from '../lib/numeros';
 import {
+  construirNotaJustificacionSolicitudCompra,
+  construirNotaLineaSolicitudCompra,
+  debeIncluirMotivoPorRenglon,
+  limpiarBoilerplateNotaSolicitud,
+} from '../lib/solicitudJustificacion';
+import {
   InventoryLevel,
   InventoryStockRequest,
   InventoryRequirement,
@@ -707,7 +713,16 @@ export default function SolicitudMaterialScreen() {
           qty,
           est_price: 0,
           currency: 'USD' as const,
-          note: `${compraMedidas.trim()}${provInfo ? ` · Prov. sugerido: ${compraProvNombre.trim() || 'Ver observaciones'}` : ''}`,
+          note: construirNotaLineaSolicitudCompra({
+            name: compraItemName.trim(),
+            medidas: compraMedidas.trim(),
+            reason: compraMotivo,
+            proveedorSugerido: {
+              nombre: compraProvNombre,
+              telefono: compraProvTelefono,
+              direccion: compraProvDireccion,
+            },
+          }),
           image_url: compraFoto || null,
         },
       ];
@@ -715,12 +730,10 @@ export default function SolicitudMaterialScreen() {
       const solicitanteNombre =
         solicitante.nombre || fullName || session?.user?.email || 'Taller';
 
-      const payload = {
+      const payload: Record<string, any> = {
         code,
         title: `Pedido técnico: ${compraItemName.trim()} para ${targetLabel}`,
-        note: compraMotivo.trim()
-          ? `MOTIVO: ${compraMotivo.trim()} · ESPECIFICACIONES: ${compraMedidas.trim()}${provInfo}`
-          : `ESPECIFICACIONES: ${compraMedidas.trim()}${provInfo}`,
+        note: limpiarBoilerplateNotaSolicitud(compraMotivo) || null,
         status: 'pendiente',
         items,
         requested_by: uid,
@@ -728,14 +741,33 @@ export default function SolicitudMaterialScreen() {
         solicitante_nombre: solicitanteNombre,
         solicitante_employee_id: solicitante.employeeId || null,
         destino_tipo: destinoTipo === 'maquinaria' || destinoTipo === 'vehiculo' ? destinoTipo : null,
+        machinery_id: destinoTipo === 'maquinaria' ? targetMach?.id || null : null,
+        vehicle_id: destinoTipo === 'vehiculo' ? targetVeh?.id || null : null,
         area: destinoTipo === 'area' ? areaTexto.trim() || null : 'TALLER / MANTENIMIENTO',
-        observaciones: `Solicitud creada desde el portal técnico de taller para ${targetLabel}.${provInfo}`,
+        observaciones: marcarObservacionesComoSolicitud(
+          `Solicitud creada desde el portal técnico de taller para ${targetLabel}.${provInfo}`
+        ),
         attachment_url: compraFoto || null,
         attachment_type: compraFoto ? 'image' : null,
       };
 
-      const { error } = await supabase.from('inventory_requirements').insert(payload);
+      let { data: insRows, error } = await supabase
+        .from('inventory_requirements')
+        .insert(payload)
+        .select('id');
+      if (error && /(machinery_id|vehicle_id)/i.test(error.message)) {
+        const fallbackPayload = { ...payload };
+        delete fallbackPayload.machinery_id;
+        delete fallbackPayload.vehicle_id;
+        ({ data: insRows, error } = await supabase
+          .from('inventory_requirements')
+          .insert(fallbackPayload)
+          .select('id'));
+      }
       if (error) throw error;
+      if (!insRows || insRows.length === 0) {
+        throw new Error('No se pudo guardar la solicitud de compra (verifica tus permisos).');
+      }
 
       toast.success(`Requerimiento de compra ${code} enviado al departamento de Compras.`);
       setModalCompraOpen(false);
@@ -859,30 +891,26 @@ export default function SolicitudMaterialScreen() {
           .filter(Boolean);
         const provGlobal = provGlobalList.length > 0 ? `\n${provGlobalList.join('\n')}` : '';
 
-        const reqLines = compraItems.map((ci) => {
-          const provItemText = ci.proveedorSugerido?.nombre || ci.proveedorSugerido?.telefono
-            ? ` · Prov. sugerido: ${[ci.proveedorSugerido.nombre, ci.proveedorSugerido.telefono].filter(Boolean).join(' - ')}`
-            : '';
-          return {
-            product_id: ci.itemId || null,
-            name: ci.name.trim(),
-            unit: ci.unit.trim().toUpperCase() || 'UND',
-            qty: ci.qty,
-            est_price: 0,
-            currency: 'USD' as const,
-            note: `${ci.medidas || ''}${provItemText}`.trim(),
-            image_url: ci.fotoUrl || null,
-          };
-        });
+        const incluirMotivoPorLinea = debeIncluirMotivoPorRenglon(compraItems);
+        const reqLines = compraItems.map((ci) => ({
+          product_id: ci.itemId || null,
+          name: ci.name.trim(),
+          unit: ci.unit.trim().toUpperCase() || 'UND',
+          qty: ci.qty,
+          est_price: 0,
+          currency: 'USD' as const,
+          note: construirNotaLineaSolicitudCompra(ci, { incluirMotivoEnLinea: incluirMotivoPorLinea }),
+          image_url: ci.fotoUrl || null,
+        }));
 
         // 📷 Cada foto queda en SU renglón (items[].image_url). Solo con UN renglón su foto es
         //    también la de la solicitud; con varios no se copia (28-oct-2026).
         const firstPhoto = compraItems.length === 1 ? (compraItems[0].fotoUrl || null) : null;
 
-        const reqPayload = {
+        const reqPayload: Record<string, any> = {
           code: reqCode,
           title: `Pedido técnico: ${compraItems.map((c) => c.name).join(', ')} para ${targetLabel}`,
-          note: `EQUIPOS: ${targetLabel} · SOLICITUD TÉCNICA CON ${compraItems.length} RENGLÓN(ES)${provGlobal ? ` · PROVEEDORES SUGERIDOS: ${compraItems.map((c) => c.proveedorSugerido?.nombre).filter(Boolean).join(', ')}` : ''}`,
+          note: construirNotaJustificacionSolicitudCompra(compraItems),
           status: 'pendiente',
           items: reqLines,
           requested_by: uid,
@@ -890,6 +918,8 @@ export default function SolicitudMaterialScreen() {
           solicitante_nombre: solicitante.nombre || fullName || 'Personal Taller',
           solicitante_employee_id: solicitante.employeeId || null,
           destino_tipo: destinoTipo === 'maquinaria' || destinoTipo === 'vehiculo' ? destinoTipo : null,
+          machinery_id: destinoTipo === 'maquinaria' ? targetPrimaryMachine : null,
+          vehicle_id: destinoTipo === 'vehiculo' ? targetPrimaryVehicle : null,
           area: destinoTipo === 'area' ? targetArea : 'TALLER / MANTENIMIENTO',
           observaciones: marcarObservacionesComoSolicitud(
             `Solicitud múltiple creada desde el portal técnico de taller para ${targetLabel}.${provGlobal}`
@@ -898,8 +928,23 @@ export default function SolicitudMaterialScreen() {
           attachment_type: firstPhoto ? 'image' : null,
         };
 
-        const { error: reqErr } = await supabase.from('inventory_requirements').insert(reqPayload);
+        let { data: insReqRows, error: reqErr } = await supabase
+          .from('inventory_requirements')
+          .insert(reqPayload)
+          .select('id');
+        if (reqErr && /(machinery_id|vehicle_id)/i.test(reqErr.message)) {
+          const fallbackReqPayload = { ...reqPayload };
+          delete fallbackReqPayload.machinery_id;
+          delete fallbackReqPayload.vehicle_id;
+          ({ data: insReqRows, error: reqErr } = await supabase
+            .from('inventory_requirements')
+            .insert(fallbackReqPayload)
+            .select('id'));
+        }
         if (reqErr) throw reqErr;
+        if (!insReqRows || insReqRows.length === 0) {
+          throw new Error('No se pudo guardar la solicitud de compra en la base de datos.');
+        }
       }
 
       toast.success(`Solicitud de ${cartItems.length} repuesto(s) enviada con éxito.`);
@@ -1120,7 +1165,7 @@ export default function SolicitudMaterialScreen() {
     if (!chk.ok) return toast.error(chk.reason || 'No se puede editar esta solicitud.');
     setEditTarget(r);
     setEditTitulo(r.title || '');
-    setEditNota(r.note || '');
+    setEditNota(limpiarBoilerplateNotaSolicitud(r.note));
     setEditAreaTxt(r.area || '');
     setEditRenglones(
       (Array.isArray(r.items) ? r.items : []).map((it: any) => ({
@@ -3297,6 +3342,33 @@ export default function SolicitudMaterialScreen() {
                     ) : null}
                   </View>
 
+                  {(() => {
+                    const justifTxt = limpiarBoilerplateNotaSolicitud(r.note);
+                    if (!justifTxt) return null;
+                    return (
+                      <View
+                        style={{
+                          backgroundColor: scheme === 'dark' ? 'rgba(37,99,235,0.16)' : '#EFF6FF',
+                          borderWidth: 1,
+                          borderColor: scheme === 'dark' ? '#60A5FA' : '#93C5FD',
+                          borderLeftWidth: 3.5,
+                          borderLeftColor: '#2563EB',
+                          borderRadius: radius.sm,
+                          paddingVertical: 6,
+                          paddingHorizontal: 10,
+                          gap: 2,
+                        }}
+                      >
+                        <Text style={{ color: scheme === 'dark' ? '#93C5FD' : '#1E40AF', fontSize: 11, fontWeight: '900' }}>
+                          📝 Motivo / Justificación de la compra:
+                        </Text>
+                        <Text selectable style={{ color: colors.text, fontSize: 12, lineHeight: 17 }}>
+                          {justifTxt}
+                        </Text>
+                      </View>
+                    );
+                  })()}
+
                   {/* Renglones */}
                   <View style={{ backgroundColor: colors.surfaceAlt, padding: spacing.sm, borderRadius: radius.sm, gap: 6 }}>
                     {(r.items || []).map((it, idx) => {
@@ -4133,9 +4205,11 @@ export default function SolicitudMaterialScreen() {
               <TextInput
                 value={compraMotivo}
                 onChangeText={setCompraMotivo}
-                placeholder="Ej: Desgaste severo en faena, pieza fracturada…"
+                placeholder="Ej: Desgaste severo en faena, pieza fracturada, equipo recalentando en jornada…"
                 placeholderTextColor={colors.muted}
-                style={[inp, { marginBottom: spacing.md }]}
+                multiline
+                numberOfLines={3}
+                style={[inp, { marginBottom: spacing.md, minHeight: 74, textAlignVertical: 'top' }]}
               />
 
               {/* 🏬 Proveedor Sugerido (Opcional - Audio Jefes de Dpto) */}
