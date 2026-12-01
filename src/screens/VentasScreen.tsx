@@ -44,7 +44,10 @@ import {
   filtrarVentas, totalesVentas, porCliente, VentaFiltro,
   estadoCobranzaVenta, etiquetaCobranzaVenta, totalesCobranzaVentas,
   resumenSeleccionVentas, FiltroCobranzaVenta,
+  EstadoSeleccionableVenta, estadoSeleccionableDeVenta,
+  validarEstadoSeleccionableVenta, camposBaseEstadoVenta, contarPorFiltroCobranza,
 } from '../lib/ventas';
+import { SelectorEstadoVentaInline, VentaEstadoModal } from '../components/VentaEstadoModal';
 import { VentaDocOpciones, ventaDocumentoHtml } from '../lib/ventaDocumento';
 import { ContactoForm } from '../components/ContactoForm';
 import { MaquinaPicker } from '../components/MaquinaPicker';
@@ -116,9 +119,13 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
   const [saleDate, setSaleDate] = useState(todayISO());
   const [items, setItems] = useState<VentaItem[]>([]);
   const [conIva, setConIva] = useState(false);
-  const [condicion, setCondicion] = useState<'contado' | 'credito'>('contado');
+  const [estadoVenta, setEstadoVenta] = useState<EstadoSeleccionableVenta>('contado');
   const [metodo, setMetodo] = useState<MetodoPago>('efectivo_usd');
+  const [abonoForm, setAbonoForm] = useState('');
+  const [referenciaForm, setReferenciaForm] = useState('');
   const [note, setNote] = useState('');
+  const [ventaEstadoModal, setVentaEstadoModal] = useState<Sale | null>(null);
+  const [estadoBusy, setEstadoBusy] = useState(false);
   // Selectores
   const [pickMat, setPickMat] = useState(false);
   const [pickSrv, setPickSrv] = useState(false);
@@ -182,6 +189,7 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
   const totFiltradas = useMemo(() => totalesVentas(ventasFiltradas), [ventasFiltradas]);
   const cxcTotFiltradas = useMemo(() => totalesCobranzaVentas(ventasFiltradas), [ventasFiltradas]);
   const cxcTotGlobal = useMemo(() => totalesCobranzaVentas(ventas), [ventas]);
+  const conteosEstado = useMemo(() => contarPorFiltroCobranza(ventas), [ventas]);
   const ventasVisibles = useMemo(() => ventasFiltradas.slice(0, 80), [ventasFiltradas]);
   const resumenSel = useMemo(() => resumenSeleccionVentas(ventas, seleccionadas), [ventas, seleccionadas]);
   const hayFiltrosExtra = Boolean(desdeLista || hastaLista || docFiltro !== 'todas' || metodoFiltro !== 'todos' || clienteFiltro);
@@ -217,7 +225,8 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
 
   const reset = () => {
     setOpen(false); setEditVenta(null); setClientId(''); setDocKind('nota_entrega'); setSaleDate(todayISO());
-    setItems([]); setConIva(false); setCondicion('contado'); setMetodo('efectivo_usd'); setNote('');
+    setItems([]); setConIva(false); setEstadoVenta('contado'); setMetodo('efectivo_usd');
+    setAbonoForm(''); setReferenciaForm(''); setNote('');
     setPickLibre(false); setLibreName(''); setLibreUnit('UND'); setLibreQty('1'); setLibrePrice('0');
     setLibreMachinery(null); setSearchLibreMaq('');
   };
@@ -237,8 +246,10 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
     setSaleDate(String(v.sale_date || todayISO()).slice(0, 10));
     setItems((v.items ?? []).map((it) => ({ ...it })));
     setConIva(Boolean(v.con_iva));
-    setCondicion(v.condicion);
+    setEstadoVenta(estadoSeleccionableDeVenta(v));
     setMetodo(v.payment_method ?? 'efectivo_usd');
+    setAbonoForm(Number(v.cxc_abonado || 0) > 0 ? String(v.cxc_abonado) : '');
+    setReferenciaForm('');
     setNote(v.note ?? '');
     setPickLibre(false);
     setOpen(true);
@@ -343,36 +354,46 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
 
   const guardar = async () => {
     if (!items.length) return toast.error('Agrega al menos un material, artículo o servicio.');
-    if (condicion === 'credito' && !clientId) return toast.error('Una venta a crédito necesita un cliente (es a quien se le cobra).');
-    if (!clientId && !(editVenta && editVenta.client_name)) return toast.error('Elige el cliente.');
+    const abonoNum = estadoVenta === 'abonada' ? leerNumero(abonoForm) : null;
+    const errEstado = validarEstadoSeleccionableVenta({
+      estado: estadoVenta,
+      tieneCliente: Boolean(clientId || (editVenta && editVenta.client_name)),
+      totalUsd: cuenta.total,
+      montoAbono: abonoNum,
+    });
+    if (errEstado) return toast.error(errEstado);
 
-    if (editVenta && editVenta.condicion === 'credito' && condicion === 'contado') {
+    if (editVenta && editVenta.condicion === 'credito' && (estadoVenta === 'contado' || (estadoVenta === 'credito' && editVenta.cuenta_id))) {
       const tieneCobro = Number(editVenta.cxc_abonado) > 0 || editVenta.cxc_estado === 'pagada';
       const okCambio = await confirm({
-        title: 'Cambiar venta a contado',
+        title: estadoVenta === 'contado' ? 'Cambiar venta a contado' : 'Quitar de Por cobrar',
         message: tieneCobro
-          ? `Esta venta ya registra cobro en Cuentas por Cobrar (${etiquetaCobranzaVenta(editVenta)}).\n\nSi la pasas a CONTADO, su cuenta en Por cobrar quedará anulada. ¿Deseas continuar?`
-          : 'Al pasar esta venta a CONTADO, su cuenta en Por cobrar se marcará como anulada. ¿Continuar?',
-        confirmText: 'Pasar a contado',
+          ? `Esta venta ya registra cobro en Cuentas por Cobrar (${etiquetaCobranzaVenta(editVenta)}).\n\nSi cambias su estado a ${estadoVenta === 'contado' ? 'CONTADO' : 'CRÉDITO (sin enviar)'}, su cuenta actual en Por cobrar quedará anulada. ¿Deseas continuar?`
+          : `Al cambiar el estado a ${estadoVenta === 'contado' ? 'CONTADO' : 'CRÉDITO (sin enviar)'}, su cuenta activa en Por cobrar se marcará como anulada. ¿Continuar?`,
+        confirmText: 'Sí, continuar',
         danger: tieneCobro,
       });
       if (!okCambio) return;
     }
 
     setBusy(true);
-    const resolvedClientId = clientId ? await resolverClienteUuid() : (editVenta?.client_id ?? null);
-    if (condicion === 'credito' && !resolvedClientId) {
+    const resolvedClientId = clientId
+      ? await resolverClienteUuid()
+      : (editVenta?.client_id
+        ?? (editVenta?.client_name ? (clientes || []).find((c) => norm(c.name) === norm(editVenta.client_name))?.id ?? null : null));
+    if (estadoVenta !== 'contado' && !resolvedClientId) {
       setBusy(false);
-      return toast.error('Elige un cliente válido del catálogo para registrar la cuenta por cobrar.');
+      return toast.error('Elige un cliente válido del catálogo para registrar esta venta.');
     }
 
     const nombreCliente = cliente?.name ?? editVenta?.client_name ?? 'Cliente';
     const docCliente = cliente
       ? docCanonico(cliente.doc_letter, cliente.doc_number)
       : (editVenta?.client_doc ?? null);
+    const baseEstado = camposBaseEstadoVenta(estadoVenta, metodo);
 
     if (editVenta) {
-      const patch = {
+      const patch: Record<string, any> = {
         doc_kind: docKind,
         client_id: resolvedClientId,
         client_name: nombreCliente,
@@ -384,8 +405,9 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
         iva_pct: conIva ? IVA_PCT : 0,
         iva_monto: cuenta.iva,
         total: cuenta.total,
-        condicion,
-        payment_method: condicion === 'contado' ? metodo : null,
+        condicion: baseEstado.condicion,
+        payment_method: baseEstado.payment_method,
+        ...(baseEstado.cxc_estado ? { cxc_estado: baseEstado.cxc_estado } : {}),
         rate_bs: tasaForm,
         total_bs: totalBs,
         note: note.trim() || null,
@@ -397,20 +419,41 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
         .eq('id', editVenta.id)
         .select()
         .single();
+      if (error) {
+        setBusy(false);
+        return toast.error(error.message);
+      }
+      if (!data) {
+        setBusy(false);
+        return toast.error('No se guardó la edición: verifica tus permisos de escritura en Ventas.');
+      }
+      const necesitaRpc = baseEstado.requiereSyncEstadoRpc || (estadoVenta === 'credito' && Boolean(editVenta.cuenta_id));
+      if (necesitaRpc) {
+        const { error: errRpc } = await supabase.rpc('aplicar_estado_venta', {
+          p_sale_id: editVenta.id,
+          p_estado: estadoVenta,
+          p_monto_abono: estadoVenta === 'abonada' ? abonoNum : estadoVenta === 'por_cobrar' ? 0 : null,
+          p_metodo: metodo,
+          p_referencia: referenciaForm.trim() || null,
+        });
+        if (errRpc) {
+          setBusy(false);
+          await refetch();
+          return toast.error(errRpc.message);
+        }
+      }
       setBusy(false);
-      if (error) return toast.error(error.message);
-      if (!data) return toast.error('No se guardó la edición: verifica tus permisos de escritura en Ventas.');
       reset();
       await refetch();
       toast.success(
-        condicion === 'credito'
+        estadoVenta === 'por_cobrar' || estadoVenta === 'abonada' || estadoVenta === 'cobrada'
           ? `Venta ${(data as Sale).code} actualizada y sincronizada con Por cobrar.`
           : `Venta ${(data as Sale).code} actualizada.`,
       );
       return;
     }
 
-    const payload = {
+    const payload: Record<string, any> = {
       doc_kind: docKind,
       client_id: resolvedClientId,
       client_name: nombreCliente,
@@ -422,8 +465,9 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
       iva_pct: conIva ? IVA_PCT : 0,
       iva_monto: cuenta.iva,
       total: cuenta.total,
-      condicion,
-      payment_method: condicion === 'contado' ? metodo : null,
+      condicion: baseEstado.condicion,
+      payment_method: baseEstado.payment_method,
+      ...(baseEstado.cxc_estado ? { cxc_estado: baseEstado.cxc_estado } : {}),
       rate_bs: rate || 0,
       total_bs: totalBs,
       note: note.trim() || null,
@@ -431,21 +475,96 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
       created_by_name: fullName ?? null,
     };
     const { data, error } = await supabase.from('sales').insert(payload).select().single();
-    setBusy(false);
     if (error) {
+      setBusy(false);
       if (/sales|relation|does not exist|column/i.test(error.message)) return toast.error('Corre "ventas.sql" en Supabase para habilitar Ventas.');
       return toast.error(error.message);
     }
-    if (!data) return toast.error('No se guardó: verifica tus permisos de escritura en Ventas.');
+    if (!data) {
+      setBusy(false);
+      return toast.error('No se guardó: verifica tus permisos de escritura en Ventas.');
+    }
+    if (baseEstado.requiereSyncEstadoRpc) {
+      const { error: errRpc } = await supabase.rpc('aplicar_estado_venta', {
+        p_sale_id: (data as Sale).id,
+        p_estado: estadoVenta,
+        p_monto_abono: estadoVenta === 'abonada' ? abonoNum : null,
+        p_metodo: metodo,
+        p_referencia: referenciaForm.trim() || null,
+      });
+      if (errRpc) {
+        setBusy(false);
+        reset();
+        await refetch();
+        return toast.error(`La venta ${(data as Sale).code} se registró, pero no se pudo aplicar su estado en Por cobrar: ${errRpc.message}`);
+      }
+    }
+    setBusy(false);
     reset();
     await refetch();
     toast.success(
-      condicion === 'credito'
-        ? `Venta ${(data as Sale).code} registrada y enviada a Por cobrar.`
-        : `Venta ${(data as Sale).code} registrada.`,
+      estadoVenta === 'por_cobrar' || estadoVenta === 'abonada' || estadoVenta === 'cobrada'
+        ? `Venta ${(data as Sale).code} registrada y sincronizada con Por cobrar.`
+        : estadoVenta === 'credito'
+          ? `Venta ${(data as Sale).code} registrada a crédito (puedes enviarla a Por cobrar cuando decidas).`
+          : `Venta ${(data as Sale).code} registrada.`,
     );
     const quiere = await confirm({ title: 'Venta registrada', message: `¿Imprimir la ${docKindLabel(docKind).toLowerCase()} ${(data as Sale).doc_number}?`, confirmText: 'Imprimir' });
     if (quiere) imprimir(data as Sale, clientes);
+  };
+
+  const confirmarCambioEstadoRapido = async (datos: {
+    saleId: string;
+    estado: EstadoSeleccionableVenta;
+    montoAbono: number | null;
+    metodo: MetodoPago;
+    referencia: string;
+  }) => {
+    const vActual = ventas.find((x) => x.id === datos.saleId);
+    if (!vActual) return;
+    if (
+      vActual.condicion === 'credito' &&
+      (datos.estado === 'contado' || (datos.estado === 'credito' && vActual.cuenta_id)) &&
+      (Number(vActual.cxc_abonado) > 0 || vActual.cxc_estado === 'pagada')
+    ) {
+      const ok = await confirm({
+        title: 'Confirmar cambio de estado',
+        message: `Esta venta ya registra cobro en Por cobrar (${etiquetaCobranzaVenta(vActual)}).\n\nAl cambiarla a ${datos.estado === 'contado' ? 'CONTADO' : 'CRÉDITO (sin enviar)'}, su cuenta actual en Por cobrar se anulará. ¿Continuar?`,
+        confirmText: 'Sí, cambiar estado',
+        danger: true,
+      });
+      if (!ok) return;
+    }
+
+    setEstadoBusy(true);
+    try {
+      if (datos.estado !== 'contado' && !vActual.client_id && vActual.client_name) {
+        const match = (clientes || []).find((c) => norm(c.name) === norm(vActual.client_name));
+        if (match) {
+          await supabase.from('sales').update({ client_id: match.id }).eq('id', vActual.id).select('id');
+        }
+      }
+      const { error } = await supabase.rpc('aplicar_estado_venta', {
+        p_sale_id: datos.saleId,
+        p_estado: datos.estado,
+        p_monto_abono: datos.montoAbono,
+        p_metodo: datos.metodo,
+        p_referencia: datos.referencia || null,
+      });
+      if (error) {
+        toast.error(error.message);
+        return;
+      }
+      setVentaEstadoModal(null);
+      await refetch();
+      toast.success(
+        datos.estado === 'por_cobrar' || datos.estado === 'abonada' || datos.estado === 'cobrada'
+          ? 'Estado actualizado y sincronizado con Por cobrar.'
+          : 'Estado de la venta actualizado.',
+      );
+    } finally {
+      setEstadoBusy(false);
+    }
   };
 
   const enviarAPorCobrar = async (saleIds: string[]) => {
@@ -666,12 +785,12 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
 
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm }}>
         {([
-          { k: 'todas' as FiltroCobranzaVenta, l: `Todas (${ventas.length})` },
-          { k: 'contado' as FiltroCobranzaVenta, l: '🟢 Contado' },
-          { k: 'credito' as FiltroCobranzaVenta, l: '🟠 Crédito' },
-          { k: 'por_cobrar_abierta' as FiltroCobranzaVenta, l: '🕓 Por cobrar' },
-          { k: 'abonada' as FiltroCobranzaVenta, l: '🟡 Abonadas' },
-          { k: 'cobrada' as FiltroCobranzaVenta, l: '✅ Cobradas' },
+          { k: 'todas' as FiltroCobranzaVenta, l: `Todas (${conteosEstado.todas})` },
+          { k: 'contado' as FiltroCobranzaVenta, l: `🟢 Contado (${conteosEstado.contado})` },
+          { k: 'credito' as FiltroCobranzaVenta, l: `🟠 Crédito (${conteosEstado.credito})` },
+          { k: 'por_cobrar_abierta' as FiltroCobranzaVenta, l: `🕓 Por cobrar (${conteosEstado.por_cobrar_abierta})` },
+          { k: 'abonada' as FiltroCobranzaVenta, l: `🟡 Abonadas (${conteosEstado.abonada})` },
+          { k: 'cobrada' as FiltroCobranzaVenta, l: `✅ Cobradas (${conteosEstado.cobrada})` },
           ...(cxcTotGlobal.sinEnviarCount > 0 || cobranzaFiltro === 'sin_enviar'
             ? [{ k: 'sin_enviar' as FiltroCobranzaVenta, l: `⚠️ Sin enviar (${cxcTotGlobal.sinEnviarCount})` }]
             : []),
@@ -911,6 +1030,11 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
                           <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>✏️ Editar</Text>
                         </TouchableOpacity>
                       ) : null}
+                      {canWrite ? (
+                        <TouchableOpacity onPress={() => setVentaEstadoModal(v)} style={{ flexGrow: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
+                          <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>🔄 Cambiar estado</Text>
+                        </TouchableOpacity>
+                      ) : null}
                       {canWrite && (estCxc === 'sin_enviar' || estCxc === 'anulada' || estCxc === 'contado') ? (
                         <TouchableOpacity
                           onPress={() => enviarAPorCobrar([v.id])}
@@ -1071,44 +1195,20 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
               </View>
             </Card>
 
-            {/* Condición y pago */}
-            <Card>
-              <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Condición de la venta</Text>
-              <View style={{ flexDirection: 'row', gap: spacing.xs }}>
-                {([['contado', '🟢 Contado'], ['credito', '🟠 Crédito']] as const).map(([k, l]) => {
-                  const on = condicion === k;
-                  return (
-                    <TouchableOpacity key={k} onPress={() => setCondicion(k)} style={{ flex: 1, borderRadius: radius.md, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt, paddingVertical: spacing.sm, alignItems: 'center' }}>
-                      <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 13 }}>{l}</Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-              {condicion === 'credito' ? (
-                <Text style={{ color: colors.warning, fontSize: 12, marginTop: spacing.xs, fontWeight: '700' }}>
-                  Se generará sola una CUENTA POR COBRAR a {cliente?.name ?? 'el cliente'} por {fmtUsd(cuenta.total)}.
-                </Text>
-              ) : (
-                <>
-                  <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, marginBottom: 4 }}>Método de pago</Text>
-                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
-                    {METODOS_PAGO.map((m) => {
-                      const on = metodo === m.key;
-                      return (
-                        <TouchableOpacity key={m.key} onPress={() => setMetodo(m.key)} style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
-                          <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{m.icon} {m.label}</Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                  {(metodo === 'bs' || metodo === 'pago_movil') && rate && rate > 0 ? (
-                    <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.xs }}>
-                      A cobrar en bolívares: <Text style={{ fontWeight: '900', color: colors.text }}>{fmtBs(totalBs)}</Text>
-                    </Text>
-                  ) : null}
-                </>
-              )}
-            </Card>
+            {/* Estado, cobro y sincronización con Por cobrar */}
+            <SelectorEstadoVentaInline
+              estado={estadoVenta}
+              onChangeEstado={setEstadoVenta}
+              metodo={metodo}
+              onChangeMetodo={setMetodo}
+              abonoTexto={abonoForm}
+              onChangeAbonoTexto={setAbonoForm}
+              referencia={referenciaForm}
+              onChangeReferencia={setReferenciaForm}
+              totalUsd={cuenta.total}
+              tasaBs={tasaForm}
+              clienteNombre={cliente?.name ?? editVenta?.client_name ?? null}
+            />
 
             <Card>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Nota (opcional)</Text>
@@ -1252,6 +1352,13 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
         </Screen>
       </Modal>
       {/* Al final: en web gana el último modal montado. */}
+      <VentaEstadoModal
+        venta={ventaEstadoModal}
+        tasaBs={rate || 0}
+        busy={estadoBusy}
+        onClose={() => setVentaEstadoModal(null)}
+        onConfirmar={confirmarCambioEstadoRapido}
+      />
       {docOpciones.modal}
     </Screen>
   );
@@ -1270,17 +1377,17 @@ function HistorialTab() {
   const [hasta, setHasta] = useState('');
   const [texto, setTexto] = useState('');
   const [docKind, setDocKind] = useState<VentaDocKind | 'todas'>('todas');
-  const [condicion, setCondicion] = useState<'contado' | 'credito' | 'todas'>('todas');
+  const [cobranza, setCobranza] = useState<FiltroCobranzaVenta>('todas');
   const [metodo, setMetodo] = useState<MetodoPago | 'todos'>('todos');
   const [clientId, setClientId] = useState<string>('');
   const [pdfBusy, setPdfBusy] = useState(false);
 
-  const filtro: VentaFiltro = { desde, hasta, texto, docKind, condicion, metodo, clientId: clientId || null };
-  const rows = useMemo(() => filtrarVentas(ventas, filtro), [ventas, desde, hasta, texto, docKind, condicion, metodo, clientId]);
+  const filtro: VentaFiltro = { desde, hasta, texto, docKind, cobranza, metodo, clientId: clientId || null };
+  const rows = useMemo(() => filtrarVentas(ventas, filtro), [ventas, desde, hasta, texto, docKind, cobranza, metodo, clientId]);
   const tot = useMemo(() => totalesVentas(rows), [rows]);
   const grupos = useMemo(() => porCliente(rows), [rows]);
 
-  const limpiar = () => { setDesde(''); setHasta(''); setTexto(''); setDocKind('todas'); setCondicion('todas'); setMetodo('todos'); setClientId(''); };
+  const limpiar = () => { setDesde(''); setHasta(''); setTexto(''); setDocKind('todas'); setCobranza('todas'); setMetodo('todos'); setClientId(''); };
 
   const pdf = async () => {
     setPdfBusy(true);
@@ -1289,7 +1396,7 @@ function HistorialTab() {
       const filas = rows.map((v) => `<tr>
         <td>${esc(dmy(v.sale_date))}</td><td>${esc(v.doc_number)}</td><td>${esc(docKindLabel(v.doc_kind))}</td>
         <td class="l">${esc(v.client_name)}</td><td>${esc(v.client_doc ?? '')}</td>
-        <td>${v.condicion === 'credito' ? 'Crédito' : 'Contado'}</td><td>${esc(v.condicion === 'contado' ? metodoLabel(v.payment_method) : '—')}</td>
+        <td class="l">${esc(etiquetaCobranzaVenta(v))}</td><td>${esc(v.condicion === 'contado' ? metodoLabel(v.payment_method) : '—')}</td>
         <td class="r">${esc(fmtUsd(v.total))}</td><td class="r">${esc(fmtBs(v.total_bs))}</td></tr>`).join('');
       const porCli = grupos.map((g) => `<tr><td class="l">${esc(g.name)}</td><td>${esc(g.doc)}</td><td class="c">${g.ventas.length}</td><td class="r">${esc(fmtUsd(g.usd))}</td><td class="r">${esc(fmtUsd(g.credito))}</td></tr>`).join('');
       const rango = desde || hasta ? `${desde ? dmy(desde) : '…'} a ${hasta ? dmy(hasta) : '…'}` : 'Todo el histórico';
@@ -1357,11 +1464,15 @@ function HistorialTab() {
           {DOC_KINDS.map((d) => chip(`${d.icon} ${d.label}`, docKind === d.key, () => setDocKind(d.key)))}
         </View>
 
-        <Text style={{ color: colors.muted, fontSize: 11, marginTop: spacing.sm, marginBottom: 2 }}>Condición</Text>
+        <Text style={{ color: colors.muted, fontSize: 11, marginTop: spacing.sm, marginBottom: 2 }}>Estado / Cobranza</Text>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
-          {chip('Todas', condicion === 'todas', () => setCondicion('todas'))}
-          {chip('🟢 Contado', condicion === 'contado', () => setCondicion('contado'))}
-          {chip('🟠 Crédito', condicion === 'credito', () => setCondicion('credito'))}
+          {chip('Todas', cobranza === 'todas', () => setCobranza('todas'))}
+          {chip('🟢 Contado', cobranza === 'contado', () => setCobranza('contado'))}
+          {chip('🟠 Crédito', cobranza === 'credito', () => setCobranza('credito'))}
+          {chip('🕓 Por cobrar', cobranza === 'por_cobrar_abierta', () => setCobranza('por_cobrar_abierta'))}
+          {chip('🟡 Abonadas', cobranza === 'abonada', () => setCobranza('abonada'))}
+          {chip('✅ Cobradas', cobranza === 'cobrada', () => setCobranza('cobrada'))}
+          {chip('⚠️ Sin enviar', cobranza === 'sin_enviar', () => setCobranza('sin_enviar'))}
         </View>
 
         <Text style={{ color: colors.muted, fontSize: 11, marginTop: spacing.sm, marginBottom: 2 }}>Método de pago</Text>
@@ -1544,18 +1655,18 @@ export default function VentasScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
-      <View style={{ borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface }}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: spacing.sm, paddingVertical: spacing.sm, gap: spacing.sm }}>
+      <View style={{ borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface, paddingHorizontal: spacing.sm, paddingVertical: spacing.sm }}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
           {TABS.map((t) => {
             const on = t.key === active;
             return (
-              <TouchableOpacity key={t.key} onPress={() => setActive(t.key)} activeOpacity={0.7} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt }}>
+              <TouchableOpacity key={t.key} onPress={() => setActive(t.key)} activeOpacity={0.7} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: spacing.md, paddingVertical: spacing.xs + 2, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt }}>
                 <Text style={{ fontSize: 15 }}>{t.icon}</Text>
                 <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 13 }}>{t.label}</Text>
               </TouchableOpacity>
             );
           })}
-        </ScrollView>
+        </View>
       </View>
       <View style={{ flex: 1 }}>
         {active === 'ventas' ? <VentasTab canWrite={canWrite} />

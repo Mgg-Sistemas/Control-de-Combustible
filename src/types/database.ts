@@ -2240,7 +2240,7 @@ export interface Sale {
   rate_bs: number;                    // tasa BCV usada
   total_bs: number;                   // equivalente congelado
   cuenta_id: string | null;           // cuenta por cobrar si fue a crédito
-  cxc_estado?: 'pendiente' | 'abonada' | 'pagada' | 'anulada' | null;
+  cxc_estado?: 'sin_enviar' | 'pendiente' | 'abonada' | 'pagada' | 'anulada' | null;
   cxc_monto?: number | null;
   cxc_abonado?: number | null;
   cxc_saldo?: number | null;

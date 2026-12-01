@@ -17,7 +17,16 @@
 //
 // Regla pura, sin React ni Supabase. Prueba: scripts/test-venta-servicios.mjs
 import { norm, cmpText } from './text';
-import { VentaRow, VentaItem, VentaCondicion, lineaTotal, money } from './ventas';
+import {
+  VentaRow,
+  VentaItem,
+  VentaCondicion,
+  FiltroCobranzaVenta,
+  estadoCobranzaVenta,
+  etiquetaCobranzaVenta,
+  lineaTotal,
+  money,
+} from './ventas';
 
 // ── Qué es un servicio y qué es una venta de servicio ───────────────────────
 export const esRenglonDeServicio = (it: VentaItem | null | undefined): boolean =>
@@ -62,6 +71,7 @@ export const servicioHaystack = (v: VentaRow): string =>
   norm([
     v.code, v.doc_number, v.client_name, v.client_doc, v.note, v.created_by_name,
     v.condicion === 'credito' ? 'credito' : 'contado',
+    etiquetaCobranzaVenta(v),
     ...renglonesDeServicio(v).map((it) =>
       [it.name, it.maquina, it.maquina_serial, it.maquina_placa].filter(Boolean).join(' ')),
   ].filter(Boolean).join(' '));
@@ -125,6 +135,7 @@ export type FiltroServicio = {
   maquina?: string | null;
   clientId?: string | null;
   condicion?: VentaCondicion | 'todas' | null;
+  cobranza?: FiltroCobranzaVenta | null;
 };
 
 /**
@@ -145,6 +156,15 @@ export function filtrarVentasServicio<T extends VentaRow>(
     if (hasta && d > hasta) return false;
     if (f.clientId && v.client_id !== f.clientId) return false;
     if (f.condicion && f.condicion !== 'todas' && v.condicion !== f.condicion) return false;
+    if (f.cobranza && f.cobranza !== 'todas') {
+      const est = estadoCobranzaVenta(v);
+      if (f.cobranza === 'contado' && est !== 'contado') return false;
+      if (f.cobranza === 'credito' && v.condicion !== 'credito') return false;
+      if (f.cobranza === 'por_cobrar_abierta' && est !== 'pendiente' && est !== 'abonada') return false;
+      if (f.cobranza === 'abonada' && est !== 'abonada') return false;
+      if (f.cobranza === 'cobrada' && est !== 'pagada') return false;
+      if (f.cobranza === 'sin_enviar' && est !== 'sin_enviar' && est !== 'anulada') return false;
+    }
     if (f.maquina && !renglonesDeServicio(v).some((it) => claveMaquina(it) === f.maquina)) return false;
     if (q && !servicioHaystack(v).includes(q)) return false;
     return true;

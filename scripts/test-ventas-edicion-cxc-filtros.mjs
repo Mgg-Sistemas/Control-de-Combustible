@@ -53,6 +53,7 @@ function check(label, fn) {
 }
 
 const ventas = loadTs('src/lib/ventas.ts');
+const ventaServicios = loadTs('src/lib/ventaServicios.ts');
 
 // 1. Estado de cobranza derivado de Por Cobrar -> Ventas
 check('estadoCobranzaVenta clasifica contado, sin_enviar, pendiente, abonada, pagada y anulada', () => {
@@ -123,6 +124,77 @@ check('VentaServiciosTab también permite editar venta de servicio y refleja est
 
 check('CuentasScreen resuelve el nombre de client_id desde contactos en Por cobrar y permite editar cuentas nacidas en Ventas', () => {
   assert.match(srcCuentas, /c\.client_id/);
+});
+
+// 5. Los 5 estados seleccionables en Ventas (Contado, Crédito, Por cobrar, Abonada, Cobrada)
+check('ESTADOS_VENTA_SELECCIONABLES expone los 5 estados exactos y estadoSeleccionableDeVenta mapea cada venta', () => {
+  assert.deepEqual(
+    ventas.ESTADOS_VENTA_SELECCIONABLES.map((x) => x.key),
+    ['contado', 'credito', 'por_cobrar', 'abonada', 'cobrada'],
+  );
+  assert.equal(ventas.estadoSeleccionableDeVenta(muestra[0]), 'contado');
+  assert.equal(ventas.estadoSeleccionableDeVenta(muestra[1]), 'por_cobrar');
+  assert.equal(ventas.estadoSeleccionableDeVenta(muestra[2]), 'abonada');
+  assert.equal(ventas.estadoSeleccionableDeVenta(muestra[3]), 'cobrada');
+  assert.equal(ventas.estadoSeleccionableDeVenta(muestra[4]), 'credito');
+  assert.equal(
+    ventas.estadoSeleccionableDeVenta({
+      condicion: 'credito',
+      cxc_estado: 'sin_enviar',
+      cuenta_id: null,
+      doc_kind: 'nota_entrega',
+      client_name: 'X',
+      sale_date: '2026-12-01',
+    }),
+    'credito',
+  );
+});
+
+check('validarEstadoSeleccionableVenta y camposBaseEstadoVenta validan cliente, abono parcial y envio diferido vs inmediato', () => {
+  assert.equal(ventas.validarEstadoSeleccionableVenta({ estado: 'contado', tieneCliente: false, totalUsd: 100 }), null);
+  assert.match(ventas.validarEstadoSeleccionableVenta({ estado: 'credito', tieneCliente: false, totalUsd: 100 }) || '', /cliente/i);
+  assert.match(ventas.validarEstadoSeleccionableVenta({ estado: 'abonada', tieneCliente: true, totalUsd: 100, montoAbono: 0 }) || '', /monto abonado/i);
+  assert.match(ventas.validarEstadoSeleccionableVenta({ estado: 'abonada', tieneCliente: true, totalUsd: 100, montoAbono: 100 }) || '', /Cobrada/i);
+  assert.equal(ventas.validarEstadoSeleccionableVenta({ estado: 'abonada', tieneCliente: true, totalUsd: 100, montoAbono: 40 }), null);
+  assert.equal(ventas.validarEstadoSeleccionableVenta({ estado: 'cobrada', tieneCliente: true, totalUsd: 100 }), null);
+
+  const bCred = ventas.camposBaseEstadoVenta('credito', 'efectivo_usd');
+  assert.equal(bCred.condicion, 'credito');
+  assert.equal(bCred.cxc_estado, 'sin_enviar');
+  assert.equal(bCred.requiereSyncEstadoRpc, false);
+
+  const bPorCobrar = ventas.camposBaseEstadoVenta('por_cobrar', 'efectivo_usd');
+  assert.equal(bPorCobrar.condicion, 'credito');
+  assert.equal(bPorCobrar.requiereSyncEstadoRpc, true);
+});
+
+check('contarPorFiltroCobranza y filtrarVentasServicio cuentan y filtran los mismos estados en Ventas y Servicios', () => {
+  const c = ventas.contarPorFiltroCobranza(muestra);
+  assert.deepEqual(c, {
+    todas: 5,
+    contado: 1,
+    credito: 4,
+    por_cobrar_abierta: 2,
+    abonada: 1,
+    cobrada: 1,
+    sin_enviar: 1,
+  });
+  assert.deepEqual(ventaServicios.filtrarVentasServicio(muestra, { cobranza: 'por_cobrar_abierta' }).map((x) => x.id), ['v2']);
+  assert.deepEqual(ventaServicios.filtrarVentasServicio(muestra, { cobranza: 'cobrada' }).map((x) => x.id), []);
+});
+
+const srcEstadoModal = fs.readFileSync(path.resolve(root, 'src/components/VentaEstadoModal.tsx'), 'utf8');
+check('VentasScreen, VentaServiciosTab y VentaEstadoModal cablean los 5 estados y aplicar_estado_venta sin ScrollView horizontal rígido', () => {
+  assert.match(srcEstadoModal, /ESTADOS_VENTA_SELECCIONABLES/);
+  assert.match(srcVentas, /SelectorEstadoVentaInline/);
+  assert.match(srcVentas, /VentaEstadoModal/);
+  assert.match(srcVentas, /aplicar_estado_venta/);
+  assert.match(srcVentas, /Cambiar estado/);
+  assert.match(srcServicios, /SelectorEstadoVentaInline/);
+  assert.match(srcServicios, /VentaEstadoModal/);
+  assert.match(srcServicios, /aplicar_estado_venta/);
+  assert.doesNotMatch(srcVentas, /<ScrollView\s+horizontal/);
+  assert.doesNotMatch(srcServicios, /<ScrollView\s+horizontal/);
 });
 
 console.log(`test-ventas-edicion-cxc-filtros: ${pass} pasaron, ${fail} fallaron.`);

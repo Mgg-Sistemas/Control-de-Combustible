@@ -80,7 +80,7 @@ export type VentaRow = {
   rate_bs?: number;
   total_bs?: number;
   cuenta_id?: string | null;
-  cxc_estado?: 'pendiente' | 'abonada' | 'pagada' | 'anulada' | null;
+  cxc_estado?: 'sin_enviar' | 'pendiente' | 'abonada' | 'pagada' | 'anulada' | null;
   cxc_monto?: number | null;
   cxc_abonado?: number | null;
   cxc_saldo?: number | null;
@@ -92,7 +92,47 @@ export type VentaRow = {
 };
 
 export type EstadoCobranzaVenta = 'contado' | 'sin_enviar' | 'pendiente' | 'abonada' | 'pagada' | 'anulada';
+export type EstadoSeleccionableVenta = 'contado' | 'credito' | 'por_cobrar' | 'abonada' | 'cobrada';
 export type FiltroCobranzaVenta = 'todas' | 'contado' | 'credito' | 'por_cobrar_abierta' | 'abonada' | 'cobrada' | 'sin_enviar';
+
+/** Los 5 estados seleccionables en una venta, alineados con las pastillas de filtro. */
+export const ESTADOS_VENTA_SELECCIONABLES: {
+  key: EstadoSeleccionableVenta;
+  label: string;
+  icon: string;
+  ayuda: string;
+}[] = [
+  {
+    key: 'contado',
+    label: 'Contado',
+    icon: '🟢',
+    ayuda: 'Cobrada al momento de la venta (entra directo a Caja).',
+  },
+  {
+    key: 'credito',
+    label: 'Crédito',
+    icon: '🟠',
+    ayuda: 'Queda a crédito en Ventas sin enviarse aún; podrás enviarla cuando decidas con «📤 Enviar a Por cobrar».',
+  },
+  {
+    key: 'por_cobrar',
+    label: 'Por cobrar',
+    icon: '🕓',
+    ayuda: 'Se envía y sincroniza de inmediato con 💰 Por cobrar como saldo pendiente.',
+  },
+  {
+    key: 'abonada',
+    label: 'Abonada',
+    icon: '🟡',
+    ayuda: 'Se sincroniza con 💰 Por cobrar registrando el monto abonado y dejando el resto pendiente.',
+  },
+  {
+    key: 'cobrada',
+    label: 'Cobrada',
+    icon: '✅',
+    ayuda: 'Se sincroniza con 💰 Por cobrar y Caja como cobrada al 100%.',
+  },
+];
 
 // ── Dinero ───────────────────────────────────────────────────────────────────
 /** IVA de Venezuela. Es el valor por defecto; la venta guarda el que se usó. */
@@ -174,7 +214,7 @@ const fmtMontoCxc = (v: any): string => `$${money(v).toFixed(2)}`;
 /** Estado real de cobranza de una venta según su condición y su cuenta en Por cobrar. */
 export function estadoCobranzaVenta(v: VentaRow): EstadoCobranzaVenta {
   if (v.condicion !== 'credito') return 'contado';
-  if (!v.cuenta_id) return 'sin_enviar';
+  if (!v.cuenta_id || v.cxc_estado === 'sin_enviar') return 'sin_enviar';
   if (v.cxc_estado === 'anulada') return 'anulada';
   if (v.cxc_estado === 'pagada') return 'pagada';
   if (v.cxc_estado === 'abonada') return 'abonada';
@@ -184,6 +224,106 @@ export function estadoCobranzaVenta(v: VentaRow): EstadoCobranzaVenta {
   if (monto > 0 && saldo <= 0.005 && abonado > 0) return 'pagada';
   if (abonado > 0.005) return 'abonada';
   return 'pendiente';
+}
+
+/** Traduce el estado vivo de una venta a uno de los 5 botones seleccionables del formulario/tarjeta. */
+export function estadoSeleccionableDeVenta(v: VentaRow): EstadoSeleccionableVenta {
+  const est = estadoCobranzaVenta(v);
+  if (est === 'contado') return 'contado';
+  if (est === 'sin_enviar' || est === 'anulada') return 'credito';
+  if (est === 'abonada') return 'abonada';
+  if (est === 'pagada') return 'cobrada';
+  return 'por_cobrar';
+}
+
+/** Valida los datos requeridos al elegir cualquiera de los 5 estados de una venta. */
+export function validarEstadoSeleccionableVenta(datos: {
+  estado: EstadoSeleccionableVenta;
+  tieneCliente: boolean;
+  totalUsd: number;
+  montoAbono?: number | null;
+}): string | null {
+  if (datos.estado !== 'contado' && !datos.tieneCliente) {
+    return 'Elige primero el cliente o proveedor (es a quien se le cobra).';
+  }
+  if (datos.estado === 'abonada') {
+    const tot = money(datos.totalUsd);
+    const ab = money(datos.montoAbono);
+    if (!(tot > 0)) {
+      return 'El total de la venta debe ser mayor a $0 para registrar un abono parcial.';
+    }
+    if (!(ab > 0)) {
+      return 'Escribe el monto abonado por el cliente (mayor a $0).';
+    }
+    if (ab >= tot) {
+      return 'El abono iguala o supera el total: elige el estado «✅ Cobrada».';
+    }
+  }
+  return null;
+}
+
+/** Prepara los campos base de `sales` según el estado elegido por el usuario. */
+export function camposBaseEstadoVenta(
+  estado: EstadoSeleccionableVenta,
+  metodo: MetodoPago,
+): {
+  condicion: VentaCondicion;
+  payment_method: MetodoPago | null;
+  cxc_estado?: 'sin_enviar';
+  requiereSyncEstadoRpc: boolean;
+} {
+  if (estado === 'contado') {
+    return { condicion: 'contado', payment_method: metodo, requiereSyncEstadoRpc: false };
+  }
+  if (estado === 'credito') {
+    return {
+      condicion: 'credito',
+      payment_method: null,
+      cxc_estado: 'sin_enviar',
+      requiereSyncEstadoRpc: false,
+    };
+  }
+  return {
+    condicion: 'credito',
+    payment_method: null,
+    requiereSyncEstadoRpc: true,
+  };
+}
+
+/** Conteos vivos por cada pastilla de filtro para mostrar cuántos documentos hay en cada estado. */
+export function contarPorFiltroCobranza(rows: VentaRow[] | null | undefined) {
+  const list = rows ?? [];
+  let contado = 0;
+  let credito = 0;
+  let porCobrar = 0;
+  let abonada = 0;
+  let cobrada = 0;
+  let sinEnviar = 0;
+  list.forEach((v) => {
+    const est = estadoCobranzaVenta(v);
+    if (est === 'contado') {
+      contado += 1;
+      return;
+    }
+    credito += 1;
+    if (est === 'sin_enviar' || est === 'anulada') sinEnviar += 1;
+    else if (est === 'pagada') cobrada += 1;
+    else if (est === 'abonada') {
+      abonada += 1;
+      porCobrar += 1;
+    } else {
+      porCobrar += 1;
+    }
+  });
+  return {
+    todas: list.length,
+    contado,
+    credito,
+    por_cobrar_abierta: porCobrar,
+    abonada,
+    cobrada,
+    sin_enviar: sinEnviar,
+  };
 }
 
 /** Rótulo legible en español del estado de la venta y su cuenta por cobrar. */
