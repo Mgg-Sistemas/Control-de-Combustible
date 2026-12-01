@@ -79,9 +79,20 @@ export type VentaRow = {
   payment_method?: MetodoPago | null;
   rate_bs?: number;
   total_bs?: number;
+  cuenta_id?: string | null;
+  cxc_estado?: 'pendiente' | 'abonada' | 'pagada' | 'anulada' | null;
+  cxc_monto?: number | null;
+  cxc_abonado?: number | null;
+  cxc_saldo?: number | null;
+  cxc_vencimiento?: string | null;
+  cxc_settled_at?: string | null;
+  factura_url?: string | null;
   note?: string | null;
   created_by_name?: string | null;
 };
+
+export type EstadoCobranzaVenta = 'contado' | 'sin_enviar' | 'pendiente' | 'abonada' | 'pagada' | 'anulada';
+export type FiltroCobranzaVenta = 'todas' | 'contado' | 'credito' | 'por_cobrar_abierta' | 'abonada' | 'cobrada' | 'sin_enviar';
 
 // ── Dinero ───────────────────────────────────────────────────────────────────
 /** IVA de Venezuela. Es el valor por defecto; la venta guarda el que se usó. */
@@ -157,6 +168,97 @@ export function buscarServicios<T extends ServicioRow>(lista: T[] | null | undef
   return rows.filter((s) => servicioHaystack(s).includes(q));
 }
 
+// ── Cobranza (espejo vivo desde Cuentas por Cobrar → Ventas) ─────────────────
+const fmtMontoCxc = (v: any): string => `$${money(v).toFixed(2)}`;
+
+/** Estado real de cobranza de una venta según su condición y su cuenta en Por cobrar. */
+export function estadoCobranzaVenta(v: VentaRow): EstadoCobranzaVenta {
+  if (v.condicion !== 'credito') return 'contado';
+  if (!v.cuenta_id) return 'sin_enviar';
+  if (v.cxc_estado === 'anulada') return 'anulada';
+  if (v.cxc_estado === 'pagada') return 'pagada';
+  if (v.cxc_estado === 'abonada') return 'abonada';
+  const monto = v.cxc_monto != null ? n(v.cxc_monto) : n(v.total);
+  const abonado = n(v.cxc_abonado);
+  const saldo = v.cxc_saldo != null ? n(v.cxc_saldo) : Math.max(0, money(monto - abonado));
+  if (monto > 0 && saldo <= 0.005 && abonado > 0) return 'pagada';
+  if (abonado > 0.005) return 'abonada';
+  return 'pendiente';
+}
+
+/** Rótulo legible en español del estado de la venta y su cuenta por cobrar. */
+export function etiquetaCobranzaVenta(v: VentaRow): string {
+  const est = estadoCobranzaVenta(v);
+  if (est === 'contado') return `🟢 Contado · ${metodoLabel(v.payment_method)}`;
+  const monto = v.cxc_monto != null ? money(v.cxc_monto) : money(v.total);
+  const abonado = money(v.cxc_abonado);
+  const saldo = v.cxc_saldo != null ? money(v.cxc_saldo) : Math.max(0, money(monto - abonado));
+  if (est === 'sin_enviar') return '⚠️ Crédito · Sin enviar a Por cobrar';
+  if (est === 'anulada') return '🚫 Por cobrar anulada · Reenviar si aplica';
+  if (est === 'pagada') return `✅ Cobrada en Por cobrar (${fmtMontoCxc(monto)})`;
+  if (est === 'abonada') return `🟡 Abonada ${fmtMontoCxc(abonado)} · Resta ${fmtMontoCxc(saldo)}`;
+  return `🟠 Por cobrar · Pendiente ${fmtMontoCxc(saldo)}`;
+}
+
+/** Totales de cuentas por cobrar reflejados sobre un conjunto de ventas. */
+export function totalesCobranzaVentas(rows: VentaRow[] | null | undefined) {
+  let pendiente = 0;
+  let abonado = 0;
+  let cobrado = 0;
+  let sinEnviar = 0;
+  (rows ?? []).forEach((v) => {
+    const est = estadoCobranzaVenta(v);
+    if (est === 'contado') return;
+    const monto = v.cxc_monto != null ? money(v.cxc_monto) : money(v.total);
+    const ab = money(v.cxc_abonado);
+    const sal = v.cxc_saldo != null ? money(v.cxc_saldo) : Math.max(0, money(monto - ab));
+    if (est === 'sin_enviar' || est === 'anulada') sinEnviar += 1;
+    else if (est === 'pagada') cobrado += monto;
+    else {
+      pendiente += sal;
+      abonado += ab;
+    }
+  });
+  return {
+    porCobrarSaldo: money(pendiente),
+    abonadoParcial: money(abonado),
+    cobradoCredito: money(cobrado),
+    sinEnviarCount: sinEnviar,
+  };
+}
+
+/** Clasifica las ventas marcadas con casilla para acciones en lote (Por cobrar / PDF). */
+export function resumenSeleccionVentas<T extends VentaRow>(
+  rows: T[] | null | undefined,
+  selectedIds: Set<string> | string[] | null | undefined,
+) {
+  const set = selectedIds instanceof Set ? selectedIds : new Set(selectedIds ?? []);
+  const seleccionadas = (rows ?? []).filter((r) => r.id && set.has(r.id));
+  let totalUsd = 0;
+  let totalBs = 0;
+  const creditoSinEnviarIds: string[] = [];
+  const contadoIds: string[] = [];
+  const yaActivasIds: string[] = [];
+  seleccionadas.forEach((v) => {
+    const id = String(v.id);
+    totalUsd += n(v.total);
+    totalBs += n(v.total_bs);
+    const est = estadoCobranzaVenta(v);
+    if (est === 'contado') contadoIds.push(id);
+    else if (est === 'sin_enviar' || est === 'anulada') creditoSinEnviarIds.push(id);
+    else yaActivasIds.push(id);
+  });
+  return {
+    seleccionadas,
+    cantidad: seleccionadas.length,
+    totalUsd: money(totalUsd),
+    totalBs: money(totalBs),
+    creditoSinEnviarIds,
+    contadoIds,
+    yaActivasIds,
+  };
+}
+
 // ── Historial ────────────────────────────────────────────────────────────────
 export type VentaFiltro = {
   desde?: string | null;          // ISO 'YYYY-MM-DD'
@@ -164,17 +266,19 @@ export type VentaFiltro = {
   texto?: string | null;          // busca por TODAS las características
   docKind?: VentaDocKind | 'todas' | null;
   condicion?: VentaCondicion | 'todas' | null;
+  cobranza?: FiltroCobranzaVenta | null;
   metodo?: MetodoPago | 'todos' | null;
   clientId?: string | null;
 };
 
-/** Todo lo buscable de una venta: código, documento, cliente, método y renglones. */
+/** Todo lo buscable de una venta: código, documento, cliente, método, máquinas y renglones. */
 export const ventaHaystack = (v: VentaRow): string =>
   norm([
     v.code, v.doc_number, docKindLabel(v.doc_kind), v.client_name, v.client_doc,
     v.condicion === 'credito' ? 'credito' : 'contado',
+    etiquetaCobranzaVenta(v),
     metodoLabel(v.payment_method), v.note, v.created_by_name,
-    (v.items ?? []).map((it) => `${it.name} ${it.unit ?? ''}`).join(' '),
+    (v.items ?? []).map((it) => `${it.name} ${it.unit ?? ''} ${it.maquina ?? ''} ${it.maquina_placa ?? ''} ${it.maquina_serial ?? ''}`).join(' '),
   ].filter(Boolean).join(' '));
 
 /**
@@ -193,6 +297,15 @@ export function filtrarVentas<T extends VentaRow>(rows: T[] | null | undefined, 
     if (hasta && d > hasta) return false;
     if (f.docKind && f.docKind !== 'todas' && v.doc_kind !== f.docKind) return false;
     if (f.condicion && f.condicion !== 'todas' && v.condicion !== f.condicion) return false;
+    if (f.cobranza && f.cobranza !== 'todas') {
+      const est = estadoCobranzaVenta(v);
+      if (f.cobranza === 'contado' && est !== 'contado') return false;
+      if (f.cobranza === 'credito' && v.condicion !== 'credito') return false;
+      if (f.cobranza === 'por_cobrar_abierta' && est !== 'pendiente' && est !== 'abonada') return false;
+      if (f.cobranza === 'abonada' && est !== 'abonada') return false;
+      if (f.cobranza === 'cobrada' && est !== 'pagada') return false;
+      if (f.cobranza === 'sin_enviar' && est !== 'sin_enviar' && est !== 'anulada') return false;
+    }
     if (f.metodo && f.metodo !== 'todos' && v.payment_method !== f.metodo) return false;
     if (f.clientId && v.client_id !== f.clientId) return false;
     if (q && !ventaHaystack(v).includes(q)) return false;

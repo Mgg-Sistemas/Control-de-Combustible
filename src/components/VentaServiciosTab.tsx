@@ -40,6 +40,7 @@ import { Sale, SalesService, SalesClient, Contacto, ContactoMaquina, Machinery, 
 import {
   METODOS_PAGO, DOC_KINDS, IVA_PCT, MetodoPago, VentaDocKind, VentaItem,
   docKindLabel, docCanonico, buscarServicios, lineaTotal, cuentaDe, bsDeUsd,
+  estadoCobranzaVenta, etiquetaCobranzaVenta,
 } from '../lib/ventas';
 import { rolesDe } from '../lib/contactos';
 import { MaquinaContacto, maquinaDeRenglon } from '../lib/contactoMaquinas';
@@ -93,9 +94,11 @@ export function VentaServiciosTab({ canWrite }: { canWrite: boolean }) {
   /** La máquina a la que se le está viendo el histórico (clave de `claveMaquina`). */
   const [maqFiltro, setMaqFiltro] = useState<GrupoMaquina | null>(null);
 
-  // ── Nueva venta de servicio ───────────────────────────────────────────────
+  // ── Nueva / editar venta de servicio ──────────────────────────────────────
   const [open, setOpen] = useState(false);
+  const [editVenta, setEditVenta] = useState<Sale | null>(null);
   const [busy, setBusy] = useState(false);
+  const [enviandoCxc, setEnviandoCxc] = useState(false);
   const [clientId, setClientId] = useState('');
   const [docKind, setDocKind] = useState<VentaDocKind>('nota_entrega');
   const [saleDate, setSaleDate] = useState(todayISO());
@@ -136,8 +139,21 @@ export function VentaServiciosTab({ canWrite }: { canWrite: boolean }) {
   const tiposFiltrados = useMemo(() => buscarServicios(servicios, q), [servicios, q]);
 
   const reset = () => {
-    setOpen(false); setClientId(''); setDocKind('nota_entrega'); setSaleDate(todayISO());
+    setOpen(false); setEditVenta(null); setClientId(''); setDocKind('nota_entrega'); setSaleDate(todayISO());
     setItems([]); setConIva(false); setCondicion('contado'); setMetodo('efectivo_usd'); setNote('');
+  };
+
+  const abrirEditar = (v: Sale) => {
+    setEditVenta(v);
+    setClientId(v.client_id ?? '');
+    setDocKind(v.doc_kind);
+    setSaleDate(String(v.sale_date || todayISO()).slice(0, 10));
+    setItems((v.items ?? []).map((it) => ({ ...it })));
+    setConIva(Boolean(v.con_iva));
+    setCondicion(v.condicion);
+    setMetodo(v.payment_method ?? 'efectivo_usd');
+    setNote(v.note ?? '');
+    setOpen(true);
   };
 
   const setItem = (i: number, patch: Partial<VentaItem>) =>
@@ -185,6 +201,30 @@ export function VentaServiciosTab({ canWrite }: { canWrite: boolean }) {
       created_by: session?.user?.id ?? null,
       created_by_name: fullName ?? null,
     };
+    if (editVenta) {
+      const tasaEdit = Number(editVenta.rate_bs) > 0 ? Number(editVenta.rate_bs) : (rate || 0);
+      const { created_by: _cb, created_by_name: _cbn, ...basePatch } = payload;
+      const { data: updData, error: updErr } = await supabase
+        .from('sales')
+        .update({
+          ...basePatch,
+          client_name: cliente?.name || editVenta.client_name,
+          client_doc: cliente ? docCanonico(cliente.doc_letter, cliente.doc_number) : editVenta.client_doc,
+          rate_bs: tasaEdit,
+          total_bs: bsDeUsd(cuenta.total, tasaEdit),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', editVenta.id)
+        .select()
+        .single();
+      setBusy(false);
+      if (updErr) return toast.error(updErr.message);
+      if (!updData) return toast.error('No se guardó: te falta permiso de escritura en Ventas.');
+      reset();
+      await refetch();
+      toast.success(`Venta de servicio ${(updData as Sale).code} actualizada.`);
+      return;
+    }
     const { data, error } = await supabase.from('sales').insert(payload).select().single();
     setBusy(false);
     if (error) {
@@ -222,6 +262,30 @@ export function VentaServiciosTab({ canWrite }: { canWrite: boolean }) {
       tasaBs: Number(v.rate_bs) || 0, totalBs: Number(v.total_bs) || 0,
       condicion: v.condicion, metodo: v.payment_method, vendedor: v.created_by_name, nota: v.note,
     }, op), `${docKindLabel(v.doc_kind)} ${v.doc_number} - ${v.client_name}`);
+  };
+
+  const enviarServicioAPorCobrar = async (v: Sale) => {
+    const esContado = v.condicion === 'contado';
+    if (esContado) {
+      const ok = await confirm({
+        title: 'Pasar a Crédito y enviar a Por cobrar',
+        message: `¿Cambiar ${v.doc_number || v.code} a CRÉDITO y enviarla a Cuentas por Cobrar?`,
+        confirmText: 'Sí, enviar a Por cobrar',
+      });
+      if (!ok) return;
+    }
+    setEnviandoCxc(true);
+    try {
+      const { error } = await supabase.rpc('enviar_ventas_a_por_cobrar', {
+        p_sale_ids: [v.id],
+        p_convertir_contado: esContado,
+      });
+      if (error) return toast.error(error.message);
+      await refetch();
+      toast.success(`Venta ${v.doc_number || v.code} enviada a Cuentas por Cobrar.`);
+    } finally {
+      setEnviandoCxc(false);
+    }
   };
 
   const borrarVenta = async (v: Sale) => {
@@ -346,7 +410,7 @@ export function VentaServiciosTab({ canWrite }: { canWrite: boolean }) {
                   <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 14 }}>{fmtUsd(v.total)}</Text>
                 </View>
                 <Text style={{ color: colors.muted, fontSize: 12 }}>
-                  {dmy(v.sale_date)} · {v.condicion === 'credito' ? '🟠 Crédito' : '🟢 Contado'} ·{' '}
+                  {dmy(v.sale_date)} · {etiquetaCobranzaVenta(v)} ·{' '}
                   {renglonesDeServicio(v as any).length} servicio(s)
                 </Text>
                 <Text style={{ color: colors.muted, fontSize: 11 }} numberOfLines={1}>
@@ -374,12 +438,31 @@ export function VentaServiciosTab({ canWrite }: { canWrite: boolean }) {
                   {v.con_iva ? `IVA ${v.iva_pct}% · ${fmtUsd(v.iva_monto)}` : 'Exento de IVA'} · {fmtBs(v.total_bs)}
                   {v.created_by_name ? ` · ${v.created_by_name}` : ''}
                 </Text>
-                <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
-                  <TouchableOpacity onPress={() => imprimir(v)} style={{ flex: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
+                {v.condicion === 'credito' ? (
+                  <View style={{ marginTop: spacing.xs, padding: spacing.sm, borderRadius: radius.md, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}>
+                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>
+                      💳 Cuentas por Cobrar: {etiquetaCobranzaVenta(v)}
+                    </Text>
+                  </View>
+                ) : null}
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm }}>
+                  <TouchableOpacity onPress={() => imprimir(v)} style={{ flexGrow: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
                     <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>🖨️ Imprimir</Text>
                   </TouchableOpacity>
                   {canWrite ? (
-                    <TouchableOpacity onPress={() => borrarVenta(v)} style={{ paddingHorizontal: spacing.md, justifyContent: 'center' }}>
+                    <TouchableOpacity onPress={() => abrirEditar(v)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
+                      <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>✏️ Editar</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {canWrite && (estadoCobranzaVenta(v) === 'sin_enviar' || estadoCobranzaVenta(v) === 'anulada' || estadoCobranzaVenta(v) === 'contado') ? (
+                    <TouchableOpacity onPress={() => enviarServicioAPorCobrar(v)} disabled={enviandoCxc} style={{ flexGrow: 1, backgroundColor: colors.accent, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center', opacity: enviandoCxc ? 0.6 : 1 }}>
+                      <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 12 }}>
+                        {v.condicion === 'contado' ? '📤 Pasar a Por cobrar' : '📤 Enviar a Por cobrar'}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {canWrite ? (
+                    <TouchableOpacity onPress={() => borrarVenta(v)} style={{ paddingHorizontal: spacing.md, paddingVertical: spacing.sm, justifyContent: 'center' }}>
                       <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 12 }}>🗑️ Borrar</Text>
                     </TouchableOpacity>
                   ) : null}
@@ -493,7 +576,7 @@ export function VentaServiciosTab({ canWrite }: { canWrite: boolean }) {
       <Modal visible={open} animationType="slide" onRequestClose={reset}>
         <Screen>
           <ScrollView keyboardShouldPersistTaps="handled">
-            <SectionTitle>Nueva venta de servicio</SectionTitle>
+            <SectionTitle>{editVenta ? `Editar venta de servicio · ${editVenta.code}` : 'Nueva venta de servicio'}</SectionTitle>
 
             <Card>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Cliente o proveedor</Text>
@@ -640,7 +723,7 @@ export function VentaServiciosTab({ canWrite }: { canWrite: boolean }) {
                 <Text style={{ color: colors.text, fontWeight: '700' }}>Cancelar</Text>
               </TouchableOpacity>
               <TouchableOpacity onPress={guardar} disabled={busy} style={{ flex: 2, backgroundColor: colors.accent, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center', opacity: busy ? 0.6 : 1 }}>
-                <Text style={{ color: colors.accentContrast, fontWeight: '900' }}>{busy ? 'Guardando…' : `🧰 Registrar venta · ${fmtUsd(cuenta.total)}`}</Text>
+                <Text style={{ color: colors.accentContrast, fontWeight: '900' }}>{busy ? 'Guardando…' : editVenta ? `💾 Guardar cambios · ${fmtUsd(cuenta.total)}` : `🧰 Registrar venta · ${fmtUsd(cuenta.total)}`}</Text>
               </TouchableOpacity>
             </View>
           </ScrollView>

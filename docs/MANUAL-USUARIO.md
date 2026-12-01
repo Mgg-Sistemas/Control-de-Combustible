@@ -9904,6 +9904,12 @@ Módulo para **vender**: material que sale del inventario y servicios. Se llega 
 > sola; si la pasas a contado, la cuenta queda **anulada** (no se borra: se conserva por
 > auditoría).
 
+> **✏️ Editar ventas, selección múltiple, búsqueda/filtros y reflejo vivo desde Por cobrar (01/12/2026):**
+> - **Editar venta (`✏️ Editar`):** disponible en **💰 Ventas** y en **🧰 Ventas de servicio** al desplegar una venta. Permite corregir cliente, tipo de documento, fecha, renglones, cantidades, precios, IVA, condición (contado/crédito), método de pago y nota conservando su correlativo `VTA-####`, ajustando inventario y actualizando su cuenta en **Por cobrar**.
+> - **Enviar a Por cobrar (individual o varias a la vez):** marca una o varias ventas con su casilla `☑️` (o usa **«☑️ Seleccionar visibles»**) y toca **«📤 Enviar a Por cobrar»**. Si seleccionas ventas de contado, el sistema pregunta antes de cambiarlas a crédito y crearles su cuenta por cobrar; también puedes descargar el **«📄 PDF seleccionadas»**.
+> - **Reflejo automático Por cobrar → Ventas:** cada abono parcial, cobro completo (**Marcar pagada**), ajuste de monto/vencimiento o anulación registrado en **Compras → Cuentas → Por cobrar** actualiza al instante el estado y saldo pendiente visible en **Ventas** (`🟠 Pendiente`, `🟡 Abonada · Resta`, `✅ Cobrada`).
+> - **Buscador y filtros en la pestaña Ventas:** barra de búsqueda instantánea (cliente, documento, código, artículo, servicio, máquina, placa, método) + pastillas rápidas por estado de cobranza + botón **«⚙️ Filtros»** (rango de fechas, tipo de documento, método de pago y cliente).
+
 > **👥 Clientes — una cédula o RIF no entra dos veces.** Cada cliente se guarda con su
 > **letra** (V, E, J, G o P) y sus números. El sistema **avisa antes de guardar** si ese
 > documento ya existe y **dice a nombre de quién**, y la base lo impide además por su

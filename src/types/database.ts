@@ -2088,6 +2088,8 @@ export interface Cuenta {
   tipo: CuentaTipo;
   supplier_id: string | null;   // obligatorio si tipo = 'por_pagar'
   company_id: string | null;    // 'por_cobrar' del catálogo companies (o null si es por nombre)
+  client_id?: string | null;    // 'por_cobrar' nacida en Ventas (catálogo contactos)
+  sale_id?: string | null;      // venta que originó la cuenta por cobrar
   /** Nombre libre de la contraparte cuando NO viene del catálogo (p. ej. empresa
    *  de mangueras): una 'por_cobrar' vale con company_id O con contraparte. */
   contraparte: string | null;
@@ -2238,6 +2240,13 @@ export interface Sale {
   rate_bs: number;                    // tasa BCV usada
   total_bs: number;                   // equivalente congelado
   cuenta_id: string | null;           // cuenta por cobrar si fue a crédito
+  cxc_estado?: 'pendiente' | 'abonada' | 'pagada' | 'anulada' | null;
+  cxc_monto?: number | null;
+  cxc_abonado?: number | null;
+  cxc_saldo?: number | null;
+  cxc_vencimiento?: string | null;
+  cxc_settled_at?: string | null;
+  factura_url?: string | null;
   note: string | null;
   created_by: string | null;
   created_by_name: string | null;

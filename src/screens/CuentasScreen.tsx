@@ -32,7 +32,7 @@ import { useConfirm } from '../components/ConfirmProvider';
 import { useToast } from '../components/ToastProvider';
 import { useTable } from '../hooks/useTable';
 import { levelMeets } from '../lib/permissions';
-import { Cuenta, CuentaAbono, CuentaTipo, CuentaEquipoDesglose, ServicioRecord, Supplier, Company, PurchaseOrder, InventoryRequirement, Machinery, Vehicle, RequirementLine, AuditLog } from '../types/database';
+import { Cuenta, CuentaAbono, CuentaTipo, CuentaEquipoDesglose, ServicioRecord, Supplier, Company, Contacto, PurchaseOrder, InventoryRequirement, Machinery, Vehicle, RequirementLine, AuditLog } from '../types/database';
 import {
   coincideBusquedaMaquinaria,
   coincideBusquedaVehiculo,
@@ -469,6 +469,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const { data: machinery } = useTable<Machinery>('machinery', { orderBy: 'code' });
   const { data: vehicles } = useTable<Vehicle>('vehicles', { orderBy: 'plate' });
   const { data: servicios } = useTable<ServicioRecord>('servicios', { orderBy: 'created_at', ascending: false });
+  const { data: contactos } = useTable<Contacto>('contactos', { orderBy: 'name', realtimeFrom: 'contactos' });
 
   // 🚜 Estado para vincular/desglosar Máquina, Vehículo u Obra directo en Por Pagar
   const [desgloseEqForm, setDesgloseEqForm] = useState<CuentaEquipoDesglose[]>([]);
@@ -996,13 +997,18 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const nombreDe = useMemo(() => {
     const m = new Map<string, string>();
     maestro.forEach((x) => m.set(x.id, x.name));
-    // Fallback al NOMBRE LIBRE (`contraparte`) cuando la cuenta no viene del
-    // catálogo — p. ej. las por_cobrar de mangueras (empresa de lista propia,
-    // company_id null). Así la lista muestra el nombre igual.
+    const cm = new Map<string, string>();
+    (contactos ?? []).forEach((x) => { if (x.id && x.name) cm.set(x.id, x.name); });
+    // Fallback a `client_id` (contactos de Ventas) o al NOMBRE LIBRE (`contraparte`)
+    // cuando la cuenta no viene de `companies` (p. ej. ventas a crédito o mangueras).
     return (c: Cuenta) => {
       const id = (c.tipo === 'por_pagar' ? c.supplier_id : c.company_id) ?? '';
       const nombre = m.get(id);
       if (nombre) return nombre;
+      if (c.tipo === 'por_cobrar' && c.client_id) {
+        const nomCli = cm.get(c.client_id);
+        if (nomCli) return nomCli;
+      }
       const libre = (c.contraparte ?? '').trim();
       if (libre && libre.toUpperCase() !== 'PROVEEDOR') return libre;
       if (c.tipo === 'por_pagar' && c.inventory_requirement_id) {
@@ -1015,7 +1021,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       }
       return libre || '—';
     };
-  }, [maestro, reqPorIdBs, suppliers, tasaBcv]);
+  }, [maestro, contactos, reqPorIdBs, suppliers, tasaBcv]);
 
   const [q, setQ] = useState('');
   const [verPagadas, setVerPagadas] = useState(false);
@@ -1666,9 +1672,14 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   };
 
   const guardar = async () => {
-    // La contraparte es OBLIGATORIA y va por id: la base tiene un CHECK que
-    // rechaza cualquier cuenta sin ella (o con las dos a la vez).
-    if (!contraparteId) return toast.error(tipo === 'por_pagar' ? 'Elige el proveedor al que se le debe.' : 'Elige la empresa que debe.');
+    // La contraparte es OBLIGATORIA: en Por cobrar también es válida cuando viene
+    // de Ventas (`client_id`) o por nombre libre (`contraparte`, p. ej. Mangueras).
+    const tieneContraparteExterna = Boolean(
+      tipo === 'por_cobrar' && edit && (edit.client_id || (edit.contraparte ?? '').trim()),
+    );
+    if (!contraparteId && !tieneContraparteExterna) {
+      return toast.error(tipo === 'por_pagar' ? 'Elige el proveedor al que se le debe.' : 'Elige la empresa que debe.');
+    }
     if (!concepto.trim()) return toast.error('Escribe el concepto (por qué se debe).');
     const importe = parseNum(monto);
     if (!(importe > 0)) return toast.error('El monto debe ser mayor que cero.');
@@ -1731,11 +1742,11 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       const provAntesNombre =
         tipo === 'por_pagar'
           ? suppliers.find((s) => s.id === edit.supplier_id)?.name || edit.contraparte || '—'
-          : companies.find((co) => co.id === edit.company_id)?.name || edit.contraparte || '—';
+          : companies.find((co) => co.id === edit.company_id)?.name || nombreDe(edit) || '—';
       const provDespuesNombre =
         tipo === 'por_pagar'
           ? suppliers.find((s) => s.id === contraparteId)?.name || '—'
-          : companies.find((co) => co.id === contraparteId)?.name || '—';
+          : companies.find((co) => co.id === contraparteId)?.name || (contraparteId ? '—' : nombreDe(edit));
 
       const cambiosCampos = resumirCambiosCabeceraCompra([
         {
@@ -1814,6 +1825,12 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       tipo,
       supplier_id: tipo === 'por_pagar' ? contraparteId : null,
       company_id: tipo === 'por_cobrar' ? contraparteId : null,
+      ...(tipo === 'por_cobrar' && edit && !contraparteId
+        ? {
+          client_id: edit.client_id ?? null,
+          contraparte: edit.contraparte || (nombreDe(edit) !== '—' ? nombreDe(edit) : null),
+        }
+        : {}),
       order_id: orderId,
       concepto: concepto.trim(),
       documento: documento.trim() || null,

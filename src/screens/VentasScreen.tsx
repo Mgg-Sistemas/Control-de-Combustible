@@ -26,7 +26,7 @@
 // Requiere correr `supabase/ventas.sql`.
 // ============================================================================
 import React, { useMemo, useState } from 'react';
-import { View, Text, TouchableOpacity, TextInput, Modal, ScrollView } from 'react-native';
+import { View, Text, TouchableOpacity, TextInput, Modal, ScrollView, Linking } from 'react-native';
 import { Screen, Card, SectionTitle, EmptyState, ExpandableCard, SkeletonList } from '../components/ui';
 import { ConfigBanner } from '../components/ConfigBanner';
 import { DateField } from '../components/DateField';
@@ -42,6 +42,8 @@ import {
   metodoLabel, docKindLabel, docCanonico, docTipoLabel,
   buscarClientes, buscarServicios, lineaTotal, cuentaDe, bsDeUsd,
   filtrarVentas, totalesVentas, porCliente, VentaFiltro,
+  estadoCobranzaVenta, etiquetaCobranzaVenta, totalesCobranzaVentas,
+  resumenSeleccionVentas, FiltroCobranzaVenta,
 } from '../lib/ventas';
 import { VentaDocOpciones, ventaDocumentoHtml } from '../lib/ventaDocumento';
 import { ContactoForm } from '../components/ContactoForm';
@@ -94,7 +96,20 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
   const { data: empresas } = useTable<Company>('companies', { orderBy: 'name' });
 
   const [open, setOpen] = useState(false);
+  const [editVenta, setEditVenta] = useState<Sale | null>(null);
   const [busy, setBusy] = useState(false);
+  const [enviandoCxc, setEnviandoCxc] = useState(false);
+  // Búsqueda, filtros y selección múltiple en la pestaña principal de Ventas
+  const [textoLista, setTextoLista] = useState('');
+  const [cobranzaFiltro, setCobranzaFiltro] = useState<FiltroCobranzaVenta>('todas');
+  const [filtrosAbiertos, setFiltrosAbiertos] = useState(false);
+  const [desdeLista, setDesdeLista] = useState('');
+  const [hastaLista, setHastaLista] = useState('');
+  const [docFiltro, setDocFiltro] = useState<VentaDocKind | 'todas'>('todas');
+  const [metodoFiltro, setMetodoFiltro] = useState<MetodoPago | 'todos'>('todos');
+  const [clienteFiltro, setClienteFiltro] = useState('');
+  const [seleccionadas, setSeleccionadas] = useState<Set<string>>(new Set());
+  const [pdfSelBusy, setPdfSelBusy] = useState(false);
   // Formulario
   const [clientId, setClientId] = useState('');
   const [docKind, setDocKind] = useState<VentaDocKind>('nota_entrega');
@@ -149,13 +164,84 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
   }, [clientId, clientes, empresas]);
 
   const cuenta = useMemo(() => cuentaDe(items, conIva, IVA_PCT), [items, conIva]);
-  const totalBs = bsDeUsd(cuenta.total, rate || 0);
+  const tasaForm = editVenta && Number(editVenta.rate_bs) > 0 ? Number(editVenta.rate_bs) : (rate || 0);
+  const totalBs = bsDeUsd(cuenta.total, tasaForm);
+
+  const ventasFiltradas = useMemo(
+    () => filtrarVentas(ventas, {
+      desde: desdeLista,
+      hasta: hastaLista,
+      texto: textoLista,
+      docKind: docFiltro,
+      cobranza: cobranzaFiltro,
+      metodo: metodoFiltro,
+      clientId: clienteFiltro || null,
+    }),
+    [ventas, desdeLista, hastaLista, textoLista, docFiltro, cobranzaFiltro, metodoFiltro, clienteFiltro],
+  );
+  const totFiltradas = useMemo(() => totalesVentas(ventasFiltradas), [ventasFiltradas]);
+  const cxcTotFiltradas = useMemo(() => totalesCobranzaVentas(ventasFiltradas), [ventasFiltradas]);
+  const cxcTotGlobal = useMemo(() => totalesCobranzaVentas(ventas), [ventas]);
+  const ventasVisibles = useMemo(() => ventasFiltradas.slice(0, 80), [ventasFiltradas]);
+  const resumenSel = useMemo(() => resumenSeleccionVentas(ventas, seleccionadas), [ventas, seleccionadas]);
+  const hayFiltrosExtra = Boolean(desdeLista || hastaLista || docFiltro !== 'todas' || metodoFiltro !== 'todos' || clienteFiltro);
+
+  const limpiarFiltrosLista = () => {
+    setTextoLista('');
+    setCobranzaFiltro('todas');
+    setDesdeLista('');
+    setHastaLista('');
+    setDocFiltro('todas');
+    setMetodoFiltro('todos');
+    setClienteFiltro('');
+  };
+
+  const toggleSeleccion = (id: string) => {
+    setSeleccionadas((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const todasVisiblesMarcadas = ventasVisibles.length > 0 && ventasVisibles.every((v) => seleccionadas.has(v.id));
+  const toggleSeleccionarVisibles = () => {
+    setSeleccionadas((prev) => {
+      const next = new Set(prev);
+      if (todasVisiblesMarcadas) ventasVisibles.forEach((v) => next.delete(v.id));
+      else ventasVisibles.forEach((v) => next.add(v.id));
+      return next;
+    });
+  };
 
   const reset = () => {
-    setOpen(false); setClientId(''); setDocKind('nota_entrega'); setSaleDate(todayISO());
+    setOpen(false); setEditVenta(null); setClientId(''); setDocKind('nota_entrega'); setSaleDate(todayISO());
     setItems([]); setConIva(false); setCondicion('contado'); setMetodo('efectivo_usd'); setNote('');
     setPickLibre(false); setLibreName(''); setLibreUnit('UND'); setLibreQty('1'); setLibrePrice('0');
     setLibreMachinery(null); setSearchLibreMaq('');
+  };
+
+  const abrirNueva = () => {
+    reset();
+    setOpen(true);
+  };
+
+  const abrirEditar = (v: Sale) => {
+    setEditVenta(v);
+    const idDirecto = v.client_id
+      || (clientes || []).find((c) => norm(c.name) === norm(v.client_name))?.id
+      || '';
+    setClientId(idDirecto);
+    setDocKind(v.doc_kind);
+    setSaleDate(String(v.sale_date || todayISO()).slice(0, 10));
+    setItems((v.items ?? []).map((it) => ({ ...it })));
+    setConIva(Boolean(v.con_iva));
+    setCondicion(v.condicion);
+    setMetodo(v.payment_method ?? 'efectivo_usd');
+    setNote(v.note ?? '');
+    setPickLibre(false);
+    setOpen(true);
   };
 
   const setItem = (i: number, patch: Partial<VentaItem>) =>
@@ -185,8 +271,8 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
       toast.error('Escribe la descripción o concepto del artículo.');
       return;
     }
-    const qNum = Number(libreQty.replace(',', '.')) || 1;
-    const pNum = Number(librePrice.replace(',', '.')) || 0;
+    const qNum = leerNumero(libreQty) || 1;
+    const pNum = leerNumero(librePrice) || 0;
 
     setItems((prev) => [
       ...prev,
@@ -226,20 +312,109 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
     toast.success('Servicio agregado al catálogo.');
   };
 
+  // Garantiza un UUID de `contactos` cuando el cliente viene del respaldo `empresa_<id>`.
+  const resolverClienteUuid = async (): Promise<string | null> => {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clientId);
+    if (isUuid && (clientes || []).some((c) => c.id === clientId)) return clientId;
+    if (!cliente) return isUuid ? clientId : null;
+    const cleanEmpId = String(clientId).replace(/^empresa_/, '');
+    const esEmpUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanEmpId);
+    const existente = (clientes || []).find((c) =>
+      (esEmpUuid && c.company_id === cleanEmpId) || norm(c.name) === norm(cliente.name),
+    );
+    if (existente) return existente.id;
+    const { data: creado, error: errCli } = await supabase
+      .from('contactos')
+      .insert({
+        name: cliente.name,
+        razon_social: cliente.name,
+        es_cliente: true,
+        es_proveedor: false,
+        active: true,
+        company_id: esEmpUuid ? cleanEmpId : null,
+        created_by: session?.user?.id ?? null,
+      })
+      .select('id')
+      .single();
+    if (errCli || !creado?.id) return null;
+    await refetchClientes();
+    return String(creado.id);
+  };
+
   const guardar = async () => {
     if (!items.length) return toast.error('Agrega al menos un material, artículo o servicio.');
     if (condicion === 'credito' && !clientId) return toast.error('Una venta a crédito necesita un cliente (es a quien se le cobra).');
-    if (!clientId) return toast.error('Elige el cliente.');
-    setBusy(true);
+    if (!clientId && !(editVenta && editVenta.client_name)) return toast.error('Elige el cliente.');
 
-    // Si clientId es un id de empresa o texto especial, enviamos client_id solo si es UUID válido
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clientId);
+    if (editVenta && editVenta.condicion === 'credito' && condicion === 'contado') {
+      const tieneCobro = Number(editVenta.cxc_abonado) > 0 || editVenta.cxc_estado === 'pagada';
+      const okCambio = await confirm({
+        title: 'Cambiar venta a contado',
+        message: tieneCobro
+          ? `Esta venta ya registra cobro en Cuentas por Cobrar (${etiquetaCobranzaVenta(editVenta)}).\n\nSi la pasas a CONTADO, su cuenta en Por cobrar quedará anulada. ¿Deseas continuar?`
+          : 'Al pasar esta venta a CONTADO, su cuenta en Por cobrar se marcará como anulada. ¿Continuar?',
+        confirmText: 'Pasar a contado',
+        danger: tieneCobro,
+      });
+      if (!okCambio) return;
+    }
+
+    setBusy(true);
+    const resolvedClientId = clientId ? await resolverClienteUuid() : (editVenta?.client_id ?? null);
+    if (condicion === 'credito' && !resolvedClientId) {
+      setBusy(false);
+      return toast.error('Elige un cliente válido del catálogo para registrar la cuenta por cobrar.');
+    }
+
+    const nombreCliente = cliente?.name ?? editVenta?.client_name ?? 'Cliente';
+    const docCliente = cliente
+      ? docCanonico(cliente.doc_letter, cliente.doc_number)
+      : (editVenta?.client_doc ?? null);
+
+    if (editVenta) {
+      const patch = {
+        doc_kind: docKind,
+        client_id: resolvedClientId,
+        client_name: nombreCliente,
+        client_doc: docCliente,
+        sale_date: saleDate,
+        items,
+        subtotal: cuenta.subtotal,
+        con_iva: conIva,
+        iva_pct: conIva ? IVA_PCT : 0,
+        iva_monto: cuenta.iva,
+        total: cuenta.total,
+        condicion,
+        payment_method: condicion === 'contado' ? metodo : null,
+        rate_bs: tasaForm,
+        total_bs: totalBs,
+        note: note.trim() || null,
+        updated_at: nowISO(),
+      };
+      const { data, error } = await supabase
+        .from('sales')
+        .update(patch)
+        .eq('id', editVenta.id)
+        .select()
+        .single();
+      setBusy(false);
+      if (error) return toast.error(error.message);
+      if (!data) return toast.error('No se guardó la edición: verifica tus permisos de escritura en Ventas.');
+      reset();
+      await refetch();
+      toast.success(
+        condicion === 'credito'
+          ? `Venta ${(data as Sale).code} actualizada y sincronizada con Por cobrar.`
+          : `Venta ${(data as Sale).code} actualizada.`,
+      );
+      return;
+    }
 
     const payload = {
       doc_kind: docKind,
-      client_id: isUuid ? clientId : null,
-      client_name: cliente?.name ?? 'Cliente',
-      client_doc: cliente ? docCanonico(cliente.doc_letter, cliente.doc_number) : null,
+      client_id: resolvedClientId,
+      client_name: nombreCliente,
+      client_doc: docCliente,
       sale_date: saleDate,
       items,
       subtotal: cuenta.subtotal,
@@ -261,11 +436,153 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
       if (/sales|relation|does not exist|column/i.test(error.message)) return toast.error('Corre "ventas.sql" en Supabase para habilitar Ventas.');
       return toast.error(error.message);
     }
+    if (!data) return toast.error('No se guardó: verifica tus permisos de escritura en Ventas.');
     reset();
     await refetch();
-    toast.success(`Venta ${(data as Sale).code} registrada.`);
+    toast.success(
+      condicion === 'credito'
+        ? `Venta ${(data as Sale).code} registrada y enviada a Por cobrar.`
+        : `Venta ${(data as Sale).code} registrada.`,
+    );
     const quiere = await confirm({ title: 'Venta registrada', message: `¿Imprimir la ${docKindLabel(docKind).toLowerCase()} ${(data as Sale).doc_number}?`, confirmText: 'Imprimir' });
     if (quiere) imprimir(data as Sale, clientes);
+  };
+
+  const enviarAPorCobrar = async (saleIds: string[]) => {
+    const res = resumenSeleccionVentas(ventas, saleIds);
+    if (res.cantidad === 0) return toast.info('Selecciona al menos una venta.');
+    if (res.creditoSinEnviarIds.length === 0 && res.contadoIds.length === 0) {
+      return toast.info('Las ventas elegidas ya están activas en Cuentas por Cobrar.');
+    }
+
+    let convertirContado = false;
+    let idsAEnviar = [...res.creditoSinEnviarIds];
+
+    if (res.contadoIds.length > 0) {
+      if (res.creditoSinEnviarIds.length === 0) {
+        const ok = await confirm({
+          title: 'Pasar a Crédito y enviar a Por cobrar',
+          message: res.contadoIds.length === 1
+            ? 'Esta venta está registrada de CONTADO.\n\n¿Deseas cambiarla a CRÉDITO y enviarla a Cuentas por Cobrar?'
+            : `Seleccionaste ${res.contadoIds.length} ventas de CONTADO (${fmtUsd(res.totalUsd)}).\n\n¿Deseas cambiarlas a CRÉDITO y enviarlas a Cuentas por Cobrar?`,
+          confirmText: 'Sí, enviar a Por cobrar',
+        });
+        if (!ok) return;
+        convertirContado = true;
+        idsAEnviar = [...res.contadoIds];
+      } else {
+        const okTodas = await confirm({
+          title: 'Enviar ventas a Por cobrar',
+          message: `Hay ${res.creditoSinEnviarIds.length} venta(s) a crédito sin enviar y ${res.contadoIds.length} venta(s) de contado.\n\n¿Quieres pasar también las de contado a CRÉDITO y enviar todas (${res.creditoSinEnviarIds.length + res.contadoIds.length}) a Por cobrar?`,
+          confirmText: 'Enviar todas',
+        });
+        if (okTodas) {
+          convertirContado = true;
+          idsAEnviar = [...res.creditoSinEnviarIds, ...res.contadoIds];
+        } else {
+          const okSoloCredito = await confirm({
+            title: 'Enviar solo las de crédito',
+            message: `¿Enviar únicamente las ${res.creditoSinEnviarIds.length} venta(s) que ya están a crédito?`,
+            confirmText: 'Sí, solo crédito',
+          });
+          if (!okSoloCredito) return;
+          idsAEnviar = [...res.creditoSinEnviarIds];
+        }
+      }
+    }
+
+    setEnviandoCxc(true);
+    try {
+      // Si alguna venta seleccionada no tenía client_id pero su nombre coincide en contactos, enlazarla antes
+      for (const v of res.seleccionadas) {
+        if (idsAEnviar.includes(v.id) && !v.client_id && v.client_name) {
+          const match = (clientes || []).find((c) => norm(c.name) === norm(v.client_name));
+          if (match) {
+            await supabase.from('sales').update({ client_id: match.id }).eq('id', v.id).select('id');
+          }
+        }
+      }
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('enviar_ventas_a_por_cobrar', {
+        p_sale_ids: idsAEnviar,
+        p_convertir_contado: convertirContado,
+      });
+      if (rpcErr) {
+        toast.error(rpcErr.message);
+        return;
+      }
+      await refetch();
+      setSeleccionadas(new Set());
+      const env = Number((rpcData as any)?.enviadas) || 0;
+      const ya = Number((rpcData as any)?.ya_activas) || 0;
+      const sinCli = Number((rpcData as any)?.sin_cliente) || 0;
+      if (sinCli > 0) {
+        toast.error(
+          `${env} enviada(s). ${sinCli} venta(s) no tenían cliente en el catálogo: toca "✏️ Editar" en esa venta, elige el cliente y vuelve a enviarla.`,
+        );
+      } else if (env > 0) {
+        toast.success(
+          `✅ ${env} venta(s) enviada(s) a Cuentas por Cobrar${ya > 0 ? ` (${ya} ya estaban activas)` : ''}.`,
+        );
+      } else {
+        toast.info('Las ventas seleccionadas ya estaban registradas en Cuentas por Cobrar.');
+      }
+    } finally {
+      setEnviandoCxc(false);
+    }
+  };
+
+  const exportarPdfSeleccionadas = async () => {
+    if (resumenSel.seleccionadas.length === 0) return;
+    setPdfSelBusy(true);
+    try {
+      const esc = (s: any) => String(s ?? '').replace(/[&<>"']/g, (c) => (
+        ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string)
+      ));
+      const cxcSel = totalesCobranzaVentas(resumenSel.seleccionadas);
+      const filas = resumenSel.seleccionadas.map((v) => {
+        const saldo = v.condicion === 'credito'
+          ? (v.cxc_saldo != null ? Number(v.cxc_saldo) : Math.max(0, Number(v.total || 0) - Number(v.cxc_abonado || 0)))
+          : 0;
+        return `<tr>
+          <td>${esc(dmy(v.sale_date))}</td>
+          <td>${esc(v.doc_number || v.code || '—')}</td>
+          <td class="l">${esc(v.client_name)}</td>
+          <td>${esc(v.client_doc ?? '—')}</td>
+          <td class="l">${esc(etiquetaCobranzaVenta(v))}</td>
+          <td class="r">${esc(fmtUsd(v.cxc_abonado || 0))}</td>
+          <td class="r">${esc(fmtUsd(saldo))}</td>
+          <td class="r">${esc(fmtUsd(v.total || 0))}</td>
+        </tr>`;
+      }).join('');
+      await exportPdf(`
+        <style>
+          *{font-family:Arial,Helvetica,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+          h1{font-size:18px;margin:0;color:#16324F} .sub{color:#555;font-size:12px;margin:2px 0 12px}
+          table{border-collapse:collapse;width:100%;font-size:11px;margin-bottom:14px}
+          th,td{border:1px solid #ccc;padding:5px 6px;text-align:center}
+          th{background:#16324F;color:#fff} td.l{text-align:left} td.r{text-align:right;font-weight:700}
+          .kpis{display:flex;gap:10px;margin-bottom:12px}
+          .kpi{flex:1;border:1px solid #E2E8F0;border-radius:8px;padding:8px;text-align:center}
+          .kpi b{display:block;font-size:15px;color:#16324F}
+        </style>
+        <h1>💰 Relación de ventas seleccionadas</h1>
+        <div class="sub">${resumenSel.cantidad} venta(s) · Generado el ${esc(dmy(todayISO()))}</div>
+        <div class="kpis">
+          <div class="kpi"><b>${resumenSel.cantidad}</b>Ventas</div>
+          <div class="kpi"><b>${esc(fmtUsd(resumenSel.totalUsd))}</b>Total facturado</div>
+          <div class="kpi"><b>${esc(fmtUsd(cxcSel.porCobrarSaldo))}</b>Saldo por cobrar</div>
+          <div class="kpi"><b>${esc(fmtUsd(cxcSel.cobradoCredito))}</b>Cobrado en CxC</div>
+        </div>
+        <table>
+          <thead><tr><th>Fecha</th><th>Documento</th><th class="l">Cliente</th><th>C.I./RIF</th><th class="l">Estado / Cobranza</th><th>Abonado $</th><th>Saldo $</th><th>Total $</th></tr></thead>
+          <tbody>${filas}</tbody>
+        </table>
+      `, `Ventas seleccionadas (${resumenSel.cantidad}) - ${todayISO()}`);
+    } catch (e: any) {
+      toast.error('No se pudo generar el PDF: ' + (e?.message ?? e));
+    } finally {
+      setPdfSelBusy(false);
+    }
   };
 
   const imprimir = (v: Sale, lista: SalesClient[]) => docOpciones.pedir({
@@ -309,62 +626,321 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
     <Screen>
       <ConfigBanner />
       {canWrite ? (
-        <TouchableOpacity onPress={() => setOpen(true)} style={{ backgroundColor: colors.accent, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center', marginBottom: spacing.sm }}>
+        <TouchableOpacity onPress={abrirNueva} style={{ backgroundColor: colors.accent, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center', marginBottom: spacing.sm }}>
           <Text style={{ color: colors.accentContrast, fontWeight: '900', fontSize: 15 }}>＋ Nueva venta</Text>
         </TouchableOpacity>
       ) : null}
 
-      <SectionTitle>Últimas ventas</SectionTitle>
-      {ventas.length === 0 ? (
-        <EmptyState title="Sin ventas" subtitle="Registra la primera venta con el botón de arriba." />
-      ) : ventas.slice(0, 40).map((v) => (
-        <ExpandableCard
-          key={v.id}
-          summary={
-            <View style={{ flex: 1 }}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 14 }}>
-                  {v.doc_kind === 'factura' ? '🧾' : '📄'} {v.doc_number} · {v.client_name}
-                </Text>
-                <Text style={{ color: colors.brandText, fontWeight: '900', fontVariant: ['tabular-nums'] as any }}>{fmtUsd(v.total)}</Text>
-              </View>
-              <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>
-                {dmy(v.sale_date)} · {v.condicion === 'credito' ? '🟠 Crédito' : `🟢 Contado · ${metodoLabel(v.payment_method)}`} · {(v.items ?? []).length} renglón(es)
-              </Text>
-            </View>
-          }
-          detail={
-            <View style={{ gap: 4 }}>
-              {(v.items ?? []).map((it, i) => (
-                <Text key={i} style={{ color: colors.muted, fontSize: 12 }}>
-                  {it.kind === 'servicio' ? '🧰' : '📦'} {it.name} · {it.qty} {it.unit ?? ''} × {fmtUsd(it.price)} = {fmtUsd(lineaTotal(it))}
-                </Text>
-              ))}
-              <Text style={{ color: colors.text, fontSize: 12, marginTop: 4 }}>
-                Subtotal {fmtUsd(v.subtotal)}{v.con_iva ? ` · IVA ${v.iva_pct}% ${fmtUsd(v.iva_monto)}` : ' · exento de IVA'} · TOTAL {fmtUsd(v.total)}
-                {Number(v.total_bs) > 0 ? ` · ${fmtBs(v.total_bs)}` : ''}
-              </Text>
-              {v.note ? <Text style={{ color: colors.muted, fontSize: 12 }}>📝 {v.note}</Text> : null}
-              <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs }}>
-                <TouchableOpacity onPress={() => imprimir(v, clientes)} style={{ flex: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
-                  <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>🖨️ Imprimir {docKindLabel(v.doc_kind)}</Text>
-                </TouchableOpacity>
-                {canWrite ? (
-                  <TouchableOpacity onPress={() => anular(v)} style={{ paddingHorizontal: spacing.md, justifyContent: 'center' }}>
-                    <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 12 }}>🗑️ Borrar</Text>
-                  </TouchableOpacity>
-                ) : null}
-              </View>
-            </View>
-          }
-        />
-      ))}
+      {/* ── Búsqueda rápida y pastillas de estado / Por cobrar ───────────── */}
+      <View style={{ flexDirection: 'row', gap: spacing.xs, marginBottom: spacing.xs, alignItems: 'center' }}>
+        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.sm }}>
+          <TextInput
+            value={textoLista}
+            onChangeText={setTextoLista}
+            placeholder="🔎 Buscar cliente, NE/FAC/VTA, artículo, máquina, método…"
+            placeholderTextColor={colors.muted}
+            style={{ flex: 1, paddingVertical: spacing.sm, color: colors.text }}
+          />
+          {textoLista ? (
+            <TouchableOpacity onPress={() => setTextoLista('')} style={{ paddingHorizontal: 6, paddingVertical: 4 }}>
+              <Text style={{ color: colors.muted, fontWeight: '900', fontSize: 13 }}>✕</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+        <TouchableOpacity
+          onPress={() => setFiltrosAbiertos((v) => !v)}
+          style={{
+            backgroundColor: filtrosAbiertos || hayFiltrosExtra ? colors.brand : colors.surfaceAlt,
+            borderWidth: 1,
+            borderColor: filtrosAbiertos || hayFiltrosExtra ? colors.brand : colors.border,
+            borderRadius: radius.md,
+            paddingHorizontal: spacing.md,
+            paddingVertical: spacing.sm,
+          }}
+        >
+          <Text style={{ color: filtrosAbiertos || hayFiltrosExtra ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
+            ⚙️ Filtros{hayFiltrosExtra ? ' •' : ''}
+          </Text>
+        </TouchableOpacity>
+      </View>
 
-      {/* ── Formulario de nueva venta ─────────────────────────────────────── */}
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm }}>
+        {([
+          { k: 'todas' as FiltroCobranzaVenta, l: `Todas (${ventas.length})` },
+          { k: 'contado' as FiltroCobranzaVenta, l: '🟢 Contado' },
+          { k: 'credito' as FiltroCobranzaVenta, l: '🟠 Crédito' },
+          { k: 'por_cobrar_abierta' as FiltroCobranzaVenta, l: '🕓 Por cobrar' },
+          { k: 'abonada' as FiltroCobranzaVenta, l: '🟡 Abonadas' },
+          { k: 'cobrada' as FiltroCobranzaVenta, l: '✅ Cobradas' },
+          ...(cxcTotGlobal.sinEnviarCount > 0 || cobranzaFiltro === 'sin_enviar'
+            ? [{ k: 'sin_enviar' as FiltroCobranzaVenta, l: `⚠️ Sin enviar (${cxcTotGlobal.sinEnviarCount})` }]
+            : []),
+        ]).map((f) => {
+          const on = cobranzaFiltro === f.k;
+          return (
+            <TouchableOpacity
+              key={f.k}
+              onPress={() => setCobranzaFiltro(f.k)}
+              style={{
+                borderRadius: radius.pill,
+                borderWidth: 1,
+                borderColor: on ? colors.brand : colors.border,
+                backgroundColor: on ? colors.brand : colors.surfaceAlt,
+                paddingHorizontal: spacing.md,
+                paddingVertical: spacing.xs,
+              }}
+            >
+              <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{f.l}</Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+
+      {filtrosAbiertos ? (
+        <Card style={{ marginBottom: spacing.sm }}>
+          <View style={{ flexDirection: 'row', gap: spacing.sm }}>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>Desde</Text>
+              <DateField value={desdeLista} onChange={setDesdeLista} placeholder="Inicio" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>Hasta</Text>
+              <DateField value={hastaLista} onChange={setHastaLista} placeholder="Hoy" />
+            </View>
+          </View>
+          <Text style={{ color: colors.muted, fontSize: 11, marginTop: spacing.xs, marginBottom: 2 }}>Documento</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+            {([['todas', 'Todas'], ...DOC_KINDS.map((d) => [d.key, `${d.icon} ${d.label}`])] as [VentaDocKind | 'todas', string][]).map(([k, l]) => {
+              const on = docFiltro === k;
+              return (
+                <TouchableOpacity key={k} onPress={() => setDocFiltro(k)} style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
+                  <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{l}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          <Text style={{ color: colors.muted, fontSize: 11, marginTop: spacing.xs, marginBottom: 2 }}>Método de pago</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+            {([['todos', 'Todos'], ...METODOS_PAGO.map((m) => [m.key, `${m.icon} ${m.label}`])] as [MetodoPago | 'todos', string][]).map(([k, l]) => {
+              const on = metodoFiltro === k;
+              return (
+                <TouchableOpacity key={k} onPress={() => setMetodoFiltro(k)} style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
+                  <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{l}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          <Text style={{ color: colors.muted, fontSize: 11, marginTop: spacing.xs, marginBottom: 2 }}>Cliente</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+            <TouchableOpacity onPress={() => setClienteFiltro('')} style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: !clienteFiltro ? colors.brand : colors.border, backgroundColor: !clienteFiltro ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
+              <Text style={{ color: !clienteFiltro ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>Todos</Text>
+            </TouchableOpacity>
+            {clientes.slice(0, 25).map((c) => {
+              const on = clienteFiltro === c.id;
+              return (
+                <TouchableOpacity key={c.id} onPress={() => setClienteFiltro(c.id)} style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
+                  <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{c.name}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          <TouchableOpacity onPress={limpiarFiltrosLista} style={{ marginTop: spacing.xs, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>✕ Limpiar todos los filtros</Text>
+          </TouchableOpacity>
+        </Card>
+      ) : null}
+
+      {/* ── Resumen compacto del filtro actual ───────────────────────────── */}
+      {ventas.length > 0 ? (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm }}>
+          {[
+            { k: 'Ventas', v: String(totFiltradas.ventas), c: colors.text },
+            { k: 'Facturado', v: fmtUsd(totFiltradas.usd), c: colors.brandText },
+            { k: 'Saldo Por cobrar', v: fmtUsd(cxcTotFiltradas.porCobrarSaldo), c: colors.warning },
+            { k: 'Cobrado en CxC', v: fmtUsd(cxcTotFiltradas.cobradoCredito), c: colors.success },
+          ].map((x) => (
+            <Card key={x.k} style={{ flex: 1, minWidth: 110, alignItems: 'center', paddingVertical: spacing.xs, paddingHorizontal: spacing.xs }}>
+              <Text style={{ color: x.c, fontWeight: '900', fontSize: 14 }}>{x.v}</Text>
+              <Text style={{ color: colors.muted, fontSize: 10 }}>{x.k}</Text>
+            </Card>
+          ))}
+        </View>
+      ) : null}
+
+      {/* ── Barra de acciones para selección múltiple ────────────────────── */}
+      {resumenSel.cantidad > 0 ? (
+        <Card style={{ marginBottom: spacing.sm, borderColor: colors.brand, backgroundColor: colors.surfaceAlt }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs }}>
+            <Text style={{ color: colors.text, fontWeight: '900', fontSize: 13 }}>
+              ☑️ {resumenSel.cantidad} seleccionada(s) · {fmtUsd(resumenSel.totalUsd)}
+            </Text>
+            <TouchableOpacity onPress={() => setSeleccionadas(new Set())}>
+              <Text style={{ color: colors.muted, fontWeight: '800', fontSize: 12 }}>✕ Desmarcar</Text>
+            </TouchableOpacity>
+          </View>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs }}>
+            {canWrite && (resumenSel.creditoSinEnviarIds.length > 0 || resumenSel.contadoIds.length > 0) ? (
+              <TouchableOpacity
+                onPress={() => enviarAPorCobrar([...seleccionadas])}
+                disabled={enviandoCxc}
+                style={{ flexGrow: 1, backgroundColor: colors.accent, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.md, alignItems: 'center', opacity: enviandoCxc ? 0.6 : 1 }}
+              >
+                <Text style={{ color: colors.accentContrast, fontWeight: '900', fontSize: 13 }}>
+                  {enviandoCxc
+                    ? 'Enviando…'
+                    : resumenSel.creditoSinEnviarIds.length > 0 && resumenSel.contadoIds.length === 0
+                      ? `📤 Enviar a Por cobrar (${resumenSel.creditoSinEnviarIds.length})`
+                      : `📤 Enviar a Por cobrar (${resumenSel.creditoSinEnviarIds.length + resumenSel.contadoIds.length})`}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+            <TouchableOpacity
+              onPress={exportarPdfSeleccionadas}
+              disabled={pdfSelBusy}
+              style={{ flexGrow: 1, backgroundColor: '#B91C1C', borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.md, alignItems: 'center', opacity: pdfSelBusy ? 0.6 : 1 }}
+            >
+              <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>
+                {pdfSelBusy ? 'Generando…' : '📄 PDF seleccionadas'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </Card>
+      ) : null}
+
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.xs, flexWrap: 'wrap', gap: spacing.xs }}>
+        <SectionTitle>{textoLista || cobranzaFiltro !== 'todas' || hayFiltrosExtra ? `Ventas filtradas (${ventasFiltradas.length})` : 'Últimas ventas'}</SectionTitle>
+        {ventasVisibles.length > 0 ? (
+          <TouchableOpacity
+            onPress={toggleSeleccionarVisibles}
+            style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: 5 }}
+          >
+            <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>
+              {todasVisiblesMarcadas ? '✕ Quitar visibles' : '☑️ Seleccionar visibles'}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
+      </View>
+
+      {loading ? (
+        <SkeletonList />
+      ) : ventasFiltradas.length === 0 ? (
+        <EmptyState
+          title={ventas.length === 0 ? 'Sin ventas' : 'Sin coincidencias'}
+          subtitle={ventas.length === 0 ? 'Registra la primera venta con el botón de arriba.' : 'Prueba con otro texto o limpia los filtros.'}
+        />
+      ) : ventasVisibles.map((v) => {
+        const marcada = seleccionadas.has(v.id);
+        const estCxc = estadoCobranzaVenta(v);
+        const montoCxc = v.cxc_monto != null ? Number(v.cxc_monto) : Number(v.total || 0);
+        const abonadoCxc = Number(v.cxc_abonado || 0);
+        const saldoCxc = v.cxc_saldo != null ? Number(v.cxc_saldo) : Math.max(0, montoCxc - abonadoCxc);
+        return (
+          <View key={v.id} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: spacing.xs, marginBottom: spacing.xs }}>
+            <TouchableOpacity
+              onPress={() => toggleSeleccion(v.id)}
+              accessibilityLabel={`Seleccionar venta ${v.doc_number || v.code}`}
+              style={{
+                paddingTop: spacing.md,
+                paddingHorizontal: 6,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Text style={{ fontSize: 17 }}>{marcada ? '☑️' : '⬜'}</Text>
+            </TouchableOpacity>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <ExpandableCard
+                style={marcada ? { borderColor: colors.brand } : undefined}
+                summary={
+                  <View style={{ flex: 1 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.xs }}>
+                      <Text style={{ color: colors.text, fontWeight: '800', fontSize: 14, flex: 1 }} numberOfLines={1}>
+                        {v.doc_kind === 'factura' ? '🧾' : '📄'} {v.doc_number} · {v.client_name}
+                      </Text>
+                      <Text style={{ color: colors.brandText, fontWeight: '900', fontVariant: ['tabular-nums'] as any }}>{fmtUsd(v.total)}</Text>
+                    </View>
+                    <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>
+                      {dmy(v.sale_date)} · {etiquetaCobranzaVenta(v)} · {(v.items ?? []).length} renglón(es)
+                    </Text>
+                  </View>
+                }
+                detail={
+                  <View style={{ gap: 4 }}>
+                    {(v.items ?? []).map((it, i) => (
+                      <Text key={i} style={{ color: colors.muted, fontSize: 12 }}>
+                        {it.kind === 'servicio' ? '🧰' : '📦'} {it.name}
+                        {it.maquina ? ` (🚜 ${it.maquina})` : ''} · {it.qty} {it.unit ?? ''} × {fmtUsd(it.price)} = {fmtUsd(lineaTotal(it))}
+                      </Text>
+                    ))}
+                    <Text style={{ color: colors.text, fontSize: 12, marginTop: 4 }}>
+                      Subtotal {fmtUsd(v.subtotal)}{v.con_iva ? ` · IVA ${v.iva_pct}% ${fmtUsd(v.iva_monto)}` : ' · exento de IVA'} · TOTAL {fmtUsd(v.total)}
+                      {Number(v.total_bs) > 0 ? ` · ${fmtBs(v.total_bs)}` : ''}
+                    </Text>
+
+                    {v.condicion === 'credito' ? (
+                      <View style={{ marginTop: 4, padding: spacing.sm, borderRadius: radius.md, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, gap: 2 }}>
+                        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>
+                          💳 Cuentas por Cobrar: {etiquetaCobranzaVenta(v)}
+                        </Text>
+                        {v.cuenta_id ? (
+                          <Text style={{ color: colors.muted, fontSize: 11.5 }}>
+                            Cuenta {fmtUsd(montoCxc)} · Abonado {fmtUsd(abonadoCxc)} · Saldo pendiente {fmtUsd(saldoCxc)}
+                            {v.cxc_vencimiento ? ` · Vence ${dmy(v.cxc_vencimiento)}` : ''}
+                            {v.cxc_settled_at ? ` · Cobrada ${dmy(v.cxc_settled_at)}` : ''}
+                          </Text>
+                        ) : (
+                          <Text style={{ color: colors.warning, fontSize: 11.5 }}>
+                            Esta venta a crédito aún no tiene cuenta activa en Por cobrar.
+                          </Text>
+                        )}
+                        {v.factura_url ? (
+                          <TouchableOpacity onPress={() => Linking.openURL(v.factura_url!)} style={{ marginTop: 2 }}>
+                            <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>📎 Ver soporte / factura en Por cobrar</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                      </View>
+                    ) : null}
+
+                    {v.note ? <Text style={{ color: colors.muted, fontSize: 12 }}>📝 {v.note}</Text> : null}
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs }}>
+                      <TouchableOpacity onPress={() => imprimir(v, clientes)} style={{ flexGrow: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
+                        <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>🖨️ Imprimir {docKindLabel(v.doc_kind)}</Text>
+                      </TouchableOpacity>
+                      {canWrite ? (
+                        <TouchableOpacity onPress={() => abrirEditar(v)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
+                          <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>✏️ Editar</Text>
+                        </TouchableOpacity>
+                      ) : null}
+                      {canWrite && (estCxc === 'sin_enviar' || estCxc === 'anulada' || estCxc === 'contado') ? (
+                        <TouchableOpacity
+                          onPress={() => enviarAPorCobrar([v.id])}
+                          disabled={enviandoCxc}
+                          style={{ flexGrow: 1, backgroundColor: colors.accent, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center', opacity: enviandoCxc ? 0.6 : 1 }}
+                        >
+                          <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 12 }}>
+                            {estCxc === 'contado' ? '📤 Pasar a Por cobrar' : '📤 Enviar a Por cobrar'}
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
+                      {canWrite ? (
+                        <TouchableOpacity onPress={() => anular(v)} style={{ paddingHorizontal: spacing.md, paddingVertical: spacing.sm, justifyContent: 'center' }}>
+                          <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 12 }}>🗑️ Borrar</Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+                  </View>
+                }
+              />
+            </View>
+          </View>
+        );
+      })}
+
+      {/* ── Formulario de nueva / editar venta ────────────────────────────── */}
       <Modal visible={open} animationType="slide" onRequestClose={reset}>
         <Screen>
           <ScrollView keyboardShouldPersistTaps="handled">
-            <SectionTitle>Nueva venta</SectionTitle>
+            <SectionTitle>{editVenta ? `Editar venta · ${editVenta.code}` : 'Nueva venta'}</SectionTitle>
 
             <Card>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Cliente o proveedor</Text>
@@ -457,12 +1033,15 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
                   ) : null}
                 </View>
               ))}
-              <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
-                <TouchableOpacity onPress={() => { setQ(''); setPickMat(true); }} style={{ flex: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.sm }}>
+                <TouchableOpacity onPress={() => { setQ(''); setPickMat(true); }} style={{ flexGrow: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
                   <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>＋ 📦 Material</Text>
                 </TouchableOpacity>
-                <TouchableOpacity onPress={() => { setQ(''); setNuevoSrv(''); setPickSrv(true); }} style={{ flex: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
+                <TouchableOpacity onPress={() => { setQ(''); setNuevoSrv(''); setPickSrv(true); }} style={{ flexGrow: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
                   <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>＋ 🧰 Servicio</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setPickLibre(true)} style={{ flexGrow: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
+                  <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>＋ 📝 Renglón libre</Text>
                 </TouchableOpacity>
               </View>
             </Card>
@@ -487,7 +1066,7 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
                   <Text style={{ color: colors.brandText, fontSize: 16, fontWeight: '900' }}>{fmtUsd(cuenta.total)}</Text>
                 </View>
                 <Text style={{ color: colors.muted, fontSize: 12, textAlign: 'right' }}>
-                  {rate && rate > 0 ? `${fmtBs(totalBs)} · tasa BCV Bs ${rate}/$` : 'Sin tasa BCV: no se puede mostrar el equivalente en Bs'}
+                  {tasaForm > 0 ? `${fmtBs(totalBs)} · tasa BCV Bs ${tasaForm}/$` : 'Sin tasa BCV: no se puede mostrar el equivalente en Bs'}
                 </Text>
               </View>
             </Card>
@@ -541,7 +1120,9 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
                 <Text style={{ color: colors.text, fontWeight: '700' }}>Cancelar</Text>
               </TouchableOpacity>
               <TouchableOpacity onPress={guardar} disabled={busy} style={{ flex: 2, backgroundColor: colors.accent, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center', opacity: busy ? 0.6 : 1 }}>
-                <Text style={{ color: colors.accentContrast, fontWeight: '900' }}>{busy ? 'Guardando…' : `💰 Registrar venta · ${fmtUsd(cuenta.total)}`}</Text>
+                <Text style={{ color: colors.accentContrast, fontWeight: '900' }}>
+                  {busy ? 'Guardando…' : editVenta ? `💾 Guardar cambios · ${fmtUsd(cuenta.total)}` : `💰 Registrar venta · ${fmtUsd(cuenta.total)}`}
+                </Text>
               </TouchableOpacity>
             </View>
           </ScrollView>
@@ -631,6 +1212,41 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
                 </TouchableOpacity>
               </View>
               <TouchableOpacity onPress={() => setPickSrv(false)} style={{ backgroundColor: colors.surfaceAlt, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center', marginTop: spacing.sm }}><Text style={{ color: colors.text, fontWeight: '700' }}>Cerrar</Text></TouchableOpacity>
+            </Screen>
+          </Modal>
+
+          {/* Modal para renglón libre (concepto no inventariado) */}
+          <Modal visible={pickLibre} animationType="slide" onRequestClose={() => setPickLibre(false)}>
+            <Screen>
+              <ScrollView keyboardShouldPersistTaps="handled">
+                <SectionTitle>Renglón libre (sin descontar almacén)</SectionTitle>
+                <Card>
+                  <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Descripción / concepto</Text>
+                  <TextInput value={libreName} onChangeText={setLibreName} placeholder="Ej. Suministro especial / flete…" placeholderTextColor={colors.muted} style={input} />
+                  <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Unidad</Text>
+                      <TextInput value={libreUnit} onChangeText={setLibreUnit} placeholder="UND" placeholderTextColor={colors.muted} style={input} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Cantidad</Text>
+                      <TextInput value={libreQty} onChangeText={setLibreQty} keyboardType="decimal-pad" inputMode="decimal" style={input} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Precio $</Text>
+                      <TextInput value={librePrice} onChangeText={setLibrePrice} keyboardType="decimal-pad" inputMode="decimal" style={input} />
+                    </View>
+                  </View>
+                </Card>
+                <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
+                  <TouchableOpacity onPress={() => setPickLibre(false)} style={{ flex: 1, backgroundColor: colors.surfaceAlt, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center' }}>
+                    <Text style={{ color: colors.text, fontWeight: '700' }}>Cancelar</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={addRenglonLibre} style={{ flex: 2, backgroundColor: colors.accent, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center' }}>
+                    <Text style={{ color: colors.accentContrast, fontWeight: '900' }}>＋ Agregar renglón</Text>
+                  </TouchableOpacity>
+                </View>
+              </ScrollView>
             </Screen>
           </Modal>
         </Screen>
@@ -806,7 +1422,7 @@ function HistorialTab() {
             <View style={{ gap: 4 }}>
               {g.ventas.map((v) => (
                 <Text key={v.id} style={{ color: colors.muted, fontSize: 12 }}>
-                  {dmy(v.sale_date)} · {v.doc_number} · {docKindLabel(v.doc_kind)} · {v.condicion === 'credito' ? 'Crédito' : metodoLabel(v.payment_method)} · <Text style={{ fontWeight: '800', color: colors.text }}>{fmtUsd(v.total)}</Text>
+                  {dmy(v.sale_date)} · {v.doc_number} · {docKindLabel(v.doc_kind)} · {etiquetaCobranzaVenta(v)} · <Text style={{ fontWeight: '800', color: colors.text }}>{fmtUsd(v.total)}</Text>
                 </Text>
               ))}
             </View>
