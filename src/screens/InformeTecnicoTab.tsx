@@ -121,7 +121,7 @@ function Campo(p: {
 }
 
 export default function InformeTecnicoTab(
-  { machines, canWrite, uid }: { machines: Mach[]; canWrite: boolean; uid: string | null }
+  { machines, canWrite, uid, allowedMachineIds }: { machines: Mach[]; canWrite: boolean; uid: string | null; allowedMachineIds?: Set<string> | null }
 ) {
   const { colors } = useTheme();
   const { fullName } = useAuth();
@@ -165,9 +165,9 @@ export default function InformeTecnicoTab(
 
   const lista = useMemo(() => {
     const t = q.trim().toLowerCase();
-    const xs = machines.filter((m) => !t || machineMatches(m, q) || (m.company ?? '').toLowerCase().includes(t));
+    const xs = machines.filter((m) => (!allowedMachineIds || allowedMachineIds.has(m.id)) && (!t || machineMatches(m, q) || (m.company ?? '').toLowerCase().includes(t)));
     return xs.slice().sort((a, b) => cmpText(etiquetaMaquina(a), etiquetaMaquina(b)));
-  }, [machines, q]);
+  }, [machines, allowedMachineIds, q]);
 
   const maquina = useMemo(() => machines.find((m) => m.id === maquinaId) ?? null, [machines, maquinaId]);
 

@@ -163,7 +163,7 @@ function Entrada(p: {
 }
 
 export default function ServicioRegistroTab(
-  { machines, reqs, canWrite, uid }: { machines: Mach[]; reqs: Req[]; canWrite: boolean; uid: string | null }
+  { machines, reqs, canWrite, uid, allowedMachineIds }: { machines: Mach[]; reqs: Req[]; canWrite: boolean; uid: string | null; allowedMachineIds?: Set<string> | null }
 ) {
   const { colors } = useTheme();
   const toast = useToast();
@@ -327,12 +327,13 @@ export default function ServicioRegistroTab(
 
   // ── Lo que se ve, después de los filtros ──────────────────────────────────
   const visibles = useMemo(() => ordenes.filter((o) => {
+    if (allowedMachineIds && !allowedMachineIds.has(o.machinery_id)) return false;
     if (fMaquina && o.machinery_id !== fMaquina) return false;
     const d = String(o.service_date ?? '').slice(0, 10);
     if (fDesde && d < fDesde) return false;
     if (fHasta && d > fHasta) return false;
     return true;
-  }), [ordenes, fMaquina, fDesde, fHasta]);
+  }), [ordenes, allowedMachineIds, fMaquina, fDesde, fHasta]);
 
   /**
    * Las averías de la máquina elegida, para el desplegable del formulario.
@@ -1082,7 +1083,7 @@ export default function ServicioRegistroTab(
               <TouchableOpacity onPress={() => { setFMaquina(''); setPickerOpen(false); }} style={{ paddingVertical: spacing.sm }}>
                 <Text style={{ color: colors.text, fontWeight: '800' }}>Todas las máquinas</Text>
               </TouchableOpacity>
-              {machines.filter((m) => machineMatches(m, pickerQ)).map((m) => (
+              {machines.filter((m) => (!allowedMachineIds || allowedMachineIds.has(m.id)) && machineMatches(m, pickerQ)).map((m) => (
                 <TouchableOpacity key={m.id} onPress={() => { setFMaquina(m.id); setPickerOpen(false); }} style={{ paddingVertical: spacing.sm }}>
                   <Text style={{ color: colors.text }}>{etiquetaMaquina(m)}</Text>
                 </TouchableOpacity>
@@ -1295,7 +1296,7 @@ export default function ServicioRegistroTab(
               placeholderTextColor={colors.muted}
               style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, color: colors.text }} />
             <ScrollView style={{ marginTop: spacing.sm }}>
-              {machines.filter((m) => machineMatches(m, pickerQ)).map((m) => (
+              {machines.filter((m) => (!allowedMachineIds || allowedMachineIds.has(m.id)) && machineMatches(m, pickerQ)).map((m) => (
                 <TouchableOpacity key={m.id} onPress={() => { setMaquinaId(m.id); setAveriaId(''); setPickMaquinaForm(false); }} style={{ paddingVertical: spacing.sm }}>
                   <Text style={{ color: colors.text }}>{etiquetaMaquina(m)}</Text>
                 </TouchableOpacity>

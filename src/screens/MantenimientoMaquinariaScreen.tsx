@@ -27,6 +27,16 @@ import { useToast } from '../components/ToastProvider';
 import { useRealtimeRefresh } from '../hooks/useRealtime';
 import ServicioRegistroTab from './ServicioRegistroTab';
 import InformeTecnicoTab from './InformeTecnicoTab';
+import { MantenimientoFiltrosBar } from '../components/MantenimientoFiltrosBar';
+import {
+  FILTROS_MANTENIMIENTO_VACIOS,
+  construirOpcionesFiltroMantenimiento,
+  hayFiltrosActivosMantenimiento,
+  obtenerChipsFiltrosActivos,
+  pasaFiltrosMantenimientoMaquina,
+  pasaFiltrosRegistroPorMaquina,
+  type FiltrosMantenimientoFlota,
+} from '../lib/mantenimientoFiltros';
 import { spacing, radius } from '../theme';
 import { useTheme } from '../theme/ThemeContext';
 
@@ -249,7 +259,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
   // "Volver a OPERATIVA". Nadie lo ve venir si nadie la busca — así se quedó
   // bloqueada la Luminaria de Mayker sin que nadie se diera cuenta. Este banner
   // la hace VISIBLE proactivamente, igual que la alerta de horómetro de abajo.
-  const [paradasViejas, setParadasViejas] = useState<{ id: string; machinery_id: string; code: string; company: string; created_at: string; notes: string | null }[]>([]);
+  const [paradasViejas, setParadasViejas] = useState<{ id: string; machinery_id: string; code: string; plate: string | null; company: string; created_at: string; notes: string | null }[]>([]);
   const [preventivosHist, setPreventivosHist] = useState<ServicioPreventivoRow[]>([]);
   const [paradasOpen, setParadasOpen] = useState(false);
   const [resolvingParada, setResolvingParada] = useState<string | null>(null);
@@ -296,6 +306,9 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
   // mostrarlos en la tarjeta de Horómetros ("desde acá muéstrame los inspectores").
   const [asigByMachine, setAsigByMachine] = useState<Record<string, { day?: string; night?: string }>>({});
 
+  // ── Filtros de flota (Empresa · Categoría · Encargado · Inspector · Modelo · Zona · Estado) ──
+  const [filtrosFlota, setFiltrosFlota] = useState<FiltrosMantenimientoFlota>(FILTROS_MANTENIMIENTO_VACIOS);
+
   // ── Filtros y exportación PDF del HISTORIAL ──────────────────────────────────
   const [histFechaDesde, setHistFechaDesde] = useState('');
   const [histFechaHasta, setHistFechaHasta] = useState('');
@@ -330,21 +343,29 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
     // una avería marcada como REALIZADO desaparecía de la pantalla sin dejar rastro:
     // salía de "Averías" (que solo lista pendientes) y el Historial solo mostraba
     // expedientes de taller (`machinery_repairs`), no averías resueltas.
-    const [mrRaw, rpRaw, { data: mac, error: eMac }, { data: profs, error: eProf }, { data: par, error: ePar }, ultimosServicios, todosPreventivos] = await Promise.all([
+    const [mrRaw, rpRaw, { data: mac, error: eMac }, { data: profs, error: eProf }, { data: par, error: ePar }, ultimosServicios, todosPreventivos, asigInicial] = await Promise.all([
       selectAllRows('maintenance_requests', 'id, machinery_id, material, quantity, notes, status, created_at, resolved_at, resolved_by, photo_url, photos, requested_by, machinery:machinery_id(code, tipo, plate, serial, referencia, sector, parroquia, latitude, longitude, last_horometro, operational, company:company_id(name))', (q) => q.neq('material', 'MÁQUINA PARADA')),
       selectAllRows('machinery_repairs', 'id, machinery_id, tipo, out_at, estimated_days, estimated_note, work_done, back_at, status, created_at, created_by, closed_by, machinery:machinery_id(code, tipo, plate, serial, company:company_id(name))'),
       supabase.from('machinery').select('id, code, tipo, clasificacion, plate, serial, encargado, referencia, latitude, longitude, operational, active, last_horometro, horometro_base, horometro_maint_pending, company:company_id(name)').eq('active', true).order('code'),
       supabase.from('profiles').select('id, full_name'),
       // Solo el marcador MÁQUINA PARADA pendiente, para el banner de "paradas viejas
       // sin resolver" — consulta chica y separada, no toca la lista de Averías de arriba.
-      supabase.from('maintenance_requests').select('id, machinery_id, notes, created_at, machinery:machinery_id(code, company:company_id(name))').eq('material', 'MÁQUINA PARADA').eq('status', 'pendiente').order('created_at', { ascending: true }),
+      supabase.from('maintenance_requests').select('id, machinery_id, notes, created_at, machinery:machinery_id(code, plate, company:company_id(name))').eq('material', 'MÁQUINA PARADA').eq('status', 'pendiente').order('created_at', { ascending: true }),
       cargarUltimosServiciosPorMaquina().catch(() => new Map<string, number>()),
       cargarTodosServiciosPreventivos().catch(() => [] as ServicioPreventivoRow[]),
+      listInspectorAssignments().catch(() => ({ rows: [] as any[] })),
     ]);
     // `selectAllRows` revienta solo cuando falla; las otras tres devuelven el error en
     // la mano, así que hay que levantarlo a propósito para caer en el `catch`.
     const eCarga = eMac || eProf || ePar;
     if (eCarga) throw eCarga;
+    const asigByInit: Record<string, { day?: string; night?: string }> = {};
+    (asigInicial?.rows ?? []).forEach((r: any) => {
+      const g = asigByInit[r.machinery_id] ?? {};
+      if (r.shift === 'night') g.night = r.inspector_name; else g.day = r.inspector_name;
+      asigByInit[r.machinery_id] = g;
+    });
+    setAsigByMachine(asigByInit);
     // `selectAllRows` pagina ordenando por `id`, así que el `order('created_at')` que
     // había antes se pierde. Se reordena acá porque TODA la pantalla da por sentado
     // que lo más reciente va primero (Averías, Historial, "En reparación" y el aviso
@@ -352,7 +373,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
     const porFechaDesc = (a: any, b: any) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? ''));
     const mr = (mrRaw ?? []).slice().sort(porFechaDesc);
     const rp = (rpRaw ?? []).slice().sort(porFechaDesc);
-    setParadasViejas((par ?? []).map((r: any) => ({ id: r.id, machinery_id: r.machinery_id, code: r.machinery?.code ?? '—', company: r.machinery?.company?.name ?? 'Sin empresa', created_at: r.created_at, notes: r.notes ?? null })));
+    setParadasViejas((par ?? []).map((r: any) => ({ id: r.id, machinery_id: r.machinery_id, code: r.machinery?.code ?? '—', plate: r.machinery?.plate ?? null, company: r.machinery?.company?.name ?? 'Sin empresa', created_at: r.created_at, notes: r.notes ?? null })));
     setPreventivosHist(todosPreventivos ?? []);
     // Mapa uuid → nombre para resolver quién reportó cada avería (requested_by).
     const nameById = new Map<string, string>();
@@ -492,10 +513,58 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
   // Rendimiento: índice id → máquina para evitar machines.find() dentro de bucles (O(n²) → O(n)).
   const machById = useMemo(() => new Map(machines.map((m) => [m.id, m])), [machines]);
 
+  // ── Filtros combinables de flota (Empresa · Categoría · Encargado · Inspector · Modelo · Zona · Estado) ──
+  const ctxFiltro = useMemo(
+    () => ({
+      asigByMachine,
+      obtenerSector: (m: any) => edificioText(m.latitude, m.longitude, m.referencia),
+    }),
+    [asigByMachine],
+  );
+  const catalogoFiltros = useMemo(
+    () => construirOpcionesFiltroMantenimiento(machines, ctxFiltro),
+    [machines, ctxFiltro],
+  );
+  const tieneFiltrosFlota = useMemo(() => hayFiltrosActivosMantenimiento(filtrosFlota), [filtrosFlota]);
+  const chipsFiltrosFlota = useMemo(
+    () => obtenerChipsFiltrosActivos(filtrosFlota, catalogoFiltros),
+    [filtrosFlota, catalogoFiltros],
+  );
+  const machinesFiltradas = useMemo(
+    () => (tieneFiltrosFlota ? machines.filter((m) => pasaFiltrosMantenimientoMaquina(m, filtrosFlota, ctxFiltro)) : machines),
+    [machines, tieneFiltrosFlota, filtrosFlota, ctxFiltro],
+  );
+  const allowedMachineIds = useMemo(
+    () => (tieneFiltrosFlota ? new Set(machinesFiltradas.map((m) => m.id)) : null),
+    [tieneFiltrosFlota, machinesFiltradas],
+  );
+  const reqsFiltradas = useMemo(
+    () =>
+      !tieneFiltrosFlota
+        ? reqs
+        : reqs.filter((r) =>
+            pasaFiltrosRegistroPorMaquina(
+              {
+                machineryId: r.machinery_id,
+                fallbackCompany: r.company,
+                fallbackTipo: r.tipo,
+                fallbackReferencia: r.referencia,
+                fallbackLatitude: r.latitude,
+                fallbackLongitude: r.longitude,
+                fallbackOperational: r.operational,
+              },
+              machById,
+              filtrosFlota,
+              ctxFiltro,
+            ),
+          ),
+    [reqs, tieneFiltrosFlota, machById, filtrosFlota, ctxFiltro],
+  );
+
   // Estadística por MÁQUINA: total de averías (todas), desglose por material y fechas.
   const machineStats = useMemo(() => {
     const by = new Map<string, { id: string; code: string; company: string; plate: string | null; serial: string | null; clasificacion: string | null; tipo: string | null; total: number; byMat: Record<string, number>; }>();
-    reqs.forEach((r) => {
+    reqsFiltradas.forEach((r) => {
       const mac = machById.get(r.machinery_id);
       const g = by.get(r.machinery_id) ?? { id: r.machinery_id, code: r.code, company: r.company, plate: r.plate, serial: r.serial, clasificacion: mac?.clasificacion ?? null, tipo: mac?.tipo ?? r.tipo ?? null, total: 0, byMat: {} };
       g.total += 1;
@@ -503,7 +572,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
       by.set(r.machinery_id, g);
     });
     return Array.from(by.values());
-  }, [reqs, machById]);
+  }, [reqsFiltradas, machById]);
 
   // Reparación ACTIVA por máquina (si existe).
   const activeRepairByMachine = useMemo(() => {
@@ -516,11 +585,11 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
   // Máquinas activas que acumularon 200h+ desde su último mantenimiento
   // confirmado (horometro_base). Se ordenan por severidad (ALTA primero).
   const horometroAlertas = useMemo(() => {
-    return machines
+    return machinesFiltradas
       .map((m) => ({ m, alerta: horometroAlertaDe(m.last_horometro, m.horometro_base) }))
       .filter((x): x is { m: Mach; alerta: HorometroAlerta } => !!x.alerta)
       .sort((a, b) => NIVEL_RANK[a.alerta.nivel] - NIVEL_RANK[b.alerta.nivel] || b.alerta.horas - a.alerta.horas);
-  }, [machines]);
+  }, [machinesFiltradas]);
 
   // Confirma el mantenimiento de una máquina: reinicia su "horómetro base" al
   // horómetro actual (NO toca el horómetro físico/last_horometro). Las horas
@@ -545,8 +614,17 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
   // resolver (ya ordenadas por más viejas primero desde la consulta).
   const paradasStale = useMemo(() => {
     const cutMs = Date.now() - PARADA_STALE_HOURS * 3600 * 1000;
-    return paradasViejas.filter((p) => new Date(p.created_at).getTime() < cutMs);
-  }, [paradasViejas]);
+    return paradasViejas.filter(
+      (p) =>
+        new Date(p.created_at).getTime() < cutMs &&
+        pasaFiltrosRegistroPorMaquina(
+          { machineryId: p.machinery_id, fallbackCompany: p.company },
+          machById,
+          filtrosFlota,
+          ctxFiltro,
+        ),
+    );
+  }, [paradasViejas, machById, filtrosFlota, ctxFiltro]);
   const horasDesde = (iso: string): number => Math.floor((Date.now() - new Date(iso).getTime()) / 3600000);
 
   // Resuelve una parada vieja: mismo criterio que "🟢 Volver a OPERATIVA" del
@@ -705,6 +783,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
       if (statById.has(id)) return;
       const mac = machById.get(id); // rendimiento: índice en vez de machines.find()
       if (!mac) return;
+      if (tieneFiltrosFlota && !pasaFiltrosMantenimientoMaquina(mac, filtrosFlota, ctxFiltro)) return;
       universe.push({ id, code: mac.code, company: mac.company, plate: mac.plate, serial: mac.serial, clasificacion: mac.clasificacion, tipo: mac.tipo ?? null, total: 0, byMat: {} as Record<string, number> });
     });
     const flaggedOf = (id: string) => { const ins = inspByMachine[id] ?? []; return ins.length ? (ins[0].items ?? []).filter((it: any) => it.nivel === 'warn' || it.nivel === 'bad').length : 0; };
@@ -734,7 +813,10 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
     const body = `<div style="margin-bottom:8px;font-weight:700">TOTAL: ${grandAv} avería(s) · Gasto ${usd(grandGasto)}</div>
       <div style="margin-bottom:8px;font-size:12px">🔧🔍 Avería + inspección: ${cnt.con} &nbsp;·&nbsp; 🔧 Avería sin inspección: ${cnt.sin_insp} &nbsp;·&nbsp; 🔍 Inspección sin avería: ${cnt.sin_averia}</div>${sections}
       <p style="color:#888;font-size:11px;margin-top:10px">El gasto corresponde a los materiales que salieron del almacén para cada equipo (cantidad × costo). La columna Caso cruza las averías con la última inspección del equipo.</p>`;
-    const html = pdfDocument({ title: 'Reporte de averías + inspección', subtitle: `${universe.length} equipo(s)`, body });
+    const subFlota = chipsFiltrosFlota.length > 0
+      ? ` · Filtros: ${chipsFiltrosFlota.map((c) => `${c.prefijo.replace(/^[^\wÁÉÍÓÚÑáéíóúñ]+\s*/, '')}: ${c.label}`).join(', ')}`
+      : '';
+    const html = pdfDocument({ title: 'Reporte de averías + inspección', subtitle: `${universe.length} equipo(s)${subFlota}`, body });
     await exportPdf(html, 'Reporte de averias e inspeccion');
   };
 
@@ -849,7 +931,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
   // la avería de ayer y abajo con la de marzo. Es lo correcto — son dos papeles
   // distintos y cada uno tiene su edad.
   const { averiaGroups, averiaGroupsViejas, averiasViejasTotal } = useMemo(() => {
-    const shown = reqs.filter((r) => r.status === 'pendiente' && matchesQ(
+    const shown = reqsFiltradas.filter((r) => r.status === 'pendiente' && matchesQ(
       r.code, r.company, r.tipo, matLabel(r.material), r.notes, r.plate, r.serial,
       r.requestedByName, r.sector, r.parroquia, r.referencia,
     ));
@@ -864,13 +946,13 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
       averiaGroupsViejas: agruparAveriasPorEmpresa(viejas, 'viejo·'),
       averiasViejasTotal: viejas.length,
     };
-  }, [reqs, nq]);
+  }, [reqsFiltradas, nq]);
 
   // HORÓMETROS: todas las máquinas activas con sus horas acumuladas y lo que falta
   // para el mantenimiento (objetivo = HOROMETRO_UMBRAL_ALTA). Buscable por TODAS las
   // características (máquina, serial, placa, empresa, encargado, ubicación/referencia, tipo).
   const horometroList = useMemo(() => {
-    const arr = machines.map((m) => {
+    const arr = machinesFiltradas.map((m) => {
       const acum = horasAcumuladas(m.last_horometro, m.horometro_base);
       const alerta = horometroAlertaDe(m.last_horometro, m.horometro_base);
       const restante = acum != null ? Math.round((HOROMETRO_UMBRAL_ALTA - acum) * 100) / 100 : null;
@@ -886,7 +968,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
     });
     // Más cerca del mantenimiento primero; empate → A→Z natural por código.
     return filtered.sort((a, b) => (b.acum ?? -1) - (a.acum ?? -1) || cmpText(a.m.code, b.m.code));
-  }, [machines, horoByMachine, asigByMachine, nq]);
+  }, [machinesFiltradas, horoByMachine, asigByMachine, nq]);
 
   const matchesRep = (r: Rep) => matchesQ(r.code, r.company, r.machineTipo, r.tipo, r.estimated_note, r.work_done, r.createdByName, r.closedByName);
   // Expedientes de taller que le tocan a ESTA sección: los preventivos son de
@@ -913,7 +995,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
 
   const histPickerList = useMemo(() => {
     const q = norm(histPickerQ.trim());
-    return machines.filter((m) => {
+    return machinesFiltradas.filter((m) => {
       if (!q) return true;
       return norm(m.code).includes(q) ||
         norm(m.company).includes(q) ||
@@ -921,9 +1003,22 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
         (m.serial && norm(m.serial).includes(q)) ||
         (m.tipo && norm(m.tipo).includes(q));
     });
-  }, [machines, histPickerQ]);
+  }, [machinesFiltradas, histPickerQ]);
 
-  const repsSeccion = useMemo(() => repairs.filter((r) => esPreventiva(r) !== esServicio), [repairs, esServicio]);
+  const repsSeccion = useMemo(
+    () =>
+      repairs.filter(
+        (r) =>
+          esPreventiva(r) !== esServicio &&
+          pasaFiltrosRegistroPorMaquina(
+            { machineryId: r.machinery_id, fallbackCompany: r.company, fallbackTipo: r.machineTipo },
+            machById,
+            filtrosFlota,
+            ctxFiltro,
+          ),
+      ),
+    [repairs, esServicio, machById, filtrosFlota, ctxFiltro],
+  );
   const enReparacion = useMemo(() => repsSeccion.filter((r) => r.status === 'en_reparacion' && matchesRep(r)), [repsSeccion, nq]);
   const historial = useMemo(
     () => repsSeccion.filter((r) => {
@@ -941,7 +1036,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
   // había forma de verlo. Queja del cliente (17-ago-2026): "marqué una como realizado y
   // no me quedó ningún registro en el historial".
   const averiasResueltas = useMemo(
-    () => (!esServicio ? [] : reqs
+    () => (!esServicio ? [] : reqsFiltradas
       .filter((r) => {
         if (r.status !== 'realizado') return false;
         if (histMachineId && r.machinery_id !== histMachineId) return false;
@@ -949,7 +1044,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
         return matchesQ(r.code, r.company, r.tipo, matLabel(r.material), r.notes, r.plate, r.serial, r.requestedByName, r.resolvedByName);
       })
       .sort((a, b) => String(b.resolved_at ?? b.created_at).localeCompare(String(a.resolved_at ?? a.created_at)))),
-    [reqs, nq, esServicio, histMachineId, histFechaDesde, histFechaHasta],
+    [reqsFiltradas, nq, esServicio, histMachineId, histFechaDesde, histFechaHasta],
   );
 
   const preventivosFiltrados = useMemo(
@@ -957,11 +1052,12 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
       .filter((s) => {
         if (s.anulado) return false;
         if (histMachineId && s.machinery_id !== histMachineId) return false;
+        if (!pasaFiltrosRegistroPorMaquina({ machineryId: s.machinery_id }, machById, filtrosFlota, ctxFiltro)) return false;
         if (!matchHistorialDates(s.fecha_servicio, s.fecha_servicio)) return false;
         const mac = machById.get(s.machinery_id);
         return matchesQ(mac?.code, mac?.company, mac?.tipo, mac?.plate, mac?.serial, s.notas, s.realizado_por_nombre);
       })),
-    [preventivosHist, esServicio, histMachineId, histFechaDesde, histFechaHasta, nq, machById],
+    [preventivosHist, esServicio, histMachineId, histFechaDesde, histFechaHasta, nq, machById, filtrosFlota, ctxFiltro],
   );
 
   const exportHistorialPdf = async () => {
@@ -1043,14 +1139,18 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
         </tr>`;
       }).join('');
 
+      const textoFiltrosFlota = chipsFiltrosFlota.length > 0
+        ? ` &nbsp;|&nbsp; <b>Flota:</b> ${chipsFiltrosFlota.map((c) => `${esc(c.prefijo)}: <span style="font-weight:700">${esc(c.label)}</span>`).join(' · ')}`
+        : '';
+
       const filterBox = `
         <div class="filter-summary">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <div>
               <b>Filtros aplicados:</b> ${selectedHistMachine
                 ? `Maquinaria puntual: <span style="color:#1E3A5F;font-weight:800">${esc(selectedHistMachine.code)}</span> (Placa: <span style="font-weight:800">${esc(selectedHistMachine.plate || 'Sin placa')}</span> · ${esc(selectedHistMachine.company)})`
-                : `Maquinaria: <span style="font-weight:700">Todas las maquinarias (${machSet.size} registradas)</span>`
-              } &nbsp;|&nbsp; <b>Período:</b> ${rangoLabel}
+                : `Maquinaria: <span style="font-weight:700">${tieneFiltrosFlota ? `Flota filtrada (${machSet.size} equipos)` : `Todas las maquinarias (${machSet.size} registradas)`}</span>`
+              } &nbsp;|&nbsp; <b>Período:</b> ${rangoLabel}${textoFiltrosFlota}
             </div>
             <div>
               <b>Total eventos:</b> <span style="font-weight:800;color:#1E3A5F">${totalItems}</span>
@@ -1217,12 +1317,12 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
     }
   };
 
-  const pickerList = machines.filter((m) => {
+  const pickerList = machinesFiltradas.filter((m) => {
     const q = norm(pickerQ.trim());
     return !q || norm(m.code).includes(q) || norm(m.company).includes(q) || (m.plate && norm(m.plate).includes(q)) || (m.serial && norm(m.serial).includes(q)) || (m.tipo && norm(m.tipo).includes(q));
   });
 
-  const pendientes = reqs.filter((r) => r.status === 'pendiente').length;
+  const pendientes = reqsFiltradas.filter((r) => r.status === 'pendiente').length;
   const enRepCount = repsSeccion.filter((r) => r.status === 'en_reparacion').length;
 
   // Título de la sección (encabezado, pantalla "Sin acceso" y menús).
@@ -1288,7 +1388,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
             <Text style={{ color: colors.dangerSoftText, fontWeight: '800', fontSize: 13 }}>🔴 {paradasStale.length} máquina(s) parada(s) hace más de {PARADA_STALE_HOURS}h sin resolver {paradasOpen ? '▾' : '▸'}</Text>
             {paradasOpen ? paradasStale.map((p) => (
               <View key={p.id} style={{ marginTop: spacing.sm, backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, padding: spacing.sm }}>
-                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>🚜 {p.code}</Text>
+                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>🚜 {etiquetaMaquinaConPlaca(p.code, p.plate ?? machById.get(p.machinery_id)?.plate)}</Text>
                 <Text style={{ color: colors.muted, fontSize: 12 }}>🏢 {p.company}</Text>
                 {p.notes ? <Text style={{ color: colors.muted, fontSize: 12 }} numberOfLines={2}>📝 {p.notes}</Text> : null}
                 <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 12, marginTop: 2 }}>Parada hace {horasDesde(p.created_at)} h · desde {fmtDT(p.created_at)}</Text>
@@ -1309,7 +1409,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
             <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>⏱️ {horometroAlertas.length} máquina(s) próxima(s) a mantenimiento {horoOpen ? '▾' : '▸'}</Text>
             {horoOpen ? horometroAlertas.map(({ m, alerta }) => (
               <View key={m.id} style={{ marginTop: spacing.sm, backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, padding: spacing.sm }}>
-                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>🚜 {m.code}{m.serial ? ` · #️⃣ ${m.serial}` : ''}</Text>
+                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>🚜 {etiquetaMaquinaConPlaca(m.code, m.plate)}{m.serial ? ` · #️⃣ ${m.serial}` : ''}</Text>
                 {m.tipo ? <Text style={{ color: colors.muted, fontSize: 12 }}>🏷️ {m.tipo}</Text> : null}
                 <Text style={{ color: colors.muted, fontSize: 12 }}>🏢 {m.company}</Text>
                 <Text style={{ color: alerta.color, fontWeight: '800', fontSize: 12, marginTop: 2 }}>Próxima a mantenimiento · {alerta.label} · {alerta.horas} h acumuladas</Text>
@@ -1347,14 +1447,22 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
         ) : null}
       </View>
 
+      <MantenimientoFiltrosBar
+        filtros={filtrosFlota}
+        onChange={setFiltrosFlota}
+        catalogo={catalogoFiltros}
+        totalMaquinas={machines.length}
+        maquinasFiltradas={machinesFiltradas.length}
+      />
+
       <TextInput value={query} onChangeText={setQuery} placeholder={tab === 'horometros' ? '🔎 Máquina, serial, placa, empresa, encargado, inspector, ubicación…' : '🔎 Máquina, empresa, placa, serial, material, nota, quién reportó…'} placeholderTextColor={colors.muted} style={{ ...input, marginBottom: spacing.sm }} />
 
       {loading ? (
         <Loading />
       ) : tab === 'servicios' ? (
-        <ServicioRegistroTab machines={machines} reqs={reqs} canWrite={canWrite} uid={uid} />
+        <ServicioRegistroTab machines={machines} reqs={reqs} canWrite={canWrite} uid={uid} allowedMachineIds={allowedMachineIds} />
       ) : tab === 'informe' ? (
-        <InformeTecnicoTab machines={machines} canWrite={canWrite} uid={uid} />
+        <InformeTecnicoTab machines={machines} canWrite={canWrite} uid={uid} allowedMachineIds={allowedMachineIds} />
       ) : tab === 'averias' ? (
         (() => {
           // UN SOLO pintor de grupos para las DOS listas (las de estos días y las
@@ -1503,12 +1611,12 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
         })()
       ) : tab === 'reparacion' ? (
         enReparacion.length === 0 ? (
-          <EmptyState title={esServicio ? 'Ninguna máquina en reparación' : 'Ninguna máquina en mantenimiento'} subtitle={esServicio ? 'Usa “🔧 Enviar a reparación” para registrar una salida al taller.' : 'Usa “🧰 Enviar a mantenimiento” cuando le toque el servicio programado a una máquina.'} />
+          <EmptyState title={esServicio ? 'Ninguna máquina en reparación' : 'Ninguna máquina en mantenimiento'} subtitle={tieneFiltrosFlota ? 'Ninguna máquina de los filtros actuales está en el taller.' : (esServicio ? 'Usa “🔧 Enviar a reparación” para registrar una salida al taller.' : 'Usa “🧰 Enviar a mantenimiento” cuando le toque el servicio programado a una máquina.')} />
         ) : (
           enReparacion.map((r) => (
             <Card key={r.id}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15, flex: 1 }}>{r.code}</Text>
+                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15, flex: 1 }}>{etiquetaMaquinaConPlaca(r.code, r.plate ?? machById.get(r.machinery_id)?.plate)}</Text>
                 <Badge {...TIPO_BADGE(r.tipo)} />
               </View>
               {r.machineTipo ? <Text style={{ color: colors.muted, fontSize: 12 }}>🏷️ {r.machineTipo}</Text> : null}
@@ -1526,7 +1634,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
       ) : tab === 'historial' ? (
         (() => {
           const totalHistorial = averiasResueltas.length + historial.length + preventivosFiltrados.length;
-          const hasActiveFilters = !!(histMachineId || histFechaDesde || histFechaHasta);
+          const hasActiveFilters = !!(histMachineId || histFechaDesde || histFechaHasta || tieneFiltrosFlota);
 
           return (
             <>
@@ -2058,6 +2166,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
             if (statById.has(id)) return;
             const mac = machById.get(id); // rendimiento: índice en vez de machines.find()
             if (!mac) return; // inspección de un equipo ya inactivo/borrado
+            if (tieneFiltrosFlota && !pasaFiltrosMantenimientoMaquina(mac, filtrosFlota, ctxFiltro)) return;
             universe.push({ id, code: mac.code, company: mac.company, plate: mac.plate, serial: mac.serial, clasificacion: mac.clasificacion, tipo: mac.tipo ?? null, total: 0, byMat: {} });
           });
           if (universe.length === 0) return <EmptyState title="Sin averías ni inspecciones" subtitle="Cuando se reporten averías o inspecciones podrás ver aquí el reporte y el dashboard." />;
@@ -2120,18 +2229,16 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
               </Card>
 
               {/* Filtro por CASO (los 3 estados) con su conteo */}
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: spacing.sm }}>
-                <View style={{ flexDirection: 'row', gap: spacing.xs }}>
-                  {([['all', `Todos (${byClas.length})`, colors.brand], ['con', `🔧🔍 Avería + insp. (${casoCount.con})`, colors.warning], ['sin_insp', `🔧 Avería sin insp. (${casoCount.sin_insp})`, colors.danger], ['sin_averia', `🔍 Insp. sin avería (${casoCount.sin_averia})`, colors.infoSoftBorder]] as const).map(([k, label, col]) => {
-                    const on = repCaseFilter === k;
-                    return (
-                      <TouchableOpacity key={k} onPress={() => setRepCaseFilter(k)} style={{ paddingVertical: spacing.xs, paddingHorizontal: spacing.md, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? col : colors.border, backgroundColor: on ? col : colors.surfaceAlt }}>
-                        <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{label}</Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-              </ScrollView>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm }}>
+                {([['all', `Todos (${byClas.length})`, colors.brand], ['con', `🔧🔍 Avería + insp. (${casoCount.con})`, colors.warning], ['sin_insp', `🔧 Avería sin insp. (${casoCount.sin_insp})`, colors.danger], ['sin_averia', `🔍 Insp. sin avería (${casoCount.sin_averia})`, colors.infoSoftBorder]] as const).map(([k, label, col]) => {
+                  const on = repCaseFilter === k;
+                  return (
+                    <TouchableOpacity key={k} onPress={() => setRepCaseFilter(k)} style={{ paddingVertical: spacing.xs, paddingHorizontal: spacing.md, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? col : colors.border, backgroundColor: on ? col : colors.surfaceAlt }}>
+                      <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{label}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
 
               {/* Agrupador */}
               <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: spacing.sm }}>
@@ -2147,18 +2254,16 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
 
               {/* Filtro por tipo de maquinaria (clasificación) */}
               {clasValues.length > 1 ? (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: spacing.sm }}>
-                  <View style={{ flexDirection: 'row', gap: spacing.xs }}>
-                    {['__all__', ...clasValues].map((c) => {
-                      const on = repClasFilter === c;
-                      return (
-                        <TouchableOpacity key={c} onPress={() => setRepClasFilter(c)} style={{ paddingVertical: spacing.xs, paddingHorizontal: spacing.md, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt }}>
-                          <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{c === '__all__' ? 'Todos' : c}</Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                </ScrollView>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm }}>
+                  {['__all__', ...clasValues].map((c) => {
+                    const on = repClasFilter === c;
+                    return (
+                      <TouchableOpacity key={c} onPress={() => setRepClasFilter(c)} style={{ paddingVertical: spacing.xs, paddingHorizontal: spacing.md, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt }}>
+                        <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{c === '__all__' ? 'Todos' : c}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
               ) : null}
 
               {/* Exportar PDF */}
