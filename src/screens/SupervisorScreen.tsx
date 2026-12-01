@@ -55,6 +55,8 @@ import { generateMyShiftReceipt } from '../lib/inspectorReport';
 import {
   cargarFilasControlHorometros,
   generarControlHorometrosPdf,
+  calcularSumatoriasControlHorometros,
+  horasSumaTxt,
   diaSemanaCaracas,
   CHO_OPCIONES_DEFECTO,
   type FilaControlHorometros,
@@ -62,6 +64,7 @@ import {
   type ChoColumnasConfig,
   type ChoLogosConfig,
   type ChoAgrupacion,
+  type ChoTurno,
 } from '../lib/controlHorometrosInspectorPdf';
 import { isPhoneDevice } from '../lib/device';
 import InspectorHeaderBar from '../components/redesign/InspectorHeaderBar';
@@ -1706,12 +1709,17 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
   //    selector de inspectores — al inspector de a pie no, él solo saca la suya.
   const puedeControlHorometros = !!fixedShift || role === 'supervisor' || puedeCoordinar;
   const [choOpen, setChoOpen] = useState(false);
+  const [choShift, setChoShift] = useState<ChoTurno>('both');
   const [choBusy, setChoBusy] = useState(false);
   const [choDescargando, setChoDescargando] = useState(false);
   const [choFilas, setChoFilas] = useState<FilaControlHorometros[] | null>(null);
   const [choObs, setChoObs] = useState<Record<string, string>>({});
   const [choOptsOpen, setChoOptsOpen] = useState(false);
   const [choOpciones, setChoOpciones] = useState<ChoOpcionesPdf>(CHO_OPCIONES_DEFECTO);
+  const choSumatorias = useMemo(
+    () => calcularSumatoriasControlHorometros(choFilas ?? []),
+    [choFilas],
+  );
   // Inspectores elegidos (solo coordinador/admin): null = yo; array = uno o varios inspectores.
   // La lista sale del mismo cálculo de las filas (mismo turno/día), así nunca ofrece a alguien que no saldría.
   const [choInspectoresSel, setChoInspectoresSel] = useState<string[] | null>(null);
@@ -1726,7 +1734,7 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
     setChoBusy(true); setChoFilas(null);
     cargarFilasControlHorometros({
       date: receiptDayEff,
-      shift: receiptShiftEff,
+      shift: choShift,
       inspectorName: choInspectoresEff[0],
       inspectorNames: choInspectoresEff,
     })
@@ -1745,14 +1753,14 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
       .catch(() => { if (vivo) setChoFilas([]); })
       .finally(() => { if (vivo) setChoBusy(false); });
     return () => { vivo = false; };
-  }, [choOpen, receiptDayEff, receiptShiftEff, choInspectoresKey]);
+  }, [choOpen, receiptDayEff, choShift, choInspectoresKey]);
   const descargarControlHorometros = async () => {
     if (choDescargando || !choFilas) return;
     setChoDescargando(true);
     try {
       await generarControlHorometrosPdf({
         date: receiptDayEff,
-        shift: receiptShiftEff,
+        shift: choShift,
         inspectorName: choInspectoresEff[0],
         inspectorNames: choInspectoresEff,
         filas: choFilas,
@@ -4755,11 +4763,15 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
               </TouchableOpacity>
             </View>
             <View style={{ flexDirection: 'row', gap: spacing.xs, marginBottom: spacing.xs }}>
-              {(['day', 'night'] as const).map((s) => {
-                const on = receiptShiftEff === s;
+              {([
+                { k: 'both', label: '☀️🌙 Día y Noche' },
+                { k: 'day', label: '☀️ Asig. Día' },
+                { k: 'night', label: '🌙 Asig. Noche' },
+              ] as { k: ChoTurno; label: string }[]).map((s) => {
+                const on = choShift === s.k;
                 return (
-                  <TouchableOpacity key={s} onPress={() => setReceiptShift(s)} style={{ flex: 1, alignItems: 'center', paddingVertical: 6, borderRadius: radius.md, borderWidth: 1, borderColor: on ? colors.primary : colors.border, backgroundColor: on ? colors.primary : colors.surfaceAlt }}>
-                    <Text style={{ color: on ? '#fff' : colors.text, fontWeight: '800', fontSize: 12.5 }}>{s === 'day' ? '☀️ Día' : '🌙 Noche'}</Text>
+                  <TouchableOpacity key={s.k} onPress={() => setChoShift(s.k)} style={{ flex: 1, alignItems: 'center', paddingVertical: 6, borderRadius: radius.md, borderWidth: 1, borderColor: on ? colors.primary : colors.border, backgroundColor: on ? colors.primary : colors.surfaceAlt }}>
+                    <Text style={{ color: on ? '#fff' : colors.text, fontWeight: '800', fontSize: 11.5 }}>{s.label}</Text>
                   </TouchableOpacity>
                 );
               })}
@@ -4849,10 +4861,14 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
                         { k: 'empresa', label: 'Empresa' },
                         { k: 'placaSerial', label: 'Placa / Serial' },
                         { k: 'nombreMaquina', label: 'Nombre máquina' },
-                        { k: 'horoInicio', label: 'Horóm. Inicio' },
-                        { k: 'horaInicio', label: 'Hora Inicio' },
-                        { k: 'horoFinal', label: 'Horóm. Final' },
-                        { k: 'horaFinal', label: 'Hora Final' },
+                        { k: 'horoIniDia', label: '☀️ Horóm. Inicial Día' },
+                        { k: 'horoFinDia', label: '☀️ Horóm. Final Día' },
+                        { k: 'horasDia', label: '☀️ Total Día' },
+                        { k: 'horoIniNoche', label: '🌙 Horóm. Inicial Noche' },
+                        { k: 'horoFinNoche', label: '🌙 Horóm. Final Noche' },
+                        { k: 'horasNoche', label: '🌙 Total Noche' },
+                        { k: 'horasAmbos', label: '∑ Total Ambos' },
+                        { k: 'horasReloj', label: '⏱ Horas reloj' },
                         { k: 'frente', label: 'Frente' },
                         { k: 'observacion', label: 'Observación' },
                       ] as { k: keyof ChoColumnasConfig; label: string }[]).map((col) => {
@@ -4870,6 +4886,18 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
                           </TouchableOpacity>
                         );
                       })}
+                      <TouchableOpacity
+                        onPress={() => setChoOpciones((prev) => ({ ...prev, mostrarResumen: !prev.mostrarResumen }))}
+                        style={{ paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: choOpciones.mostrarResumen ? '#0284C7' : colors.border, backgroundColor: choOpciones.mostrarResumen ? '#0284C7' : colors.surface }}
+                      >
+                        <Text style={{ color: choOpciones.mostrarResumen ? '#fff' : colors.muted, fontWeight: '700', fontSize: 11 }}>{choOpciones.mostrarResumen ? '✓ ' : '✕ '}Cuadro sumatorias</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => setChoOpciones((prev) => ({ ...prev, mostrarSubtotales: !prev.mostrarSubtotales }))}
+                        style={{ paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: choOpciones.mostrarSubtotales ? '#0284C7' : colors.border, backgroundColor: choOpciones.mostrarSubtotales ? '#0284C7' : colors.surface }}
+                      >
+                        <Text style={{ color: choOpciones.mostrarSubtotales ? '#fff' : colors.muted, fontWeight: '700', fontSize: 11 }}>{choOpciones.mostrarSubtotales ? '✓ ' : '✕ '}Subtotales por grupo</Text>
+                      </TouchableOpacity>
                       <TouchableOpacity
                         onPress={() => setChoOpciones((prev) => ({ ...prev, mostrarFirma: !prev.mostrarFirma }))}
                         style={{ paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: choOpciones.mostrarFirma ? '#0284C7' : colors.border, backgroundColor: choOpciones.mostrarFirma ? '#0284C7' : colors.surface }}
@@ -4908,37 +4936,65 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
             ) : null}
 
             <Text style={{ color: colors.muted, fontSize: 11, marginBottom: spacing.xs }}>
-              Empresa, placa, horómetros, horas y frente salen de lo ya registrado y NO se tocan.
+              Trae el horómetro de Día y de Noche de cada máquina con su sumatoria por turno y total.
               Aquí solo escribes la observación de cada máquina (opcional).
             </Text>
+
+            {!choBusy && choFilas && choFilas.length > 0 ? (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.xs }}>
+                <View style={{ flex: 1, minWidth: 92, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FCD34D', borderRadius: radius.md, paddingHorizontal: 8, paddingVertical: 5 }}>
+                  <Text style={{ color: '#92400E', fontSize: 9.5, fontWeight: '800' }}>☀️ SUMATORIA DÍA</Text>
+                  <Text style={{ color: '#78350F', fontSize: 13.5, fontWeight: '900' }}>{horasSumaTxt(choSumatorias.totalDia, true)}</Text>
+                </View>
+                <View style={{ flex: 1, minWidth: 92, backgroundColor: '#EEF2FF', borderWidth: 1, borderColor: '#C7D2FE', borderRadius: radius.md, paddingHorizontal: 8, paddingVertical: 5 }}>
+                  <Text style={{ color: '#1E3A8A', fontSize: 9.5, fontWeight: '800' }}>🌙 SUMATORIA NOCHE</Text>
+                  <Text style={{ color: '#1E3A8A', fontSize: 13.5, fontWeight: '900' }}>{horasSumaTxt(choSumatorias.totalNoche, true)}</Text>
+                </View>
+                <View style={{ flex: 1, minWidth: 100, backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#86EFAC', borderRadius: radius.md, paddingHorizontal: 8, paddingVertical: 5 }}>
+                  <Text style={{ color: '#14532D', fontSize: 9.5, fontWeight: '800' }}>∑ AMBOS TURNOS</Text>
+                  <Text style={{ color: '#14532D', fontSize: 13.5, fontWeight: '900' }}>{horasSumaTxt(choSumatorias.totalAmbos, true)}</Text>
+                </View>
+              </View>
+            ) : null}
 
             {choBusy || !choFilas ? (
               <View style={{ paddingVertical: spacing.lg, alignItems: 'center' }}><ActivityIndicator /><Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.xs }}>Cargando lo registrado…</Text></View>
             ) : (
-              <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 380 }}>
+              <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 350 }}>
                 {choFilas.length === 0 ? (
-                  <Text style={{ color: colors.muted, fontSize: 12, textAlign: 'center', paddingVertical: spacing.md }}>Sin máquinas asignadas este turno.</Text>
-                ) : choFilas.map((f, i) => (
-                  <View key={f.machineryId} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, marginBottom: spacing.xs, backgroundColor: colors.surfaceAlt }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 }}>
-                      <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12.5 }}>{i + 1}. {f.etiqueta}</Text>
-                      {choInspectoresEff.length > 1 && f.inspector ? (
-                        <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 10.5 }}>👷 {f.inspector}</Text>
-                      ) : null}
+                  <Text style={{ color: colors.muted, fontSize: 12, textAlign: 'center', paddingVertical: spacing.md }}>Sin máquinas asignadas en este alcance.</Text>
+                ) : choFilas.map((f, i) => {
+                  const txtDia = f.horoIniDia || f.horoFinDia
+                    ? `☀️ Día: ${f.horoIniDia || '—'} → ${f.horoFinDia || '—'}${f.horasDiaTxt ? ` (${f.diaInvalida ? '⚠️ revisar' : `${f.horasDiaTxt} h`})` : ''}`
+                    : '☀️ Día: sin lectura';
+                  const txtNoche = f.horoIniNoche || f.horoFinNoche
+                    ? `🌙 Noche: ${f.horoIniNoche || '—'} → ${f.horoFinNoche || '—'}${f.horasNocheTxt ? ` (${f.nocheInvalida ? '⚠️ revisar' : `${f.horasNocheTxt} h`})` : ''}`
+                    : '🌙 Noche: sin lectura';
+                  return (
+                    <View key={f.machineryId} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, marginBottom: spacing.xs, backgroundColor: colors.surfaceAlt }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 }}>
+                        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12.5 }}>{i + 1}. {f.etiqueta}</Text>
+                        {choInspectoresEff.length > 1 && f.inspector ? (
+                          <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 10.5 }}>👷 {f.inspector}</Text>
+                        ) : null}
+                      </View>
+                      <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>
+                        {[f.empresa || null, f.frente ? `⛏️ ${f.frente}` : null].filter(Boolean).join(' · ')}
+                      </Text>
+                      <Text style={{ color: colors.text, fontSize: 11, fontWeight: '700', marginTop: 2 }}>
+                        {`${txtDia}  ·  ${txtNoche}${f.horasAmbosTxt ? `  ·  ∑ Total: ${f.horasAmbosTxt} h` : ''}`}
+                      </Text>
+                      <TextInput
+                        value={choObs[f.machineryId] ?? ''}
+                        onChangeText={(t) => setChoObs((prev) => ({ ...prev, [f.machineryId]: t }))}
+                        placeholder="📝 Observación (opcional)"
+                        placeholderTextColor={colors.muted}
+                        multiline
+                        style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.xs, marginTop: spacing.xs, color: colors.text, backgroundColor: colors.surface, fontSize: 12.5, minHeight: 36 }}
+                      />
                     </View>
-                    <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>
-                      {[f.empresa || null, f.frente ? `⛏️ ${f.frente}` : null, f.horoInicio ? `H.inicio ${f.horoInicio}` : null, f.horoFinal ? `H.final ${f.horoFinal}` : null, f.horaInicio ? `⏱ ${f.horaInicio}${f.horaFinal ? `–${f.horaFinal}` : ''}` : null].filter(Boolean).join(' · ') || 'Sin registros este turno (saldrá en blanco, como el papel).'}
-                    </Text>
-                    <TextInput
-                      value={choObs[f.machineryId] ?? ''}
-                      onChangeText={(t) => setChoObs((prev) => ({ ...prev, [f.machineryId]: t }))}
-                      placeholder="📝 Observación (opcional)"
-                      placeholderTextColor={colors.muted}
-                      multiline
-                      style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.xs, marginTop: spacing.xs, color: colors.text, backgroundColor: colors.surface, fontSize: 12.5, minHeight: 36 }}
-                    />
-                  </View>
-                ))}
+                  );
+                })}
               </ScrollView>
             )}
 
