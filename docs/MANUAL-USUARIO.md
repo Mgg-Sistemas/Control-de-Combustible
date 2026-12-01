@@ -8702,6 +8702,14 @@ Es la **libreta de deudas** de la empresa. Compras te dice **qué se compró**; 
 *Compras → pestañas 💸 **Por pagar** y 💰 **Por cobrar***, junto a Requerimiento, 🛒 Compras directas, Órdenes,
 Proveedores y Resumen.
 
+> **🧾 Categorización Con factura / Sin factura** *(01/12/2026)*. Tanto en **💸 Por pagar** como en
+> **💰 Por cobrar**, debajo del buscador aparecen tres pastillas con su conteo en vivo: **«🧾 Todas»**,
+> **«✅ Con factura»** y **«⚠️ Sin factura»**. Cuenta como **Con factura** únicamente lo que tiene
+> foto o PDF de factura subida (desde Cuentas o desde Almacén/Requerimiento), sin confundirlo con
+> comprobantes de pago ni presupuestos. Cada tarjeta muestra su etiqueta **«🧾 Con factura»** o
+> **«⚠️ Sin factura»** en la vista plegada, y el filtro aplica en **Actual**, **Kanban**, **Lista** y
+> **Reporte PDF**.
+
 > **🔗 Por pagar, requerimiento y orden van sincronizados** *(29/10/2026)*. Una cuenta que nace de un
 > requerimiento dice arriba **«🔗 Se sincroniza con REQ-…»**. El **proveedor** se cambia en cualquiera de
 > los tres (cuenta, requerimiento u orden) y **gana el último que guarda**; si la cuenta ya está **pagada**,

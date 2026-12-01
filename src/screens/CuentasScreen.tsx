@@ -107,6 +107,14 @@ import {
 } from '../lib/comprasVista';
 import { montosBsCuenta } from '../lib/cuentasBs';
 import {
+  cuentaTieneFacturaSubida,
+  cantidadFacturasSubidas,
+  contarCuentasPorFactura,
+  filtrarCuentasPorFactura,
+  etiquetaFiltroFactura,
+  type FiltroFacturaCuenta,
+} from '../lib/cuentasFactura';
+import {
   extraerReciboPagoCuenta,
   inyectarReciboPagoEnNota,
   extraerComprobanteAbono,
@@ -728,6 +736,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const [fechaDesdeCxp, setFechaDesdeCxp] = useState('');
   const [fechaHastaCxp, setFechaHastaCxp] = useState('');
   const [monedaFiltroCxp, setMonedaFiltroCxp] = useState<'todas' | MonedaRealPago>('todas');
+  const [filtroFactura, setFiltroFactura] = useState<FiltroFacturaCuenta>('todas');
   const permitidosVistaCuentas: readonly ('actual' | 'kanban' | 'lista')[] =
     tipo === 'por_pagar' ? ['actual', 'kanban', 'lista'] : ['actual', 'lista'];
   const [modoVista, setModoVista] = useComprasVista(
@@ -2262,8 +2271,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     toast.success(importe >= abonoDe.saldo ? 'Abono registrado. La cuenta quedó saldada.' : 'Abono registrado.');
   };
 
-  // ── Lista + totales con filtro por empresa (una o varias), fechas y estados de Por Pagar ──
-  const { lista, listaConPagadas, tot, empresaCounts, ordenadas, universo, porEmpresasCounts, tarjetasFiltroCxp } = useMemo(() => {
+  // ── Lista + totales con filtro por empresa (una o varias), fechas, factura y estados de Por Pagar ──
+  const { lista, listaConPagadas, tot, empresaCounts, ordenadas, universo, porEmpresasCounts, tarjetasFiltroCxp, facturaCounts } = useMemo(() => {
     const porCuenta = new Map<string, CuentaAbono[]>();
     abonos.forEach((a) => {
       const arr = porCuenta.get(a.cuenta_id) ?? [];
@@ -2383,12 +2392,16 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           equiposUnicosLabels.length > 0
             ? equiposUnicosLabels.join(' + ')
             : baseCalc.traza.destinoTexto || null;
+        const facturasSubidasCount = cantidadFacturasSubidas(c, reqVincDesglose);
+        const tieneFacturaSubida = cuentaTieneFacturaSubida(c, reqVincDesglose);
         return {
           ...baseCalc,
           desgloseProveedores,
           pagoResuelto,
           equipoGrupo,
           desgloseEquipos,
+          tieneFacturaSubida,
+          facturasSubidasCount,
         };
       });
 
@@ -2479,15 +2492,21 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
 
     const tarjetasCxp = calcularTarjetasFiltroCxp(basePreEstado);
 
-    const vis = basePreEstado
+    const visPreFactura = basePreEstado
       .filter(pasaVerPagadas)
       .filter(pasaFiltroEstadoCxp)
       // Orden: lo más urgente arriba (ver `ordenUrgencia`).
       .sort(ordenUrgencia);
 
-    const visConPagadas = basePreEstado
-      .filter((c) => c.situacion !== 'anulada')
-      .sort(ordenUrgencia);
+    const facturaCounts = contarCuentasPorFactura(visPreFactura);
+    const vis = filtrarCuentasPorFactura(visPreFactura, filtroFactura);
+
+    const visConPagadas = filtrarCuentasPorFactura(
+      basePreEstado
+        .filter((c) => c.situacion !== 'anulada')
+        .sort(ordenUrgencia),
+      filtroFactura,
+    );
 
     // Los totales KPI reflejan el estado filtrado en Por Pagar (o la posición por empresa si está en "Todas").
     const t = calcularTotalesKpiCxp(porEmpresas, vis, tipo, filtroEstadoCxp);
@@ -2498,8 +2517,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     const ord = calc.slice().sort(ordenUrgencia);
     const uni = ord.filter(pasaVerPagadas);
 
-    return { lista: vis, listaConPagadas: visConPagadas, tot: t, empresaCounts: arrEmpresas, ordenadas: ord, universo: uni, porEmpresasCounts: countsCxp, tarjetasFiltroCxp: tarjetasCxp };
-  }, [todas, abonos, tipo, q, verPagadas, hoy, nombreDe, suppliers, tasaBcv, companies, requirements, orders, machinery, vehicles, servicios, empresaSel, configAprobacion, filtroEstadoCxp, modoFechaCxp, campoFechaCxp, fechaDesdeCxp, fechaHastaCxp, monedaFiltroCxp, usarTasaEseDiaGlobal, usarTasaEseDiaCuentasIds, tasasPorFecha]);
+    return { lista: vis, listaConPagadas: visConPagadas, tot: t, empresaCounts: arrEmpresas, ordenadas: ord, universo: uni, porEmpresasCounts: countsCxp, tarjetasFiltroCxp: tarjetasCxp, facturaCounts };
+  }, [todas, abonos, tipo, q, verPagadas, hoy, nombreDe, suppliers, tasaBcv, companies, requirements, orders, machinery, vehicles, servicios, empresaSel, configAprobacion, filtroEstadoCxp, modoFechaCxp, campoFechaCxp, fechaDesdeCxp, fechaHastaCxp, monedaFiltroCxp, filtroFactura, usarTasaEseDiaGlobal, usarTasaEseDiaCuentasIds, tasasPorFecha]);
 
   const itemsVistaCuentas = useMemo<OrdenVistaItem<(typeof lista)[number]>[]>(() => {
     return lista.map((c) => {
@@ -2655,13 +2674,17 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   };
 
   const empresaFiltroTexto = useMemo(() => {
-    if (empresaSel.size === 0) return null;
-    const nombres = empresaCounts.filter((e) => empresaSel.has(e.id)).map((e) => e.name);
-    if (nombres.length === 1) return nombres[0];
-    if (nombres.length === 2) return `${nombres[0]} / ${nombres[1]}`;
-    if (nombres.length > 2) return `SOS LA GUAIRA · ${nombres.length} EMPRESAS`;
-    return null;
-  }, [empresaSel, empresaCounts]);
+    const partes: string[] = [];
+    if (empresaSel.size > 0) {
+      const nombres = empresaCounts.filter((e) => empresaSel.has(e.id)).map((e) => e.name);
+      if (nombres.length === 1) partes.push(nombres[0]);
+      else if (nombres.length === 2) partes.push(`${nombres[0]} / ${nombres[1]}`);
+      else if (nombres.length > 2) partes.push(`SOS LA GUAIRA · ${nombres.length} EMPRESAS`);
+    }
+    const facLbl = etiquetaFiltroFactura(filtroFactura);
+    if (facLbl) partes.push(facLbl.toUpperCase());
+    return partes.length > 0 ? partes.join(' · ') : null;
+  }, [empresaSel, empresaCounts, filtroFactura]);
 
   const copiarTextoPortapapeles = async (texto: string, msgExito = '📋 Datos de pago copiados al portapapeles.') => {
     try {
@@ -3811,6 +3834,35 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         placeholderTextColor={colors.muted}
         style={[inputStyle, { marginBottom: spacing.xs }]}
       />
+
+      {/* 🧾 Categorización por factura subida (aplica en Por pagar y Por cobrar) */}
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.xs, width: '100%' }}>
+        {([
+          ['todas', `🧾 Todas (${facturaCounts.total})`],
+          ['con_factura', `✅ Con factura (${facturaCounts.conFactura})`],
+          ['sin_factura', `⚠️ Sin factura (${facturaCounts.sinFactura})`],
+        ] as const).map(([k, lbl]) => {
+          const on = filtroFactura === k;
+          const activeBg = k === 'con_factura' ? '#15803D' : k === 'sin_factura' ? '#B45309' : colors.brand;
+          return (
+            <TouchableOpacity
+              key={`facf-${k}`}
+              onPress={() => setFiltroFactura(k)}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: radius.pill,
+                borderWidth: 1,
+                borderColor: on ? activeBg : colors.border,
+                backgroundColor: on ? activeBg : colors.surface,
+              }}
+            >
+              <Text style={{ color: on ? '#fff' : colors.text, fontWeight: '800', fontSize: 11.5 }}>{lbl}</Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+
       <TouchableOpacity onPress={() => setVerPagadas((v) => !v)} style={{ alignSelf: 'flex-start', marginBottom: spacing.sm, borderRadius: radius.pill, borderWidth: 1, borderColor: verPagadas ? colors.brand : colors.border, backgroundColor: verPagadas ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
         <Text style={{ color: verPagadas ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>
           {verPagadas ? '✓ Mostrando pagadas y anuladas' : 'Mostrar también pagadas y anuladas'}
@@ -4064,13 +4116,35 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                       onCambio={refetchNotasEspera}
                     />
                   ) : null}
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 3 }}>
                     <View style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 6, paddingVertical: 1 }}>
                       <Text style={{ color: colors.brandText, fontSize: 10, fontWeight: '800' }}>
                         🏢 {c.empresaNombre}
                       </Text>
                     </View>
-                    <Text style={{ color: colors.muted, fontSize: 12, flex: 1 }} numberOfLines={1}>
+                    <View
+                      style={{
+                        backgroundColor: c.tieneFacturaSubida ? colors.successSoftBg : colors.warningSoftBg,
+                        borderWidth: 1,
+                        borderColor: c.tieneFacturaSubida ? colors.successSoftBorder : colors.warningSoftBorder,
+                        borderRadius: radius.pill,
+                        paddingHorizontal: 6,
+                        paddingVertical: 1,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: c.tieneFacturaSubida ? colors.successSoftText : colors.warningSoftText,
+                          fontSize: 10,
+                          fontWeight: '800',
+                        }}
+                      >
+                        {c.tieneFacturaSubida
+                          ? `🧾 Con factura${c.facturasSubidasCount > 1 ? ` (${c.facturasSubidasCount})` : ''}`
+                          : '⚠️ Sin factura'}
+                      </Text>
+                    </View>
+                    <Text style={{ color: colors.muted, fontSize: 12, flex: 1, minWidth: 120 }} numberOfLines={1}>
                       {c.concepto}{c.documento ? ` · ${c.documento}` : ''}
                     </Text>
                   </View>
@@ -5074,7 +5148,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                           }}
                         >
                           <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>
-                            {c.factura_url || extraerFacturaCuenta(c)?.url ? '🧾 Editar / + Fotos Factura' : '🧾 Subir Factura(s)'}
+                            {c.tieneFacturaSubida ? '🧾 Editar / + Fotos Factura' : '🧾 Subir Factura(s)'}
                           </Text>
                         </TouchableOpacity>
                         <TouchableOpacity
