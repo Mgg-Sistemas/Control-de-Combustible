@@ -21,7 +21,7 @@ import { levelMeets } from '../lib/permissions';
 import { norm, onlyDecimal } from '../lib/text';
 import { leerNumero } from '../lib/numeros';
 import { rawCaseField } from '../lib/fonts';
-import { InventoryRequirement, RequirementLine, InventoryLevel, Company, Supplier, RequirementStatus, Machinery, Employee, Cuenta, AuditLog } from '../types/database';
+import { InventoryRequirement, RequirementLine, InventoryLevel, Company, Supplier, RequirementStatus, Machinery, Vehicle, Employee, Cuenta, AuditLog } from '../types/database';
 import { exportPdf, urlToDataUri } from '../lib/pdf';
 import { pickAndUploadRequirementFile, captureAndUploadPhoto, pickAndUploadDocFile, pickAndUploadRequirementFiles, pickAndUploadDocFiles, optimizarAssetParaSubir } from '../lib/photo';
 import {
@@ -69,6 +69,12 @@ import { capturarPresupuestoDeFila, itemConTasaDeHoy, presupuestoOriginalDeItem,
 import { caracasPartsOf } from '../lib/caracasDay';
 import { EditarSoporteReqModal, type TipoSoporteReq } from '../components/EditarSoporteReqModal';
 import { machineLabel, machineMatches } from '../lib/machineLabel';
+import {
+  coincideBusquedaMaquinaria,
+  coincideBusquedaVehiculo,
+  etiquetaMaquinariaConPlaca,
+  etiquetaVehiculoConPlaca,
+} from '../lib/serviciosManoObra';
 // 👤 Quién solicitó / quién autorizó, para qué (vehículo o maquinaria), a qué
 //    área, y las observaciones del final (20-oct-2026, a pedido).
 import { PersonaNominaPicker } from '../components/PersonaNominaPicker';
@@ -528,8 +534,9 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
   const [empresaPagadoraId, setEmpresaPagadoraId] = useState<string | null>(null);
   const [empresaPagadoraNombre, setEmpresaPagadoraNombre] = useState<string | null>(null);
 
-  // 🚜 Catálogo de maquinaria y personal para selectores con buscador y placa
+  // 🚜 Catálogo de maquinaria y vehículos para selectores con buscador y placa
   const { data: machines } = useTable<Machinery>('machinery', { orderBy: 'code' });
+  const { data: vehicles } = useTable<Vehicle>('vehicles', { orderBy: 'plate' });
 
   // 🧾 Factura Fiscal / Comercial (Proveedor registrado o manual + Nota)
   const [facturaModalOpen, setFacturaModalOpen] = useState(false);
@@ -808,6 +815,10 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
   const [solicitante, setSolicitante] = useState<PersonaElegida>(SIN_PERSONA);
   const [autorizado, setAutorizado] = useState<PersonaElegida>(SIN_PERSONA);
   const [destino, setDestino] = useState<string | null>(null);
+  const [reqMachineryId, setReqMachineryId] = useState<string | null>(null);
+  const [reqVehicleId, setReqVehicleId] = useState<string | null>(null);
+  const [reqPickEquipoOpen, setReqPickEquipoOpen] = useState(false);
+  const [reqBusqEquipo, setReqBusqEquipo] = useState('');
   const [area, setArea] = useState<string>('');
   const [areaLibre, setAreaLibre] = useState(false);     // escribir un área que no está en la lista
   const [condicionesPago, setCondicionesPago] = useState('');
@@ -1966,7 +1977,8 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     setRows([]); setFormatos([]); setRespId(null); setRespNombre(null);
     setPrioridadReq(null); setMotoId(null); setMotoNombre(''); setExtrasAntes(null);
     setSolicitante(SIN_PERSONA); setAutorizado(SIN_PERSONA);
-    setDestino(null); setArea(''); setAreaLibre(false); setCondicionesPago(''); setObservaciones('');
+    setDestino(null); setReqMachineryId(null); setReqVehicleId(null); setReqPickEquipoOpen(false); setReqBusqEquipo('');
+    setArea(''); setAreaLibre(false); setCondicionesPago(''); setObservaciones('');
     setPlanForm(null); setPlanFormAntes('null');
   };
 
@@ -3044,9 +3056,16 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       // 👤 Solicitante, autorizado, destino, área y observaciones (20-oct-2026).
       const conResp = { ...base, responsable_id: respId, responsable_nombre: respNombre };
       const nuevos = camposRequerimiento({ solicitante, autorizado, destino, area, observaciones: conFormatos });
+      const equipoReqPatch = {
+        machinery_id: destino === 'maquinaria' ? reqMachineryId : null,
+        vehicle_id: destino === 'vehiculo' ? reqVehicleId : null,
+      };
       let respGuardado = true;
       let nuevosGuardados = true;
-      let { error } = await supabase.from('inventory_requirements').update({ ...conResp, ...nuevos }).eq('id', editId);
+      let { error } = await supabase.from('inventory_requirements').update({ ...conResp, ...nuevos, ...equipoReqPatch }).eq('id', editId);
+      if (error && /(machinery_id|vehicle_id)/i.test(error.message)) {
+        ({ error } = await supabase.from('inventory_requirements').update({ ...conResp, ...nuevos }).eq('id', editId));
+      }
       // Si el SQL de iva_alicuota aún no se corrió, reintenta sin ella
       if (error && /iva_alicuota/i.test(error.message)) {
         delete (conResp as any).iva_alicuota;
@@ -3086,6 +3105,8 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
             const patchCxpEdit: Record<string, any> = {
               nota: nuevaNotaCxp,
               alicuota_iva: alicNum,
+              machinery_id: destino === 'maquinaria' ? reqMachineryId : null,
+              vehicle_id: destino === 'vehiculo' ? reqVehicleId : null,
               updated_at: nowISO(),
             };
             if (montoEditConIva > 0) patchCxpEdit.monto = montoEditConIva;
@@ -3132,6 +3153,10 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     //    y las observaciones. Mismo trato defensivo que el responsable.
     let nuevosCampos: Record<string, any> = camposRequerimiento({ solicitante, autorizado, destino, area, observaciones: conFormatos });
     let nuevosFaltaSql = false;
+    let equipoCampos: Record<string, any> = {
+      machinery_id: destino === 'maquinaria' ? reqMachineryId : null,
+      vehicle_id: destino === 'vehiculo' ? reqVehicleId : null,
+    };
     let ivaCampos: Record<string, any> = { iva_alicuota: alicNum };
     let insertedId: string | null = null;
     for (let intento = 0; intento < 6 && !saved; intento++) {
@@ -3146,9 +3171,10 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       // leemos el código REAL que quedó para mostrarlo.
       const { data: inserted, error } = await supabase.from('inventory_requirements').insert({
         code, title: title.trim() || null, note: note.trim() || null, company_id: companyId, supplier_id: supplierIdEfectivo, status: 'pendiente', items,
-        requested_by: uid, requested_by_name: reqName, ...adj, ...respCampos, ...nuevosCampos, ...empresaCampos, ...ivaCampos,
+        requested_by: uid, requested_by_name: reqName, ...adj, ...respCampos, ...nuevosCampos, ...empresaCampos, ...ivaCampos, ...equipoCampos,
       }).select('id, code').single();
       if (!error) { if ((inserted as any)?.code) code = (inserted as any).code; insertedId = (inserted as any)?.id ?? null; saved = true; break; }
+      if (Object.keys(equipoCampos).length && /(machinery_id|vehicle_id)/i.test(error.message)) { equipoCampos = {}; intento--; continue; }
       // Falta la columna de iva_alicuota: se reintenta sin ella
       if (Object.keys(ivaCampos).length && /iva_alicuota/i.test(error.message)) { ivaCampos = {}; intento--; continue; }
       // Falta la columna de empresa pagadora: se reintenta sin ella
@@ -3204,7 +3230,11 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     //    formulario se ve igual que siempre.
     setSolicitante({ nombre: r.solicitante_nombre ?? null, employeeId: r.solicitante_employee_id ?? null });
     setAutorizado({ nombre: r.autorizado_nombre ?? null, employeeId: r.autorizado_employee_id ?? null });
-    setDestino(r.destino_tipo ?? null);
+    setDestino(r.destino_tipo ?? (r.machinery_id ? 'maquinaria' : r.vehicle_id ? 'vehiculo' : null));
+    setReqMachineryId(r.machinery_id ?? null);
+    setReqVehicleId(r.vehicle_id ?? null);
+    setReqPickEquipoOpen(false);
+    setReqBusqEquipo('');
     setArea(r.area ?? '');
     setAreaLibre(false);
     setCondicionesPago(extraerCondicionesPago(r.observaciones));
@@ -5920,12 +5950,109 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                 {[{ key: null as string | null, chip: 'Sin especificar' }, ...DESTINOS].map((d) => {
                   const on = destino === d.key;
                   return (
-                    <TouchableOpacity key={d.key ?? '__none__'} onPress={() => setDestino(d.key)} style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
+                    <TouchableOpacity
+                      key={d.key ?? '__none__'}
+                      onPress={() => {
+                        setDestino(d.key);
+                        setReqPickEquipoOpen(false);
+                        if (d.key !== 'maquinaria') setReqMachineryId(null);
+                        if (d.key !== 'vehiculo') setReqVehicleId(null);
+                      }}
+                      style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}
+                    >
                       <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{d.chip}</Text>
                     </TouchableOpacity>
                   );
                 })}
               </View>
+
+              {(destino === 'maquinaria' || destino === 'vehiculo') ? (() => {
+                const esVeh = destino === 'vehiculo';
+                const selMaq = !esVeh && reqMachineryId ? machines.find((m) => m.id === reqMachineryId) : null;
+                const selVeh = esVeh && reqVehicleId ? vehicles.find((v) => v.id === reqVehicleId) : null;
+                const selLabel = selMaq
+                  ? etiquetaMaquinariaConPlaca(selMaq)
+                  : selVeh
+                    ? etiquetaVehiculoConPlaca(selVeh)
+                    : '';
+                return (
+                  <View style={{ marginTop: spacing.xs, gap: 4 }}>
+                    <Text style={{ color: colors.muted, fontSize: 12 }}>
+                      {esVeh ? '🚗 ¿Para cuál vehículo o moto? (con Placa)' : '🚜 ¿Para cuál maquinaria o camión? (con Placa y Serial)'}
+                    </Text>
+                    <TouchableOpacity
+                      onPress={() => {
+                        setReqBusqEquipo('');
+                        setReqPickEquipoOpen((v) => !v);
+                      }}
+                      style={{
+                        backgroundColor: colors.surface,
+                        borderWidth: 1,
+                        borderColor: selLabel ? colors.brand : colors.border,
+                        borderRadius: radius.md,
+                        padding: spacing.sm,
+                        flexDirection: 'row',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <Text style={{ color: selLabel ? colors.text : colors.muted, fontWeight: selLabel ? '800' : '400', fontSize: 12.5, flex: 1 }}>
+                        {esVeh ? '🚗 ' : '🚜 '}
+                        {selLabel || 'Toca para buscar y elegir la unidad exacta (con su Placa)…'}
+                      </Text>
+                      <Text style={{ color: colors.muted, fontSize: 12 }}>▾</Text>
+                    </TouchableOpacity>
+                    {selLabel ? (
+                      <TouchableOpacity onPress={() => { setReqMachineryId(null); setReqVehicleId(null); }}>
+                        <Text style={{ color: colors.danger, fontSize: 11.5, fontWeight: '700' }}>✕ Quitar unidad asignada</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                    {reqPickEquipoOpen ? (
+                      <View style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, padding: 8, gap: 4 }}>
+                        <TextInput
+                          value={reqBusqEquipo}
+                          onChangeText={setReqBusqEquipo}
+                          placeholder="🔎 Busca por código (Payloader), placa, serial (0889) o marca…"
+                          placeholderTextColor={colors.muted}
+                          style={{
+                            backgroundColor: colors.surfaceAlt,
+                            borderWidth: 1,
+                            borderColor: colors.border,
+                            borderRadius: radius.sm,
+                            paddingHorizontal: spacing.sm,
+                            paddingVertical: 6,
+                            color: colors.text,
+                            fontSize: 12.5,
+                          }}
+                        />
+                        <View style={{ maxHeight: 190 }}>
+                          <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled">
+                            {(esVeh
+                              ? vehicles.filter((v) => coincideBusquedaVehiculo(v, reqBusqEquipo)).slice(0, 45)
+                              : machines.filter((m) => coincideBusquedaMaquinaria(m, reqBusqEquipo)).slice(0, 45)
+                            ).map((u: any) => {
+                              const lblU = esVeh ? etiquetaVehiculoConPlaca(u) : etiquetaMaquinariaConPlaca(u);
+                              return (
+                                <TouchableOpacity
+                                  key={u.id}
+                                  onPress={() => {
+                                    if (esVeh) setReqVehicleId(u.id);
+                                    else setReqMachineryId(u.id);
+                                    setReqPickEquipoOpen(false);
+                                  }}
+                                  style={{ paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: colors.border }}
+                                >
+                                  <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>{lblU}</Text>
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </ScrollView>
+                        </View>
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })() : null}
 
               {/* 🏢 Área a la que va dirigido: lista buscable con autocompletado y opción de crear nueva. */}
               <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, marginBottom: 4 }}>Área a la que va dirigido</Text>

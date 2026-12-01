@@ -722,6 +722,10 @@ export interface PurchaseLine {
    *  viejos no existe (= gravado, como siempre). */
   exento?: boolean;
   image_url?: string | null; // foto de referencia de la pieza / producto
+  machinery_id?: string | null;
+  vehicle_id?: string | null;
+  machine_label?: string | null;
+  sistema?: string | null;
 }
 
 export type PurchaseRequestStatus = 'solicitada' | 'aprobada' | 'rechazada' | 'ordenada';
@@ -789,17 +793,28 @@ export interface DirectPurchase {
   foto_producto_url?: string | null;
   foto_producto_name?: string | null;
   note: string | null;
+  machinery_id?: string | null;
+  vehicle_id?: string | null;
   created_by: string | null;
   created_at: string;
 }
 
 // ── SERVICIOS (submódulo de Compras) ────────────────────────────────────────
+export type DestinoServicio = 'maquinaria' | 'vehiculo' | 'obra';
+export type TipoGastoServicio = 'mano_obra' | 'repuesto';
+
 // Un renglón de servicio: categoría + tipo + equipo opcional + cantidad + precio,
 // y OPCIONALMENTE consume un repuesto del inventario (se descuenta del stock).
 export interface ServicioItem {
   categoria: string;
   tipo: string;
+  destino_tipo?: DestinoServicio;
   machinery_id: string | null;
+  vehicle_id?: string | null;
+  area_obra?: string | null;
+  placa?: string | null;
+  sistema?: string;
+  tipo_gasto?: TipoGastoServicio;
   machine_label: string;          // snapshot: nombre · placa · serial · empresa
   qty: number;
   price: number;                  // precio unitario del servicio (para facturar)
@@ -816,6 +831,8 @@ export interface ServicioRecord {
   service_date: string;
   items: ServicioItem[];
   total: number;
+  numero_factura?: string | null;
+  alicuota_iva?: number | null;
   factura_url: string | null;
   factura_type: 'image' | 'pdf' | null;
   factura_name: string | null;
@@ -995,6 +1012,10 @@ export interface RequirementLine {
   // 26-nov-2026: presupuesto con el que se armó el requerimiento (tasa y fecha del día).
   // Se guarda aparte para que actualizar a la tasa de hoy no borre el histórico.
   presupuesto_original?: { price_bs: number; total_bs: number; tasa: number | null; fecha: string | null } | null;
+  machinery_id?: string | null;
+  vehicle_id?: string | null;
+  machine_label?: string | null;
+  sistema?: string | null;
 }
 
 export type RequirementStatus = 'pendiente' | 'aprobado' | 'esperando_recepcion' | 'rechazado' | 'recibido' | 'aclaratoria_solicitada' | 'pagado';
@@ -1026,6 +1047,8 @@ export interface InventoryRequirement {
   autorizado_nombre?: string | null;
   autorizado_employee_id?: string | null;
   destino_tipo?: string | null;       // 'vehiculo' | 'maquinaria'
+  machinery_id?: string | null;
+  vehicle_id?: string | null;
   area?: string | null;               // área a la que va dirigido (ADMINISTRATIVO, COCINA…)
   observaciones?: string | null;      // información adicional, al final del formato
   decided_by: string | null;
@@ -2046,6 +2069,20 @@ export type CuentaEstado = 'pendiente' | 'pagada' | 'anulada';
  *  'por_pagar' usa `supplier_id` (obligatorio, `company_id` null) y
  *  'por_cobrar' usa `company_id` (obligatorio, `supplier_id` null). Un CHECK en
  *  la base lo garantiza. El saldo se calcula en pantalla: `monto − Σ abonos`. */
+export interface CuentaEquipoDesglose {
+  destino_tipo: 'maquinaria' | 'vehiculo' | 'obra';
+  machinery_id?: string | null;
+  vehicle_id?: string | null;
+  area_obra?: string | null;
+  equipo_label: string;
+  placa?: string | null;
+  sistema?: string | null;
+  tipo_gasto?: 'mano_obra' | 'repuesto' | 'mixto' | null;
+  detalle?: string | null;
+  monto_usd: number;
+  factura_nro?: string | null;
+}
+
 export interface Cuenta {
   id: string;
   tipo: CuentaTipo;
@@ -2058,6 +2095,10 @@ export interface Cuenta {
   // 🔗 Requerimiento del que nace la cuenta (la crea req_sync_compra). Ojo: el
   // requerimiento se busca por ESTA columna, nunca por order_id (29-oct-2026).
   inventory_requirement_id?: string | null;
+  servicio_id?: string | null;
+  machinery_id?: string | null;
+  vehicle_id?: string | null;
+  equipos_desglose?: CuentaEquipoDesglose[] | null;
   concepto: string;
   documento: string | null;       // Nº de factura / control / recibo
   factura_url: string | null;     // archivo de la factura (imagen/PDF) en storage

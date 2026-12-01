@@ -53,6 +53,7 @@ function Pastilla({ on, label, onPress, disabled }: { on: boolean; label: string
 export function ReporteCuentasModal({
   tipo,
   lista,
+  listaConPagadas,
   todas,
   universo,
   marcadas,
@@ -68,6 +69,8 @@ export function ReporteCuentasModal({
   tipo: TipoCuentaReporte;
   /** Lo que se ve ahora en la pestaña (con sus filtros). */
   lista: CuentaParaReporte[];
+  /** La lista actual con los mismos filtros de búsqueda/empresa/fecha pero incluyendo ya pagadas. */
+  listaConPagadas?: CuentaParaReporte[];
   /** Todas las cuentas de la pestaña, en el orden de la pantalla. */
   todas: CuentaParaReporte[];
   /** La lista SIN filtro de empresa ni búsqueda: contra ella se decide «FILTRADO». */
@@ -99,6 +102,7 @@ export function ReporteCuentasModal({
   const [empresaModal, setEmpresaModal] = useState<string | null>(null);
   const [busqEmpresaModal, setBusqEmpresaModal] = useState('');
   const [monedaModal, setMonedaModal] = useState<'TODAS' | MonedaRealPago>('TODAS');
+  const [incluirPagadasMaq, setIncluirPagadasMaq] = useState(true);
 
   // Lo elegido se recuerda en este equipo (menos el alcance, que depende de las marcas de ahora).
   useEffect(() => {
@@ -139,7 +143,11 @@ export function ReporteCuentasModal({
     setWopState((prev) => { const n = { ...prev, [k]: v }; guardar(op, logos, n); return n; });
   };
 
-  const elegidasBase = useMemo(() => elegirCuentas(lista, todas, marcadas, op.alcance), [lista, todas, marcadas, op.alcance]);
+  const fuenteLista = useMemo(
+    () => (op.modo === 'maquinas' && incluirPagadasMaq && listaConPagadas ? listaConPagadas : lista),
+    [op.modo, incluirPagadasMaq, listaConPagadas, lista],
+  );
+  const elegidasBase = useMemo(() => elegirCuentas(fuenteLista, todas, marcadas, op.alcance), [fuenteLista, todas, marcadas, op.alcance]);
   const empresasModalOpts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const c of elegidasBase) {
@@ -284,6 +292,13 @@ export function ReporteCuentasModal({
               />
               {tipo === 'por_pagar' ? (
                 <Pastilla
+                  on={op.modo === 'maquinas'}
+                  label="🚜 Desglose por Máquina / Reparaciones"
+                  onPress={() => setOp('modo', 'maquinas')}
+                />
+              ) : null}
+              {tipo === 'por_pagar' ? (
+                <Pastilla
                   on={op.modo === 'credito'}
                   label="💳 Cuentas a Crédito (OC y OS)"
                   onPress={() => setOp('modo', 'credito')}
@@ -293,10 +308,22 @@ export function ReporteCuentasModal({
             <Text style={{ color: colors.muted, fontSize: 11, marginTop: 6 }}>
               {op.modo === 'resumen'
                 ? 'Formato ejecutivo SOS: resumen por método de pago, total de órdenes, totales en $ USD y conversión a Bs, más tarjetas por grupo.'
+                : op.modo === 'maquinas'
+                ? 'Ideal para mecánicos y proveedores (ej. Emilio): agrupa máquina por máquina (con Placa), detalla qué parte se reparó (motor, caja, cajetín, cámaras), separa Mano de Obra vs Repuestos y totaliza lo pagado y pendiente.'
                 : op.modo === 'credito'
                 ? 'Listado exclusivo de cuentas a crédito pendientes (OC y OS), o aviso «Tesorería al día» si no hay pendientes.'
                 : 'Tabla completa con filas individuales y columnas configurables.'}
             </Text>
+            {op.modo === 'maquinas' && listaConPagadas ? (
+              <View style={{ marginTop: 8, paddingTop: 6, borderTopWidth: 1, borderTopColor: colors.border }}>
+                <Toggle
+                  on={incluirPagadasMaq}
+                  label="✅ Incluir también facturas ya pagadas del proveedor / filtro actual"
+                  ayuda="Permite ver todo el historial gastado por máquina con ese mecánico (pagado + pendiente), sin tener que activar «Ver pagadas» afuera."
+                  onPress={() => setIncluirPagadasMaq((v) => !v)}
+                />
+              </View>
+            ) : null}
           </View>
 
           {/* ── 1. QUÉ CUENTAS ── */}
@@ -362,20 +389,31 @@ export function ReporteCuentasModal({
           </View>
 
           {/* ── 2. AGRUPAR ── */}
-          <View style={caja}>
-            <Text style={tituloCaja}>AGRUPAR POR</Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-              {agrupacionesCuentas(tipo).map(([k, label]) => (
-                <Pastilla key={`rca-${k}`} on={op.agrupar === k} label={label} onPress={() => setOp('agrupar', k)} />
-              ))}
+          {op.modo !== 'maquinas' ? (
+            <View style={caja}>
+              <Text style={tituloCaja}>AGRUPAR POR</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {agrupacionesCuentas(tipo).map(([k, label]) => (
+                  <Pastilla key={`rca-${k}`} on={op.agrupar === k} label={label} onPress={() => setOp('agrupar', k)} />
+                ))}
+              </View>
+              <Text style={{ color: colors.muted, fontSize: 11, marginTop: 6 }}>
+                Cada grupo lleva su subtotal y al final va el total general.{op.agrupar === 'vencimiento' ? ' Tramos: vencidas · por vencer (7 días) · al día · sin fecha · pagadas o anuladas.' : ''}
+              </Text>
             </View>
-            <Text style={{ color: colors.muted, fontSize: 11, marginTop: 6 }}>
-              Cada grupo lleva su subtotal y al final va el total general.{op.agrupar === 'vencimiento' ? ' Tramos: vencidas · por vencer (7 días) · al día · sin fecha · pagadas o anuladas.' : ''}
-            </Text>
-          </View>
+          ) : (
+            <View style={caja}>
+              <Text style={tituloCaja}>OPCIONES DEL DESGLOSE POR MÁQUINA</Text>
+              <Toggle
+                on={op.columnas.bs !== false}
+                label="💱 Mostrar equivalente en Bs (con tasa BCV)"
+                onPress={() => setCol('bs', op.columnas.bs === false)}
+              />
+            </View>
+          )}
 
           {/* ── 3. COLUMNAS (solo en tabla detallada) ── */}
-          {op.modo !== 'resumen' ? (
+          {op.modo === 'maquinas' ? null : op.modo !== 'resumen' ? (
             <View style={caja}>
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 4, marginBottom: spacing.xs }}>
                 <Text style={[tituloCaja, { marginBottom: 0 }]}>COLUMNAS ({nColsOn} de {cols.length})</Text>

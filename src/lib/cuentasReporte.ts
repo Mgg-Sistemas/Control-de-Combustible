@@ -101,11 +101,22 @@ export type CuentaParaReporte = {
     pago?: string | null;
     banco?: BancoMinParaResolver | null;
   }[] | null;
+  /** 🚜 Etiqueta principal de máquina / vehículo / obra (siempre con Placa cuando aplica). */
+  equipoGrupo?: string | null;
+  /** 🔧 Renglones desglosados por máquina/sistema (desde Servicios, desglose CXP o detección histórica). */
+  desgloseEquipos?: {
+    equipoLabel: string;
+    sistema?: string | null;
+    tipoGasto?: 'mano_obra' | 'repuesto' | 'mixto' | null;
+    detalle?: string | null;
+    montoUsd: number;
+    facturaNro?: string | null;
+  }[] | null;
 };
 
 export type AlcanceCuentas = 'marcadas' | 'todas';
-export type AgruparCuentas = 'ninguno' | 'contraparte' | 'empresa' | 'estado' | 'vencimiento' | 'mes';
-export type ModoReporteCuentas = 'detallado' | 'resumen' | 'credito';
+export type AgruparCuentas = 'ninguno' | 'contraparte' | 'empresa' | 'equipo' | 'estado' | 'vencimiento' | 'mes';
+export type ModoReporteCuentas = 'detallado' | 'resumen' | 'credito' | 'maquinas';
 
 export type ColumnaCuenta =
   | 'contraparte' | 'empresa' | 'concepto' | 'documento' | 'condiciones' | 'nota' | 'emision' | 'vence'
@@ -176,6 +187,7 @@ export function agrupacionesCuentas(tipo: TipoCuentaReporte): [AgruparCuentas, s
     ['ninguno', 'Sin agrupar'],
     ['contraparte', contraparteLabel(tipo)],
     ['empresa', 'Empresa'],
+    ...(tipo === 'por_pagar' ? ([['equipo', 'Máquina / Equipo u Obra']] as [AgruparCuentas, string][]) : []),
     ['estado', 'Estado'],
     ['vencimiento', 'Vencimiento'],
     ['mes', 'Mes de emisión'],
@@ -284,6 +296,12 @@ function grupoDe(c: CuentaParaReporte, agrupar: AgruparCuentas, tipo: TipoCuenta
       const n = limpio(c.empresaNombre);
       return n ? { clave: n.toLocaleLowerCase('es'), etiqueta: n, orden: 0 } : { clave: '~sin', etiqueta: 'Sin empresa', orden: 1 };
     }
+    case 'equipo': {
+      const n = limpio(c.equipoGrupo) || limpio(c.desgloseEquipos?.[0]?.equipoLabel);
+      return n
+        ? { clave: n.toLocaleLowerCase('es'), etiqueta: n, orden: 0 }
+        : { clave: '~sin_eq', etiqueta: 'Sin máquina o equipo asignado', orden: 1 };
+    }
     case 'estado': {
       const [orden, etiqueta] = ESTADO_GRUPO[c.situacion];
       return { clave: c.situacion, etiqueta, orden };
@@ -368,6 +386,7 @@ const AGRUPAR_ARCHIVO: Record<AgruparCuentas, (tipo: TipoCuentaReporte) => strin
   ninguno: () => '',
   contraparte: (tipo) => (tipo === 'por_pagar' ? 'por proveedor' : 'por cliente'),
   empresa: () => 'por empresa',
+  equipo: () => 'por maquina',
   estado: () => 'por estado',
   vencimiento: () => 'por vencimiento',
   mes: () => 'por mes',
@@ -384,11 +403,12 @@ export function nombreArchivoCuentas(
   const [a, m, d] = limpio(hoyISO).split('-');
   const partes: string[] = [];
   if (op.modo === 'resumen') partes.push('resumen');
+  if (op.modo === 'maquinas') partes.push('desglose por maquina');
   if (op.alcance === 'marcadas') partes.push('marcadas');
   else if (filtrado) partes.push('filtrado');
-  const ag = AGRUPAR_ARCHIVO[op.agrupar]?.(tipo);
+  const ag = op.modo === 'maquinas' ? '' : AGRUPAR_ARCHIVO[op.agrupar]?.(tipo);
   if (ag) partes.push(ag);
-  if (op.modo !== 'resumen') {
+  if (op.modo !== 'resumen' && op.modo !== 'maquinas') {
     for (const [k, label] of columnasCuentas(tipo)) {
       if (k === 'bs') continue;
       if (op.columnas[k] === false) partes.push(`sin ${label.replace(/ \(US\$\)$/, '').toLowerCase()}`);
@@ -581,6 +601,176 @@ export function armarReporteCuentas(args: {
     };
   }
 
+  if (op.modo === 'maquinas') {
+    const validasMaq = cuentas.filter((c) => c.situacion !== 'anulada');
+    type RenglonMaq = {
+      equipoLabel: string;
+      proveedor: string;
+      documento: string;
+      fecha: string;
+      sistema: string;
+      rubro: string;
+      detalle: string;
+      situacion: SituacionCuentaReporte;
+      montoUsd: number;
+      pagadoUsd: number;
+      saldoUsd: number;
+    };
+    const renglones: RenglonMaq[] = [];
+    let totalManoObra = 0;
+    let totalRepuestos = 0;
+
+    for (const c of validasMaq) {
+      const ap = aporteDe(c);
+      const montoBase = Number(c.monto) || 0;
+      const factorPag = c.situacion === 'pagada' ? 1 : (montoBase > 0 ? Math.min(1, ap.abonado / montoBase) : 0);
+      const desg = Array.isArray(c.desgloseEquipos) && c.desgloseEquipos.length > 0
+        ? c.desgloseEquipos
+        : [{
+            equipoLabel: limpio(c.equipoGrupo) || 'Sin máquina o equipo asignado',
+            sistema: 'GENERAL',
+            tipoGasto: 'mano_obra' as const,
+            detalle: c.concepto,
+            montoUsd: ap.monto,
+            facturaNro: c.documento,
+          }];
+
+      const sumaDesg = desg.reduce((s, d) => s + (Number(d.montoUsd) || 0), 0);
+      let acumM = 0;
+      let acumP = 0;
+      const totalPagadoCta = c.situacion === 'pagada' ? ap.monto : r2(ap.monto * factorPag);
+
+      desg.forEach((d, idx) => {
+        const esUlt = idx === desg.length - 1;
+        const mUsd = sumaDesg > 0
+          ? (esUlt ? r2(ap.monto - acumM) : r2(((Number(d.montoUsd) || 0) / sumaDesg) * ap.monto))
+          : 0;
+        acumM = r2(acumM + mUsd);
+        const pUsd = sumaDesg > 0
+          ? (esUlt ? r2(totalPagadoCta - acumP) : r2(((Number(d.montoUsd) || 0) / sumaDesg) * totalPagadoCta))
+          : 0;
+        acumP = r2(acumP + pUsd);
+        const sUsd = c.situacion === 'pagada' ? 0 : Math.max(0, r2(mUsd - pUsd));
+        const esRep = d.tipoGasto === 'repuesto';
+        if (esRep) totalRepuestos = r2(totalRepuestos + mUsd);
+        else totalManoObra = r2(totalManoObra + mUsd);
+
+        renglones.push({
+          equipoLabel: limpio(d.equipoLabel) || limpio(c.equipoGrupo) || 'Sin máquina o equipo asignado',
+          proveedor: limpio(c.contraparte) || '—',
+          documento: limpio(d.facturaNro) || limpio(c.traza?.reqCode) || limpio(c.documento) || '—',
+          fecha: fechaTexto(c.fecha_emision),
+          sistema: limpio(d.sistema) || 'SERVICIO GENERAL',
+          rubro: esRep ? 'REPUESTO' : 'MANO DE OBRA',
+          detalle: limpio(d.detalle) || limpio(c.concepto) || '—',
+          situacion: c.situacion,
+          montoUsd: Math.max(0, mUsd),
+          pagadoUsd: Math.max(0, pUsd),
+          saldoUsd: sUsd,
+        });
+      });
+    }
+
+    const porEq = new Map<string, { etiqueta: string; sinAsignar: boolean; filas: RenglonMaq[]; monto: number; pagado: number; saldo: number }>();
+    for (const r of renglones) {
+      const sinAsignar = r.equipoLabel === 'Sin máquina o equipo asignado';
+      const k = sinAsignar ? '~sin_eq' : r.equipoLabel.toLocaleLowerCase('es');
+      const g = porEq.get(k) ?? { etiqueta: r.equipoLabel, sinAsignar, filas: [], monto: 0, pagado: 0, saldo: 0 };
+      g.filas.push(r);
+      g.monto = r2(g.monto + r.montoUsd);
+      g.pagado = r2(g.pagado + r.pagadoUsd);
+      g.saldo = r2(g.saldo + r.saldoUsd);
+      porEq.set(k, g);
+    }
+
+    const gruposEq = Array.from(porEq.values()).sort(
+      (a, b) => Number(a.sinAsignar) - Number(b.sinAsignar) || b.monto - a.monto || cmpTexto(a.etiqueta, b.etiqueta),
+    );
+    const totVal = totalesDe(validasMaq);
+    const totalPagadoGlobal = r2(gruposEq.reduce((s, g) => s + g.pagado, 0));
+    const mostrarBsMaq = conBs(op, args.tasaBcv);
+    const tasaM = mostrarBsMaq ? Number(args.tasaBcv) : null;
+    const colsMaq = mostrarBsMaq ? 10 : 9;
+
+    const kpisMaq = [
+      `<div class="cx-kpi"><div class="v">${gruposEq.filter((g) => !g.sinAsignar).length}</div><div class="t">EQUIPOS INTERVENIDOS</div></div>`,
+      `<div class="cx-kpi"><div class="v">${esc(usdTexto(totVal.monto))}</div>${tasaM ? `<div class="b">≈ ${esc(bsTexto(totVal.monto * tasaM))}</div>` : ''}<div class="t">TOTAL GASTADO</div></div>`,
+      `<div class="cx-kpi"><div class="v">${esc(usdTexto(totalManoObra))}</div><div class="t">MANO DE OBRA / SERV.</div></div>`,
+      `<div class="cx-kpi"><div class="v">${esc(usdTexto(totalRepuestos))}</div><div class="t">REPUESTOS / INSUMOS</div></div>`,
+      `<div class="cx-kpi"><div class="v">${esc(usdTexto(totVal.saldo))}</div>${tasaM ? `<div class="b">≈ ${esc(bsTexto(totVal.saldo * tasaM))}</div>` : ''}<div class="t">SALDO POR PAGAR</div></div>`,
+    ].join('');
+
+    let idxFila = 0;
+    const cuerpoTablaMaq = gruposEq.map((g) => {
+      const head = `<tr class="cx-g"><td colspan="${colsMaq}">🚜 ${esc(g.etiqueta)} · ${g.filas.length} trabajo(s)</td></tr>`;
+      const rows = g.filas.map((r) => {
+        idxFila += 1;
+        return `
+          <tr>
+            <td class="n">${idxFila}</td>
+            <td class="n">${esc(r.fecha)}</td>
+            <td>${esc(r.proveedor)}</td>
+            <td>${esc(r.documento)}</td>
+            <td><b>${esc(r.sistema)}</b><br/><span style="font-size:8px;color:#475569">${esc(r.rubro)}</span></td>
+            <td>${esc(r.detalle)}</td>
+            <td${r.situacion === 'vencida' ? ' class="venc"' : ''}>${esc(ESTADO_TEXTO[r.situacion] ?? r.situacion)}</td>
+            <td class="r"><b>${esc(usdTexto(r.montoUsd))}</b></td>
+            <td class="r">${esc(usdTexto(r.saldoUsd))}</td>
+            ${tasaM ? `<td class="r">${esc(bsTexto(r.saldoUsd * tasaM))}</td>` : ''}
+          </tr>
+        `;
+      }).join('');
+      const sub = `
+        <tr class="cx-sub">
+          <td colspan="7" class="r">Subtotal ${esc(g.etiqueta)} (Pagado: ${esc(usdTexto(g.pagado))})</td>
+          <td class="r">${esc(usdTexto(g.monto))}</td>
+          <td class="r">${esc(usdTexto(g.saldo))}</td>
+          ${tasaM ? `<td class="r">${esc(bsTexto(g.saldo * tasaM))}</td>` : ''}
+        </tr>
+      `;
+      return head + rows + sub;
+    }).join('');
+
+    const vacioMaq = gruposEq.length === 0
+      ? `<tr><td colspan="${colsMaq}" class="n">No hay cuentas o reparaciones para mostrar.</td></tr>`
+      : '';
+    const pieMaq = gruposEq.length > 0
+      ? `<tfoot><tr><td colspan="7" class="r">TOTAL GENERAL (${renglones.length} trabajo(s) · Pagado: ${esc(usdTexto(totalPagadoGlobal))})</td><td class="r">${esc(usdTexto(totVal.monto))}</td><td class="r">${esc(usdTexto(totVal.saldo))}</td>${tasaM ? `<td class="r">${esc(bsTexto(totVal.saldo * tasaM))}</td>` : ''}</tr></tfoot>`
+      : '';
+
+    const tituloMaq = limpio(op.titulo) || 'Desglose de gasto y reparaciones por máquina / equipo';
+    return {
+      titulo: esc(tituloMaq),
+      subtitulo: esc(`Situación al ${fechaTexto(hoyISO)}${filtrado ? ' · FILTRADO' : ''}`),
+      cuerpo: `
+        <div class="cx-kpis">${kpisMaq}</div>
+        ${tasaM ? `<div class="cx-tasa">Equivalente en bolívares con tasa BCV: ${esc(`Bs ${tasaTexto(tasaM)}`)} por US$ 1.</div>` : ''}
+        <table class="cx">
+          <thead>
+            <tr>
+              <th class="n">N°</th>
+              <th class="n">Fecha</th>
+              <th>Proveedor / Mecánico</th>
+              <th>Factura / Doc.</th>
+              <th>Sistema / Rubro</th>
+              <th>Trabajo realizado o repuesto</th>
+              <th>Estado</th>
+              <th class="r">Monto US$</th>
+              <th class="r">Saldo US$</th>
+              ${tasaM ? '<th class="r">Saldo ≈ Bs</th>' : ''}
+            </tr>
+          </thead>
+          <tbody>${cuerpoTablaMaq}${vacioMaq}</tbody>
+          ${pieMaq}
+        </table>
+      `,
+      css: CSS_REPORTE_CUENTAS,
+      nombreArchivo: nombreArchivoCuentas(tipo, { ...op, titulo: tituloMaq }, hoyISO, filtrado, args.tasaBcv),
+      totales: totVal,
+      grupos: agruparCuentas(validasMaq, 'equipo', tipo),
+    };
+  }
+
   if (op.modo === 'resumen') {
     const activas = cuentas.filter((c) => c.situacion !== 'anulada' && c.situacion !== 'pagada');
     const nPagadasExcluidas = cuentas.filter((c) => c.situacion === 'pagada').length;
@@ -674,6 +864,7 @@ export function armarReporteCuentas(args: {
       ninguno: tipo === 'por_pagar' ? 'Proveedor' : 'Cliente',
       contraparte: tipo === 'por_pagar' ? 'Proveedor / Contraparte' : 'Cliente / Contraparte',
       empresa: 'Empresa',
+      equipo: 'Máquina / Equipo',
       estado: 'Estado',
       vencimiento: 'Vencimiento',
       mes: 'Mes',

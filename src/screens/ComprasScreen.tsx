@@ -16,6 +16,13 @@ import { ServiciosTab } from './ServiciosTab';
 import { AiresAcondicionadosTab } from './AiresAcondicionadosTab';
 import { HistoricoComprasTab } from './HistoricoComprasTab';
 import { ReporteComprasModal } from '../components/ReporteComprasModal';
+import { InteligenciaFlotaModal } from '../components/InteligenciaFlotaModal';
+import {
+  coincideBusquedaMaquinaria,
+  coincideBusquedaVehiculo,
+  etiquetaMaquinariaConPlaca,
+  etiquetaVehiculoConPlaca,
+} from '../lib/serviciosManoObra';
 import { usePermisosAprobacion } from '../lib/permisosAprobacion';
 import {
   CONDICIONES_PAGO_CHIPS,
@@ -28,7 +35,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { extraerCapturaPago, limpiarNotasUsuario, empaquetarNotasConCaptura, CapturaPagoInfo } from '../lib/proveedorPago';
 import { extraerFotoProducto, empaquetarNotaConFotoProducto, limpiarNotaFotoProducto, FotoProductoData } from '../lib/comprasDirectas';
 import { PRIORIDAD_COMPRA_INFO, esPrioridadCompra, colorPrioridad } from '../lib/prioridadCompra';
-import { Supplier, PurchaseRequest, PurchaseOrder, PurchaseLine, Company, InventoryLevel, HoseService, Encargado, HoseEmpresa, DirectPurchase, InventoryRequirement } from '../types/database';
+import { Supplier, PurchaseRequest, PurchaseOrder, PurchaseLine, Company, InventoryLevel, HoseService, Encargado, HoseEmpresa, DirectPurchase, InventoryRequirement, Machinery, Vehicle } from '../types/database';
 import { generalCompanies } from '../lib/companies';
 import { spacing, radius } from '../theme';
 import { useTheme } from '../theme/ThemeContext';
@@ -979,6 +986,8 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   const { data: companies } = useTable<Company>('companies', { orderBy: 'name' });
   const { data: suppliers, refetch: refetchSuppliers } = useTable<Supplier>('suppliers', { orderBy: 'name' });
   const { data: catalog } = useTable<InventoryLevel>('inventory_levels', { orderBy: 'name' });
+  const { data: machinery } = useTable<Machinery>('machinery', { orderBy: 'code' });
+  const { data: vehicles } = useTable<Vehicle>('vehicles', { orderBy: 'plate' });
   const companyName = (id: string | null) => (id ? companies.find((c) => c.id === id)?.name ?? 'Empresa' : 'Sin empresa');
   const supplierName = (id: string | null) => (id ? suppliers.find((s) => s.id === id)?.name ?? '—' : '—');
 
@@ -994,6 +1003,11 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   const [nuevoProv, setNuevoProv] = useState('');       // crear proveedor en línea
   const [creandoProv, setCreandoProv] = useState(false);
   const [category, setCategory] = useState('repuestos');
+  const [cdDestino, setCdDestino] = useState<'maquinaria' | 'vehiculo' | null>(null);
+  const [cdMachineryId, setCdMachineryId] = useState<string | null>(null);
+  const [cdVehicleId, setCdVehicleId] = useState<string | null>(null);
+  const [cdPickOpen, setCdPickOpen] = useState(false);
+  const [cdBusqEq, setCdBusqEq] = useState('');
   const [condicionesPago, setCondicionesPago] = useState('');
   const [note, setNote] = useState('');
   const [items, setItems] = useState<PurchaseLine[]>([{ description: '', qty: 1, unit: '', price: 0 }]);
@@ -1017,7 +1031,8 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
 
   const resetForm = () => {
     setOpen(false); setEditingId(null); setCompany(''); setSupplier(''); setProvQ(''); setNuevoProv('');
-    setCategory('repuestos'); setCondicionesPago(''); setNote(''); setItems([{ description: '', qty: 1, unit: '', price: 0 }]);
+    setCategory('repuestos'); setCdDestino(null); setCdMachineryId(null); setCdVehicleId(null); setCdPickOpen(false); setCdBusqEq('');
+    setCondicionesPago(''); setNote(''); setItems([{ description: '', qty: 1, unit: '', price: 0 }]);
     setAlicuota(String(IVA_POR_DEFECTO)); setFactura(null); setFotoProducto(null); setSubiendoItemIndex(null);
   };
 
@@ -1039,7 +1054,9 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   };
 
   const abrirNueva = () => {
-    setEditingId(null); setCompany(''); setSupplier(''); setCategory('repuestos'); setCondicionesPago(''); setNote('');
+    setEditingId(null); setCompany(''); setSupplier(''); setCategory('repuestos');
+    setCdDestino(null); setCdMachineryId(null); setCdVehicleId(null); setCdPickOpen(false); setCdBusqEq('');
+    setCondicionesPago(''); setNote('');
     setItems([{ description: '', qty: 1, unit: '', price: 0 }]); setAlicuota(String(IVA_POR_DEFECTO));
     setFactura(null); setFotoProducto(null); setSubiendoItemIndex(null);
     setFormKey((k) => k + 1); setOpen(true);
@@ -1051,6 +1068,11 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setCompany(c.company_id ?? '');
     setSupplier(c.supplier_id ?? '');
     setCategory(c.category ?? 'repuestos');
+    setCdDestino(c.machinery_id ? 'maquinaria' : c.vehicle_id ? 'vehiculo' : null);
+    setCdMachineryId(c.machinery_id ?? null);
+    setCdVehicleId(c.vehicle_id ?? null);
+    setCdPickOpen(false);
+    setCdBusqEq('');
     setCondicionesPago(extraerCondicionesPago(c.note));
     setNote(limpiarNotaFotoProducto(c.note));
     setItems((c.items && c.items.length) ? c.items.map((l) => ({ ...l })) : [{ description: '', qty: 1, unit: '', price: 0 }]);
@@ -1187,16 +1209,21 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
       // mandarlas hacía fallar TODA compra directa desde el 27-oct (con o sin foto). La foto
       // general viaja en la nota (empaquetarNotaConFotoProducto) y la lee extraerFotoProducto.
       note: notaGuardar,
+      machinery_id: cdDestino === 'maquinaria' ? cdMachineryId : null,
+      vehicle_id: cdDestino === 'vehiculo' ? cdVehicleId : null,
     };
-    const { error } = editingId
-      ? await supabase.from('direct_purchases').update(payload).eq('id', editingId)
-      : await supabase.from('direct_purchases').insert({ ...payload, created_by: session?.user?.id ?? null });
+    const { data: filasCd, error } = editingId
+      ? await supabase.from('direct_purchases').update(payload).eq('id', editingId).select('id')
+      : await supabase.from('direct_purchases').insert({ ...payload, created_by: session?.user?.id ?? null }).select('id');
     setBusy(false);
     if (error) {
       if (/alicuota_iva/i.test(error.message)) { toast.error('Falta la columna del IVA en la base: pide correr el SQL de "alicuota_iva" para habilitarlo.'); return; }
       if (/direct_purchases|relation|does not exist|column/i.test(error.message)) { toast.error('Corre "compras_directas.sql" en Supabase para habilitar Compras Directas.'); return; }
       if (editingId && /reapply|trigger|function/i.test(error.message)) { toast.error('Corre "compras_directas_editar.sql" en Supabase para habilitar la edición.'); return; }
       return toast.error(error.message);
+    }
+    if (!filasCd || filasCd.length === 0) {
+      return toast.error('No se guardó la compra directa: tu usuario no tiene permiso de escritura en Compras.');
     }
     const editado = !!editingId;
 
@@ -1490,6 +1517,112 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
             <Card>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Categoría del gasto</Text>
               <CategoryPicker value={category} onChange={setCategory} colors={colors} />
+            </Card>
+            <Card>
+              <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>
+                🚜 ¿Es para una Máquina o Vehículo específico? (opcional · suma al Historial de Flota)
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {([
+                  [null, 'Almacén / General'],
+                  ['maquinaria', '🚜 Maquinaria / Camión'],
+                  ['vehiculo', '🚗 Carro / Moto'],
+                ] as const).map(([k, lbl]) => {
+                  const on = cdDestino === k;
+                  return (
+                    <TouchableOpacity
+                      key={k ?? 'none'}
+                      onPress={() => {
+                        setCdDestino(k);
+                        setCdPickOpen(false);
+                        if (k !== 'maquinaria') setCdMachineryId(null);
+                        if (k !== 'vehiculo') setCdVehicleId(null);
+                      }}
+                      style={{
+                        borderRadius: radius.pill,
+                        borderWidth: 1,
+                        borderColor: on ? colors.brand : colors.border,
+                        backgroundColor: on ? colors.brand : colors.surfaceAlt,
+                        paddingHorizontal: 11,
+                        paddingVertical: 5,
+                      }}
+                    >
+                      <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{lbl}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              {cdDestino ? (() => {
+                const esVeh = cdDestino === 'vehiculo';
+                const selM = !esVeh && cdMachineryId ? machinery.find((m) => m.id === cdMachineryId) : null;
+                const selV = esVeh && cdVehicleId ? vehicles.find((v) => v.id === cdVehicleId) : null;
+                const selLbl = selM ? etiquetaMaquinariaConPlaca(selM) : selV ? etiquetaVehiculoConPlaca(selV) : '';
+                return (
+                  <View style={{ marginTop: 8, gap: 4 }}>
+                    <TouchableOpacity
+                      onPress={() => {
+                        setCdBusqEq('');
+                        setCdPickOpen((v) => !v);
+                      }}
+                      style={{
+                        backgroundColor: colors.surface,
+                        borderWidth: 1,
+                        borderColor: selLbl ? colors.brand : colors.border,
+                        borderRadius: radius.md,
+                        padding: spacing.sm,
+                      }}
+                    >
+                      <Text style={{ color: selLbl ? colors.text : colors.muted, fontWeight: selLbl ? '800' : '400', fontSize: 12.5 }}>
+                        {esVeh ? '🚗 ' : '🚜 '}
+                        {selLbl || 'Toca para buscar y elegir la unidad (con Placa)…'}
+                      </Text>
+                    </TouchableOpacity>
+                    {cdPickOpen ? (
+                      <View style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, padding: 8, gap: 4 }}>
+                        <TextInput
+                          value={cdBusqEq}
+                          onChangeText={setCdBusqEq}
+                          placeholder="🔎 Busca por código (Payloader), placa, serial o marca…"
+                          placeholderTextColor={colors.muted}
+                          style={{
+                            backgroundColor: colors.surfaceAlt,
+                            borderWidth: 1,
+                            borderColor: colors.border,
+                            borderRadius: radius.sm,
+                            paddingHorizontal: spacing.sm,
+                            paddingVertical: 6,
+                            color: colors.text,
+                            fontSize: 12.5,
+                          }}
+                        />
+                        <View style={{ maxHeight: 180 }}>
+                          <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled">
+                            {(esVeh
+                              ? vehicles.filter((v) => coincideBusquedaVehiculo(v, cdBusqEq)).slice(0, 40)
+                              : machinery.filter((m) => coincideBusquedaMaquinaria(m, cdBusqEq)).slice(0, 40)
+                            ).map((u: any) => {
+                              const lblU = esVeh ? etiquetaVehiculoConPlaca(u) : etiquetaMaquinariaConPlaca(u);
+                              return (
+                                <TouchableOpacity
+                                  key={u.id}
+                                  onPress={() => {
+                                    if (esVeh) setCdVehicleId(u.id);
+                                    else setCdMachineryId(u.id);
+                                    setCdPickOpen(false);
+                                  }}
+                                  style={{ paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: colors.border }}
+                                >
+                                  <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>{lblU}</Text>
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </ScrollView>
+                        </View>
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })() : null}
             </Card>
             <Card>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.xs }}>Renglones (producto · cantidad · precio)</Text>
@@ -2387,7 +2520,7 @@ export default function ComprasScreen() {
     { key: 'solicitudes', label: 'Solicitudes', icon: '📥' },
     { key: 'requerimiento', label: 'Requerimiento', icon: '📝' },
     { key: 'directas', label: 'Compras directas', icon: '🛒' },
-    { key: 'servicios', label: 'Servicios', icon: '🧰' },
+    { key: 'servicios', label: 'Servicios y Mano de Obra', icon: '🧰' },
     { key: 'aires', label: 'Aires Acondicionados', icon: '❄️' },
     ...(MOSTRAR_ORDENES ? [{ key: 'ordenes', label: 'Órdenes', icon: '🧾' }] : []),
     { key: 'proveedores', label: 'Proveedores', icon: '🏭' },
@@ -2398,6 +2531,7 @@ export default function ComprasScreen() {
   ];
   const [active, setActive] = useState('solicitudes');
   const [modalReporte, setModalReporte] = useState(false);
+  const [modalInteligenciaFlota, setModalInteligenciaFlota] = useState(false);
   const { width: viewportW } = useWindowDimensions();
   const isPhone = viewportW < 768;
 
@@ -2457,6 +2591,23 @@ export default function ComprasScreen() {
             <Text style={{ fontSize: isPhone ? 11.5 : 15 }}>📊</Text>
             <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: isPhone ? 10.5 : 13 }}>Reporte de Compras</Text>
           </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setModalInteligenciaFlota(true)}
+            activeOpacity={0.7}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: isPhone ? 3 : 6,
+              paddingHorizontal: isPhone ? 8 : spacing.md,
+              paddingVertical: isPhone ? 3 : spacing.sm,
+              borderRadius: radius.pill,
+              backgroundColor: colors.brand,
+              maxWidth: '100%',
+            }}
+          >
+            <Text style={{ fontSize: isPhone ? 11.5 : 15 }}>🚜</Text>
+            <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: isPhone ? 10.5 : 13 }}>Gasto por Máquina y Marcas</Text>
+          </TouchableOpacity>
         </View>
       </View>
       <View style={{ flex: 1 }}>
@@ -2473,7 +2624,11 @@ export default function ComprasScreen() {
         ) : active === 'directas' ? (
           <ComprasDirectasTab canWrite={canWrite} />
         ) : active === 'servicios' ? (
-          <ServiciosTab canWrite={canWrite} onGoToAires={() => setActive('aires')} />
+          <ServiciosTab
+            canWrite={canWrite}
+            onGoToAires={() => setActive('aires')}
+            onOpenInteligenciaFlota={() => setModalInteligenciaFlota(true)}
+          />
         ) : active === 'aires' ? (
           <AiresAcondicionadosTab canWrite={canWrite} />
         ) : active === 'ordenes' ? (
@@ -2487,6 +2642,7 @@ export default function ComprasScreen() {
         )}
       </View>
       <ReporteComprasModal visible={modalReporte} onClose={() => setModalReporte(false)} />
+      <InteligenciaFlotaModal visible={modalInteligenciaFlota} onClose={() => setModalInteligenciaFlota(false)} />
     </View>
   );
 }

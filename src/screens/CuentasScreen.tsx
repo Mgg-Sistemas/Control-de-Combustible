@@ -32,7 +32,17 @@ import { useConfirm } from '../components/ConfirmProvider';
 import { useToast } from '../components/ToastProvider';
 import { useTable } from '../hooks/useTable';
 import { levelMeets } from '../lib/permissions';
-import { Cuenta, CuentaAbono, CuentaTipo, Supplier, Company, PurchaseOrder, InventoryRequirement, Machinery, Vehicle, RequirementLine, AuditLog } from '../types/database';
+import { Cuenta, CuentaAbono, CuentaTipo, CuentaEquipoDesglose, ServicioRecord, Supplier, Company, PurchaseOrder, InventoryRequirement, Machinery, Vehicle, RequirementLine, AuditLog } from '../types/database';
+import {
+  coincideBusquedaMaquinaria,
+  coincideBusquedaVehiculo,
+  etiquetaMaquinariaConPlaca,
+  etiquetaObraDestino,
+  etiquetaVehiculoConPlaca,
+  placaVisible,
+  resolverDesgloseMaquinasDeCuenta,
+  SISTEMAS_INTERVENCION,
+} from '../lib/serviciosManoObra';
 import { DateField } from '../components/DateField';
 import {
   resolverTrazabilidadPorPagar,
@@ -458,6 +468,12 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   };
   const { data: machinery } = useTable<Machinery>('machinery', { orderBy: 'code' });
   const { data: vehicles } = useTable<Vehicle>('vehicles', { orderBy: 'plate' });
+  const { data: servicios } = useTable<ServicioRecord>('servicios', { orderBy: 'created_at', ascending: false });
+
+  // 🚜 Estado para vincular/desglosar Máquina, Vehículo u Obra directo en Por Pagar
+  const [desgloseEqForm, setDesgloseEqForm] = useState<CuentaEquipoDesglose[]>([]);
+  const [pickEqIdx, setPickEqIdx] = useState<number | null>(null);
+  const [busqEqForm, setBusqEqForm] = useState('');
 
   // ⚙️ Configuración y permisos de Aprobación Gerencial en Por Pagar
   const [configAprobacion, setConfigAprobacion] = useState<ReglaAprobacionMonto>(obtenerConfigAprobacionMonto);
@@ -1513,6 +1529,9 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     setMonto(''); setEmision(hoy); setVence(''); setCondicionesPago(''); setNota('');
     setPrioridad(null); setOrderId(null); setFacturaUrl(null); setReciboPagoUrl(null);
     setPresupuestos([]);
+    setDesgloseEqForm([]);
+    setPickEqIdx(null);
+    setBusqEqForm('');
     setAlicuotaIvaForm('16');
     setAplicaIvaForm(true);
     setMontoBaseForm('');
@@ -1537,6 +1556,21 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     setReciboPagoUrl(rp?.url ?? null);
     // Presupuestos existentes de la cuenta
     setPresupuestos(extraerFormatosAdjuntos(c));
+    if (c.tipo === 'por_pagar') {
+      const reqVincC = resolverRequerimientoVinculadoACuenta(c, requirements, orders);
+      const preEq = resolverDesgloseMaquinasDeCuenta(c, {
+        servicios,
+        machinery,
+        vehicles,
+        reqMachineryId: reqVincC?.machinery_id,
+        reqVehicleId: reqVincC?.vehicle_id,
+      });
+      setDesgloseEqForm(preEq.map((d) => ({ ...d })));
+    } else {
+      setDesgloseEqForm([]);
+    }
+    setPickEqIdx(null);
+    setBusqEqForm('');
     const alicIni = c.alicuota_iva != null ? Number(c.alicuota_iva) : 16;
     setAlicuotaIvaForm(String(alicIni));
     setAplicaIvaForm(alicIni > 0);
@@ -1759,6 +1793,23 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       }
     }
 
+    const desgloseLimpio: CuentaEquipoDesglose[] =
+      tipo === 'por_pagar'
+        ? desgloseEqForm
+            .filter((d) => Boolean(d.machinery_id || d.vehicle_id || (d.area_obra && d.area_obra.trim()) || (d.equipo_label && d.equipo_label.trim())))
+            .map((d, idx, arr) => ({
+              ...d,
+              equipo_label:
+                d.destino_tipo === 'obra'
+                  ? etiquetaObraDestino(d.area_obra)
+                  : d.equipo_label.trim() || 'EQUIPO ASIGNADO · Placa: SIN PLACA',
+              monto_usd: arr.length === 1 ? importe : Number(d.monto_usd) || 0,
+              factura_nro: documento.trim() || d.factura_nro || null,
+            }))
+        : [];
+    const maqUnicas = Array.from(new Set(desgloseLimpio.map((d) => d.machinery_id).filter((x): x is string => Boolean(x))));
+    const vehUnicos = Array.from(new Set(desgloseLimpio.map((d) => d.vehicle_id).filter((x): x is string => Boolean(x))));
+
     const fila: Record<string, any> = {
       tipo,
       supplier_id: tipo === 'por_pagar' ? contraparteId : null,
@@ -1774,17 +1825,27 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       fecha_emision: emision,
       fecha_vencimiento: vence || null,
       nota: notaFinal,
+      ...(tipo === 'por_pagar'
+        ? {
+            machinery_id: maqUnicas.length === 1 && vehUnicos.length === 0 ? maqUnicas[0] : null,
+            vehicle_id: vehUnicos.length === 1 && maqUnicas.length === 0 ? vehUnicos[0] : null,
+            equipos_desglose: desgloseLimpio.length > 0 ? desgloseLimpio : null,
+          }
+        : {}),
     };
     // 🔗 Atada a un requerimiento: el monto y el vínculo los pone la base
     //    (req_sync_compra); no se reenvían para no chocar con trg_cxp_req_guardia.
     if (edit?.inventory_requirement_id) { delete (fila as any).monto; delete (fila as any).order_id; }
 
     setBusy(true);
-    const { error } = edit
-      ? await supabase.from('cuentas').update({ ...fila, updated_at: nowISO() }).eq('id', edit.id)
-      : await supabase.from('cuentas').insert({ ...fila, estado: 'pendiente', created_by: session?.user?.id ?? null });
+    const { data: filasCta, error } = edit
+      ? await supabase.from('cuentas').update({ ...fila, updated_at: nowISO() }).eq('id', edit.id).select('id')
+      : await supabase.from('cuentas').insert({ ...fila, estado: 'pendiente', created_by: session?.user?.id ?? null }).select('id');
     setBusy(false);
     if (error) return toast.error(error.message);
+    if (!filasCta || filasCta.length === 0) {
+      return toast.error('No se guardó la cuenta: tu usuario no tiene permiso de escritura en Cuentas por Pagar.');
+    }
     const reqVincEdit = edit ? resolverRequerimientoVinculadoACuenta(edit, requirements, orders) : null;
     const reqIdTarget = edit?.inventory_requirement_id || reqVincEdit?.id || null;
     if (reqIdTarget) {
@@ -2185,7 +2246,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   };
 
   // ── Lista + totales con filtro por empresa (una o varias), fechas y estados de Por Pagar ──
-  const { lista, tot, empresaCounts, ordenadas, universo, porEmpresasCounts, tarjetasFiltroCxp } = useMemo(() => {
+  const { lista, listaConPagadas, tot, empresaCounts, ordenadas, universo, porEmpresasCounts, tarjetasFiltroCxp } = useMemo(() => {
     const porCuenta = new Map<string, CuentaAbono[]>();
     abonos.forEach((a) => {
       const arr = porCuenta.get(a.cuenta_id) ?? [];
@@ -2282,10 +2343,35 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           metodosActivos: infoPago.metodosActivos,
           desgloseProveedores,
         }, tasaBcv, bsInfoCta.fijo ? bsInfoCta.saldoBs : null);
+        const desgloseMaq =
+          tipo === 'por_pagar'
+            ? resolverDesgloseMaquinasDeCuenta(c, {
+                servicios,
+                machinery,
+                vehicles,
+                reqMachineryId: baseCalc.traza.reqVinculado?.machinery_id,
+                reqVehicleId: baseCalc.traza.reqVinculado?.vehicle_id,
+              })
+            : [];
+        const desgloseEquipos = desgloseMaq.map((d) => ({
+          equipoLabel: d.equipo_label,
+          sistema: d.sistema ?? null,
+          tipoGasto: d.tipo_gasto ?? 'mano_obra',
+          detalle: d.detalle ?? null,
+          montoUsd: d.monto_usd,
+          facturaNro: d.factura_nro ?? null,
+        }));
+        const equiposUnicosLabels = Array.from(new Set(desgloseEquipos.map((d) => d.equipoLabel).filter(Boolean)));
+        const equipoGrupo =
+          equiposUnicosLabels.length > 0
+            ? equiposUnicosLabels.join(' + ')
+            : baseCalc.traza.destinoTexto || null;
         return {
           ...baseCalc,
           desgloseProveedores,
           pagoResuelto,
+          equipoGrupo,
+          desgloseEquipos,
         };
       });
 
@@ -2366,6 +2452,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           c.traza.registradoPor,
           c.traza.enviadoPorPagarPor,
           c.traza.destinoTexto,
+          c.equipoGrupo,
+          ...(c.desgloseEquipos || []).map((d) => `${d.equipoLabel} ${d.sistema || ''} ${d.detalle || ''}`),
           c.traza.areaTexto,
           c.traza.reqCode,
           c.infoPago.resumenCopiable
@@ -2380,6 +2468,10 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       // Orden: lo más urgente arriba (ver `ordenUrgencia`).
       .sort(ordenUrgencia);
 
+    const visConPagadas = basePreEstado
+      .filter((c) => c.situacion !== 'anulada')
+      .sort(ordenUrgencia);
+
     // Los totales KPI reflejan el estado filtrado en Por Pagar (o la posición por empresa si está en "Todas").
     const t = calcularTotalesKpiCxp(porEmpresas, vis, tipo, filtroEstadoCxp);
 
@@ -2389,8 +2481,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     const ord = calc.slice().sort(ordenUrgencia);
     const uni = ord.filter(pasaVerPagadas);
 
-    return { lista: vis, tot: t, empresaCounts: arrEmpresas, ordenadas: ord, universo: uni, porEmpresasCounts: countsCxp, tarjetasFiltroCxp: tarjetasCxp };
-  }, [todas, abonos, tipo, q, verPagadas, hoy, nombreDe, suppliers, tasaBcv, companies, requirements, orders, machinery, vehicles, empresaSel, configAprobacion, filtroEstadoCxp, modoFechaCxp, campoFechaCxp, fechaDesdeCxp, fechaHastaCxp, monedaFiltroCxp, usarTasaEseDiaGlobal, usarTasaEseDiaCuentasIds, tasasPorFecha]);
+    return { lista: vis, listaConPagadas: visConPagadas, tot: t, empresaCounts: arrEmpresas, ordenadas: ord, universo: uni, porEmpresasCounts: countsCxp, tarjetasFiltroCxp: tarjetasCxp };
+  }, [todas, abonos, tipo, q, verPagadas, hoy, nombreDe, suppliers, tasaBcv, companies, requirements, orders, machinery, vehicles, servicios, empresaSel, configAprobacion, filtroEstadoCxp, modoFechaCxp, campoFechaCxp, fechaDesdeCxp, fechaHastaCxp, monedaFiltroCxp, usarTasaEseDiaGlobal, usarTasaEseDiaCuentasIds, tasasPorFecha]);
 
   const itemsVistaCuentas = useMemo<OrdenVistaItem<(typeof lista)[number]>[]>(() => {
     return lista.map((c) => {
@@ -2400,7 +2492,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       const fechaIso = c.fecha_emision || c.created_at || '';
       const fechaCorta = fechaIso ? `${fechaIso.slice(8, 10)}/${fechaIso.slice(5, 7)}` : '—';
       const sitInfo = SIT_INFO[c.situacion];
-      const maq = c.traza?.destinoTexto ? `${c.traza.destinoTexto}` : null;
+      const maq = c.equipoGrupo || (c.traza?.destinoTexto ? `${c.traza.destinoTexto}` : null);
       const almacenTag = c.traza?.almacenTexto ? ` · ${c.traza.almacenTexto}` : '';
       return {
         id: c.id,
@@ -3986,8 +4078,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                           <Text style={{ color: colors.text, fontSize: 11 }} numberOfLines={1}>
                             👤 <Text style={{ color: colors.muted, fontWeight: '700' }}>Solicitó:</Text>{' '}
                             <Text style={{ fontWeight: '800' }}>{c.traza.solicitadoPor || '—'}</Text>
-                            {c.traza.destinoTexto ? (
-                              <Text style={{ color: colors.brandText, fontWeight: '800' }}> · 🚜 {c.traza.destinoTexto}</Text>
+                            {(c.equipoGrupo || c.traza.destinoTexto) ? (
+                              <Text style={{ color: colors.brandText, fontWeight: '800' }}> · 🚜 {c.equipoGrupo || c.traza.destinoTexto}</Text>
                             ) : null}
                           </Text>
                           {c.presupuestosCount > 0 ? (
@@ -5202,6 +5294,279 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
               <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, marginBottom: 4 }}>Nº de factura / control (opcional)</Text>
               <TextInput value={documento} onChangeText={setDocumento} autoCapitalize="none" placeholder="Ej. F-00123" placeholderTextColor={colors.muted} style={inputStyle} />
             </Card>
+
+            {tipo === 'por_pagar' ? (
+              <Card>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                  <Text style={{ color: colors.brandText, fontSize: 13, fontWeight: '800' }}>
+                    🚜 Máquina / Vehículo u Obra (para Reporte por Equipo)
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() =>
+                      setDesgloseEqForm((prev) => [
+                        ...prev,
+                        {
+                          destino_tipo: 'maquinaria',
+                          machinery_id: null,
+                          vehicle_id: null,
+                          area_obra: null,
+                          equipo_label: '',
+                          placa: null,
+                          sistema: 'MOTOR',
+                          tipo_gasto: 'mano_obra',
+                          detalle: '',
+                          monto_usd: prev.length === 0 ? parseNum(monto) : 0,
+                          factura_nro: documento.trim() || null,
+                        },
+                      ])
+                    }
+                    style={{ backgroundColor: colors.accent, borderRadius: radius.pill, paddingHorizontal: 10, paddingVertical: 4 }}
+                  >
+                    <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 11.5 }}>
+                      ＋ Asignar equipo / reparación
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+                <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 6 }}>
+                  Vincula a qué máquina o vehículo (con su Placa) pertenece este gasto y qué parte se reparó (motor, caja, cajetín, cámaras…). Puedes agregar varios si una factura cubre más de un equipo o arreglo.
+                </Text>
+
+                {desgloseEqForm.map((itemEq, idxEq) => {
+                  const abiertoPick = pickEqIdx === idxEq;
+                  return (
+                    <View
+                      key={idxEq}
+                      style={{
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        borderRadius: radius.md,
+                        backgroundColor: colors.surfaceAlt,
+                        padding: spacing.sm,
+                        marginTop: 6,
+                        gap: 6,
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>
+                          Renglón de equipo #{idxEq + 1}
+                        </Text>
+                        <TouchableOpacity
+                          onPress={() => {
+                            if (pickEqIdx === idxEq) setPickEqIdx(null);
+                            setDesgloseEqForm((prev) => prev.filter((_, k) => k !== idxEq));
+                          }}
+                        >
+                          <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 11.5 }}>✕ Quitar</Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                        {([
+                          ['maquinaria', '🚜 Maquinaria / Camión'],
+                          ['vehiculo', '🚗 Carro / Moto'],
+                          ['obra', '🧱 Obra / Construcción'],
+                        ] as const).map(([dt, lbl]) => {
+                          const on = itemEq.destino_tipo === dt;
+                          return (
+                            <TouchableOpacity
+                              key={dt}
+                              onPress={() =>
+                                setDesgloseEqForm((prev) =>
+                                  prev.map((x, k) =>
+                                    k === idxEq
+                                      ? {
+                                          ...x,
+                                          destino_tipo: dt,
+                                          machinery_id: dt === 'maquinaria' ? x.machinery_id : null,
+                                          vehicle_id: dt === 'vehiculo' ? x.vehicle_id : null,
+                                          area_obra: dt === 'obra' ? x.area_obra || 'BASE GENERAL' : null,
+                                          equipo_label: dt === 'obra' ? etiquetaObraDestino(x.area_obra || 'BASE GENERAL') : '',
+                                        }
+                                      : x,
+                                  ),
+                                )
+                              }
+                              style={{
+                                borderRadius: radius.pill,
+                                borderWidth: 1,
+                                borderColor: on ? colors.brand : colors.border,
+                                backgroundColor: on ? colors.brand : colors.surface,
+                                paddingHorizontal: 10,
+                                paddingVertical: 4,
+                              }}
+                            >
+                              <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 11.5 }}>{lbl}</Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+
+                      {itemEq.destino_tipo === 'obra' ? (
+                        <TextInput
+                          value={itemEq.area_obra ?? ''}
+                          onChangeText={(t) =>
+                            setDesgloseEqForm((prev) =>
+                              prev.map((x, k) =>
+                                k === idxEq ? { ...x, area_obra: t.toUpperCase(), equipo_label: etiquetaObraDestino(t) } : x,
+                              ),
+                            )
+                          }
+                          placeholder="Área o frente de obra (ej. REPARACIÓN GALPÓN)…"
+                          placeholderTextColor={colors.muted}
+                          autoCapitalize="characters"
+                          style={inputStyle}
+                        />
+                      ) : (
+                        <>
+                          <TouchableOpacity
+                            onPress={() => {
+                              setBusqEqForm('');
+                              setPickEqIdx(abiertoPick ? null : idxEq);
+                            }}
+                            style={{
+                              backgroundColor: colors.surface,
+                              borderWidth: 1,
+                              borderColor: itemEq.equipo_label ? colors.brand : colors.border,
+                              borderRadius: radius.md,
+                              padding: spacing.sm,
+                            }}
+                          >
+                            <Text style={{ color: itemEq.equipo_label ? colors.text : colors.muted, fontWeight: itemEq.equipo_label ? '800' : '400', fontSize: 12.5 }}>
+                              {itemEq.destino_tipo === 'vehiculo' ? '🚗 ' : '🚜 '}
+                              {itemEq.equipo_label || 'Toca para buscar y elegir unidad con su Placa…'}
+                            </Text>
+                          </TouchableOpacity>
+
+                          {abiertoPick ? (
+                            <View style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, padding: 8, gap: 4 }}>
+                              <TextInput
+                                value={busqEqForm}
+                                onChangeText={setBusqEqForm}
+                                placeholder="🔎 Escribe código (Payloader), placa, serial (0889) o marca…"
+                                placeholderTextColor={colors.muted}
+                                style={inputStyle}
+                              />
+                              <View style={{ maxHeight: 190 }}>
+                                <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled">
+                                  {(itemEq.destino_tipo === 'vehiculo'
+                                    ? vehicles.filter((v) => coincideBusquedaVehiculo(v, busqEqForm)).slice(0, 40)
+                                    : machinery.filter((m) => coincideBusquedaMaquinaria(m, busqEqForm)).slice(0, 40)
+                                  ).map((u: any) => {
+                                    const esVeh = itemEq.destino_tipo === 'vehiculo';
+                                    const lblU = esVeh ? etiquetaVehiculoConPlaca(u) : etiquetaMaquinariaConPlaca(u);
+                                    return (
+                                      <TouchableOpacity
+                                        key={u.id}
+                                        onPress={() => {
+                                          setDesgloseEqForm((prev) =>
+                                            prev.map((x, k) =>
+                                              k === idxEq
+                                                ? {
+                                                    ...x,
+                                                    machinery_id: esVeh ? null : u.id,
+                                                    vehicle_id: esVeh ? u.id : null,
+                                                    placa: placaVisible(u.plate),
+                                                    equipo_label: lblU,
+                                                  }
+                                                : x,
+                                            ),
+                                          );
+                                          setPickEqIdx(null);
+                                        }}
+                                        style={{ paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: colors.border }}
+                                      >
+                                        <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>{lblU}</Text>
+                                      </TouchableOpacity>
+                                    );
+                                  })}
+                                </ScrollView>
+                              </View>
+                            </View>
+                          ) : null}
+                        </>
+                      )}
+
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                        {([
+                          ['mano_obra', '👷 Mano de Obra'],
+                          ['repuesto', '🔩 Repuesto'],
+                        ] as const).map(([tg, lbl]) => {
+                          const on = (itemEq.tipo_gasto || 'mano_obra') === tg;
+                          return (
+                            <TouchableOpacity
+                              key={tg}
+                              onPress={() =>
+                                setDesgloseEqForm((prev) => prev.map((x, k) => (k === idxEq ? { ...x, tipo_gasto: tg } : x)))
+                              }
+                              style={{
+                                borderRadius: radius.pill,
+                                borderWidth: 1,
+                                borderColor: on ? colors.accent : colors.border,
+                                backgroundColor: on ? colors.accent : colors.surface,
+                                paddingHorizontal: 10,
+                                paddingVertical: 4,
+                              }}
+                            >
+                              <Text style={{ color: on ? colors.accentContrast : colors.text, fontWeight: '800', fontSize: 11 }}>{lbl}</Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                        {SISTEMAS_INTERVENCION.map((s) => {
+                          const on = norm(itemEq.sistema) === norm(s.key);
+                          return (
+                            <TouchableOpacity
+                              key={s.key}
+                              onPress={() =>
+                                setDesgloseEqForm((prev) => prev.map((x, k) => (k === idxEq ? { ...x, sistema: s.key } : x)))
+                              }
+                              style={{
+                                borderRadius: radius.pill,
+                                borderWidth: 1,
+                                borderColor: on ? colors.brand : colors.border,
+                                backgroundColor: on ? colors.brand : colors.surface,
+                                paddingHorizontal: 9,
+                                paddingVertical: 3,
+                              }}
+                            >
+                              <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 10.5 }}>{s.label}</Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                        <TextInput
+                          value={itemEq.detalle ?? ''}
+                          onChangeText={(t) =>
+                            setDesgloseEqForm((prev) => prev.map((x, k) => (k === idxEq ? { ...x, detalle: t } : x)))
+                          }
+                          placeholder="Trabajo / repuesto específico (opcional)…"
+                          placeholderTextColor={colors.muted}
+                          style={[inputStyle, { flex: 2, minWidth: 170 }]}
+                        />
+                        {desgloseEqForm.length > 1 ? (
+                          <TextInput
+                            value={itemEq.monto_usd ? String(itemEq.monto_usd) : ''}
+                            onChangeText={(t) =>
+                              setDesgloseEqForm((prev) =>
+                                prev.map((x, k) => (k === idxEq ? { ...x, monto_usd: parseNum(t) } : x)),
+                              )
+                            }
+                            keyboardType="decimal-pad"
+                            placeholder="Monto $"
+                            placeholderTextColor={colors.muted}
+                            style={[inputStyle, { flex: 1, minWidth: 95 }]}
+                          />
+                        ) : null}
+                      </View>
+                    </View>
+                  );
+                })}
+              </Card>
+            ) : null}
 
             <Card>
               <Text style={{ color: colors.brandText, fontSize: 13, fontWeight: '800', marginBottom: 4 }}>
@@ -6877,6 +7242,19 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         <ReporteCuentasModal
           tipo={tipo}
           lista={lista.map((c: any) => {
+            const plan = planParaHoy(c);
+            const notaEspera = ultimaNotaActiva(notasEsperaPorCuenta.get(c.id));
+            const alicuotaIva = alicuotaDe(c);
+            const mBs = bsDe(c);
+            return {
+              ...c,
+              plan,
+              notaEspera,
+              alicuotaIva,
+              pagoResuelto: resolverPagoCuenta({ ...c, plan, notaEspera, alicuotaIva, banco: c.infoPago?.datosBancarios ?? null, metodosActivos: c.infoPago?.metodosActivos ?? null }, tasaBcv, mBs.fijo ? mBs.saldoBs : null),
+            };
+          })}
+          listaConPagadas={listaConPagadas.map((c: any) => {
             const plan = planParaHoy(c);
             const notaEspera = ultimaNotaActiva(notasEsperaPorCuenta.get(c.id));
             const alicuotaIva = alicuotaDe(c);
