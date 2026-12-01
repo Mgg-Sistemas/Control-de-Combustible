@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, TouchableOpacity, TextInput, Modal, ScrollView, Platform } from 'react-native';
 import { Screen, Card, SectionTitle, EmptyState, Loading, Badge } from '../components/ui';
 import { ConfigBanner } from '../components/ConfigBanner';
@@ -28,6 +28,25 @@ import {
   fmtMontoVes,
   fmtTasaCambio,
 } from '../lib/nominaBimonetario';
+import {
+  CriterioFiltroFamilia,
+  FiltroCargaFamiliar,
+  FiltroHijos,
+  MapaCargaFamiliar,
+  contarResumenCargaFamiliar,
+  cumpleFiltroCargaFamiliarEHijos,
+  etiquetaFiltroCargaFamiliar,
+  extraerMapaCargaFamiliarDeEmpresas,
+  hayFiltroFamiliaActivo,
+  leerCargaFamiliarEmpleado,
+  resumenConteoCargaFamiliar,
+} from '../lib/empleadosCargaFamiliar';
+import { leerMapaCargaFamiliar } from '../lib/empleadosCargaFamiliarStorage';
+import {
+  armarRecibosLoteNominaEmpresa,
+  filtrarRecibosImprimibles,
+  type RecibosPorHoja,
+} from '../lib/nominaRecibosLote';
 
 const usd = (n: number) => `$${(Math.round((Number(n) || 0) * 100) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 // `onlyDecimal` (lib/text.ts) ya deja como mucho UN separador decimal (. o ,,
@@ -47,6 +66,17 @@ export default function NominaScreen({ navigation }: any) {
   const toast = useToast();
   const { data: periods, loading, refetch } = useTable<PayrollPeriod>('payroll_periods', { orderBy: 'created_at', ascending: false });
   const { data: companies } = useTable<Company>('companies', { orderBy: 'name' });
+  const { data: payrollCompanies } = useTable<{ id: string; name: string }>('payroll_companies');
+  const [mapaCargaLocal, setMapaCargaLocal] = useState<MapaCargaFamiliar>({});
+  useEffect(() => {
+    leerMapaCargaFamiliar().then(setMapaCargaLocal);
+  }, []);
+  const mapaCargaFamiliar = useMemo(
+    () => ({ ...mapaCargaLocal, ...extraerMapaCargaFamiliarDeEmpresas(payrollCompanies) }),
+    [mapaCargaLocal, payrollCompanies]
+  );
+  const cargaFamiliarDeItem = (it: PayrollItem) =>
+    it.employee_id ? leerCargaFamiliarEmpleado({ id: it.employee_id }, mapaCargaFamiliar) : [];
   const companyName = (id: string | null) => (id ? companies.find((c) => c.id === id)?.name ?? 'Empresa' : 'Sin empresa');
 
   // Crear período
@@ -81,6 +111,32 @@ export default function NominaScreen({ navigation }: any) {
   const [items, setItems] = useState<PayrollItem[]>([]);
   const [itemsLoading, setItemsLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [qPeriodo, setQPeriodo] = useState('');
+  const [filtroCargaNom, setFiltroCargaNom] = useState<FiltroCargaFamiliar>('todos');
+  const [filtroHijosNom, setFiltroHijosNom] = useState<FiltroHijos>('todos');
+  const [recibosPorHoja, setRecibosPorHoja] = useState<RecibosPorHoja>(1);
+
+  const criterioFamiliaNom = useMemo<CriterioFiltroFamilia>(
+    () => ({ carga: filtroCargaNom, hijos: filtroHijosNom }),
+    [filtroCargaNom, filtroHijosNom]
+  );
+  const tieneFiltroFamiliaNom = useMemo(() => hayFiltroFamiliaActivo(criterioFamiliaNom), [criterioFamiliaNom]);
+  const resumenFamiliaNom = useMemo(
+    () => contarResumenCargaFamiliar(items, cargaFamiliarDeItem),
+    [items, mapaCargaFamiliar]
+  );
+  const itemsMostrados = useMemo(() => {
+    const nq = norm(qPeriodo.trim());
+    return items
+      .filter((it) =>
+        !nq ||
+        norm(it.employee_name ?? '').includes(nq) ||
+        norm(it.cedula ?? '').includes(nq) ||
+        norm(it.cargo ?? '').includes(nq) ||
+        norm(it.ficha_number ?? '').includes(nq)
+      )
+      .filter((it) => cumpleFiltroCargaFamiliarEHijos(cargaFamiliarDeItem(it), criterioFamiliaNom));
+  }, [items, qPeriodo, criterioFamiliaNom, mapaCargaFamiliar]);
 
   // Editor de renglón
   const [editItem, setEditItem] = useState<PayrollItem | null>(null);
@@ -158,7 +214,7 @@ export default function NominaScreen({ navigation }: any) {
     setItems(list);
     setItemsLoading(false);
   };
-  const openDetail = (p: PayrollPeriod) => { setSel(p); setItems([]); loadItems(p.id, p.status); };
+  const openDetail = (p: PayrollPeriod) => { setSel(p); setItems([]); setQPeriodo(''); setFiltroCargaNom('todos'); setFiltroHijosNom('todos'); loadItems(p.id, p.status); };
   // Los renglones (payroll_items) del período abierto no vienen de useTable, así
   // que se refrescan aparte; solo mientras hay un período abierto en el modal.
   useRealtimeRefresh(['payroll_items', 'employees'], () => { if (sel) loadItems(sel.id, sel.status); });
@@ -336,21 +392,52 @@ export default function NominaScreen({ navigation }: any) {
     await exportPdf(html, `Recibo - ${it.employee_name}`);
   };
 
-  // ── PDF: reporte del período completo ─────────────────────────────────────
+  // ── PDF: todos los recibos de la nómina (o los filtrados) de una sola vez ──
+  const recibosLotePdf = async () => {
+    if (!sel) return;
+    if (itemsMostrados.length === 0) {
+      toast.info('No hay empleados en el filtro actual para imprimir recibos.');
+      return;
+    }
+    const { imprimibles, omitidosSinMonto } = filtrarRecibosImprimibles(
+      itemsMostrados,
+      (it) => Number(it.net_amount) || 0,
+      true
+    );
+    const finales = imprimibles.length > 0 ? imprimibles : itemsMostrados;
+    if (imprimibles.length > 0 && omitidosSinMonto.length > 0) {
+      toast.info(`🧾 ${finales.length} recibo(s) listos (${omitidosSinMonto.length} en $0,00 omitido(s)).`);
+    }
+    const html = armarRecibosLoteNominaEmpresa({
+      empresaNombre: companyName(sel.company_id),
+      periodoNombre: sel.name,
+      fechaDesde: sel.period_start ?? '',
+      fechaHasta: sel.period_end ?? '',
+      tasaPeriodo: activePeriodRate,
+      items: finales,
+      porHoja: recibosPorHoja,
+    });
+    await exportPdf(html, `Recibos (${finales.length}) - ${sel.name}`);
+  };
+
+  // ── PDF: reporte del período completo (o filtrado) ────────────────────────
   const reportePdf = async () => {
     if (!sel) return;
     const rate = activePeriodRate;
-    const rows = items.map((it) => {
+    const lista = itemsMostrados;
+    const rows = lista.map((it) => {
       const vesCell = rate ? `<td style="text-align:right;font-weight:700;color:#0f766e">${fmtMontoVes(calcularVesDesdeUsd(it.net_amount, rate) || 0)}</td>` : '';
       return `<tr><td>${it.employee_name ?? '—'}</td><td>${it.cargo ?? '—'}</td><td>${it.ficha_number ?? '—'}</td><td>${fmtDMY(it.hire_date)}</td>` +
         `<td style="text-align:right">${usd(it.base_amount)}</td><td style="text-align:right">${usd(sumLines(it.additions))}</td>` +
         `<td style="text-align:right">${usd(sumLines(it.deductions))}</td><td style="text-align:right;font-weight:800">${usd(it.net_amount)}</td>${vesCell}</tr>`;
     }).join('');
-    const total = items.reduce((s, it) => s + (Number(it.net_amount) || 0), 0);
+    const total = lista.reduce((s, it) => s + (Number(it.net_amount) || 0), 0);
     const totalVesCell = rate ? `<td style="text-align:right;color:#0f766e">${fmtMontoVes(calcularVesDesdeUsd(total, rate) || 0)}</td>` : '';
+    const famLbl = etiquetaFiltroCargaFamiliar(criterioFamiliaNom);
+    const notaFiltro = [famLbl, qPeriodo.trim() ? `Búsqueda: «${qPeriodo.trim()}»` : ''].filter(Boolean).join(' · ');
     const html = pdfDocument({
       title: 'Nómina',
-      subtitle: `${companyName(sel.company_id)} · ${sel.name} · ${fmtDMY(sel.period_start)} → ${fmtDMY(sel.period_end)} · ${PAGO_STATUS_LABEL[sel.status] ?? sel.status}${rate ? ` · Tasa: ${fmtTasaCambio(rate)} Bs/$` : ''}`,
+      subtitle: `${companyName(sel.company_id)} · ${sel.name} · ${fmtDMY(sel.period_start)} → ${fmtDMY(sel.period_end)} · ${PAGO_STATUS_LABEL[sel.status] ?? sel.status}${rate ? ` · Tasa: ${fmtTasaCambio(rate)} Bs/$` : ''}${notaFiltro ? ` · ${notaFiltro}` : ''}`,
       extraCss: `table{width:100%;border-collapse:collapse;margin-top:12px;font-size:11px}
         th,td{border:1px solid #ccc;padding:5px 7px;text-align:left} th{background:#1E3A5F;color:#fff}
         tfoot td{background:#EEF2F7;font-weight:800}`,
@@ -358,7 +445,7 @@ export default function NominaScreen({ navigation }: any) {
         <table><thead><tr><th>Empleado</th><th>Cargo</th><th>Ficha</th><th>Ingreso</th><th style="text-align:right">Base ($)</th>
           <th style="text-align:right">Asign. ($)</th><th style="text-align:right">Deducc. ($)</th><th style="text-align:right">Neto ($)</th>${rate ? '<th style="text-align:right">Neto (Bs)</th>' : ''}</tr></thead>
         <tbody>${rows || `<tr><td colspan="${rate ? 9 : 8}" style="text-align:center">Sin empleados</td></tr>`}</tbody>
-        <tfoot><tr><td colspan="7" style="text-align:right">TOTAL A PAGAR (${items.length} empleado(s))</td><td style="text-align:right">${usd(total)}</td>${totalVesCell}</tr></tfoot></table>`,
+        <tfoot><tr><td colspan="7" style="text-align:right">TOTAL A PAGAR (${lista.length} empleado(s))</td><td style="text-align:right">${usd(total)}</td>${totalVesCell}</tr></tfoot></table>`,
     });
     await exportPdf(html, `Nomina - ${sel.name}`);
   };
@@ -894,19 +981,99 @@ export default function NominaScreen({ navigation }: any) {
                 <TouchableOpacity onPress={reportePdf} style={{ flexGrow: 1, flexBasis: 100, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.brand }}>
                   <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12 }}>⬇️ Reporte</Text>
                 </TouchableOpacity>
+                <TouchableOpacity onPress={recibosLotePdf} style={{ flexGrow: 1, flexBasis: 155, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: '#0F766E' }}>
+                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
+                    🖨️ Todos los recibos ({itemsMostrados.length})
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => setRecibosPorHoja((v) => (v === 1 ? 2 : 1))}
+                  style={{ paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                >
+                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 11.5 }}>
+                    {recibosPorHoja === 1 ? '📄 1 recibo/hoja' : '✂️ 2 recibos/hoja'}
+                  </Text>
+                </TouchableOpacity>
               </View>
+
+              {items.length > 0 ? (
+                <View style={{ marginBottom: spacing.sm }}>
+                  <TextInput
+                    value={qPeriodo}
+                    onChangeText={setQPeriodo}
+                    placeholder="🔎 Buscar empleado, cédula, ficha o cargo…"
+                    placeholderTextColor={colors.muted}
+                    style={{ ...input, marginBottom: spacing.xs }}
+                  />
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, alignItems: 'center' }}>
+                    <Text style={{ color: colors.muted, fontSize: 11.5, fontWeight: '700' }}>👨‍👩‍👧‍👦 Familia:</Text>
+                    <TouchableOpacity
+                      onPress={() => { setFiltroCargaNom('todos'); setFiltroHijosNom('todos'); }}
+                      style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: !tieneFiltroFamiliaNom ? colors.brand : colors.border, backgroundColor: !tieneFiltroFamiliaNom ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.sm, paddingVertical: 4 }}
+                    >
+                      <Text style={{ color: !tieneFiltroFamiliaNom ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 11.5 }}>
+                        Todos ({resumenFamiliaNom.totalPersonas})
+                      </Text>
+                    </TouchableOpacity>
+                    {(
+                      [
+                        { k: 'con_hijos' as const, t: `👶 Con hijos (${resumenFamiliaNom.conHijos})` },
+                        { k: 'menores_18' as const, t: `🧒 Hijos < 18 (${resumenFamiliaNom.conHijosMenores})` },
+                        { k: 'sin_hijos' as const, t: `🚫 Sin hijos (${resumenFamiliaNom.sinHijos})` },
+                      ]
+                    ).map((o) => {
+                      const on = filtroHijosNom === o.k;
+                      return (
+                        <TouchableOpacity
+                          key={o.k}
+                          onPress={() => setFiltroHijosNom(on ? 'todos' : o.k)}
+                          style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.sm, paddingVertical: 4 }}
+                        >
+                          <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 11.5 }}>{o.t}</Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                    {(
+                      [
+                        { k: 'con_carga' as const, t: `👨‍👩‍👧‍👦 Con carga (${resumenFamiliaNom.conCarga})` },
+                        { k: 'sin_carga' as const, t: `👤 Sin carga (${resumenFamiliaNom.sinCarga})` },
+                      ]
+                    ).map((o) => {
+                      const on = filtroCargaNom === o.k;
+                      return (
+                        <TouchableOpacity
+                          key={o.k}
+                          onPress={() => setFiltroCargaNom(on ? 'todos' : o.k)}
+                          style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.sm, paddingVertical: 4 }}
+                        >
+                          <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 11.5 }}>{o.t}</Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
 
               {itemsLoading ? (
                 <Loading />
               ) : items.length === 0 ? (
                 <EmptyState title="Sin empleados" subtitle="No hay empleados activos en esta empresa. Agrégalos en Empleados y usa “Empleados faltantes”." />
+              ) : itemsMostrados.length === 0 ? (
+                <EmptyState title="Sin resultados" subtitle="Ningún empleado de esta nómina coincide con el filtro de búsqueda o carga familiar." />
               ) : (
-                items.map((it) => (
+                itemsMostrados.map((it) => {
+                  const famIt = cargaFamiliarDeItem(it);
+                  return (
                   <Card key={it.id}>
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                       <View style={{ flex: 1 }}>
                         <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15 }}>{it.employee_name}</Text>
                         <Text style={{ color: colors.muted, fontSize: 12 }}>{[it.cargo, it.ficha_number ? `Ficha ${it.ficha_number}` : ''].filter(Boolean).join(' · ')}</Text>
+                        {famIt.length > 0 ? (
+                          <Text style={{ color: '#0E7490', fontSize: 11, fontWeight: '800', marginTop: 1 }}>
+                            👨‍👩‍👧‍👦 {resumenConteoCargaFamiliar(famIt)}
+                          </Text>
+                        ) : null}
                         {it.hire_date ? <Text style={{ color: colors.muted, fontSize: 12 }}>📅 Ingreso: {fmtDMY(it.hire_date)}</Text> : null}
                         <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>
                           Base {usd(it.base_amount)}{sumLines(it.additions) ? ` · +${usd(sumLines(it.additions))}` : ''}{sumLines(it.deductions) ? ` · −${usd(sumLines(it.deductions))}` : ''}
@@ -930,7 +1097,8 @@ export default function NominaScreen({ navigation }: any) {
                       </TouchableOpacity>
                     </View>
                   </Card>
-                ))
+                  );
+                })
               )}
 
               {sel.status === 'borrador' ? (

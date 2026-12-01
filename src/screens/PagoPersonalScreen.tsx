@@ -39,6 +39,26 @@ import {
   estadoCartaBancoTercero,
 } from '../lib/cartaBancoTercero';
 import { leerMapaCartasBancoTercero } from '../lib/cartaBancoTerceroStorage';
+import {
+  CriterioFiltroFamilia,
+  FiltroCargaFamiliar,
+  FiltroHijos,
+  MapaCargaFamiliar,
+  contarResumenCargaFamiliar,
+  cumpleFiltroCargaFamiliarEHijos,
+  etiquetaFiltroCargaFamiliar,
+  extraerMapaCargaFamiliarDeEmpresas,
+  hayFiltroFamiliaActivo,
+  leerCargaFamiliarEmpleado,
+  resumenConteoCargaFamiliar,
+} from '../lib/empleadosCargaFamiliar';
+import { leerMapaCargaFamiliar } from '../lib/empleadosCargaFamiliarStorage';
+import {
+  armarRecibosLotePagoPersonal,
+  filtrarRecibosImprimibles,
+  type ItemReciboPagoPersonal,
+  type RecibosPorHoja,
+} from '../lib/nominaRecibosLote';
 import { spacing, radius } from '../theme';
 import { useTheme } from '../theme/ThemeContext';
 import { PAGO_STATUS_META } from '../lib/statusMeta';
@@ -232,6 +252,11 @@ export default function PagoPersonalScreen() {
   const [ estadoSel, setEstadoSel ] = useState<EstadoFiltro>('activos');
   const [ gruposConfig, setGruposConfig ] = useState<GrupoApartadoConfig[]>(DEFAULT_GRUPOS_APARTADOS);
   const [ mapaCartasLocal, setMapaCartasLocal ] = useState<MapaCartasBancoTercero>({});
+  const [ mapaCargaLocal, setMapaCargaLocal ] = useState<MapaCargaFamiliar>({});
+  const [ filtroCargaPer, setFiltroCargaPer ] = useState<FiltroCargaFamiliar>('todos');
+  const [ filtroHijosPer, setFiltroHijosPer ] = useState<FiltroHijos>('todos');
+  const [ familiaPerOpen, setFamiliaPerOpen ] = useState(false);
+  const [ recibosPorHoja, setRecibosPorHoja ] = useState<RecibosPorHoja>(1);
   const [ cartaBancoFor, setCartaBancoFor ] = useState<Employee | null>(null);
   const [ itemEmployeeRecord, setItemEmployeeRecord ] = useState<Map<string, Employee>>(new Map());
 
@@ -240,9 +265,19 @@ export default function PagoPersonalScreen() {
     [mapaCartasLocal, payrollCompanies]
   );
 
+  const mapaCargaFamiliar = useMemo(
+    () => ({ ...mapaCargaLocal, ...extraerMapaCargaFamiliarDeEmpresas(payrollCompanies) }),
+    [mapaCargaLocal, payrollCompanies]
+  );
+  const cargaFamiliarDeItem = useCallback(
+    (it: StaffPayItem) => (it.employee_id ? leerCargaFamiliarEmpleado({ id: it.employee_id }, mapaCargaFamiliar) : []),
+    [mapaCargaFamiliar]
+  );
+
   useEffect(() => {
     leerGruposApartados().then(setGruposConfig);
     leerMapaCartasBancoTercero().then(setMapaCartasLocal);
+    leerMapaCargaFamiliar().then(setMapaCargaLocal);
   }, []);
 
   // Crear período
@@ -517,7 +552,7 @@ export default function PagoPersonalScreen() {
     setStatusLoaded(true);
     setItemsLoading(false);
   };
-  const openDetail = (p: StaffPayPeriod) => { setSel(p); setItems([]); setPays([]); setItemEmployeeStatus(new Map()); setItemEmployeeGrupo(new Map()); setItemEmployeeDepto(new Map()); setItemEmployeeEmpresaNomina(new Map()); setStatusLoaded(false); setEstadoSel(p.status === 'borrador' ? 'activos' : 'todos'); setCargoSel(new Set()); setCargoOpen(false); setDeptoSel(new Set()); setDeptoOpen(false); setItemSelIds(new Set()); loadDetail(p); };
+  const openDetail = (p: StaffPayPeriod) => { setSel(p); setItems([]); setPays([]); setItemEmployeeStatus(new Map()); setItemEmployeeGrupo(new Map()); setItemEmployeeDepto(new Map()); setItemEmployeeEmpresaNomina(new Map()); setStatusLoaded(false); setEstadoSel(p.status === 'borrador' ? 'activos' : 'todos'); setCargoSel(new Set()); setCargoOpen(false); setDeptoSel(new Set()); setDeptoOpen(false); setFiltroCargaPer('todos'); setFiltroHijosPer('todos'); setFamiliaPerOpen(false); setItemSelIds(new Set()); loadDetail(p); };
   // El detalle (renglones, abonos y estado de empleados) se carga aparte con
   // supabase.from() directo (no useTable), así que se sincroniza en vivo aquí.
   useRealtimeRefresh(['staff_pay_items', 'staff_pay_payments', 'employees', 'payroll_companies'], () => { if (sel) loadDetail(sel); });
@@ -1032,6 +1067,83 @@ export default function PagoPersonalScreen() {
     await exportPdf(html, `Recibo - ${it.person_name}`);
   };
 
+  // ── PDF: todos los recibos del período (o los seleccionados/filtrados) de una sola vez ──
+  const construirItemRecibo = (it: StaffPayItem): ItemReciboPagoPersonal => {
+    const modo = sel?.mode ?? 'dia';
+    const st = sel?.status ?? 'borrador';
+    const abonos = pays
+      .filter((p) => p.item_id === it.id)
+      .sort((a, b) => (a.fecha < b.fecha ? -1 : 1));
+    return {
+      id: it.id,
+      person_name: it.person_name,
+      cargo: it.cargo,
+      cedula: it.cedula,
+      source: it.source,
+      precio_hora: it.precio_hora,
+      precio_dia: it.precio_dia,
+      precio_noche: it.precio_noche,
+      precio_semana: it.precio_semana,
+      horas: it.horas,
+      dias: it.dias,
+      dias_noche: it.dias_noche,
+      semanas: it.semanas,
+      jornadas_validadas: it.jornadas_validadas,
+      jornadas_pendientes: it.jornadas_pendientes,
+      bonos: it.bonos,
+      deducciones: it.deducciones,
+      total: it.total,
+      devengadoBase: devengadoBaseOf(it, modo),
+      desgloseBaseTxt: desgloseBaseTexto(it, modo, usd),
+      devengadoTotal: devengadoOf(it, modo, st),
+      devengadoDescTxt: devDesc(it, modo, st),
+      horasExtrasCant: horasExtrasEfectivas(it, modo, st),
+      horasExtrasPrecio: precioHoraExtraOf(it),
+      horasExtrasMonto: montoHorasExtrasOf(it, modo, st),
+      precioNocheEfectivo: nightPrice(it),
+      diasNocheEfectivos: nightQty(it),
+      precioModoSimple: priceOf(it, modo),
+      cantidadModoSimple: qtyOf(it, modo),
+      pagado: paidOf(it.id),
+      saldo: saldoOf(it),
+      abonos,
+    };
+  };
+
+  const recibosLotePdf = async () => {
+    if (!sel) return;
+    const base = baseDocumentos().slice().sort((a, b) => cmpText(a.person_name, b.person_name));
+    if (base.length === 0) {
+      toast.info('No hay trabajadores en la selección o filtro actual para generar recibos.');
+      return;
+    }
+    const seleccionManual = itemSelIds.size > 0;
+    const { imprimibles, omitidosSinMonto } = filtrarRecibosImprimibles(
+      base,
+      (it) => Math.max(Number(it.total) || 0, paidOf(it.id)),
+      !seleccionManual
+    );
+    const finales = imprimibles.length > 0 ? imprimibles : base;
+    if (!seleccionManual && imprimibles.length > 0 && omitidosSinMonto.length > 0) {
+      toast.info(`🧾 ${finales.length} recibo(s) listos (${omitidosSinMonto.length} en $0,00 omitido(s)). Marca sus casillas si también deseas imprimirlos.`);
+    }
+    const tasaP = tasaDePeriodo(sel);
+    const html = armarRecibosLotePagoPersonal({
+      empresaNombre: companyName(sel.company_id),
+      periodoNombre: sel.name,
+      periodoTipoLabel: TYPE_LABEL[sel.period_type],
+      modoPago: sel.mode,
+      modoLabel: MODE_LABEL[sel.mode],
+      unidadModo: UNIT[sel.mode],
+      fechaDesde: sel.date_from,
+      fechaHasta: sel.date_to,
+      tasaPeriodo: tasaP,
+      items: finales.map(construirItemRecibo),
+      porHoja: recibosPorHoja,
+    });
+    await exportPdf(html, `Recibos (${finales.length}) - ${sel.name}`);
+  };
+
   // ── PDF: reporte del período ────────────────────────────────────────────────
   const reportePdf = async () => {
     if (!sel) return;
@@ -1280,35 +1392,49 @@ export default function PagoPersonalScreen() {
     return depts.orden(m.keys()).map((depto) => ({ depto, count: m.get(depto) ?? 0 }));
   }, [itemsPorEstado, deptoDe, depts]);
 
+  const criterioFamiliaPer = useMemo<CriterioFiltroFamilia>(
+    () => ({ carga: filtroCargaPer, hijos: filtroHijosPer }),
+    [filtroCargaPer, filtroHijosPer]
+  );
+  const tieneFiltroFamiliaPer = useMemo(() => hayFiltroFamiliaActivo(criterioFamiliaPer), [criterioFamiliaPer]);
+  const resumenFamiliaPer = useMemo(
+    () => contarResumenCargaFamiliar(itemsPorEstado, cargaFamiliarDeItem),
+    [itemsPorEstado, cargaFamiliarDeItem]
+  );
+
   const itemsShown = useMemo(() => {
     const nq = norm(personaQuery);
     return items
       .filter((it) => !cargoSel.size || cargoSel.has(cargoOf(it.cargo)))
       .filter((it) => !deptoSel.size || deptoSel.has(deptoDe(it)))
+      .filter((it) => cumpleFiltroCargaFamiliarEHijos(cargaFamiliarDeItem(it), criterioFamiliaPer))
       .filter((it) => !nq || norm(it.person_name).includes(nq) || norm(it.cedula ?? '').includes(nq) || norm(it.cargo ?? '').includes(nq))
       // ⚠️ La regla vive en src/lib/staffPayEstado.ts (función pura, con test propio).
       //    NO la reimplementes aquí: el bug del 20-ago-2026 fue exactamente eso —
       //    "sin estado" se trataba como "pasa todos los filtros", así que los renglones
       //    sin ficha salían a la vez en Activos y en Inactivos/Desincorporados.
       .filter((it) => pasaFiltroEstado(it.employee_id, estadoSel, itemEmployeeStatus, statusLoaded, itemEmployeeGrupo));
-  }, [items, cargoSel, deptoSel, deptoDe, cargoOf, personaQuery, estadoSel, itemEmployeeStatus, itemEmployeeGrupo, statusLoaded]);
+  }, [items, cargoSel, deptoSel, deptoDe, cargoOf, cargaFamiliarDeItem, criterioFamiliaPer, personaQuery, estadoSel, itemEmployeeStatus, itemEmployeeGrupo, statusLoaded]);
 
   const totalMostrado = useMemo(
     () => (sel ? round2(itemsShown.reduce((s, it) => s + Number(it.total || 0), 0)) : 0),
     [itemsShown, sel],
   );
 
-  // Personal que sale en los DOCUMENTOS (Excel y reporte PDF): si hay selección manual
+  // Personal que sale en los DOCUMENTOS (Excel, reporte PDF y lote de recibos): si hay selección manual
   // (checkbox), solo esos; si no, lo que dejen pasar el filtro de estado/grupo, el de
-  // departamento y el de cargo, que se combinan con Y.
-  const baseDocumentos = useCallback(() => (
-    itemSelIds.size
+  // departamento, el de cargo y el de carga familiar/hijos, que se combinan con Y.
+  const baseDocumentos = useCallback(() => {
+    const nq = norm(personaQuery);
+    return itemSelIds.size
       ? items.filter((it) => itemSelIds.has(it.id))
       : items
         .filter((it) => pasaFiltroEstado(it.employee_id, estadoSel, itemEmployeeStatus, statusLoaded, itemEmployeeGrupo))
         .filter((it) => !deptoSel.size || deptoSel.has(deptoDe(it)))
         .filter((it) => !cargoSel.size || cargoSel.has(cargoOf(it.cargo)))
-  ), [items, itemSelIds, estadoSel, itemEmployeeStatus, statusLoaded, itemEmployeeGrupo, deptoSel, cargoSel, deptoDe, cargoOf]);
+        .filter((it) => cumpleFiltroCargaFamiliarEHijos(cargaFamiliarDeItem(it), criterioFamiliaPer))
+        .filter((it) => !nq || norm(it.person_name).includes(nq) || norm(it.cedula ?? '').includes(nq) || norm(it.cargo ?? '').includes(nq));
+  }, [items, itemSelIds, estadoSel, itemEmployeeStatus, statusLoaded, itemEmployeeGrupo, deptoSel, cargoSel, deptoDe, cargoOf, cargaFamiliarDeItem, criterioFamiliaPer, personaQuery]);
 
   // Qué filtro se aplicó, escrito al pie del documento. Sin esta nota, una nómina
   // filtrada y una completa salen idénticas en papel, y no hay cómo saber que falta
@@ -1322,8 +1448,11 @@ export default function PagoPersonalScreen() {
     }
     if (deptoSel.size) partes.push(`Departamento(s): ${depts.orden(deptoSel).join(', ')}`);
     if (cargoSel.size) partes.push(`Cargo(s): ${[...cargoSel].sort((a, b) => cmpText(a, b)).join(', ')}`);
+    const famLbl = etiquetaFiltroCargaFamiliar(criterioFamiliaPer);
+    if (famLbl) partes.push(famLbl);
+    if (personaQuery.trim()) partes.push(`Búsqueda: «${personaQuery.trim()}»`);
     return partes.length ? ` · ${partes.join(' · ')}` : '';
-  }, [itemSelIds, estadoSel, gruposConfig, deptoSel, cargoSel, depts]);
+  }, [itemSelIds, estadoSel, gruposConfig, deptoSel, cargoSel, depts, criterioFamiliaPer, personaQuery]);
 
   const chip = (on: boolean) => ({ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.primary : colors.border, backgroundColor: on ? colors.primary : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs } as const);
   const chipTxt = (on: boolean) => ({ color: on ? colors.primaryContrast : colors.text, fontWeight: '700', fontSize: 13 } as const);
@@ -1763,6 +1892,19 @@ export default function PagoPersonalScreen() {
                 <TouchableOpacity onPress={reportePdf} style={{ flexGrow: 1, flexBasis: 100, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.brand }}>
                   <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12 }}>⬇️ Reporte{itemSelIds.size ? ` (${itemSelIds.size})` : ''}</Text>
                 </TouchableOpacity>
+                <TouchableOpacity onPress={recibosLotePdf} style={{ flexGrow: 1, flexBasis: 155, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: '#0F766E' }}>
+                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
+                    🖨️ Todos los recibos ({itemSelIds.size || itemsShown.length})
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => setRecibosPorHoja((v) => (v === 1 ? 2 : 1))}
+                  style={{ paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                >
+                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 11.5 }}>
+                    {recibosPorHoja === 1 ? '📄 1 recibo/hoja' : '✂️ 2 recibos/hoja'}
+                  </Text>
+                </TouchableOpacity>
               </View>
 
               {/* EL EDITOR DEL PERÍODO. Va pegado a los botones, no en un modal
@@ -1960,6 +2102,63 @@ export default function PagoPersonalScreen() {
                 </View>
               ) : null}
 
+              {/* Filtro por CARGA FAMILIAR E HIJOS dentro del período (adaptado de Golden / Mineral / La Cantera) */}
+              <View style={{ marginBottom: spacing.sm }}>
+                <TouchableOpacity
+                  onPress={() => setFamiliaPerOpen((v) => !v)}
+                  style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: tieneFiltroFamiliaPer ? colors.primary : colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.sm }}
+                >
+                  <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13, flex: 1 }} numberOfLines={1}>
+                    👨‍👩‍👧‍👦 Filtrar por carga familiar e hijos
+                    {tieneFiltroFamiliaPer
+                      ? ` · ${etiquetaFiltroCargaFamiliar(criterioFamiliaPer)}`
+                      : ` (${resumenFamiliaPer.conHijos} con hijos · ${resumenFamiliaPer.conCarga} con carga)`}
+                  </Text>
+                  <Text style={{ color: colors.brandText, fontWeight: '800' }}>{familiaPerOpen ? '▲' : '▼'}</Text>
+                </TouchableOpacity>
+                {familiaPerOpen ? (
+                  <View style={{ borderWidth: 1, borderTopWidth: 0, borderColor: colors.border, borderBottomLeftRadius: radius.md, borderBottomRightRadius: radius.md, padding: spacing.sm }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                      <TouchableOpacity
+                        onPress={() => { setFiltroCargaPer('todos'); setFiltroHijosPer('todos'); }}
+                        style={chip(!tieneFiltroFamiliaPer)}
+                      >
+                        <Text style={chipTxt(!tieneFiltroFamiliaPer)}>Todos ({resumenFamiliaPer.totalPersonas})</Text>
+                      </TouchableOpacity>
+                      {(
+                        [
+                          { k: 'con_hijos' as const, t: `👶 Con hijos (${resumenFamiliaPer.conHijos})` },
+                          { k: 'menores_18' as const, t: `🧒 Hijos < 18 (${resumenFamiliaPer.conHijosMenores})` },
+                          { k: 'sin_hijos' as const, t: `🚫 Sin hijos (${resumenFamiliaPer.sinHijos})` },
+                        ]
+                      ).map((o) => {
+                        const on = filtroHijosPer === o.k;
+                        return (
+                          <TouchableOpacity key={o.k} onPress={() => setFiltroHijosPer(on ? 'todos' : o.k)} style={chip(on)}>
+                            <Text style={chipTxt(on)}>{o.t}</Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                      {(
+                        [
+                          { k: 'con_carga' as const, t: `👨‍👩‍👧‍👦 Con carga familiar (${resumenFamiliaPer.conCarga})` },
+                          { k: 'sin_carga' as const, t: `👤 Sin carga (${resumenFamiliaPer.sinCarga})` },
+                          { k: 'con_pareja' as const, t: `💑 Con pareja (${resumenFamiliaPer.conPareja})` },
+                          { k: 'con_padres' as const, t: `👵 Padres a cargo (${resumenFamiliaPer.conPadres})` },
+                        ]
+                      ).map((o) => {
+                        const on = filtroCargaPer === o.k;
+                        return (
+                          <TouchableOpacity key={o.k} onPress={() => setFiltroCargaPer(on ? 'todos' : o.k)} style={chip(on)}>
+                            <Text style={chipTxt(on)}>{o.t}</Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                ) : null}
+              </View>
+
               {itemsLoading ? (
                 <Loading />
               ) : items.length === 0 ? (
@@ -2060,6 +2259,17 @@ export default function PagoPersonalScreen() {
                                 <Text style={{ color: colors.brandText, fontSize: 10.5, fontWeight: '800' }}>🏢 {empNominaName}</Text>
                               </View>
                             ) : null}
+                            {(() => {
+                              const famIt = cargaFamiliarDeItem(it);
+                              if (famIt.length === 0) return null;
+                              return (
+                                <View style={{ backgroundColor: 'rgba(14,116,144,0.12)', borderWidth: 1, borderColor: '#0E7490', borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}>
+                                  <Text style={{ color: '#0E7490', fontSize: 10.5, fontWeight: '800' }}>
+                                    👨‍👩‍👧‍👦 {resumenConteoCargaFamiliar(famIt)}
+                                  </Text>
+                                </View>
+                              );
+                            })()}
                             {(() => {
                               const empRec = it.employee_id ? itemEmployeeRecord.get(it.employee_id) : null;
                               if (!empRec) return null;

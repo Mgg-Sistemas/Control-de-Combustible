@@ -7,7 +7,7 @@ import { DateField } from '../components/DateField';
 import { RecordForm, Field } from '../components/RecordForm';
 import { useTable } from '../hooks/useTable';
 import { supabase } from '../lib/supabase';
-import { norm, cmpText } from '../lib/text';
+import { norm, cmpText, onlyDecimal } from '../lib/text';
 import { coincideEmpleado } from '../lib/empleadosBuscar';
 import { canonicalCargo } from '../lib/cargos';
 import { coincideGrupo, grupoApartado, pasaFiltroEstado, toggleFiltroEstado, etiquetaFiltrosEstado, esInactivoEstado, GrupoApartadoConfig, DEFAULT_GRUPOS_APARTADOS } from '../lib/nominaGrupos';
@@ -15,9 +15,18 @@ import { leerGruposApartados, guardarGruposApartados } from '../lib/nominaGrupos
 import { leerHabilidadesEmpleado, extraerMapaHabilidadesDeEmpresas, MapaHabilidades } from '../lib/empleadosHabilidades';
 import { leerMapaHabilidades } from '../lib/empleadosHabilidadesStorage';
 import {
+  CriterioFiltroFamilia,
+  FiltroCargaFamiliar,
+  FiltroHijos,
   MapaCargaFamiliar,
+  SexoCargaFamiliar,
+  agruparPorCargaFamiliarOHijos,
+  contarResumenCargaFamiliar,
+  cumpleFiltroCargaFamiliarEHijos,
+  etiquetaFiltroCargaFamiliar,
   extraerMapaCargaFamiliarDeEmpresas,
   formatearDetalleFamiliar,
+  hayFiltroFamiliaActivo,
   leerCargaFamiliarEmpleado,
   resumenConteoCargaFamiliar,
 } from '../lib/empleadosCargaFamiliar';
@@ -302,8 +311,15 @@ export default function EmpleadosScreen({ navigation, route }: any) {
 
   const [cargoSel, setCargoSel] = useState<Set<string>>(new Set()); // vacío = todos los cargos
   const [cargosOpen, setCargosOpen] = useState(false);
-  const [agrupar, setAgrupar] = useState<'no' | 'cargo'>('no'); // ver la plantilla repartida por cargo
+  const [agrupar, setAgrupar] = useState<'no' | 'cargo' | 'hijos' | 'carga'>('no'); // ver la plantilla repartida por cargo / hijos / carga
   const [cargoQ, setCargoQ] = useState(''); // buscador dentro de la lista de cargos
+  // Filtro por CARGA FAMILIAR E HIJOS (01-dic-2026, adaptado de Golden / Mineral / La Cantera):
+  const [familiaOpen, setFamiliaOpen] = useState(false);
+  const [filtroCargaFam, setFiltroCargaFam] = useState<FiltroCargaFamiliar>('todos');
+  const [filtroHijos, setFiltroHijos] = useState<FiltroHijos>('todos');
+  const [filtroSexoHijo, setFiltroSexoHijo] = useState<SexoCargaFamiliar>('');
+  const [edadHijoMinTxt, setEdadHijoMinTxt] = useState('');
+  const [edadHijoMaxTxt, setEdadHijoMaxTxt] = useState('');
   // Filtro por DEPARTAMENTO (solo `department`, sin `grupo` ni dirección):
   const [deptoSel, setDeptoSel] = useState<Set<string>>(new Set()); // vacío = todos los departamentos
   const [deptosOpen, setDeptosOpen] = useState(false);
@@ -434,10 +450,39 @@ export default function EmpleadosScreen({ navigation, route }: any) {
     });
   }, [empresaFiltered]);
 
-  // Base final para el listado y el reporte por cargo: ya con empresa y departamento aplicados.
-  const baseFiltered = useMemo(
+  // Base con departamento aplicado (antes del filtro de carga familiar e hijos, para mantener vivos sus contadores):
+  const deptoFiltered = useMemo(
     () => empresaFiltered.filter((e) => deptoSel.size === 0 || deptoSel.has(deptoLabel(e))),
     [empresaFiltered, deptoSel]
+  );
+
+  const criterioFamilia = useMemo<CriterioFiltroFamilia>(
+    () => ({
+      carga: filtroCargaFam,
+      hijos: filtroHijos,
+      sexoHijo: filtroSexoHijo,
+      edadHijoMin: edadHijoMinTxt.trim() || null,
+      edadHijoMax: edadHijoMaxTxt.trim() || null,
+    }),
+    [filtroCargaFam, filtroHijos, filtroSexoHijo, edadHijoMinTxt, edadHijoMaxTxt]
+  );
+  const tieneFiltroFamilia = useMemo(() => hayFiltroFamiliaActivo(criterioFamilia), [criterioFamilia]);
+  const resumenFamilia = useMemo(
+    () => contarResumenCargaFamiliar(deptoFiltered, cargaFamiliarDe),
+    [deptoFiltered, mapaCargaFamiliar]
+  );
+  const limpiarFiltroFamilia = () => {
+    setFiltroCargaFam('todos');
+    setFiltroHijos('todos');
+    setFiltroSexoHijo('');
+    setEdadHijoMinTxt('');
+    setEdadHijoMaxTxt('');
+  };
+
+  // Base final para el listado y el reporte por cargo: ya con empresa, departamento y carga familiar/hijos aplicados.
+  const baseFiltered = useMemo(
+    () => deptoFiltered.filter((e) => cumpleFiltroCargaFamiliarEHijos(cargaFamiliarDe(e), criterioFamilia)),
+    [deptoFiltered, criterioFamilia, mapaCargaFamiliar]
   );
 
   // Totales salariales por departamento (monto mensual) para mostrar en los chips y selector
@@ -529,6 +574,20 @@ export default function EmpleadosScreen({ navigation, route }: any) {
   // Los grupos salen de `shown`, o sea DESPUÉS de todos los filtros: lo que se ve
   // agrupado es exactamente lo que se ve en lista, repartido.
   const gruposCargo = useMemo(() => agruparPorCargo(shown, cargoLabel, cmpText), [shown]);
+  const bloquesMostrados = useMemo(() => {
+    if (agrupar === 'cargo') {
+      return gruposCargo.map((g) => ({ key: `cargo:${g.cargo}`, titulo: `🏷️ ${g.cargo}`, mostrarCabecera: true, empleados: g.empleados }));
+    }
+    if (agrupar === 'hijos' || agrupar === 'carga') {
+      return agruparPorCargaFamiliarOHijos(shown, agrupar, cargaFamiliarDe).map((g) => ({
+        key: `fam:${g.key}`,
+        titulo: `${g.icono} ${g.titulo}`,
+        mostrarCabecera: true,
+        empleados: g.empleados,
+      }));
+    }
+    return [{ key: '__lista__', titulo: '', mostrarCabecera: false, empleados: shown }];
+  }, [agrupar, gruposCargo, shown, mapaCargaFamiliar]);
 
   const openNew = () => { setEditing(null); setFormOpen(true); };
   const openEdit = (e: Employee) => {
@@ -916,6 +975,11 @@ export default function EmpleadosScreen({ navigation, route }: any) {
     const fechaIngresoTxt = (hireDesde || hireHasta)
       ? `${hireDesde ? `Desde ${fmtFechaCortaDMY(hireDesde)}` : ''}${hireDesde && hireHasta ? ' · ' : ''}${hireHasta ? `Hasta ${fmtFechaCortaDMY(hireHasta)}` : ''}`
       : null;
+    const cargaFamiliarTxt = etiquetaFiltroCargaFamiliar(criterioFamilia) || null;
+    const opcionesEfectivas: OpcionesReporteEmpleados =
+      tieneFiltroFamilia || agrupar === 'hijos' || agrupar === 'carga'
+        ? { ...opReporte, cargaFamiliar: true }
+        : opReporte;
 
     const { body, extraCss, totalCargos } = cuerpoReporteEmpleados({
       empleados: list.map((e) => {
@@ -937,14 +1001,15 @@ export default function EmpleadosScreen({ navigation, route }: any) {
       departamentoTxt,
       cargoTxt,
       fechaIngresoTxt,
+      cargaFamiliarTxt,
       busquedaTxt: query.trim() || null,
-      opciones: opReporte,
+      opciones: opcionesEfectivas,
       firmantes: firmantesReporte,
     });
 
     const html = pdfDocument({
       title: 'Reporte de empleados',
-      subtitle: `${list.length} empleado(s)${deptoSel.size ? ` · Dpto: ${departamentoTxt}` : ''}${cargoSel.size ? ` · ${cargoSel.size} cargo(s) seleccionado(s)` : ` · ${totalCargos} cargo(s)`}`,
+      subtitle: `${list.length} empleado(s)${deptoSel.size ? ` · Dpto: ${departamentoTxt}` : ''}${cargoSel.size ? ` · ${cargoSel.size} cargo(s) seleccionado(s)` : ` · ${totalCargos} cargo(s)`}${cargaFamiliarTxt ? ` · ${cargaFamiliarTxt}` : ''}`,
       body,
       extraCss,
       logos: logosReporte,
@@ -952,7 +1017,8 @@ export default function EmpleadosScreen({ navigation, route }: any) {
     });
     const sufijoDpto = deptoSel.size ? ` - ${departamentoTxt}` : '';
     const sufijoCargo = cargoSel.size ? ` - ${cargoTxt}` : '';
-    await exportPdf(html, `Reporte de empleados${sufijoDpto}${sufijoCargo}`);
+    const sufijoFamilia = cargaFamiliarTxt ? ` - ${cargaFamiliarTxt}` : '';
+    await exportPdf(html, `Reporte de empleados${sufijoDpto}${sufijoCargo}${sufijoFamilia}`);
     setBusy(null);
   };
 
@@ -1517,7 +1583,12 @@ export default function EmpleadosScreen({ navigation, route }: any) {
           );
         })}
         <Text style={{ color: colors.muted, fontSize: 12, marginLeft: spacing.sm, marginRight: spacing.xs }}>Ver:</Text>
-        {([['no', '📋 Lista'], ['cargo', '🏷️ Por cargo']] as const).map(([key, label]) => {
+        {([
+          ['no', '📋 Lista'],
+          ['cargo', '🏷️ Por cargo'],
+          ['hijos', '👶 Por hijos'],
+          ['carga', '👨‍👩‍👧‍👦 Por carga'],
+        ] as const).map(([key, label]) => {
           const on = agrupar === key;
           return (
             <TouchableOpacity
@@ -1530,6 +1601,207 @@ export default function EmpleadosScreen({ navigation, route }: any) {
           );
         })}
       </View>
+
+      {/* Filtro por Carga Familiar e Hijos (adaptado de Golden Touch / Mineral / La Cantera) */}
+      <Card style={{ marginBottom: spacing.sm }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.xs, marginBottom: 6 }}>
+          <TouchableOpacity
+            onPress={() => setFamiliaOpen((v) => !v)}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, minWidth: 200 }}
+          >
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13.5 }}>
+              👨‍👩‍👧‍👦 Carga familiar e hijos
+            </Text>
+            <Text style={{ color: tieneFiltroFamilia ? colors.brandText : colors.muted, fontWeight: '700', fontSize: 12, flex: 1 }} numberOfLines={1}>
+              {tieneFiltroFamilia
+                ? `· ${etiquetaFiltroCargaFamiliar(criterioFamilia)} (${shown.length})`
+                : `· ${resumenFamilia.conHijos} con hijos (${resumenFamilia.totalHijos} hijos) · ${resumenFamilia.conCarga} con carga`}
+            </Text>
+            <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>{familiaOpen ? '▲' : '▼'}</Text>
+          </TouchableOpacity>
+          {tieneFiltroFamilia ? (
+            <TouchableOpacity
+              onPress={limpiarFiltroFamilia}
+              style={{ paddingHorizontal: spacing.sm, paddingVertical: 3, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.danger, backgroundColor: colors.surface }}
+            >
+              <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 11 }}>✕ Limpiar filtro familiar</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+
+        {/* Atajos rápidos siempre visibles en filas envolventes (PC + teléfono) */}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+          <TouchableOpacity
+            onPress={limpiarFiltroFamilia}
+            style={{
+              paddingHorizontal: spacing.md,
+              paddingVertical: spacing.xs,
+              borderRadius: radius.pill,
+              borderWidth: 1,
+              borderColor: !tieneFiltroFamilia ? colors.brand : colors.border,
+              backgroundColor: !tieneFiltroFamilia ? colors.brand : colors.surface,
+            }}
+          >
+            <Text style={{ color: !tieneFiltroFamilia ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
+              Todos ({resumenFamilia.totalPersonas})
+            </Text>
+          </TouchableOpacity>
+          {(
+            [
+              { k: 'con_hijos' as const, lbl: `👶 Con hijos (${resumenFamilia.conHijos})` },
+              { k: 'menores_18' as const, lbl: `🧒 Hijos < 18 años (${resumenFamilia.conHijosMenores})` },
+              { k: 'sin_hijos' as const, lbl: `🚫 Sin hijos (${resumenFamilia.sinHijos})` },
+            ]
+          ).map((op) => {
+            const on = filtroHijos === op.k;
+            return (
+              <TouchableOpacity
+                key={op.k}
+                onPress={() => setFiltroHijos(on ? 'todos' : op.k)}
+                style={{
+                  paddingHorizontal: spacing.md,
+                  paddingVertical: spacing.xs,
+                  borderRadius: radius.pill,
+                  borderWidth: 1,
+                  borderColor: on ? colors.brand : colors.border,
+                  backgroundColor: on ? colors.brand : colors.surface,
+                }}
+              >
+                <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
+                  {on ? '✓ ' : ''}{op.lbl}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+          {(
+            [
+              { k: 'con_carga' as const, lbl: `👨‍👩‍👧‍👦 Con carga familiar (${resumenFamilia.conCarga})` },
+              { k: 'sin_carga' as const, lbl: `👤 Sin carga (${resumenFamilia.sinCarga})` },
+            ]
+          ).map((op) => {
+            const on = filtroCargaFam === op.k;
+            return (
+              <TouchableOpacity
+                key={op.k}
+                onPress={() => setFiltroCargaFam(on ? 'todos' : op.k)}
+                style={{
+                  paddingHorizontal: spacing.md,
+                  paddingVertical: spacing.xs,
+                  borderRadius: radius.pill,
+                  borderWidth: 1,
+                  borderColor: on ? colors.brand : colors.border,
+                  backgroundColor: on ? colors.brand : colors.surface,
+                }}
+              >
+                <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
+                  {on ? '✓ ' : ''}{op.lbl}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+          <TouchableOpacity
+            onPress={() => setFamiliaOpen((v) => !v)}
+            style={{
+              paddingHorizontal: spacing.sm,
+              paddingVertical: spacing.xs,
+              borderRadius: radius.pill,
+              borderWidth: 1,
+              borderStyle: 'dashed',
+              borderColor: familiaOpen || filtroSexoHijo || edadHijoMinTxt || edadHijoMaxTxt || filtroCargaFam === 'con_pareja' || filtroCargaFam === 'con_padres' ? colors.brand : colors.border,
+              backgroundColor: colors.surfaceAlt,
+            }}
+          >
+            <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>
+              {familiaOpen ? '▲ Menos opciones' : '⚙️ Edad / sexo / parentesco'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {familiaOpen ? (
+          <View style={{ marginTop: spacing.sm, paddingTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border, gap: spacing.xs }}>
+            <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>OTROS PARENTESCOS Y SEXO DE HIJOS</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+              {(
+                [
+                  { k: 'con_pareja' as const, lbl: `💑 Con pareja (${resumenFamilia.conPareja})` },
+                  { k: 'con_padres' as const, lbl: `👵 Padres a cargo (${resumenFamilia.conPadres})` },
+                ]
+              ).map((op) => {
+                const on = filtroCargaFam === op.k;
+                return (
+                  <TouchableOpacity
+                    key={op.k}
+                    onPress={() => setFiltroCargaFam(on ? 'todos' : op.k)}
+                    style={{
+                      paddingHorizontal: spacing.md,
+                      paddingVertical: spacing.xs,
+                      borderRadius: radius.pill,
+                      borderWidth: 1,
+                      borderColor: on ? colors.brand : colors.border,
+                      backgroundColor: on ? colors.brand : colors.surface,
+                    }}
+                  >
+                    <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>
+                      {on ? '✓ ' : ''}{op.lbl}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+              {(
+                [
+                  { k: 'M' as const, lbl: `👦 Con niños varones (${resumenFamilia.personasConNinos})` },
+                  { k: 'F' as const, lbl: `👧 Con niñas hembras (${resumenFamilia.personasConNinas})` },
+                ]
+              ).map((op) => {
+                const on = filtroSexoHijo === op.k;
+                return (
+                  <TouchableOpacity
+                    key={op.k}
+                    onPress={() => setFiltroSexoHijo(on ? '' : op.k)}
+                    style={{
+                      paddingHorizontal: spacing.md,
+                      paddingVertical: spacing.xs,
+                      borderRadius: radius.pill,
+                      borderWidth: 1,
+                      borderColor: on ? colors.brand : colors.border,
+                      backgroundColor: on ? colors.brand : colors.surface,
+                    }}
+                  >
+                    <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>
+                      {on ? '✓ ' : ''}{op.lbl}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: 4 }}>
+              <View style={{ flex: 1, minWidth: 140 }}>
+                <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800', marginBottom: 2 }}>EDAD DE HIJO DESDE (AÑOS)</Text>
+                <TextInput
+                  value={edadHijoMinTxt}
+                  onChangeText={(t) => setEdadHijoMinTxt(onlyDecimal(t))}
+                  keyboardType="numeric"
+                  placeholder="Ej. 0"
+                  placeholderTextColor={colors.muted}
+                  style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.sm, paddingVertical: 7, color: colors.text, fontSize: 13 }}
+                />
+              </View>
+              <View style={{ flex: 1, minWidth: 140 }}>
+                <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800', marginBottom: 2 }}>EDAD DE HIJO HASTA (AÑOS)</Text>
+                <TextInput
+                  value={edadHijoMaxTxt}
+                  onChangeText={(t) => setEdadHijoMaxTxt(onlyDecimal(t))}
+                  keyboardType="numeric"
+                  placeholder="Ej. 12"
+                  placeholderTextColor={colors.muted}
+                  style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.sm, paddingVertical: 7, color: colors.text, fontSize: 13 }}
+                />
+              </View>
+            </View>
+          </View>
+        ) : null}
+      </Card>
 
       {/* Filtro por Fecha de ingreso (Desde / Hasta) */}
       <Card style={{ marginBottom: spacing.sm }}>
@@ -2174,13 +2446,13 @@ export default function EmpleadosScreen({ navigation, route }: any) {
       ) : shown.length === 0 ? (
         <EmptyState title={q ? 'Sin resultados' : 'Sin empleados'} subtitle={q ? 'Prueba con otra búsqueda.' : 'Toca "+ Nuevo" para registrar el primero.'} />
       ) : (
-        (agrupar === 'cargo' ? gruposCargo : [{ cargo: '', empleados: shown }]).map((g) => (
-          <View key={g.cargo || '__lista__'}>
+        bloquesMostrados.map((g) => (
+          <View key={g.key}>
             {/* Cabecera del grupo. La suma de las cabeceras es el total de arriba:
-                `agruparPorCargo` reparte la lista, no la filtra. */}
-            {agrupar === 'cargo' ? (
+                reparte la lista (por cargo, hijos o carga familiar), no la filtra. */}
+            {g.mostrarCabecera ? (
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, marginTop: spacing.sm, marginBottom: spacing.xs, paddingHorizontal: spacing.sm, paddingVertical: 6, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt }}>
-                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, flex: 1 }} numberOfLines={2}>🏷️ {g.cargo}</Text>
+                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, flex: 1 }} numberOfLines={2}>{g.titulo}</Text>
                 <Text style={{ color: colors.muted, fontWeight: '800', fontSize: 12 }}>{g.empleados.length}</Text>
               </View>
             ) : null}
@@ -2274,8 +2546,24 @@ export default function EmpleadosScreen({ navigation, route }: any) {
                             </View>
                           );
                         })()}
-                        {habsEmp.length > 0 ? (
+                        {(cargaEmp.length > 0 || habsEmp.length > 0) ? (
                           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                            {cargaEmp.length > 0 ? (
+                              <View
+                                style={{
+                                  paddingHorizontal: 7,
+                                  paddingVertical: 2,
+                                  borderRadius: radius.pill,
+                                  backgroundColor: 'rgba(14, 116, 144, 0.12)',
+                                  borderWidth: 1,
+                                  borderColor: '#0E7490',
+                                }}
+                              >
+                                <Text style={{ color: '#0E7490', fontSize: 10.5, fontWeight: '800' }}>
+                                  👨‍👩‍👧‍👦 {resumenConteoCargaFamiliar(cargaEmp)}
+                                </Text>
+                              </View>
+                            ) : null}
                             {habsEmp.slice(0, 3).map((hab, idx) => (
                               <View
                                 key={`${hab}-${idx}`}

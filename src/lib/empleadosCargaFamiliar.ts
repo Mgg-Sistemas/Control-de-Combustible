@@ -359,3 +359,267 @@ export function extraerMapaCargaFamiliarDeEmpresas(
   }
   return out;
 }
+
+// ── FILTROS, CONTEOS Y AGRUPACIÓN POR CARGA FAMILIAR E HIJOS (01-dic-2026) ──
+// Adaptado de Golden Touch / Mineral (MGG) / La Cantera para filtrar y agrupar
+// personal en Empleados, Control de Pago a Personal y Nómina por Empresa.
+
+export type FiltroCargaFamiliar = 'todos' | 'con_carga' | 'sin_carga' | 'con_pareja' | 'con_padres';
+export type FiltroHijos = 'todos' | 'con_hijos' | 'sin_hijos' | 'menores_18';
+
+export interface CriterioFiltroFamilia {
+  carga?: FiltroCargaFamiliar;
+  hijos?: FiltroHijos;
+  sexoHijo?: SexoCargaFamiliar;
+  edadHijoMin?: number | string | null;
+  edadHijoMax?: number | string | null;
+}
+
+export interface ResumenCargaFamiliarGrupo {
+  totalPersonas: number;
+  conCarga: number;
+  sinCarga: number;
+  conHijos: number;
+  sinHijos: number;
+  conHijosMenores: number;
+  conPareja: number;
+  conPadres: number;
+  personasConNinos: number;
+  personasConNinas: number;
+  totalFamiliares: number;
+  totalHijos: number;
+  totalHijosMenores: number;
+  totalNinos: number;
+  totalNinas: number;
+}
+
+export function tieneCargaFamiliar(lista: readonly FamiliarEmpleado[] | null | undefined): boolean {
+  return Array.isArray(lista) && lista.length > 0;
+}
+
+export function cantidadHijos(lista: readonly FamiliarEmpleado[] | null | undefined): number {
+  if (!Array.isArray(lista) || lista.length === 0) return 0;
+  return lista.filter((f) => f.parentesco === 'hijo').length;
+}
+
+export function tieneHijos(lista: readonly FamiliarEmpleado[] | null | undefined): boolean {
+  return cantidadHijos(lista) > 0;
+}
+
+export function cantidadHijosMenores(
+  lista: readonly FamiliarEmpleado[] | null | undefined,
+  hoyIso?: string,
+  edadCorte = 18
+): number {
+  if (!Array.isArray(lista) || lista.length === 0) return 0;
+  return lista.filter((f) => {
+    if (f.parentesco !== 'hijo') return false;
+    const edad = edadEfectivaFamiliar(f, hoyIso);
+    return edad !== null && edad < edadCorte;
+  }).length;
+}
+
+export function tieneHijosMenores(
+  lista: readonly FamiliarEmpleado[] | null | undefined,
+  hoyIso?: string,
+  edadCorte = 18
+): boolean {
+  return cantidadHijosMenores(lista, hoyIso, edadCorte) > 0;
+}
+
+export function tieneParejaRegistrada(lista: readonly FamiliarEmpleado[] | null | undefined): boolean {
+  return Array.isArray(lista) && lista.some((f) => f.parentesco === 'pareja');
+}
+
+export function tienePadresACargo(lista: readonly FamiliarEmpleado[] | null | undefined): boolean {
+  return Array.isArray(lista) && lista.some((f) => f.parentesco === 'padres');
+}
+
+export function hayFiltroFamiliaActivo(criterio?: CriterioFiltroFamilia | null): boolean {
+  if (!criterio) return false;
+  if (criterio.carga && criterio.carga !== 'todos') return true;
+  if (criterio.hijos && criterio.hijos !== 'todos') return true;
+  if (normalizarSexoFamiliar(criterio.sexoHijo)) return true;
+  if (normalizarEdadManual(criterio.edadHijoMin) !== null) return true;
+  if (normalizarEdadManual(criterio.edadHijoMax) !== null) return true;
+  return false;
+}
+
+/**
+ * Evalúa si la carga familiar de un trabajador cumple todos los filtros combinados (AND):
+ * - Carga familiar general (`con_carga`, `sin_carga`, `con_pareja`, `con_padres`)
+ * - Hijos (`con_hijos`, `sin_hijos`, `menores_18`)
+ * - Subfiltros sobre un mismo hijo/a (`sexoHijo`, `edadHijoMin`, `edadHijoMax`)
+ */
+export function cumpleFiltroCargaFamiliarEHijos(
+  listaRaw: readonly FamiliarEmpleado[] | null | undefined,
+  criterio?: CriterioFiltroFamilia | null,
+  hoyIso?: string
+): boolean {
+  if (!hayFiltroFamiliaActivo(criterio)) return true;
+  const lista = Array.isArray(listaRaw) ? listaRaw : [];
+  const carga = criterio?.carga ?? 'todos';
+  const hijos = criterio?.hijos ?? 'todos';
+  const sexoNorm = normalizarSexoFamiliar(criterio?.sexoHijo);
+  let minEdad = normalizarEdadManual(criterio?.edadHijoMin);
+  let maxEdad = normalizarEdadManual(criterio?.edadHijoMax);
+  if (minEdad !== null && maxEdad !== null && minEdad > maxEdad) {
+    const tmp = minEdad;
+    minEdad = maxEdad;
+    maxEdad = tmp;
+  }
+
+  if (carga === 'con_carga' && lista.length === 0) return false;
+  if (carga === 'sin_carga' && lista.length > 0) return false;
+  if (carga === 'con_pareja' && !tieneParejaRegistrada(lista)) return false;
+  if (carga === 'con_padres' && !tienePadresACargo(lista)) return false;
+
+  if (hijos === 'sin_hijos') {
+    if (tieneHijos(lista)) return false;
+    if (sexoNorm || minEdad !== null || maxEdad !== null) return false;
+    return true;
+  }
+
+  if (hijos === 'con_hijos' && !tieneHijos(lista)) return false;
+
+  const requiereEvaluarHijoEspecifico =
+    hijos === 'menores_18' || Boolean(sexoNorm) || minEdad !== null || maxEdad !== null;
+
+  if (requiereEvaluarHijoEspecifico) {
+    const coincideAlgunHijo = lista.some((f) => {
+      if (f.parentesco !== 'hijo') return false;
+      if (sexoNorm && normalizarSexoFamiliar(f.sexo) !== sexoNorm) return false;
+      const edad = edadEfectivaFamiliar(f, hoyIso);
+      if (hijos === 'menores_18' && (edad === null || edad >= 18)) return false;
+      if (minEdad !== null && (edad === null || edad < minEdad)) return false;
+      if (maxEdad !== null && (edad === null || edad > maxEdad)) return false;
+      return true;
+    });
+    if (!coincideAlgunHijo) return false;
+  }
+
+  return true;
+}
+
+/** Calcula en una sola pasada todos los contadores de carga familiar e hijos de un conjunto de trabajadores. */
+export function contarResumenCargaFamiliar<T>(
+  personas: readonly T[],
+  obtenerCarga: (p: T) => readonly FamiliarEmpleado[],
+  hoyIso?: string
+): ResumenCargaFamiliarGrupo {
+  const out: ResumenCargaFamiliarGrupo = {
+    totalPersonas: 0,
+    conCarga: 0,
+    sinCarga: 0,
+    conHijos: 0,
+    sinHijos: 0,
+    conHijosMenores: 0,
+    conPareja: 0,
+    conPadres: 0,
+    personasConNinos: 0,
+    personasConNinas: 0,
+    totalFamiliares: 0,
+    totalHijos: 0,
+    totalHijosMenores: 0,
+    totalNinos: 0,
+    totalNinas: 0,
+  };
+  for (const p of personas ?? []) {
+    out.totalPersonas++;
+    const fam = obtenerCarga(p) ?? [];
+    if (fam.length > 0) out.conCarga++;
+    else out.sinCarga++;
+    const nHijos = cantidadHijos(fam);
+    if (nHijos > 0) out.conHijos++;
+    else out.sinHijos++;
+    const nMenores = cantidadHijosMenores(fam, hoyIso, 18);
+    if (nMenores > 0) out.conHijosMenores++;
+    if (tieneParejaRegistrada(fam)) out.conPareja++;
+    if (tienePadresACargo(fam)) out.conPadres++;
+    out.totalFamiliares += fam.length;
+    out.totalHijos += nHijos;
+    out.totalHijosMenores += nMenores;
+
+    let tieneM = false;
+    let tieneF = false;
+    for (const f of fam) {
+      if (f.parentesco !== 'hijo') continue;
+      const sx = normalizarSexoFamiliar(f.sexo);
+      if (sx === 'M') {
+        tieneM = true;
+        out.totalNinos++;
+      } else if (sx === 'F') {
+        tieneF = true;
+        out.totalNinas++;
+      }
+    }
+    if (tieneM) out.personasConNinos++;
+    if (tieneF) out.personasConNinas++;
+  }
+  return out;
+}
+
+/** Reparte una lista ya filtrada y ordenada en bloques «Con hijos / Sin hijos» o «Con carga / Sin carga». */
+export function agruparPorCargaFamiliarOHijos<T>(
+  personas: readonly T[],
+  modo: 'hijos' | 'carga',
+  obtenerCarga: (p: T) => readonly FamiliarEmpleado[]
+): { key: string; titulo: string; icono: string; empleados: T[] }[] {
+  const con: T[] = [];
+  const sin: T[] = [];
+  for (const p of personas ?? []) {
+    const fam = obtenerCarga(p) ?? [];
+    const cumple = modo === 'hijos' ? tieneHijos(fam) : tieneCargaFamiliar(fam);
+    if (cumple) con.push(p);
+    else sin.push(p);
+  }
+  const grupos =
+    modo === 'hijos'
+      ? [
+          { key: 'con_hijos', titulo: 'Con hijos', icono: '👶', empleados: con },
+          { key: 'sin_hijos', titulo: 'Sin hijos', icono: '🚫', empleados: sin },
+        ]
+      : [
+          { key: 'con_carga', titulo: 'Con carga familiar', icono: '👨‍👩‍👧‍👦', empleados: con },
+          { key: 'sin_carga', titulo: 'Sin carga familiar', icono: '👤', empleados: sin },
+        ];
+  return grupos.filter((g) => g.empleados.length > 0);
+}
+
+/** Etiqueta legible en español del filtro familiar activo (para chips, cabeceras de PDF y nombres de archivo). */
+export function etiquetaFiltroCargaFamiliar(criterio?: CriterioFiltroFamilia | null): string {
+  if (!hayFiltroFamiliaActivo(criterio)) return '';
+  const partes: string[] = [];
+  const carga = criterio?.carga ?? 'todos';
+  const hijos = criterio?.hijos ?? 'todos';
+  const sexoNorm = normalizarSexoFamiliar(criterio?.sexoHijo);
+  let minEdad = normalizarEdadManual(criterio?.edadHijoMin);
+  let maxEdad = normalizarEdadManual(criterio?.edadHijoMax);
+  if (minEdad !== null && maxEdad !== null && minEdad > maxEdad) {
+    const tmp = minEdad;
+    minEdad = maxEdad;
+    maxEdad = tmp;
+  }
+
+  if (carga === 'con_carga') partes.push('Con carga familiar');
+  else if (carga === 'sin_carga') partes.push('Sin carga familiar');
+  else if (carga === 'con_pareja') partes.push('Con esposo(a) / pareja');
+  else if (carga === 'con_padres') partes.push('Con padres a cargo');
+
+  if (hijos === 'con_hijos') partes.push('Con hijos');
+  else if (hijos === 'sin_hijos') partes.push('Sin hijos');
+  else if (hijos === 'menores_18') partes.push('Hijos menores de 18 años');
+
+  if (sexoNorm === 'M') partes.push('Hijos varones (Niños)');
+  else if (sexoNorm === 'F') partes.push('Hijas hembras (Niñas)');
+
+  if (minEdad !== null && maxEdad !== null) {
+    partes.push(minEdad === maxEdad ? `Edad hijo: ${minEdad} años` : `Edad hijo: ${minEdad} a ${maxEdad} años`);
+  } else if (minEdad !== null) {
+    partes.push(`Edad hijo: desde ${minEdad} años`);
+  } else if (maxEdad !== null) {
+    partes.push(`Edad hijo: hasta ${maxEdad} años`);
+  }
+
+  return partes.join(' · ');
+}

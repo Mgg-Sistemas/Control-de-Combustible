@@ -2,7 +2,11 @@
 // Arma el cuerpo HTML, estilos y resumen del reporte PDF permitiendo elegir
 // qué columnas y bloques salen (incluyendo 🛠️ Habilidades).
 import { limpiarHabilidades } from './empleadosHabilidades';
-import { formatearDetalleFamiliar, limpiarCargaFamiliar } from './empleadosCargaFamiliar';
+import {
+  contarResumenCargaFamiliar,
+  formatearDetalleFamiliar,
+  limpiarCargaFamiliar,
+} from './empleadosCargaFamiliar';
 import { estadoCartaBancoTercero } from './cartaBancoTercero';
 
 export type OrdenReporteEmpleados =
@@ -164,6 +168,7 @@ export type EntradaReporteEmpleados = {
   departamentoTxt?: string | null;
   cargoTxt: string;
   fechaIngresoTxt?: string | null;
+  cargaFamiliarTxt?: string | null;
   busquedaTxt?: string | null;
   opciones?: Partial<OpcionesReporteEmpleados>;
   firmantes?: readonly FirmanteReporteEmpleados[] | null;
@@ -742,6 +747,13 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
       const subMensual = deptoFiltrado ? `Total Mensual (${esc(input.departamentoTxt!)})` : 'Total Mensual';
       tiles.push(`<div class="tile"><div class="t">${esc(totalSalarioMensualTxt)}</div><div class="s">${subMensual}</div></div>`);
     }
+    if (op.cargaFamiliar || (input.cargaFamiliarTxt && input.cargaFamiliarTxt.trim())) {
+      const resFam = contarResumenCargaFamiliar(lista, (e) => limpiarCargaFamiliar(e.carga_familiar));
+      tiles.push(`<div class="tile"><div class="t">${resFam.conHijos}</div><div class="s">Con hijos (${resFam.totalHijos} hijos)</div></div>`);
+      if (resFam.totalFamiliares > resFam.totalHijos || resFam.conCarga > resFam.conHijos) {
+        tiles.push(`<div class="tile"><div class="t">${resFam.conCarga}</div><div class="s">Con carga familiar (${resFam.totalFamiliares} fam.)</div></div>`);
+      }
+    }
     tilesHtml = `<div class="tiles">${tiles.join('')}</div>`;
   }
 
@@ -760,6 +772,9 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
     }
     if (input.fechaIngresoTxt && input.fechaIngresoTxt.trim()) {
       partesMeta.push(`<b>Fecha de ingreso:</b> ${esc(input.fechaIngresoTxt.trim())}`);
+    }
+    if (input.cargaFamiliarTxt && input.cargaFamiliarTxt.trim()) {
+      partesMeta.push(`<b>Carga familiar / hijos:</b> ${esc(input.cargaFamiliarTxt.trim())}`);
     }
     if (input.busquedaTxt && input.busquedaTxt.trim()) {
       partesMeta.push(`<b>Búsqueda:</b> «${esc(input.busquedaTxt.trim())}»`);
