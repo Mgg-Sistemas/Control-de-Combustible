@@ -104,8 +104,9 @@ console.log('\n🧪 3. Formateo y cableado en AjustesScreen y Edge Function auto
   const ajustesSrc = fs.readFileSync(path.resolve(root, 'src/screens/AjustesScreen.tsx'), 'utf8');
   const fnSrc = fs.readFileSync(path.resolve(root, 'supabase/functions/auto-backup/index.ts'), 'utf8');
   check('AjustesScreen invoca Edge Function auto-backup y lee backup_schedule_config', ajustesSrc.includes("functions.invoke('auto-backup'") && ajustesSrc.includes("from('backup_schedule_config')"));
+  check('AjustesScreen permite eliminar respaldos del historial y bóveda con confirmación', ajustesSrc.includes("action: 'delete_run'") && ajustesSrc.includes('eliminarRespaldoBoveda'));
   check('auto-backup comprime con gzip, usa bucket privado backups-privados y excluye tablas backup_*', fnSrc.includes("CompressionStream('gzip')") && fnSrc.includes('backups-privados') && fnSrc.includes('esTablaDeRespaldoViejo'));
-  check('auto-backup usa tablas_para_respaldo_servidor (service_role) y rechaza respaldos con 0 tablas', fnSrc.includes("rpc('tablas_para_respaldo_servidor')") && fnSrc.includes('tablas.length === 0'));
+  check('auto-backup soporta delete_run y usa tablas_para_respaldo_servidor', fnSrc.includes("action === 'delete_run'") && fnSrc.includes("rpc('tablas_para_respaldo_servidor')") && fnSrc.includes('tablas.length === 0'));
 }
 
 console.log(`\nResultado final: ${passed} pruebas pasaron, ${failed} fallaron.`);

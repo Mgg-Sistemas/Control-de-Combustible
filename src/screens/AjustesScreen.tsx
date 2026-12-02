@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Linking, Platform, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Screen, Card, SectionTitle } from '../components/ui';
+import { useConfirm } from '../components/ConfirmProvider';
 import { useToast } from '../components/ToastProvider';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -26,6 +27,7 @@ import { useTheme } from '../theme/ThemeContext';
 export default function AjustesScreen() {
   const { signOut, session, configured, fullName, role } = useAuth();
   const { colors } = useTheme();
+  const confirm = useConfirm();
   const toast = useToast();
 
   // ⭐ REGLA DE LA CASA (27-sep-2026, pedido explícito): UN ADMIN TIENE ACCESO A
@@ -81,6 +83,7 @@ export default function AjustesScreen() {
   const [autoStatusMsg, setAutoStatusMsg] = useState<string | null>(null);
   const [autoRuns, setAutoRuns] = useState<BackupRunRecord[]>([]);
   const [downloadingPath, setDownloadingPath] = useState<string | null>(null);
+  const [deletingRunId, setDeletingRunId] = useState<string | null>(null);
 
   const cargarAutoRespaldo = useCallback(async () => {
     if (!esAdmin) return;
@@ -210,6 +213,31 @@ export default function AjustesScreen() {
       toast.error(e?.message || 'No se pudo descargar el respaldo.');
     } finally {
       setDownloadingPath(null);
+    }
+  };
+
+  const eliminarRespaldoBoveda = async (run: BackupRunRecord) => {
+    const ok = await confirm({
+      title: 'Eliminar respaldo del servidor',
+      message: '¿Seguro que deseas eliminar este respaldo del historial y de la bóveda privada? Tus datos actuales del sistema no se tocan.',
+      confirmText: '🗑️ Sí, eliminar',
+      danger: true,
+    });
+    if (!ok) return;
+
+    setDeletingRunId(run.id);
+    try {
+      const { data, error } = await supabase.functions.invoke('auto-backup', {
+        body: { action: 'delete_run', run_id: run.id },
+      });
+      if (error) throw new Error(error.message || 'No se pudo eliminar el respaldo.');
+      if (data?.error) throw new Error(String(data.error));
+      setAutoRuns((prev) => prev.filter((x) => x.id !== run.id));
+      toast.success('Respaldo eliminado de la bóveda.');
+    } catch (e: any) {
+      toast.error(e?.message || 'No se pudo eliminar el respaldo.');
+    } finally {
+      setDeletingRunId(null);
     }
   };
 
@@ -422,27 +450,46 @@ export default function AjustesScreen() {
                       }}
                     >
                       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>
+                        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12, flex: 1, minWidth: 180 }}>
                           {est.icono} {est.texto} · {fechaFmt}
                         </Text>
-                        {run.storage_path ? (
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                          {run.storage_path ? (
+                            <TouchableOpacity
+                              onPress={() => descargarRespaldoBoveda(run.storage_path!)}
+                              disabled={downloadingPath === run.storage_path}
+                              style={{
+                                backgroundColor: colors.surface,
+                                borderWidth: 1,
+                                borderColor: colors.brand,
+                                borderRadius: radius.pill,
+                                paddingHorizontal: 10,
+                                paddingVertical: 4,
+                              }}
+                            >
+                              <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11 }}>
+                                {downloadingPath === run.storage_path ? '⏳…' : '⬇️ Descargar (.sql.gz)'}
+                              </Text>
+                            </TouchableOpacity>
+                          ) : null}
                           <TouchableOpacity
-                            onPress={() => descargarRespaldoBoveda(run.storage_path!)}
-                            disabled={downloadingPath === run.storage_path}
+                            onPress={() => eliminarRespaldoBoveda(run)}
+                            disabled={deletingRunId === run.id}
                             style={{
                               backgroundColor: colors.surface,
                               borderWidth: 1,
-                              borderColor: colors.brand,
+                              borderColor: colors.danger,
                               borderRadius: radius.pill,
                               paddingHorizontal: 10,
-                              paddingVertical: 3,
+                              paddingVertical: 4,
+                              opacity: deletingRunId === run.id ? 0.6 : 1,
                             }}
                           >
-                            <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11 }}>
-                              {downloadingPath === run.storage_path ? '⏳…' : '⬇️ Descargar (.sql.gz)'}
+                            <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 11 }}>
+                              {deletingRunId === run.id ? '⏳…' : '🗑️ Eliminar'}
                             </Text>
                           </TouchableOpacity>
-                        ) : null}
+                        </View>
                       </View>
                       <Text style={{ color: colors.muted, fontSize: 11 }}>
                         {run.trigger_kind === 'cron' ? '⏰ Automático' : '🧪 Prueba manual'} · {run.tablas_ok} tablas · {(Number(run.total_filas) || 0).toLocaleString('es-VE')} filas · {formatearTamanoBytes(run.bytes_gz)} comprimido

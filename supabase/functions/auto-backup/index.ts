@@ -245,6 +245,39 @@ Deno.serve(async (req) => {
       return json({ signedUrl: signed.signedUrl });
     }
 
+    // Acción rápida: eliminar un respaldo del historial y su archivo en la bóveda privada
+    if (action === 'delete_run') {
+      const runIdDel = String(body.run_id ?? '').trim();
+      if (!runIdDel) return json({ error: 'Falta el ID del respaldo a eliminar.' }, 400);
+
+      const { data: rowExist, error: readErr } = await admin
+        .from('backup_runs')
+        .select('id, storage_path')
+        .eq('id', runIdDel)
+        .maybeSingle();
+      if (readErr) return json({ error: readErr.message }, 400);
+      if (!rowExist) return json({ error: 'El respaldo ya no existe.' }, 404);
+
+      if (rowExist.storage_path) {
+        await admin.storage.from(BUCKET).remove([String(rowExist.storage_path)]);
+      }
+      const { error: delErr } = await admin.from('backup_runs').delete().eq('id', runIdDel);
+      if (delErr) return json({ error: delErr.message }, 400);
+      return json({ ok: true, deletedId: runIdDel });
+    }
+
+    // Limpiar ejecuciones colgadas ('running' de hace más de 4 minutos) para no bloquear ni confundir
+    const corteColgado = new Date(Date.now() - 4 * 60 * 1000).toISOString();
+    await admin
+      .from('backup_runs')
+      .update({
+        finished_at: new Date().toISOString(),
+        status: 'error',
+        error_message: 'Ejecución interrumpida por tiempo máximo del servidor.',
+      })
+      .eq('status', 'running')
+      .lt('started_at', corteColgado);
+
     // Leer configuración actual
     const { data: cfg } = await admin
       .from('backup_schedule_config')
@@ -308,22 +341,44 @@ Deno.serve(async (req) => {
         throw new Error('La lista de tablas devolvió 0 tablas; se canceló para no generar un respaldo vacío.');
       }
 
-      const cuerpo: string[] = [];
+      const cuerpo = new Array<string>(tablas.length);
       let totalFilas = 0;
       let tablasOk = 0;
       const tablasFallidas: string[] = [];
 
-      for (const t of tablas) {
-        try {
-          const filas = await paginarTabla(admin, t);
-          cuerpo.push(insertsDeTabla(t, filas));
-          totalFilas += filas.length;
-          tablasOk += 1;
-        } catch (e) {
-          const msg = e instanceof Error ? e.message : String(e);
-          tablasFallidas.push(`${t}: ${msg}`);
-          cuerpo.push(`-- ❌ ${t}: NO SE PUDO RESPALDAR (${msg})\n`);
-        }
+      const conTope = <T,>(p: Promise<T>, ms: number, label: string): Promise<T> =>
+        new Promise<T>((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error(`tardó más de ${Math.round(ms / 1000)}s (${label})`)), ms);
+          p.then(
+            (v) => {
+              clearTimeout(timer);
+              resolve(v);
+            },
+            (err) => {
+              clearTimeout(timer);
+              reject(err);
+            },
+          );
+        });
+
+      const CONCURRENCIA = 6;
+      for (let i = 0; i < tablas.length; i += CONCURRENCIA) {
+        const lote = tablas.slice(i, i + CONCURRENCIA);
+        await Promise.all(
+          lote.map(async (t, offset) => {
+            const idx = i + offset;
+            try {
+              const filas = await conTope(paginarTabla(admin, t), 25_000, t);
+              cuerpo[idx] = insertsDeTabla(t, filas);
+              totalFilas += filas.length;
+              tablasOk += 1;
+            } catch (e) {
+              const msg = e instanceof Error ? e.message : String(e);
+              tablasFallidas.push(`${t}: ${msg}`);
+              cuerpo[idx] = `-- ❌ ${t}: NO SE PUDO RESPALDAR (${msg})\n`;
+            }
+          }),
+        );
       }
 
       const cabecera = [
