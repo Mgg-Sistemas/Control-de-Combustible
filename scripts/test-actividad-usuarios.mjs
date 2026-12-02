@@ -66,9 +66,9 @@ check(A.versionVieja('index-aaa.js', 'index-bbb.js') && !A.versionVieja('index-a
 
 // Cableado
 const auth = fs.readFileSync(path.join(ROOT, 'src/context/AuthContext.tsx'), 'utf8');
-check(/const latido = setInterval\(latir, LATIDO_MS\);/.test(auth) && /clearInterval\(latido\);/.test(auth), '⭐ el latido corre cada 60 s y se limpia al cerrar sesión');
+check(/const latido = setInterval\(latir, LATIDO_MS\);/.test(auth) && /clearInterval\(latido\);/.test(auth), '⭐ el latido corre periódicamente y se limpia al cerrar sesión');
 check(/visibilityState === 'hidden'\) return;/.test(auth) && /esAnonima/.test(auth), 'no late con la pestaña oculta ni en sesiones anónimas (QR)');
-eq(A.LATIDO_MS, 60000, 'latido de 60 s');
+eq(A.LATIDO_MS, 120000, 'latido de 120 s (2 min)');
 const nav = fs.readFileSync(path.join(ROOT, 'src/navigation/index.tsx'), 'utf8');
 check(/onStateChange=\{\(st\) => setPantallaActual\(pantallaDeEstado\(st\)\)\}/.test(nav), 'la navegación avisa la pantalla actual');
 const lib = fs.readFileSync(path.join(ROOT, 'src/lib/actividadUsuarios.ts'), 'utf8');

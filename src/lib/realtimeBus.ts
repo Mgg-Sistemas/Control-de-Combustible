@@ -68,6 +68,6 @@ export function subscribeRealtime(tables: string[], cb: () => void): () => void 
   let added = false;
   clean.forEach((t) => { if (!knownTables.has(t)) { knownTables.add(t); added = true; } });
   if (!channel) buildChannel();
-  else if (added) { clearTimeout(rebuildTimer); rebuildTimer = setTimeout(buildChannel, 200); } // agrupa varias tablas nuevas
+  else if (added) { clearTimeout(rebuildTimer); rebuildTimer = setTimeout(buildChannel, 500); } // agrupa varias tablas nuevas
   return () => { listeners.delete(l); };
 }

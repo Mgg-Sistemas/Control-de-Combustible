@@ -43,20 +43,33 @@ export function useRealtimeRefresh(tables: string[], onChange: () => void, opts?
   const cb = useRef(onChange);
   cb.current = onChange;
   const key = tables.join(',');
-  const wait = opts?.debounceMs ?? 600;
-  const maxWait = opts?.maxWaitMs ?? 2500;
+  const wait = opts?.debounceMs ?? 1200;
+  const maxWait = opts?.maxWaitMs ?? 4000;
 
   useEffect(() => {
     if (!isSupabaseConfigured || !key) return;
+    const g: any = globalThis as any;
+    const doc = g.document;
+    const hidden = () => !!doc && doc.visibilityState === 'hidden';
     let timer: any;      // debounce del último cambio
     let maxTimer: any;   // tope de espera durante una ráfaga continua
     let pending = false; // hay cambios sin refrescar
+    let pendingWhileHidden = false;
     const fire = () => {
       clearTimeout(timer); clearTimeout(maxTimer);
       timer = undefined; maxTimer = undefined; pending = false;
+      if (hidden()) {
+        pendingWhileHidden = true;
+        return;
+      }
+      pendingWhileHidden = false;
       cb.current();
     };
     const bump = () => {
+      if (hidden()) {
+        pendingWhileHidden = true;
+        return;
+      }
       pending = true;
       clearTimeout(timer);
       timer = setTimeout(fire, wait);
@@ -64,8 +77,15 @@ export function useRealtimeRefresh(tables: string[], onChange: () => void, opts?
       // cambios sigan llegando sin pausa (si no, el debounce nunca dispararía).
       if (!maxTimer) maxTimer = setTimeout(() => { if (pending) fire(); }, maxWait);
     };
+    const onVis = () => {
+      if (!hidden() && pendingWhileHidden) bump();
+    };
     // Canal COMPARTIDO por toda la app (ver src/lib/realtimeBus.ts) — no uno por instancia.
     const unsub = subscribeRealtime(key.split(','), bump);
-    return () => { clearTimeout(timer); clearTimeout(maxTimer); unsub(); };
+    if (doc && doc.addEventListener) doc.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearTimeout(timer); clearTimeout(maxTimer); unsub();
+      if (doc && doc.removeEventListener) doc.removeEventListener('visibilitychange', onVis);
+    };
   }, [key, wait, maxWait]);
 }

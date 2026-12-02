@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { subscribeRealtime } from '../lib/realtimeBus';
 
@@ -9,6 +9,8 @@ import { subscribeRealtime } from '../lib/realtimeBus';
 // infinito si algún día un bug hace que .range() no avance (20000 filas = 20 páginas).
 const PAGE_SIZE = 1000;
 const MAX_ROWS = 20000;
+// Evita ráfagas de refetches cuando el usuario alterna ventanas o cierra un PDF/modal en web.
+const WAKE_COOLDOWN_MS = 30_000;
 
 /** Lee una tabla/vista de Supabase con estado de carga, error y refetch.
  *  Se sincroniza en tiempo real: si otro usuario cambia los datos, se refresca solo.
@@ -24,6 +26,7 @@ export function useTable<T = any>(
   const [data, setData] = useState<T[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const lastFetchAt = useRef(0);
 
   // `silent`: recarga SIN mostrar "Cargando…" (para refrescos en tiempo real y tras
   //  guardar). Evita que la lista parpadee/re-renderice en cada cambio → app más fluida.
@@ -33,6 +36,7 @@ export function useTable<T = any>(
       setError('Supabase no está configurado.');
       return;
     }
+    lastFetchAt.current = Date.now();
     if (!silent) setLoading(true);
     // Paginado con .range(): un solo request de Supabase corta en ~1000 filas, así
     // que encadenamos requests hasta que una página vuelva incompleta (o hasta el
@@ -83,14 +87,19 @@ export function useTable<T = any>(
       timer = setTimeout(() => fetch(true), 400); // refresco SILENCIOSO (sin spinner)
     };
     const unsub = subscribeRealtime(sources, bump);
-    // Web: al volver a la pestaña / recuperar internet, resincroniza en silencio.
-    const onWake = () => bump();
-    if (g.addEventListener) { g.addEventListener('online', onWake); g.addEventListener('focus', onWake); }
+    // Web: al volver a la pestaña / recuperar internet, resincroniza en silencio (con cooldown).
+    const onWake = () => {
+      if (hidden()) return;
+      if (Date.now() - lastFetchAt.current < WAKE_COOLDOWN_MS) return;
+      bump();
+    };
+    const onOnline = () => bump();
+    if (g.addEventListener) { g.addEventListener('online', onOnline); g.addEventListener('focus', onWake); }
     if (doc && doc.addEventListener) doc.addEventListener('visibilitychange', onWake);
     return () => {
       clearTimeout(timer);
       unsub();
-      if (g.removeEventListener) { g.removeEventListener('online', onWake); g.removeEventListener('focus', onWake); }
+      if (g.removeEventListener) { g.removeEventListener('online', onOnline); g.removeEventListener('focus', onWake); }
       if (doc && doc.removeEventListener) doc.removeEventListener('visibilitychange', onWake);
     };
   }, [sourcesKey, fetch]);

@@ -250,9 +250,12 @@ export default function DashboardScreen({ navigation }: any) {
     // 🔄 RED DE SEGURIDAD (06-nov-2026): si el canal en vivo se cae EN SILENCIO, este
     //    widget se quedaba con la foto vieja y el Inicio se "desincronizaba" del
     //    Catálogo (161/20 vs 163/18 con la MISMA regla y los MISMOS datos). Un sondeo
-    //    suave cada 90 s y una recarga al VOLVER a la pantalla lo mantienen al día
-    //    aunque el canal muera.
-    const poll = setInterval(() => loadCounts(), 90000);
+    //    suave cada 3 min (solo si la pestaña está visible) y una recarga al VOLVER
+    //    a la pantalla lo mantienen al día sin generar consultas en segundo plano.
+    const poll = setInterval(() => {
+      if ((globalThis as any).document?.visibilityState === 'hidden') return;
+      loadCounts();
+    }, 180_000);
     const unFocus = (navigation as any)?.addListener?.('focus', () => loadCounts());
     return () => { clearTimeout(timer); clearInterval(poll); if (typeof unFocus === 'function') unFocus(); supabase.removeChannel(ch); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -261,10 +264,13 @@ export default function DashboardScreen({ navigation }: any) {
   useEffect(() => {
     setChart(null);
     loadChart(chartMode);
-    // EN VIVO: en modo Día, refresca cada 60s para que las jornadas en curso vayan
-    // sumando su tiempo transcurrido sin tener que cambiar de pestaña.
+    // EN VIVO: en modo Día, refresca cada 2 min (solo si la pestaña está visible) para que
+    // las jornadas en curso vayan sumando su tiempo transcurrido sin gastar en background.
     if (chartMode !== 'dia') return;
-    const id = setInterval(() => loadChart('dia'), 60000);
+    const id = setInterval(() => {
+      if ((globalThis as any).document?.visibilityState === 'hidden') return;
+      loadChart('dia');
+    }, 120_000);
     return () => clearInterval(id);
   }, [chartMode, loadChart]);
 

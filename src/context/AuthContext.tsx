@@ -245,23 +245,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     loadRole();
 
-    // Realtime: si un admin edita la ficha de un rol, los accesos se aplican en vivo.
-    // (La VISTA al entrar no: la navegación la congela al iniciar, ver navigation.)
-    const fichaTopic = `ficharol-${uid}`;
-    supabase
-      .getChannels()
-      .filter((c) => c.topic === fichaTopic || c.topic === `realtime:${fichaTopic}`)
-      .forEach((c) => supabase.removeChannel(c));
-    let fichaCh: ReturnType<typeof supabase.channel> | null = null;
-    try {
-      fichaCh = supabase
-        .channel(fichaTopic)
-        .on('postgres_changes' as any, { event: '*', schema: 'public', table: 'role_templates' }, () => { loadFicha(); })
-        .subscribe();
-    } catch (e) {
-      console.warn('ficha de rol realtime no disponible:', e);
-    }
-
     // Permisos por módulo del usuario.
     const loadPerms = () =>
       supabase
@@ -278,69 +261,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     // 🏭 Centros de operaciones asignados (03-nov-2026). Si la tabla falta o falla la
     //    lectura, queda vacío: rige el permiso del módulo, como antes.
-    //    La lectura vive en la capa de datos del módulo (aislamiento) y se carga a demanda
-    //    para no sumar el módulo al arranque.
     const loadCop = () =>
       import('../lib/centroOperacionesDb')
         .then((m) => m.cargarMisSitiosAsignados(uid))
         .then((ids) => { if (active) setCopSitiosAsignados(ids); }, () => { if (active) setCopSitiosAsignados([]); });
     loadCop();
-    // En vivo: si un admin da o quita el acceso, se aplica sin cerrar sesión.
-    let copCh: ReturnType<typeof supabase.channel> | null = null;
-    import('../lib/centroOperacionesDb').then((m) => {
-      if (!active) return;
-      const topic = `cop-accesos-${uid}`;
-      supabase.getChannels().filter((c) => c.topic === topic || c.topic === `realtime:${topic}`).forEach((c) => supabase.removeChannel(c));
-      try {
-        copCh = supabase
-          .channel(topic)
-          .on('postgres_changes' as any, { event: '*', schema: 'public', table: m.TABLA_ACCESOS_SITIO, filter: `user_id=eq.${uid}` }, () => loadCop())
-          .subscribe();
-      } catch (e) {
-        console.warn('accesos por centro: realtime no disponible:', e);
-      }
-    }, () => {});
 
-    // Realtime: si un admin cambia los permisos del usuario, se aplican EN VIVO
-    // (sin necesidad de cerrar y volver a iniciar sesión).
-    // Blindaje: si por cualquier razón quedó un canal previo con este mismo topic
-    // (efecto reejecutado, StrictMode, reconexión), lo eliminamos ANTES de crear
-    // el nuevo. Así nunca se agrega un listener sobre un canal ya suscrito
-    // (error "cannot add postgres_changes callbacks after subscribe()").
-    const permTopic = `perms-${uid}`;
+    // Realtime consolidado por usuario: ficha de rol, accesos de centros, permisos de módulo
+    // y perfil en un solo canal `auth-sync-${uid}` (en vez de 4 canales separados con sus
+    // respectivos joins y heartbeats cada 30 s).
+    const syncTopic = `auth-sync-${uid}`;
     supabase
       .getChannels()
-      .filter((c) => c.topic === permTopic || c.topic === `realtime:${permTopic}`)
+      .filter((c) => c.topic === syncTopic || c.topic === `realtime:${syncTopic}`)
       .forEach((c) => supabase.removeChannel(c));
-    let permCh: ReturnType<typeof supabase.channel> | null = null;
+    let syncCh: ReturnType<typeof supabase.channel> | null = null;
     try {
-      permCh = supabase
-        .channel(permTopic)
+      syncCh = supabase
+        .channel(syncTopic)
+        .on('postgres_changes' as any, { event: '*', schema: 'public', table: 'role_templates' }, () => { loadFicha(); })
         .on('postgres_changes' as any, { event: '*', schema: 'public', table: 'module_permissions', filter: `user_id=eq.${uid}` }, () => loadPerms())
-        .subscribe();
+        .on('postgres_changes' as any, { event: '*', schema: 'public', table: 'profiles', filter: `id=eq.${uid}` }, () => loadRole());
+      import('../lib/centroOperacionesDb').then((m) => {
+        if (!active || !syncCh) return;
+        try {
+          syncCh
+            .on('postgres_changes' as any, { event: '*', schema: 'public', table: m.TABLA_ACCESOS_SITIO, filter: `user_id=eq.${uid}` }, () => loadCop())
+            .subscribe();
+        } catch (e) {
+          console.warn('auth-sync realtime no disponible:', e);
+        }
+      }, () => {
+        try { syncCh?.subscribe(); } catch { /* noop */ }
+      });
     } catch (e) {
-      // Si aun así falla, no rompemos la app: los permisos se cargaron arriba con
-      // loadPerms() y se recargan al reingresar. Solo perdemos el "en vivo".
-      console.warn('perms realtime no disponible:', e);
-    }
-
-    // Realtime: si un admin cambia el ROL del usuario (o su app_role), se aplica EN
-    // VIVO — sin cerrar sesión. Antes solo se sincronizaban los permisos de módulo, así
-    // que asignar el rol "coordinador de inspectores" (u otro) no surtía efecto hasta
-    // re-loguear. Mismo blindaje anti-canal-duplicado que arriba.
-    const profileTopic = `profile-${uid}`;
-    supabase
-      .getChannels()
-      .filter((c) => c.topic === profileTopic || c.topic === `realtime:${profileTopic}`)
-      .forEach((c) => supabase.removeChannel(c));
-    let profileCh: ReturnType<typeof supabase.channel> | null = null;
-    try {
-      profileCh = supabase
-        .channel(profileTopic)
-        .on('postgres_changes' as any, { event: '*', schema: 'public', table: 'profiles', filter: `id=eq.${uid}` }, () => loadRole())
-        .subscribe();
-    } catch (e) {
-      console.warn('profile realtime no disponible:', e);
+      console.warn('auth-sync realtime no disponible:', e);
     }
 
     // Realtime Presence: cada usuario logueado se anuncia en este canal.
@@ -361,14 +316,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       });
 
-    // 👥 LATIDO DE ACTIVIDAD (09-nov-2026, panel «Usuarios» de 📜 Auditoría): cada 60 s, solo
-    //    con la pantalla visible y nunca en las sesiones anónimas de los QR. Una escritura
-    //    chiquita por minuto; si falla, el siguiente minuto vuelve a intentar.
+    // 👥 LATIDO DE ACTIVIDAD (09-nov-2026, panel «Usuarios» de 📜 Auditoría): cada 2 min, solo
+    //    con la pantalla visible y nunca en las sesiones anónimas de los QR. Cooldown de 60 s
+    //    para que cambiar de pestaña repetidas veces no dispare RPCs redundantes.
     const esAnonima = !!(session.user as any)?.is_anonymous;
+    let lastLatidoAt = 0;
     const latir = () => {
       if (esAnonima || !active) return;
       if (Platform.OS === 'web' && (globalThis as any).document?.visibilityState === 'hidden') return;
       if (Platform.OS !== 'web' && AppState.currentState !== 'active') return;
+      const now = Date.now();
+      if (now - lastLatidoAt < 60_000) return;
+      lastLatidoAt = now;
       void enviarLatido();
     };
     latir();
@@ -380,10 +339,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       active = false;
       clearInterval(latido);
       if (Platform.OS === 'web') { try { (globalThis as any).document?.removeEventListener?.('visibilitychange', alVolver); } catch { /* sin documento */ } }
-      if (permCh) supabase.removeChannel(permCh);
-      if (copCh) supabase.removeChannel(copCh);
-      if (fichaCh) supabase.removeChannel(fichaCh);
-      if (profileCh) supabase.removeChannel(profileCh);
+      if (syncCh) supabase.removeChannel(syncCh);
       if (roleCh) supabase.removeChannel(roleCh);
       supabase.removeChannel(channel);
     };

@@ -109,7 +109,7 @@ export async function enviarLatido(): Promise<void> {
   } catch { /* sin señal: el próximo latido lo intenta */ }
 }
 
-export const LATIDO_MS = 60_000;
+export const LATIDO_MS = 120_000;
 export const VENTANA_CONECTADO_MIN = 3;
 
 // ═══════════════════════════ Los períodos (jornada de 7am a 7am) ═══════════════════════════
