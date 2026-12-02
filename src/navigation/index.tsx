@@ -31,8 +31,6 @@ import CoordinadorOperadoresScreen from '../screens/CoordinadorOperadoresScreen'
 import EmpresasScreen from '../screens/EmpresasScreen';
 import OperatorScreen from '../screens/OperatorScreen';
 import SupervisorScreen from '../screens/SupervisorScreen';
-import ObrasPublicasScreen from '../screens/ObrasPublicasScreen';
-import ObrasPublicasDashboardScreen from '../screens/ObrasPublicasDashboardScreen';
 import LavadoMaquinariaScreen from '../screens/LavadoMaquinariaScreen';
 import LavadoMaquinariaDashboardScreen from '../screens/LavadoMaquinariaDashboardScreen';
 import FuelDriverScreen from '../screens/FuelDriverScreen';
@@ -98,9 +96,6 @@ import HaulTrailersScreen from '../screens/acarreo/HaulTrailersScreen';
 import HaulDriversScreen from '../screens/acarreo/HaulDriversScreen';
 import HaulEquiposScreen from '../screens/acarreo/HaulEquiposScreen';
 import UbicacionesScreen from '../screens/UbicacionesScreen';
-import GeodestaScreen from '../screens/GeodestaScreen';
-import GeodestaProjectDetail from '../screens/GeodestaProjectDetail';
-import GeodestaInspections from '../screens/GeodestaInspections';
 import HaulClientsScreen from '../screens/acarreo/HaulClientsScreen';
 import HaulLocationsScreen from '../screens/acarreo/HaulLocationsScreen';
 import HaulDocumentsScreen from '../screens/acarreo/HaulDocumentsScreen';
@@ -263,12 +258,8 @@ function MoreStack() {
       <Stack.Screen name="CoordOperadores" component={CoordinadorOperadoresScreen} options={{ title: 'Coordinador de Operadores' }} />
       <Stack.Screen name="Supervision" component={SupervisionScreen} options={{ title: 'Inspecciones' }} />
       <Stack.Screen name="HistoricoJornadas" component={HistoricoJornadasScreen} options={{ title: 'Histórico por inspector' }} />
-      <Stack.Screen name="ObrasPublicasDashboard" component={ObrasPublicasDashboardScreen} options={{ title: 'Obras Públicas' }} />
       <Stack.Screen name="LavadoMaquinariaDashboard" component={LavadoMaquinariaDashboardScreen} options={{ title: 'Lavado de maquinaria' }} />
       <Stack.Screen name="Ubicaciones" component={UbicacionesScreen} options={{ title: 'Ubicaciones' }} />
-      <Stack.Screen name="Geodesta" component={GeodestaScreen} options={{ title: 'Geodesta' }} />
-      <Stack.Screen name="GeodestaDetalle" component={GeodestaProjectDetail} options={{ title: 'Levantamiento' }} />
-      <Stack.Screen name="GeodestaInspecciones" component={GeodestaInspections} options={{ title: 'Inspecciones de terreno' }} />
       {/* Vista de INSPECTOR (la del teléfono) abierta en la PC desde el módulo de
           Inspecciones (solo admin, con el botón "Ver vista de inspector"). Es el
           mismo SupervisorScreen: lista de máquinas, check-in, jornada, avería… */}
@@ -613,39 +604,9 @@ function CoordinadorOperadoresStack() {
   );
 }
 
-/** Rol "Supervisor Externo Obras Públicas" (rol dinámico con el módulo distintivo
- *  `obras_publicas`): entra DIRECTO a SU vista de máquinas asignadas. Su jornada/
- *  avería/parada viven en tablas op_* AISLADAS (no tocan inspectores); solo la
- *  ubicación se comparte con el mapa. Mismo patrón de detección por módulo único
- *  que `esRolCoordinadorOperadores`. */
-function esRolObrasPublicas(appRole: AppRole | null): boolean {
-  const mods = appRole?.modules ?? {};
-  return !!mods['obras_publicas'] && mods['obras_publicas'] !== 'none';
-}
-
-/** Panel del Supervisor Externo Obras Públicas: sus máquinas asignadas + el mapa. */
-function ObrasPublicasTabs() {
-  const { colors } = useTheme();
-  const screenHeader = useScreenHeader();
-  return (
-    <Tab.Navigator
-      screenOptions={{
-        ...screenHeader,
-        tabBarActiveTintColor: colors.primary,
-        tabBarInactiveTintColor: colors.muted,
-        tabBarStyle: { backgroundColor: colors.surface, borderTopColor: colors.border },
-      }}
-    >
-      <Tab.Screen name="ObrasPublicasHome" component={ObrasPublicasScreen} options={{ title: 'Mis máquinas', tabBarIcon: tabIcon('🏛️') }} />
-      <Tab.Screen name="Map" component={MapScreen} options={{ title: 'Mapa', tabBarIcon: tabIcon('🗺️') }} />
-    </Tab.Navigator>
-  );
-}
-
 /** Rol "Lavado de maquinaria" (rol dinámico con el módulo `lavado_maquinaria`):
  *  entra DIRECTO a SU vista de lavado (tablero Por lavar / Lavadas). Sus datos
- *  viven en tablas lm_* AISLADAS; solo referencia el catálogo `machinery`. Mismo
- *  patrón de detección por módulo único que obras públicas. */
+ *  viven en tablas lm_* AISLADAS; solo referencia el catálogo `machinery`. */
 function esRolLavado(appRole: AppRole | null): boolean {
   const mods = appRole?.modules ?? {};
   return !!mods['lavado_maquinaria'] && mods['lavado_maquinaria'] !== 'none';
@@ -865,12 +826,8 @@ const moreScreens = {
   CoordOperadores: 'coordinacion-operadores',
   Supervision: 'inspecciones',
   HistoricoJornadas: 'historico',
-  ObrasPublicasDashboard: 'obras-publicas-panel',
   LavadoMaquinariaDashboard: 'lavado-maquinaria-panel',
   Ubicaciones: 'ubicaciones',
-  Geodesta: 'geodesta',
-  GeodestaDetalle: 'geodesta/levantamiento',
-  GeodestaInspecciones: 'geodesta/inspecciones',
   InspectorTlf: 'vista-inspector',
   Camiones: 'camiones',
   Comida: 'comida',
@@ -933,7 +890,7 @@ const moreScreens = {
  *  (ver `pickTree` más abajo). `operador` es una pantalla suelta sin Stack/Tab,
  *  así que no tiene config de `linking` propia; `cocina` sí tiene su propio
  *  Stack (ver `CocinaStack`), con config de `linking` en `TREE_LINKING`. */
-type TreeKey = 'tabs' | 'supervisorTabs' | 'patio' | 'coordinador' | 'coordOperadores' | 'fuelDriver' | 'combustible' | 'inventario' | 'fabricacionPlanta' | 'conductor' | 'asistencia' | 'operador' | 'cocina' | 'obrasPublicas' | 'lavadoMaquinaria' | 'viajesCamiones';
+type TreeKey = 'tabs' | 'supervisorTabs' | 'patio' | 'coordinador' | 'coordOperadores' | 'fuelDriver' | 'combustible' | 'inventario' | 'fabricacionPlanta' | 'conductor' | 'asistencia' | 'operador' | 'cocina' | 'lavadoMaquinaria' | 'viajesCamiones';
 
 /**
  * LINKING (web) por árbol: sincroniza la URL con la pantalla activa, así la
@@ -992,7 +949,6 @@ const TREE_LINKING: Partial<Record<TreeKey, NonNullable<LinkingOptions<any>['con
   conductor: { ConductorSurtir: 'surtir', Map: 'mapa', Equipos: 'catalogo' },
   asistencia: { AsistenciaHome: 'asistencia', AsistenciaCamiones: 'asistencia-camiones', DistribucionGuardias: 'distribucion-guardias', Manual: 'manual', Ajustes: 'ajustes' },
   cocina: { CocinaHome: 'cocina', Comida: 'comida', Manual: 'manual', Ajustes: 'ajustes' },
-  obrasPublicas: { ObrasPublicasHome: 'obras-publicas', Map: 'mapa' },
   lavadoMaquinaria: { LavadoHome: 'lavado-maquinaria', Manual: 'manual', Ajustes: 'ajustes' },
   viajesCamiones: { ViajesHome: 'viajes-camiones-directo', Manual: 'manual', Ajustes: 'ajustes' },
 };
@@ -1014,7 +970,6 @@ const TREE_HOME_PATH: Partial<Record<TreeKey, string>> = {
   conductor: '/surtir',
   asistencia: '/asistencia',
   cocina: '/cocina',
-  obrasPublicas: '/obras-publicas',
   lavadoMaquinaria: '/lavado-maquinaria',
   viajesCamiones: '/viajes-camiones-directo',
 };
@@ -1052,12 +1007,8 @@ function pickTree(ctx: {
   // mandaba a SupervisorTabs — el rol quedaba asignado en Usuarios pero la
   // pantalla nueva nunca se veía (bug real, 11-ago-2026).
   if (appRole && role !== 'admin' && esRolCoordinadorOperadores(appRole)) return { key: 'coordOperadores', node: <CoordinadorOperadoresStack /> };
-  // SUPERVISOR EXTERNO OBRAS PÚBLICAS: su propia vista de máquinas asignadas (op_*
-  // aislado). Va temprano — sus usuarios tienen profiles.role base 'conductor' + este
-  // appRole, así que sin esto caerían en el catch-all `tabs` (app completa).
-  if (appRole && role !== 'admin' && esRolObrasPublicas(appRole)) return { key: 'obrasPublicas', node: <ObrasPublicasTabs /> };
   // LAVADO DE MAQUINARIA: su propia vista (tablero de lavado, lm_* aislado). Va
-  // temprano por la misma razón que obras públicas — base role 'conductor' + appRole.
+  // temprano por tener base role 'conductor' + appRole.
   if (appRole && role !== 'admin' && esRolLavado(appRole)) return { key: 'lavadoMaquinaria', node: <LavadoStack /> };
   // 🎭 Vista al entrar configurada para el rol (31-oct-2026). 'auto' = el camino de siempre.
   if (vistaFicha === 'completa') return { key: 'tabs', node: <Tabs /> };

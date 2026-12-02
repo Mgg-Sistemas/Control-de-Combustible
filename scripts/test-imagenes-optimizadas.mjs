@@ -47,7 +47,6 @@ const SUBIDAS = {
   'src/lib/photo.ts': 'uploadToMachinery recibe assetToBody (optimizado); los documentos web pasan por optimizarImagenWeb; los PDF van tal cual',
   'src/screens/ComprasScreen.tsx': 'optimizarAssetParaSubir antes de subir',
   'src/screens/RequerimientoTab.tsx': 'optimizarAssetParaSubir antes de subir',
-  'src/screens/GeodestaInspections.tsx': 'optimizarImagenWeb antes de subir',
   'src/lib/camionViajes.ts': 'la foto de la romana ya viene de capturarFotoLocal/elegirFotoLocal (optimizada)',
 };
 const conUpload = todos.filter((p) => /storage\s*\.from\([^)]*\)\s*\.upload\(/.test(leer(p).replace(/\s+/g, ' ')) || /\.upload\(path,/.test(leer(p))).map(rel);
@@ -55,7 +54,6 @@ for (const f of conUpload) check(f in SUBIDAS, `⭐ subida al Storage conocida y
 for (const f of ['src/screens/ComprasScreen.tsx', 'src/screens/RequerimientoTab.tsx']) {
   check(/const optimizada = await optimizarAssetParaSubir\(asset\);\s*if \(optimizada\) \{/.test(leer(path.join(ROOT, f))), `${f}: la cámara del comprobante sube la foto optimizada`);
 }
-check(/\(await optimizarImagenWeb\(dataUrl\)\) \?\? await \(await fetch\(dataUrl\)\)\.blob\(\)/.test(leer(path.join(ROOT, 'src/screens/GeodestaInspections.tsx'))), 'Geodesta: la foto anotada se sube optimizada');
 const romana = leer(path.join(ROOT, 'src/lib/camionViajes.ts'));
 check(/bytesDeBase64\(b64\)/.test(romana), 'la romana sube el data-url que ya viene optimizado');
 

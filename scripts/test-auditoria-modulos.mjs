@@ -340,6 +340,8 @@ console.log('LOS MODULOS DE LA AUDITORIA\n');
   // (su create table tampoco esta en ningun .sql). Una errata en el mapa igual se
   // ve, porque tendria que coincidir letra por letra con esta otra lista.
   for (const t of AUDITADAS_FUERA_DEL_GIT ?? []) conocidas.add(t);
+  // Tablas históricas de módulos retirados del menú que siguen en la base por auditoría:
+  for (const t of ['geodesta_breaklines', 'geodesta_inspections', 'geodesta_points', 'geodesta_projects', 'geodesta_surfaces']) conocidas.add(t);
   const fantasma = tablasConocidas().filter((t) => !conocidas.has(t));
   ok('⭐ todas las tablas del mapa existen en el codigo o en un .sql (sin typos)', fantasma.length === 0, fantasma.join(', '));
 }

@@ -14,7 +14,6 @@ import { generateCoordinadorQrGuide } from '../lib/guides/coordinadorQrGuide';
 import { generateAnalistaGuide } from '../lib/guides/analistaGuide';
 import { generateFabricacionGuide } from '../lib/guides/fabricacionGuide';
 import { generateListeroViajesGuide } from '../lib/guides/listeroViajesGuide';
-import { generateObrasPublicasGuide } from '../lib/guides/obrasPublicasGuide';
 
 // ── Guías rápidas descargables (PDF), una por rol — ver src/lib/guides/. ──────
 // Sin la de Administrador a propósito (pedido del cliente): no aporta como hoja
@@ -30,7 +29,6 @@ const ROLE_GUIDES: { key: string; label: string; desc: string; icon: string; run
   { key: 'analista', label: 'Analista', desc: 'Marcar asistencia del personal', icon: '📊', run: generateAnalistaGuide },
   { key: 'fabricacion', label: 'Fabricación (MRP)', desc: 'Mangueras, maestros, órdenes y kiosco de planta — módulo completo', icon: '🏭', run: generateFabricacionGuide },
   { key: 'listeroviajes', label: 'Listero (Viajes de camiones)', desc: 'Registrar cada viaje del camión con un solo toque', icon: '🚛', run: generateListeroViajesGuide },
-  { key: 'obraspublicas', label: 'Obras Públicas', desc: 'Máquinas, jornada, parada/avería y m³ por edificio con reporte a WhatsApp', icon: '🏛️', run: generateObrasPublicasGuide },
 ];
 
 // ── Contenido del manual (lenguaje simple, paso a paso) ───────────────────────
@@ -51,6 +49,7 @@ const SECTIONS: Sec[] = [
       { t: 'p', text: 'Puedes usarlo de dos formas, las dos funcionan igual:' },
       { t: 'bullets', items: ['En el teléfono (aplicación).', 'En la computadora, abriendo la página web.'] },
       { t: 'note', text: '📱 VISTAS ADAPTADAS A TELÉFONO EN TODO EL SISTEMA (06/11/2026): todas las pantallas, pestañas, filtros de empresa/estado/fecha, tarjetas KPI y formularios del sistema se acomodan automáticamente en varias filas en pantallas de teléfono (~360px) para que ningún botón, pestaña, título de producto/máquina ni selector quede cortado a la derecha ni aplastado.' },
+      { t: 'note', text: '🧹 SUPRESIÓN DE MÓDULOS SIN USO (02/12/2026): se retiraron de la aplicación los módulos «Geodesta» y «Obras Públicas» (pantallas, menú Más, permisos y botón de asignación en Catálogo) sin tocar ningún dato histórico ni el catálogo de ubicaciones ni los registros existentes.' },
     ],
   },
   {
@@ -197,26 +196,6 @@ const SECTIONS: Sec[] = [
       { t: 'note', text: 'Última parada/avería resuelta: si una máquina tuvo una parada o avería reportada por un inspector y ya se resolvió ("🟢 Volver a OPERATIVA"), su ficha muestra "Inactivo desde [fecha/hora] hasta [fecha/hora] — Total: Xd Yh". Solo se ve cuando la máquina NO está parada/averiada en este momento.' },
       { t: 'note', text: 'Vehículos JUNTO a las máquinas en el Catálogo: los vehículos ya NO salen en una caja "🚗 Vehículos" aparte — aparecen dentro del acordeón de SU empresa, mezclados con las máquinas (el número de la empresa cuenta máquinas + vehículos). Siguen siendo aparte del negocio: NO entran a Control, Inspecciones, reportes por jornada ni pagos; son solo para combustible y autorizaciones. (Si filtras por clasificación o tapa, el catálogo muestra solo máquinas, porque esos filtros son de maquinaria.)' },
       { t: 'note', text: 'Vehículos con ficha completa + FOTO: al cargar un VEHÍCULO (🚗) el formulario se ve igual que el de maquinaria — NOMBRE del vehículo (arriba, como el "Código/Nombre" de la maquinaria; OBLIGATORIO al crear; la placa sigue siendo el identificador único), marca, modelo, clasificación, tipo, identificador, serial, empresa supervisora, grupo y ENCARGADO (también obligatorio al crear, va justo debajo de "Esperando instrucciones"). En la tarjeta, si el vehículo tiene nombre se muestra como título y la placa debajo. La FOTO se ve como en las máquinas: toca la MINIATURA de la tarjeta y se abre el visor ampliado con la foto del vehículo y la del serial/placa, cada una con "🔄 Cambiar foto" y "🗑 Quitar foto". Los vehículos SIGUEN siendo aparte de la maquinaria: NO entran a Control, Inspecciones ni pagos por jornada; son solo para combustible y autorizaciones. (Requiere haber corrido supabase/vehiculos_ficha_maquinaria.sql, supabase/vehiculos_encargado.sql y supabase/vehiculos_nombre.sql; si no, esos campos no se muestran y el formulario de vehículo sigue en su versión básica.)' },
-    ],
-  },
-  {
-    icon: '🏛️',
-    title: 'Obras Públicas',
-    blocks: [
-      { t: 'p', text: 'Módulo AISLADO para los supervisores externos de Obras Públicas: manejan las jornadas, averías/paradas, visitas y ubicación de SUS máquinas asignadas, sin afectar el módulo de inspectores. Lo único que se comparte con el resto del sistema es la UBICACIÓN (se ve en el mapa y el catálogo).' },
-      { t: 'p', text: 'Asignar máquinas a un supervisor: desde el Catálogo, botón "🏛️ Obras Públicas" — eliges el supervisor (de la lista de usuarios con ese rol) y le asignas máquinas por lote o una por una. La máquina asignada le aparece a ese supervisor en su teléfono ("🏛️ Mis máquinas").' },
-      { t: 'note', text: 'En la asignación de Obras Públicas aparecen TODAS las máquinas del catálogo (operativas y averiadas), de cualquier empresa. Antes solo salían GOLDEN y LICCIONE: para darle una máquina de otra empresa había que tocar el código. Ya no — marcas la que quieras y listo.' },
-      { t: 'p', text: 'Vista del supervisor (teléfono): arriba tiene una fila de tarjetas resumen (m³ removidos hoy, edificios de hoy, máquinas asignadas, trabajando, averiadas, m³ totales); al tocar "Trabajando" o "Averiadas" se filtra la lista, y al tocar "m³ removidos hoy" / "Edificios hoy" / "m³ totales" se abre el módulo de m³ por edificio. Por cada máquina puede registrar visita (GPS), iniciar/finalizar jornada, marcar avería o parada y actualizar la ubicación.' },
-      { t: 'p', text: 'Registrar m³ removidos (por EDIFICIO, ya NO por máquina): con el botón "⛰️ Removidos hoy · por edificio" se abre un módulo aparte. Elige el edificio (la lista está agrupada por sub-sector: El Palmar, Los Corales…) y escribe los "m³ removidos hoy" de ese edificio. La PRIMERA vez de cada edificio se teclea además el "m³ acumulados (base)"; a partir de ahí el acumulado crece solo con los removidos de los días siguientes. Puedes editar (✎) o borrar (🗑) lo del día. Arriba se ven los totales: m³ removidos hoy y m³ acumulados.' },
-      { t: 'p', text: 'Detalle por edificio (reporte diario): en cada edificio hay un "▾ Detalle" que despliega los campos del reporte diario — acarreo por vehículo (viajes), maquinaria en uso / inoperativa, cuerpos (supervivientes / fallecidos), actividades del día y un interruptor "✅ Frente entregado". En "maquinaria por requerimiento" se marca con check (multi-selección) de la lista de máquinas asignadas a ese supervisor. Es opcional y se guarda con el mismo botón Guardar (un edificio se guarda aunque no tenga m³ si le pusiste detalle).' },
-      { t: 'note', text: 'ACARREO por VIAJES (nuevo): el m³ acarreado ya NO se teclea a mano — se ingresan los VIAJES por tipo de vehículo y el sistema calcula los m³ solo: 🚛 Camión Volteo Toronto = 18 m³/viaje · 🚚 Chuto con Volqueta = 25 m³/viaje. Ej.: 4 viajes con Toronto = 72 m³. Abajo se ve "🧮 M³ acarreados" calculado y el total de viajes. Así el acarreo va SIEMPRE atado a una cantidad de viajes.' },
-      { t: 'note', text: 'Tarjeta "🚚 m³ acarreados totales": tanto en el teléfono como en el panel de PC hay una tarjeta que va sumando TODOS los m³ acarreados de la operación (Toronto + Volqueta). Se sincroniza con los reportes y el módulo.' },
-      { t: 'note', text: 'Al marcar "✅ Frente entregado", los m³ ACARREADOS del frente deben CUADRAR con los m³ REMOVIDOS. Si no coinciden, al guardar sale un aviso con la diferencia para que ajustes los viajes o los m³ removidos antes de cerrar el frente.' },
-      { t: 'p', text: 'Enviar por WhatsApp (📤): el botón "Enviar reporte por WhatsApp" arma el texto del reporte del día por edificio (agrupado por sub-sector, solo con las líneas que tienen dato, y los totales del día al final) y abre WhatsApp con el mensaje listo. Usa lo YA guardado, así que guarda primero.' },
-      { t: 'p', text: 'Reporte del día (botón "📋 Reporte del día"): es SOLO LECTURA — no se ingresa nada ahí, TRAE lo que ya cargaste hoy por edificio en "⛰️ Removidos hoy". Muestra los totales del día (removidos, acumulado, acarreados, viajes, edificios, cuerpos) y el detalle por edificio (m³, maquinaria en uso/inoperativa/requerimiento, cuerpos, actividades, entregado). Abajo tiene "📤 Enviar reporte por WhatsApp".' },
-      { t: 'p', text: 'Panel de Obras Públicas (Más → 🏛️ Obras Públicas): panel de admin/coordinador que AGREGA todo el módulo (todos los supervisores). Muestra KPIs (máquinas asignadas, trabajando ahora, averiadas/paradas, m³ del día, edificios de hoy), el Reporte de Actividades consolidado del día con los acumulados desde el inicio, la lista de "m³ removidos hoy por edificio" (con su acumulado, sincronizada con el teléfono), gráficos (distribución por estado 7/30), el estado de la flota en campo y la tabla de registros de acarreo. El gráfico de "Acarreo Total" es interactivo: al tocar un día muestra el detalle de ese día (máquinas con actividad, con serial · placa · empresa y horas). La tabla "Registros de acarreo" muestra cada máquina con su serial · placa · empresa. Puedes filtrar por supervisor con los chips de arriba, y tocar un KPI para filtrar la flota. El admin ajusta la base acumulada del reporte con "⚙️ Editar base".' },
-      { t: 'note', text: '🗺️ Sub-sector de los edificios: cada edificio del catálogo (Más → Ubicaciones) puede llevar un sub-sector (El Palmar / Los Corales…). Eso agrupa la lista al registrar los m³ por edificio. Se edita en Ubicaciones con "✎ Editar".' },
-      { t: 'note', text: 'Las horas y estados de Obras Públicas NO tocan los reportes ni los pagos del módulo de inspectores — son datos aparte (tablas op_*). Solo la ubicación se sincroniza con el mapa/catálogo.' },
     ],
   },
   {
@@ -931,28 +910,6 @@ const SECTIONS: Sec[] = [
       { t: 'note', text: 'Control por equipo: al hacer una NUEVA inspección se PRECARGAN los ítems de la última inspección de ese equipo, así solo ajustas cantidades y estados sin reteclear todo.' },
       { t: 'note', text: 'Carga masiva por Excel (versión web): arriba, junto al buscador, hay dos botones. "⬇️ Plantilla Excel" descarga una plantilla con los encabezados y una hoja "Máquinas (referencia)" con los códigos/serial válidos. En la plantilla, 1 FILA = 1 ÍTEM del inventario; escribe en cada fila el CÓDIGO o SERIAL de la máquina y su ítem (descripción, cantidad, unidad, serial, estado y nivel: bien/regular/falla). Varias filas con la misma máquina se agrupan en UNA sola inspección; la fecha, hora, inspector, operador y condición general se toman de la primera fila de esa máquina.' },
       { t: 'note', text: 'Al tocar "⬆️ Carga masiva" y elegir el Excel, el sistema muestra una VISTA PREVIA por máquina con su TIPO y el inventario detectado (nº de ítems y semáforo), marcando ✓ lista o ✕ error (por ejemplo, si el código no existe o la máquina no trae ítems). Solo se cargan las que están ✓ listas; las que tienen error se omiten (corrige la plantilla y vuelve a subirla). Toca "💾 Cargar N inspección(es)" para guardarlas todas de una vez.' },
-    ],
-  },
-  {
-    icon: '📐',
-    title: 'Geodesta (topografía)',
-    blocks: [
-      { t: 'p', text: 'Módulo de topografía: levanta terreno, genera curvas de nivel, calcula volúmenes de corte/relleno, inspecciona en campo con GPS y foto, y exporta a CAD/GIS — todo ligado a las obras/edificios del sistema. Coordenadas de trabajo: UTM SIRGAS-REGVEN 19N (EPSG:2202).' },
-      {
-        t: 'steps', items: [
-          'Entra a "Más → 📐 Geodesta" y toca "＋ Nuevo levantamiento".',
-          'Escribe el NOMBRE, elige la OBRA/EDIFICIO (catálogo de Ubicaciones) y la TOLERANCIA GPS en metros; toca "Crear levantamiento".',
-          'Toca el levantamiento para abrir sus PUNTOS, MAPA, SUPERFICIE, VOLUMEN y SALIDAS.',
-        ]
-      },
-      { t: 'note', text: '📋 Puntos: captura por GPS (rechaza tomas menos precisas que la tolerancia), entrada manual (N/E/Z o lat/lon) o importación de CSV/TXT (P,N,E,Z,desc — autodetecta encabezados). Cada punto tiene capa/código, se puede marcar como punto de control (GCP) o excluir (outlier). Exporta el CSV de vuelta.' },
-      { t: 'note', text: '⛰️ Superficie: genera el modelo del terreno (TIN) y sus CURVAS DE NIVEL al intervalo que elijas (0.5/1/2/5 m). Guarda versiones para comparar en el tiempo; se dibujan sobre el mapa.' },
-      { t: 'note', text: '📦 Volumen: cubicación de corte/relleno comparando dos superficies (avance entre fechas) o una superficie contra una cota de diseño. Da corte, relleno y neto en m³, con mapa de diferencias (🟥 corte, 🟦 relleno) y reporte PDF.' },
-      { t: 'note', text: '🧭 Inspecciones: desde el detalle del levantamiento, inspección de terreno con GPS, checklist configurable, hallazgos, fotos, firma y estado (pendiente/observado/aprobado), con acta PDF y mapa por estado.' },
-      { t: 'note', text: '📤 Salidas: perfil longitudinal entre dos puntos, y exportación a DXF (AutoCAD), KML (Google Earth), GeoJSON (QGIS/ArcGIS → Shapefile/GeoPackage) y LandXML (proyectista y guiado de maquinaria). Reporte técnico PDF consolidado.' },
-      { t: 'note', text: '📵 Campo sin señal: si capturas puntos sin conexión, quedan guardados en el teléfono y se SINCRONIZAN solos al volver la señal (aparece un aviso con botón "Sincronizar"). Las nubes densas se agrupan (clusters) en el mapa.' },
-      { t: 'note', text: 'Herramientas avanzadas: 🌡️ mapa de calor de PENDIENTES y 🧊 visor 3D del terreno (en Superficie); ✂️ SECCIONES transversales (en Salidas); 📐 LÍNEAS DE ROTURA para que el terreno no cruce bordes de talud/vías; 🛰️ ORTOFOTO propia (capa base por URL de tiles) en el mapa; ✏️ dibujar sobre las fotos de inspección; y 🌊 GEOIDE N para que la cota del GPS sea ortométrica (sobre el nivel del mar).' },
-      { t: 'note', text: 'Acceso por permiso: módulo "Geodesta" en Lectura (solo ver), Escritura (crear/capturar) o Full control (eliminar). También existe el rol "Geodesta" para asignarlo directo a un usuario.' },
     ],
   },
   {

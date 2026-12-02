@@ -72,7 +72,6 @@ export const MODULES: { key: string; label: string }[] = [
   { key: 'usuarios', label: 'Usuarios' },
   { key: 'mangueras', label: 'Fabricación' },
   { key: 'fabricacion_planta', label: 'Fabricación · Kiosco de planta' },
-  { key: 'geodesta', label: 'Geodesta (topografía)' },
   { key: 'lavado_maquinaria', label: 'Lavado de maquinaria' },
   { key: 'cuentas', label: 'Cuentas por pagar y cobrar' },
   { key: 'contactos', label: 'Contactos' },

@@ -58,8 +58,6 @@ import {
 import { generalCompanies } from '../lib/companies';
 import { edificioCanonico, edificioLabel } from '../lib/edificios';
 import MachineQuickScreen from './MachineQuickScreen';
-import { ObrasPublicasAssignModal } from '../components/ObrasPublicasAssignModal';
-import { listOpAssignments, OpAssignment } from '../lib/obrasPublicas';
 import { Machinery, Vehicle, Company, MachineGuard } from '../types/database';
 import { useTheme } from '../theme/ThemeContext';
 import { spacing, radius } from '../theme';
@@ -501,14 +499,6 @@ export default function EquiposScreen({ navigation, route }: any) {
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchError, setBatchError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  // Obras Públicas: vista de asignación + supervisor asignado por máquina (se
-  // muestra en la tarjeta del catálogo). Módulo AISLADO — no toca inspectores.
-  const [opAssignOpen, setOpAssignOpen] = useState(false);
-  const [opAssigns, setOpAssigns] = useState<Map<string, OpAssignment>>(new Map());
-  const reloadOpAssigns = React.useCallback(() => {
-    listOpAssignments().then(setOpAssigns).catch(() => {});
-  }, []);
-  React.useEffect(() => { reloadOpAssigns(); }, [reloadOpAssigns]);
 
   const isVehicle = kind === 'vehiculo';
   const matchCompany = (m: Machinery) =>
@@ -647,13 +637,6 @@ export default function EquiposScreen({ navigation, route }: any) {
     navigation.setParams?.({ q: undefined });
   }, [route?.params?.q]);
 
-  // Al llegar desde el panel de Obras Públicas (KPI "Máquinas asignadas"), abre
-  // directo el modal 🏛️ Obras Públicas para asignar/ver supervisores.
-  useEffect(() => {
-    if (!route?.params?.obrasPublicas) return;
-    setOpAssignOpen(true);
-    navigation.setParams?.({ obrasPublicas: undefined });
-  }, [route?.params?.obrasPublicas]);
   // 🏷️ La clasificación de la ficha (misma regla en las tarjetas por categoría y
   //    en el filtro del detalle): vacía = «SIN CLASIFICACIÓN».
   const clasifDeMaquina = (m: Machinery) => (m.clasificacion && String(m.clasificacion).trim().toUpperCase()) || 'SIN CLASIFICACIÓN';
@@ -2013,11 +1996,6 @@ El vehículo queda sin foto hasta que alguien suba otra. Queda registrado en Aud
 
       {/* Guardia / militar encargado (asignable aquí y en las rondas; historial acumulable). */}
       <GuardButton machine={{ id: m.id, code: m.code }} current={guards[m.id] ?? null} onChanged={() => refreshGuard(m.id)} userId={session?.user?.id} />
-      {/* Supervisor de Obras Públicas asignado (si lo hay) — se gestiona con el botón
-          "🏛️ Obras Públicas" de arriba. Módulo aislado del de inspectores. */}
-      {opAssigns.get(m.id) ? (
-        <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>🏛️ Obras Públicas: <Text style={{ color: colors.text, fontWeight: '700' }}>{opAssigns.get(m.id)!.supervisor_name}</Text></Text>
-      ) : null}
 
       {/* Operadores asignados: una máquina puede tener varios; se despliega la lista. */}
       <TouchableOpacity
@@ -2551,14 +2529,6 @@ El vehículo queda sin foto hasta que alguien suba otra. Queda registrado en Aud
               🚗 / 🚜  + Agregar
             </Text>
           </TouchableOpacity>
-          {/* Obras Públicas: abre la vista de asignación (reemplaza el viejo "Lote").
-              Asigna el Supervisor de Obras Públicas a las máquinas — módulo aislado. */}
-          <TouchableOpacity
-            style={{ flex: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, paddingVertical: spacing.md, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', minHeight: 46 }}
-            onPress={() => setOpAssignOpen(true)}
-          >
-            <Text style={{ color: colors.text, fontWeight: '700', fontSize: 14 }}>🏛️ Obras Públicas</Text>
-          </TouchableOpacity>
         </View>
 
         <View style={{ flexDirection: 'row', gap: spacing.sm, flex: isMobile ? undefined : 2 }}>
@@ -2576,17 +2546,6 @@ El vehículo queda sin foto hasta que alguien suba otra. Queda registrado en Aud
           </TouchableOpacity>
         </View>
       </View>
-
-      {/* Vista de asignación de Obras Públicas (módulo aislado). Recibe las máquinas
-          OPERATIVAS + AVERIADAS ya calculadas y la función de estatus del catálogo. */}
-      <ObrasPublicasAssignModal
-        visible={opAssignOpen}
-        onClose={() => { setOpAssignOpen(false); reloadOpAssigns(); }}
-        machines={[...averiadaMachines, ...activeMachines]}
-        statusOf={liveStatusOf}
-        companyName={companyName}
-        userId={session?.user?.id}
-      />
 
       <View style={{ marginTop: spacing.sm }}>
         <View style={{ position: 'relative', justifyContent: 'center' }}>
