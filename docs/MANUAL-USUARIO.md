@@ -6424,8 +6424,11 @@ Ajustes solo quedan:
 
   > **Antes también se colgaba.** No tenía tope de tiempo: si una consulta se quedaba esperando,
   > la pantalla se quedaba pegada en *"Respaldando 5/45: machine_rounds…"* **para siempre**. Ahora
-  > cada consulta tiene **45 segundos**; si los pasa, esa tabla se marca como fallida y **el
-  > respaldo sigue con las demás**.
+  > cada consulta tiene **45 segundos**; y desde el **02/12/2026**, las tablas con fotos o
+  > documentos pesados adentro (como `actas_recepcion`, ~3 MB por acta) **se bajan en lotes
+  > pequeños** (de 2 en 2 filas, mostrando el avance en vivo), **reducen solas el lote** si una
+  > consulta se corta por tiempo o peso, y parten los `INSERT` grandes para que no se trabe al
+  > restaurar. Si aun así una tabla falla, se marca como fallida y **el respaldo sigue con las demás**.
 
   > **⭐ Y ya no miente.** Si alguna tabla no se pudo leer, **se dice con su nombre**: en la
   > pantalla y en la primera página del archivo, en mayúsculas. Un respaldo incompleto que parece

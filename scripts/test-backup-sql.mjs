@@ -117,6 +117,8 @@ const B = loadTs('src/lib/backupSql.ts');
   ok('...ni los «respaldo_»', !B.seRespalda('respaldo_listeros_2026_08_18'));
   ok('...ni los «rls_backup_» y «permisos_backup_»',
     !B.seRespalda('rls_backup_20260821') && !B.seRespalda('permisos_backup_20260821'));
+  ok('...ni los respaldos viejos con «_backup_» al inicio o con fecha al final',
+    !B.seRespalda('_backup_rounds_no_trabajo_20260810') && !B.seRespalda('camion_viajes_resp_backup_20261123'));
   ok('...sin importar mayúsculas', !B.seRespalda('BACKUP_COSAS'));
   // Pero una tabla que solo EMPIEZA parecido sí se respalda: «backups» de verdad.
   ok('una tabla que solo se parece SÍ se respalda', B.seRespalda('backupsalgo'));
@@ -154,7 +156,70 @@ const B = loadTs('src/lib/backupSql.ts');
   // que ningún editor abre).
   const muchas = Array.from({ length: 450 }, (_, i) => ({ id: i }));
   eq('⭐ se parte en lotes', (B.insertsDeTabla('t', muchas).match(/insert into/g) ?? []).length, 3);
+
+  // ⭐ Filas pesadas (ej. actas_recepcion con fotos base64 > 500 KB cada una):
+  //    no se pegan todas en un único INSERT gigante imposible de correr en SQL Editor.
+  const pesadas = [
+    { id: 'acta-1', datos: 'X'.repeat(600_000) },
+    { id: 'acta-2', datos: 'Y'.repeat(600_000) },
+    { id: 'acta-3', datos: 'Z'.repeat(600_000) },
+  ];
+  eq('⭐ filas pesadas se separan en INSERT manejables',
+    (B.insertsDeTabla('actas_recepcion', pesadas).match(/insert into/g) ?? []).length, 3);
 }
+
+// ── 3b) ⭐ TABLAS PESADAS Y REINTENTO EN LOTES CHICOS (02-dic-2026) ──────────
+await (async () => {
+  eq('tablas normales piden de 1.000 en 1.000', B.filasPorPagina('machine_rounds'), 1000);
+  eq('⭐ actas_recepcion pide de 2 en 2 (~3 MB/fila en producción)', B.filasPorPagina('actas_recepcion'), 2);
+  ok('control_closures y reportes_personalizados_historial usan lotes chicos',
+    B.filasPorPagina('control_closures') <= 25 && B.filasPorPagina('reportes_personalizados_historial') <= 25);
+
+  // Simula actas_recepcion en producción: si alguien pide > 2 filas de golpe,
+  // PostgREST corta con statement timeout (8 s). Con nuestro lote chico pasa limpia.
+  const cincoActas = [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }];
+  const avances = [];
+  const leidasActas = await B.paginarTabla(
+    'actas_recepcion',
+    async (desde, hasta) => {
+      if (hasta - desde + 1 > 2) throw new Error('canceling statement due to statement timeout');
+      return cincoActas.slice(desde, hasta + 1);
+    },
+    10_000,
+    (n) => avances.push(n),
+  );
+  eq('⭐ actas_recepcion descarga sus 5 filas sin tocar el timeout', leidasActas.map((x) => x.id), [1, 2, 3, 4, 5]);
+  eq('...y reporta avance lote a lote', avances, [2, 4, 5]);
+
+  // Simula una tabla nueva sorpresa donde cada fila creció y pedir 1.000 o 50 da timeout,
+  // pero de 5 en 5 sí pasa: paginarTabla reduce sola (1000 → 50 → 5) y rescata todo.
+  const doceFilas = Array.from({ length: 12 }, (_, i) => ({ id: i + 1 }));
+  let intentos = 0;
+  const rescatadas = await B.paginarTabla(
+    'tabla_nueva_con_fotos',
+    async (desde, hasta) => {
+      intentos++;
+      if (hasta - desde + 1 > 5) throw new Error('canceling statement due to statement timeout');
+      return doceFilas.slice(desde, hasta + 1);
+    },
+  );
+  eq('⭐ una tabla pesada no listada reduce sola el lote y rescata las 12 filas',
+    rescatadas.map((x) => x.id), doceFilas.map((x) => x.id));
+  ok('...hizo los reintentos escalonados (1000→50→5)', intentos >= 5);
+
+  // Un error real de permisos NO pierde tiempo reintentando lotes menores.
+  let llamadasPermiso = 0;
+  let falloPermiso = false;
+  try {
+    await B.paginarTabla('tabla_prohibida', async () => {
+      llamadasPermiso++;
+      throw new Error('permission denied for table tabla_prohibida');
+    });
+  } catch {
+    falloPermiso = true;
+  }
+  ok('un error de permisos falla al primer intento sin reintentar en vano', falloPermiso && llamadasPermiso === 1);
+})();
 
 // ── 4) LA CABECERA NO MIENTE ────────────────────────────────────────────────
 {

@@ -1,7 +1,8 @@
 import { Platform } from 'react-native';
 import { supabase } from './supabase';
 import {
-  TablaRespaldada, cabeceraSql, insertsDeTabla, nombreArchivoRespaldo, pieSql, seRespalda,
+  PAGINA_POR_DEFECTO, TablaRespaldada, cabeceraSql, filasPorPagina, insertsDeTabla,
+  nombreArchivoRespaldo, paginarTabla, pieSql, seRespalda,
 } from './backupSql';
 
 /**
@@ -38,12 +39,11 @@ import {
 
 /** Tope de tiempo por página. Sin esto, una consulta colgada cuelga el respaldo entero. */
 export const MS_POR_PAGINA = 45_000;
-/** Filas por página. */
-export const PAGINA = 1000;
+/** Filas por página en tablas normales (las tablas con adjuntos pesados usan `filasPorPagina`). */
+export const PAGINA = PAGINA_POR_DEFECTO;
 /**
- * Tope de páginas por tabla. Es un seguro contra un bucle infinito: si el servidor
- * devolviera siempre una página llena, `for(;;)` giraría para siempre. Un millón
- * de filas por tabla es muchísimo más de lo que este sistema maneja.
+ * Tope de páginas estándar por tabla (`PAGINA * MAX_PAGINAS` = 1.000.000 de filas máximo).
+ * Seguro contra un bucle infinito.
  */
 export const MAX_PAGINAS = 1000;
 
@@ -90,22 +90,28 @@ export async function tablasARespaldar(): Promise<string[]> {
   return LISTA_DE_EMERGENCIA.filter(seRespalda);
 }
 
-/** Todas las filas de una tabla, paginadas, con tope de tiempo y de vueltas. */
-async function traerTabla(tabla: string): Promise<any[]> {
-  const out: any[] = [];
-  for (let pagina = 0; pagina < MAX_PAGINAS; pagina++) {
-    const desde = pagina * PAGINA;
-    const { data, error } = await conTope(
-      supabase.from(tabla).select('*').range(desde, desde + PAGINA - 1),
-      MS_POR_PAGINA,
-      `${tabla}, filas ${desde}+`,
-    );
-    if (error) throw error;
-    const filas = (data ?? []) as any[];
-    out.push(...filas);
-    if (filas.length < PAGINA) return out;
-  }
-  throw new Error(`pasó de ${MAX_PAGINAS * PAGINA} filas: se cortó por seguridad`);
+/** Todas las filas de una tabla, paginadas por lotes adaptativos (chicos en tablas pesadas), con tope de tiempo y de filas. */
+async function traerTabla(
+  tabla: string,
+  onAvanceFilas?: (leidas: number) => void,
+): Promise<any[]> {
+  const loteInicial = filasPorPagina(tabla);
+  return paginarTabla<any>(
+    tabla,
+    async (desde, hasta) => {
+      const { data, error } = await conTope(
+        supabase.from(tabla).select('*').range(desde, hasta),
+        MS_POR_PAGINA,
+        `${tabla}, filas ${desde}-${hasta}`,
+      );
+      if (error) throw error;
+      return (data ?? []) as any[];
+    },
+    PAGINA * MAX_PAGINAS,
+    (leidas) => {
+      if (loteInicial < PAGINA || leidas >= PAGINA) onAvanceFilas?.(leidas);
+    },
+  );
 }
 
 export type BackupResult = {
@@ -134,7 +140,9 @@ export async function construirRespaldoSql(
     const t = tablas[i];
     onTabla?.(t, i + 1, tablas.length);
     try {
-      const filas = await traerTabla(t);
+      const filas = await traerTabla(t, (leidas) => {
+        onTabla?.(`${t} (${leidas.toLocaleString('es-VE')} filas)`, i + 1, tablas.length);
+      });
       cuerpo.push(insertsDeTabla(t, filas));
       resumen.push({ tabla: t, filas: filas.length });
     } catch (e: any) {

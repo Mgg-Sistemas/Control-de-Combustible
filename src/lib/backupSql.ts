@@ -13,11 +13,11 @@
 //    eso el escapado vive acá, en una función probada, y no repartido por la app.
 
 /** Las tablas `backup_*`, `bkp_*`, `bk_*`, `respaldo_*`, `rls_backup_*` y
- *  `permisos_backup_*` son respaldos manuales viejos dentro de la propia base:
- *  respaldarlas otra vez es respaldar un respaldo. (Los prefijos se mantienen
- *  alineados con la función de la base `tablas_para_respaldo`.) */
+ *  `permisos_backup_*` (incluso con `_` delante como `_backup_*` o sufijo fechado
+ *  como `*_backup_20261123`) son respaldos manuales viejos dentro de la propia base:
+ *  respaldarlas otra vez es respaldar un respaldo. */
 export const esTablaDeRespaldoViejo = (t: string): boolean =>
-  /^(backup|bkp|bk|respaldo|rls_backup|permisos_backup)[_-]/i.test(String(t ?? ''));
+  /^_?(backup|bkp|bk|respaldo|rls_backup|permisos_backup)[_-]|[_-](backup|bkp|respaldo)[_-]\d{6,8}/i.test(String(t ?? ''));
 
 /**
  * `audit_log` queda fuera: son 115 mil filas y 181 MB de BITÁCORA, no de datos del
@@ -69,6 +69,84 @@ export function columnasDe(filas: any[] | null | undefined): string[] {
 /** Cuántas filas van en cada INSERT. Lotes: un INSERT por fila hace un archivo
  *  enorme, y uno solo con 17 mil filas es una línea que ningún editor abre. */
 export const FILAS_POR_INSERT = 200;
+/** Tope aproximado de caracteres por cada sentencia INSERT (~500 KB). Evita que
+ *  tablas con fotos/documentos incrustados en base64 (ej. `actas_recepcion`, ~3 MB
+ *  por fila) junten decenas de MB en un único INSERT imposible de correr al restaurar. */
+export const MAX_CARACTERES_POR_INSERT = 512_000;
+
+/** Filas por petición para tablas normales y para tablas con adjuntos/snapshots pesados. */
+export const PAGINA_POR_DEFECTO = 1000;
+export const TABLAS_PAGINA_CHICA: Record<string, number> = {
+  // En producción cada fila de actas_recepcion pesa ~3 MB (fotos/firmas en datos jsonb):
+  // pedir 1.000 de golpe corta por statement_timeout (8 s) o en conexiones lentas.
+  actas_recepcion: 2,
+  informes_archivos: 5,
+  staff_pay_item_docs: 5,
+  tique_config: 5,
+  employee_commitment_acts: 10,
+  reportes_personalizados_historial: 20,
+  control_closures: 25,
+};
+
+export function filasPorPagina(tabla: string): number {
+  const clave = String(tabla ?? '').trim();
+  const n = Object.prototype.hasOwnProperty.call(TABLAS_PAGINA_CHICA, clave)
+    ? TABLAS_PAGINA_CHICA[clave]
+    : undefined;
+  return typeof n === 'number' && n > 0 ? n : PAGINA_POR_DEFECTO;
+}
+
+/** Si una página falla por peso o tiempo, reduce el lote antes de rendirse (1000 → 50 → 5 → 1). */
+export function siguienteTamanoPagina(actual: number): number | null {
+  if (actual > 50) return 50;
+  if (actual > 5) return 5;
+  if (actual > 1) return 1;
+  return null;
+}
+
+/** Distingue un corte por tiempo/peso/red (vale la pena pedir menos filas) de un permiso denegado. */
+export function esErrorPorPesoOTiempo(motivo: string): boolean {
+  const m = String(motivo ?? '');
+  if (/permission denied|42501|42P01|does not exist/i.test(m)) return false;
+  return /timeout|tardó más de|canceling statement|fetch|network|aborted|502|503|504|payload|memory|too large|json/i.test(m);
+}
+
+/**
+ * Lee todas las filas de una tabla por lotes, empezando con `filasPorPagina(tabla)` y
+ * reduciendo automáticamente el tamaño del lote si una consulta se corta por tiempo o peso.
+ */
+export async function paginarTabla<T = Record<string, unknown>>(
+  tabla: string,
+  leerRango: (desde: number, hasta: number) => Promise<T[]>,
+  maxFilas: number = PAGINA_POR_DEFECTO * 1000,
+  onProgreso?: (leidas: number) => void,
+): Promise<T[]> {
+  const out: T[] = [];
+  let tamano = filasPorPagina(tabla);
+  const topeIntentos = maxFilas + 10;
+  for (let intento = 0; intento < topeIntentos; intento++) {
+    const desde = out.length;
+    if (desde >= maxFilas) {
+      throw new Error(`pasó de ${maxFilas} filas: se cortó por seguridad`);
+    }
+    const pedir = Math.min(tamano, maxFilas - desde);
+    try {
+      const filas = await leerRango(desde, desde + pedir - 1);
+      out.push(...filas);
+      if (filas.length > 0) onProgreso?.(out.length);
+      if (filas.length < pedir) return out;
+    } catch (e: unknown) {
+      const motivo = e instanceof Error ? e.message : String(e ?? 'error desconocido');
+      const menor = esErrorPorPesoOTiempo(motivo) ? siguienteTamanoPagina(tamano) : null;
+      if (menor !== null && menor < tamano) {
+        tamano = menor;
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw new Error(`pasó de ${maxFilas} filas: se cortó por seguridad`);
+}
 
 /**
  * El bloque SQL de UNA tabla. Vacía, solo deja constancia: que una tabla esté
@@ -81,15 +159,30 @@ export function insertsDeTabla(tabla: string, filas: any[] | null | undefined): 
   if (!cols.length) return `-- ${tabla}: sin columnas legibles\n`;
   const lista = cols.map(ident).join(', ');
   const partes: string[] = [`-- ${tabla}: ${rows.length} fila(s)`];
-  for (let i = 0; i < rows.length; i += FILAS_POR_INSERT) {
-    const lote = rows.slice(i, i + FILAS_POR_INSERT)
-      .map((f) => `  (${cols.map((c) => valorSql(f[c])).join(', ')})`)
-      .join(',\n');
+  let loteActual: string[] = [];
+  let charsActual = 0;
+  const cerrarLote = () => {
+    if (!loteActual.length) return;
     // ⭐ `on conflict do nothing`: restaurar dos veces no revienta ni duplica. Un
     //    respaldo que solo sirve sobre una base vacía sirve para la mitad de los
     //    casos en los que de verdad se usa.
-    partes.push(`insert into public.${ident(tabla)} (${lista}) values\n${lote}\non conflict do nothing;`);
+    partes.push(`insert into public.${ident(tabla)} (${lista}) values\n${loteActual.join(',\n')}\non conflict do nothing;`);
+    loteActual = [];
+    charsActual = 0;
+  };
+  for (let i = 0; i < rows.length; i++) {
+    const f = rows[i];
+    const tupla = `  (${cols.map((c) => valorSql(f[c])).join(', ')})`;
+    if (
+      loteActual.length > 0 &&
+      (loteActual.length >= FILAS_POR_INSERT || charsActual + tupla.length > MAX_CARACTERES_POR_INSERT)
+    ) {
+      cerrarLote();
+    }
+    loteActual.push(tupla);
+    charsActual += tupla.length;
   }
+  cerrarLote();
   return partes.join('\n') + '\n';
 }
 
