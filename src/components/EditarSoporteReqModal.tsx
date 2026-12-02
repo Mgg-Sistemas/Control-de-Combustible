@@ -103,7 +103,21 @@ export function EditarSoporteReqModal({
   };
 
   const guardar = async () => {
-    if (archivos.length === 0) {
+    const fPrevExistente = esFactura ? extraerFactura(req) : null;
+    const teniaDatosPrevios =
+      archivosIniciales.length > 0 ||
+      Boolean(esFactura && fPrevExistente && (fPrevExistente.numero || fPrevExistente.url || fPrevExistente.nota));
+
+    if (archivos.length === 0 && !numero.trim() && !nota.trim() && !teniaDatosPrevios) {
+      toast.error(
+        esFactura
+          ? 'Adjunta al menos una foto o PDF de la factura (o indica el N° de factura).'
+          : 'Adjunta al menos una foto o PDF del comprobante (o indica la referencia).',
+      );
+      return;
+    }
+
+    if (archivos.length === 0 && teniaDatosPrevios) {
       const ok = await confirm({
         title: 'Sin archivos',
         message: `${esFactura ? 'La factura' : 'El comprobante'} quedará sin fotos ni PDF. Los archivos quitados no se borran del sistema, solo se desvinculan. ¿Guardar así?`,
@@ -246,7 +260,12 @@ export function EditarSoporteReqModal({
         <View style={{ backgroundColor: colors.background, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, padding: spacing.lg, width: '100%', maxWidth: 720, alignSelf: 'center', maxHeight: '92%' }}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.sm, gap: spacing.sm }}>
             <Text style={{ color: colors.text, fontWeight: '800', fontSize: 17, flex: 1 }} numberOfLines={1}>
-              {esFactura ? '🧾 Editar factura' : '💳 Editar comprobante'} · {req.code}
+              {esFactura
+                ? archivosIniciales.length > 0 || Boolean(extraerFactura(req)?.numero || extraerFactura(req)?.url)
+                  ? '🧾 Editar factura'
+                  : '🧾 Subir factura'
+                : '💳 Editar comprobante'}{' '}
+              · {req.code}
             </Text>
             <TouchableOpacity onPress={onClose} style={{ backgroundColor: colors.surfaceAlt, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
               <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>Cerrar</Text>

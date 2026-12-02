@@ -12,7 +12,7 @@ import { GOLDEN_TOUCH_LOGO_DATA_URI } from './logoGoldenTouchData';
 import { LOGO_DATA_URI } from './logoData';
 import { FIRMA_DATA_URI, FIRMA2_DATA_URI } from './firmaData';
 import type { InventoryRequirement, RequirementLine } from '../types/database';
-import { precioUnitarioUsdLinea, totalUsdLinea } from './requerimientoFlujo';
+import { precioUnitarioUsdLinea, totalUsdLinea, esEntregaDirecta, extraerEntregaDirecta } from './requerimientoFlujo';
 import { limpiarBoilerplateNotaSolicitud } from './solicitudJustificacion';
 
 export type EmpresaFactura = string;
@@ -168,6 +168,8 @@ export function limpiarObservacionesUsuario(obs?: string | null): string {
     .replace(/\[FACTURA PROVEEDOR:[^\]]+\]/gi, '')
     .replace(/\[RECIBO PAGO:[^\]]+\]/gi, '')
     .replace(/\[DESPACHO ALMACEN:[^\]]+\]/gi, '')
+    .replace(/\[ENTREGA_DIRECTA:[^\]]*\]/gi, '')
+    .replace(/\[DESTINO_MAQUINA:[^\]]*\]/gi, '')
     .replace(/\[RECEPCIÓN ALMACÉN:[^\]]+\]/gi, '')
     .replace(/\[CONDICIONES_PAGO:[^\]]*\]/gi, '')
     .replace(/\[APROBADO_CXP:[^\]]*\]/gi, '')
@@ -448,8 +450,12 @@ export function esUrlSoporteFiscalOPago(
     if (Array.isArray(rec.archivos) && rec.archivos.some((a) => a?.url?.trim() === target)) return true;
   }
   const obs = String(r.observaciones || '');
-  if (/\[FACTURA PROVEEDOR:/i.test(obs) || /\[RECIBO PAGO:/i.test(obs)) {
-    if (obs.includes(target) || obs.includes(encodeURIComponent(target))) return true;
+  const bloquesFiscalPago = [
+    ...(obs.match(/\[FACTURA PROVEEDOR:[^\]]*\]/gi) || []),
+    ...(obs.match(/\[RECIBO PAGO:[^\]]*\]/gi) || []),
+  ];
+  for (const bloque of bloquesFiscalPago) {
+    if (bloque.includes(target) || bloque.includes(encodeURIComponent(target))) return true;
   }
   const attName = String(r.attachment_name || '').trim();
   if (r.attachment_url && r.attachment_url.trim() === target && /^(factura|recibo|comprobante\s+de\s+pago)\b/i.test(attName)) {
@@ -862,10 +868,48 @@ export function expedienteCompletoHtml(d: ExpedienteCompletoPdfData): string {
     </div>
   `;
 
-  // 6. Sección Almacén y Control de Despacho Físico
+  // 6. Sección Almacén / Entrega Directa y Control de Despacho Físico
   const estaRecibido = r.status === 'recibido';
-  const esRetirado = despacho.estado === 'retirado';
-  const seccionAlmacen = `
+  const fueEntregaDirecta = estaRecibido && esEntregaDirecta(r);
+  const infoEd = fueEntregaDirecta ? extraerEntregaDirecta(r) : null;
+  const esRetirado = !fueEntregaDirecta && despacho.estado === 'retirado';
+  const seccionAlmacen = fueEntregaDirecta
+    ? `
+    <div class="exp-section">
+      <div class="exp-header">
+        <span>6. ENTREGA DIRECTA / CONSUMO EN CAMPO (SIN STOCK DE ALMACÉN)</span>
+        <span class="badge-tag badge-ilusiones">🚀 ENTREGA DIRECTA</span>
+      </div>
+      <div class="exp-content">
+        <div class="grid-2">
+          <div class="grid-item">
+            <div class="k-label">👤 Recibido en Campo por:</div>
+            <div class="k-val accent">${esc(infoEd?.receptor || 'Campo')}</div>
+          </div>
+          <div class="grid-item">
+            <div class="k-label">📅 Fecha de Entrega Directa:</div>
+            <div class="k-val">${esc(infoEd?.fecha ? dmyTimeOf(infoEd.fecha) : r.received_at ? dmyTimeOf(r.received_at) : 'Registrada')}</div>
+          </div>
+          ${infoEd?.maquinaria ? `
+          <div class="grid-item">
+            <div class="k-label">🚜 Maquinaria / Frente de Destino:</div>
+            <div class="k-val accent">${esc(infoEd.maquinaria)}</div>
+          </div>` : ''}
+          ${infoEd?.entregadoPor ? `
+          <div class="grid-item">
+            <div class="k-label">📦 Registrado por:</div>
+            <div class="k-val">${esc(infoEd.entregadoPor)}</div>
+          </div>` : ''}
+          ${infoEd?.nota ? `
+          <div class="grid-item" style="flex:1 1 95%;">
+            <div class="k-label">📝 Nota de Entrega en Campo:</div>
+            <div class="k-val" style="font-style:italic;">"${esc(infoEd.nota)}"</div>
+          </div>` : ''}
+        </div>
+      </div>
+    </div>
+  `
+    : `
     <div class="exp-section">
       <div class="exp-header">
         <span>6. CONTROL FÍSICO EN ALMACÉN Y TRAZABILIDAD DE RETIRO</span>

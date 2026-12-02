@@ -910,6 +910,9 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
   const [edNota, setEdNota] = useState('');
   const [edSoporteArchivos, setEdSoporteArchivos] = useState<ArchivoSoporte[]>([]);
   const [edSubiendoSoporte, setEdSubiendoSoporte] = useState(false);
+  const [edFacturaNumero, setEdFacturaNumero] = useState('');
+  const [edFacturaArchivos, setEdFacturaArchivos] = useState<ArchivoSoporte[]>([]);
+  const [edSubiendoFactura, setEdSubiendoFactura] = useState(false);
   const [edBusy, setEdBusy] = useState(false);
   // ✏️ Editor de factura / comprobante ya subidos (desde la tarjeta del requerimiento)
   // 📋 02-nov-2026: plan de pago definido por la analista (Por Pagar lo usa si la cuenta no tiene uno propio).
@@ -1119,14 +1122,101 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     }
   };
 
+  const subirFacturaEntregaDirecta = async (origen: 'camara' | 'archivo') => {
+    setEdSubiendoFactura(true);
+    try {
+      const carpeta = entregaDirectaFor?.id ? `facturas/${entregaDirectaFor.id}` : 'requerimientos';
+      if (origen === 'camara') {
+        const r = await captureAndUploadPhoto(carpeta);
+        if (r.ok && r.url) {
+          setEdFacturaArchivos((prev) => [
+            ...prev,
+            { url: r.url!, tipo: 'image', nombre: `Foto Factura #${prev.length + 1}.jpg` },
+          ]);
+          toast.success('Foto de factura agregada.');
+        } else if (r.error) {
+          toast.error(r.error);
+        }
+      } else {
+        const r = await pickAndUploadRequirementFiles(carpeta);
+        if (r.ok && r.files?.length) {
+          setEdFacturaArchivos((prev) => [
+            ...prev,
+            ...r.files!.map((f) => ({
+              url: f.url,
+              tipo: f.kind === 'pdf' ? ('pdf' as const) : ('image' as const),
+              nombre: f.name || 'Factura',
+            })),
+          ]);
+          toast.success(`${r.files.length} archivo(s) de factura agregado(s).`);
+        } else if (r.error) {
+          toast.error(r.error);
+        }
+      }
+    } catch (e: any) {
+      toast.error(e?.message ?? 'No se pudo subir la factura.');
+    } finally {
+      setEdSubiendoFactura(false);
+    }
+  };
+
+  const resolverFacturaDeReqYCuenta = (r: InventoryRequirement) => {
+    const facReq = extraerFactura(r);
+    const ctaVinc = (cuentasData || []).find((c) => c.inventory_requirement_id === r.id) ?? null;
+    const facCta = ctaVinc ? extraerFacturaCuenta(ctaVinc) : null;
+
+    const archivos: ArchivoSoporte[] = [];
+    const seen = new Set<string>();
+    const pushArch = (url?: string | null, tipo?: string | null, nombre?: string | null) => {
+      const u = String(url ?? '').trim();
+      if (!u || seen.has(u)) return;
+      seen.add(u);
+      const esPdf = tipo === 'pdf' || /\.pdf($|\?|#)/i.test(u);
+      archivos.push({
+        url: u,
+        tipo: esPdf ? 'pdf' : 'image',
+        nombre: nombre || (esPdf ? 'Factura.pdf' : 'Factura'),
+      });
+    };
+
+    (facReq?.archivos || []).forEach((a) => pushArch(a.url, a.tipo, a.nombre));
+    if (facReq?.url) pushArch(facReq.url, facReq.tipo, facReq.nombre);
+    (facCta?.archivos || []).forEach((a) => pushArch(a.url, a.tipo, a.nombre));
+    if (ctaVinc?.factura_url) pushArch(ctaVinc.factura_url, null, facCta?.nombre || 'Factura en Por Pagar');
+
+    const numero =
+      (facReq?.numero && facReq.numero !== 'ADJ-FACT' && facReq.numero !== 'S/N' ? facReq.numero : '') ||
+      (facCta?.numero && facCta.numero !== 'ADJ-FACT' && facCta.numero !== 'S/N' ? facCta.numero : '') ||
+      facReq?.numero ||
+      facCta?.numero ||
+      '';
+    const empresa = facReq?.empresa || facCta?.empresa || '';
+    const fecha = facReq?.fecha || facCta?.fecha || null;
+    const nota = facReq?.nota || facCta?.nota || null;
+    const tiene = Boolean(archivos.length > 0 || numero || nota);
+    return { tiene, archivos, numero, empresa, fecha, nota };
+  };
+
   const abrirEntregaDirecta = (r: InventoryRequirement) => {
+    const edPrev = extraerEntregaDirecta(r);
     const matchMaq = String(r.observaciones || '').match(/\[DESTINO_MAQUINA:\s*([^\]]+)\]/i);
-    const maqDefault = matchMaq ? matchMaq[1].trim() : (r.area || '');
+    const maqDefault = edPrev?.maquinaria || (matchMaq ? matchMaq[1].trim() : (r.area || ''));
+    const infoFac = resolverFacturaDeReqYCuenta(r);
     setEntregaDirectaFor(r);
-    setEdReceptor(r.solicitante_nombre || r.requested_by_name || '');
+    setEdReceptor(edPrev?.receptor || r.solicitante_nombre || r.requested_by_name || '');
     setEdMaquinaria(maqDefault);
-    setEdNota('');
-    setEdSoporteArchivos([]);
+    setEdNota(edPrev?.nota || '');
+    setEdSoporteArchivos(
+      (edPrev?.soporteArchivos || []).map((a) => ({
+        url: a.url,
+        tipo: a.tipo,
+        nombre: a.nombre || 'Soporte de entrega',
+      })),
+    );
+    setEdFacturaNumero(
+      infoFac.numero && infoFac.numero !== 'ADJ-FACT' && infoFac.numero !== 'S/N' ? infoFac.numero : '',
+    );
+    setEdFacturaArchivos(infoFac.archivos);
   };
 
   const confirmarEntregaDirecta = async () => {
@@ -1143,15 +1233,42 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       const maqTrim = edMaquinaria.trim();
       const notaTrim = edNota.trim();
       const soporteUrl = edSoporteArchivos[0]?.url || null;
+      const facNroTrim = edFacturaNumero.trim();
 
-      const obsConTag = inyectarEntregaDirectaEnObservaciones(entregaDirectaFor.observaciones, {
+      let obsConTag = inyectarEntregaDirectaEnObservaciones(entregaDirectaFor.observaciones, {
         receptor: receptorTrim,
         maquinaria: maqTrim || null,
         entregadoPor: autor,
         fecha: ahora,
         nota: notaTrim || null,
         soporteUrl,
+        soporteArchivos: edSoporteArchivos,
       });
+
+      // 🧾 Si adjuntaron o indicaron Factura en Entrega Directa, guardarla como [FACTURA PROVEEDOR] y sincronizar con Por Pagar
+      const proveedorEd = suppliers.find((s) => s.id === entregaDirectaFor.supplier_id)?.name || '';
+      let dataFacEd: FacturaData | null = null;
+      if (edFacturaArchivos.length > 0 || facNroTrim) {
+        const facPrevia = extraerFactura(entregaDirectaFor);
+        const primeraFac = edFacturaArchivos[0] || null;
+        dataFacEd = {
+          numero: facNroTrim || (facPrevia?.numero && facPrevia.numero !== 'ADJ-FACT' ? facPrevia.numero : primeraFac ? 'ADJ-FACT' : 'S/N'),
+          empresa: facPrevia?.empresa || proveedorEd || 'Proveedor',
+          fecha: facPrevia?.fecha || ahora.slice(0, 10),
+          url: primeraFac?.url || null,
+          tipo: primeraFac?.tipo || 'image',
+          nombre: primeraFac?.nombre || null,
+          archivos: edFacturaArchivos,
+          nota: facPrevia?.nota || null,
+          subidaPor: autor,
+          subidaAt: ahora,
+        };
+        obsConTag = inyectarFacturaEnObservaciones(obsConTag, dataFacEd);
+      }
+
+      const detalleFac = dataFacEd
+        ? ` · Factura ${dataFacEd.numero}${edFacturaArchivos.length > 0 ? ` (${edFacturaArchivos.length} archivo(s))` : ''}`
+        : '';
 
       const obsFinal = anexarEventoHistorial(obsConTag, {
         at: ahora,
@@ -1160,7 +1277,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
         modulo: 'Requerimientos',
         tipo: 'recepcion_almacen',
         titulo: `Entrega Directa / Consumo en Campo por ${autor}`,
-        detalle: `Entregado directamente sin ingresar a stock de almacén. Recibió: ${receptorTrim}${maqTrim ? ` · Maquinaria/Destino: ${maqTrim}` : ''}${notaTrim ? ` · Nota: ${notaTrim}` : ''}.`,
+        detalle: `Entregado directamente sin ingresar a stock de almacén. Recibió: ${receptorTrim}${maqTrim ? ` · Maquinaria/Destino: ${maqTrim}` : ''}${notaTrim ? ` · Nota: ${notaTrim}` : ''}${detalleFac}.`,
         reqId: entregaDirectaFor.id,
         reqCode: entregaDirectaFor.code,
       });
@@ -1171,7 +1288,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
         .from('inventory_requirements')
         .update({
           status: 'recibido',
-          received_at: ahora,
+          received_at: entregaDirectaFor.received_at || ahora,
           items: itemsMarcados,
           observaciones: obsFinal,
         })
@@ -1191,9 +1308,67 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
           .eq('inventory_requirement_id', entregaDirectaFor.id);
       } catch { }
 
+      // 🔗 Sincronizar Factura y nota de entrega directa con Cuentas por Pagar (`public.cuentas`)
+      try {
+        const { data: existCxp } = await supabase
+          .from('cuentas')
+          .select('id, nota, documento, factura_url')
+          .eq('inventory_requirement_id', entregaDirectaFor.id)
+          .limit(1);
+
+        const primeraUrlFac = edFacturaArchivos[0]?.url || null;
+        if (existCxp && existCxp.length > 0) {
+          const cta0 = existCxp[0] as any;
+          let notaCxp = String(cta0.nota || '');
+          if (dataFacEd) {
+            notaCxp = inyectarFacturaEnCuentaNota(notaCxp, dataFacEd) || notaCxp;
+          }
+          const patchCta: Record<string, any> = {
+            updated_at: ahora,
+          };
+          if (dataFacEd) {
+            patchCta.nota = notaCxp;
+            if (facNroTrim) patchCta.documento = facNroTrim;
+            if (primeraUrlFac) patchCta.factura_url = primeraUrlFac;
+          }
+          if (Object.keys(patchCta).length > 1) {
+            await supabase.from('cuentas').update(patchCta).eq('id', cta0.id).select('id');
+          }
+        } else if (dataFacEd && entregaDirectaFor.supplier_id) {
+          const montoEdUsd = totalUsdDe(entregaDirectaFor);
+          if (montoEdUsd > 0) {
+            const baseTxt = `Entrega directa de requerimiento ${entregaDirectaFor.code}.${notaTrim ? ` Nota: ${notaTrim}` : ''}`;
+            await supabase
+              .from('cuentas')
+              .insert({
+                tipo: 'por_pagar',
+                supplier_id: entregaDirectaFor.supplier_id,
+                inventory_requirement_id: entregaDirectaFor.id,
+                concepto: `Entrega directa en campo: ${entregaDirectaFor.title || entregaDirectaFor.code}`,
+                documento: facNroTrim || null,
+                factura_url: primeraUrlFac,
+                monto: montoEdUsd,
+                moneda: 'USD',
+                fecha_emision: ahora.slice(0, 10),
+                estado: 'pendiente',
+                nota: inyectarFacturaEnCuentaNota(baseTxt, dataFacEd),
+                created_by: uid,
+              })
+              .select('id');
+          }
+        }
+      } catch (eCxpEd) {
+        console.warn('Sync entrega directa cxp error:', eCxpEd);
+      }
+
       setEntregaDirectaFor(null);
       refetch();
-      toast.success('Entrega directa registrada. No se sumó stock al almacén.');
+      refetchCuentas();
+      toast.success(
+        dataFacEd
+          ? 'Entrega directa y factura guardadas (sincronizadas con Por Pagar, sin sumar stock).'
+          : 'Entrega directa registrada. No se sumó stock al almacén.',
+      );
     } catch (e: any) {
       toast.error(e?.message ?? 'No se pudo registrar la entrega directa.');
     } finally {
@@ -5142,23 +5317,11 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                 );
                               })() : null}
 
-                              {/* 🧾 Factura y 💳 Comprobante de Pago: SOLO se suben en 💸 Por Pagar; aquí se muestran de lectura cuando ya fueron cargados en Por Pagar */}
+                              {/* 🧾 Factura Fiscal / Comercial (sincronizada entre Requerimiento, Entrega Directa, Almacén y Por Pagar) */}
                               {(() => {
-                                const fac = extraerFactura(r);
-                                const tieneFac = Boolean(fac && (fac.numero || fac.url || fac.nota || (fac.archivos && fac.archivos.length > 0)));
-                                if (!tieneFac) return null;
-                                // Si el requerimiento no guardó la foto (recepciones viejas), se muestra
-                                // la que quedó en la cuenta por pagar atada (31-oct-2026).
-                                const facCtaVinc = !fac?.archivos?.length && !fac?.url
-                                  ? extraerFacturaCuenta((cuentasData || []).find((c) => c.inventory_requirement_id === r.id))
-                                  : null;
-                                const archivosFac: ArchivoSoporte[] = fac?.archivos && fac.archivos.length > 0
-                                  ? fac.archivos
-                                  : fac?.url
-                                    ? [{ url: fac.url, tipo: (fac.tipo === 'pdf' ? 'pdf' : 'image') as 'image' | 'pdf', nombre: fac.nombre || 'Factura' }]
-                                    : facCtaVinc?.archivos?.length
-                                      ? facCtaVinc.archivos
-                                      : [];
+                                const infoFacCard = resolverFacturaDeReqYCuenta(r);
+                                if (!infoFacCard.tiene) return null;
+                                const archivosFac = infoFacCard.archivos;
                                 return (
                                   <View
                                     style={{
@@ -5178,7 +5341,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                           Factura Fiscal / Comercial ({archivosFac.length || 1} en Por Pagar)
                                         </Text>
                                       </View>
-                                      {fac?.empresa ? (
+                                      {infoFacCard.empresa ? (
                                         <View
                                           style={{
                                             backgroundColor: '#E0E7FF',
@@ -5190,7 +5353,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                           }}
                                         >
                                           <Text style={{ color: '#3730A3', fontSize: 10.5, fontWeight: '800' }}>
-                                            🏭 {fac.empresa}
+                                            🏭 {infoFacCard.empresa}
                                           </Text>
                                         </View>
                                       ) : null}
@@ -5198,17 +5361,17 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 }}>
                                       <Text style={{ fontSize: 12, color: colors.text }}>
                                         <Text style={{ fontWeight: '700' }}>N° Factura:</Text>{' '}
-                                        <Text style={{ fontWeight: '900', color: colors.brandText }}>{fac?.numero || 'S/N'}</Text>
+                                        <Text style={{ fontWeight: '900', color: colors.brandText }}>{infoFacCard.numero || 'S/N'}</Text>
                                       </Text>
-                                      {fac?.fecha ? (
+                                      {infoFacCard.fecha ? (
                                         <Text style={{ fontSize: 11.5, color: colors.muted }}>
-                                          📅 Fecha: {fac.fecha}
+                                          📅 Fecha: {infoFacCard.fecha}
                                         </Text>
                                       ) : null}
                                     </View>
-                                    {fac?.nota ? (
+                                    {infoFacCard.nota ? (
                                       <Text style={{ fontSize: 11.5, color: colors.text, fontStyle: 'italic' }}>
-                                        📝 Nota factura: {fac.nota}
+                                        📝 Nota factura: {infoFacCard.nota}
                                       </Text>
                                     ) : null}
                                     {archivosFac.length > 0 ? (
@@ -5237,7 +5400,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                         ))}
                                       </View>
                                     ) : null}
-                                    {canWrite ? (
+                                    {canWrite || canReceive || isAdmin ? (
                                       <TouchableOpacity
                                         onPress={() => setSoporteEdit({ req: r, tipo: 'factura', archivos: archivosFac })}
                                         style={{ alignSelf: 'flex-start', marginTop: 2, borderWidth: 1, borderColor: '#6366F1', borderRadius: radius.sm, paddingHorizontal: spacing.sm, paddingVertical: 4 }}
@@ -5432,14 +5595,45 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                           "{ed.nota}"
                                         </Text>
                                       ) : null}
-                                      {ed?.soporteUrl ? (
-                                        <TouchableOpacity
-                                          onPress={() => Linking.openURL(ed.soporteUrl!)}
-                                          style={{ alignSelf: 'flex-start', backgroundColor: '#fff', borderWidth: 1, borderColor: '#4F46E5', borderRadius: radius.sm, paddingHorizontal: 10, paddingVertical: 5 }}
-                                        >
-                                          <Text style={{ color: '#4F46E5', fontWeight: '800', fontSize: 11.5 }}>📎 Ver Soporte / Foto de Entrega</Text>
-                                        </TouchableOpacity>
-                                      ) : null}
+                                      {(() => {
+                                        const soportesEd = ed?.soporteArchivos && ed.soporteArchivos.length > 0
+                                          ? ed.soporteArchivos
+                                          : ed?.soporteUrl
+                                            ? [{ url: ed.soporteUrl, tipo: (/\.pdf($|\?|#)/i.test(ed.soporteUrl) ? 'pdf' : 'image') as 'image' | 'pdf', nombre: 'Soporte de Entrega' }]
+                                            : [];
+                                        const tieneFacEd = resolverFacturaDeReqYCuenta(r).tiene;
+                                        return (
+                                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+                                            {soportesEd.map((sop, sIdx) => (
+                                              <TouchableOpacity
+                                                key={`${sop.url}-${sIdx}`}
+                                                onPress={() => abrirVisorFactura(sop.url, sop.tipo, sop.nombre || `📷 Soporte de Entrega #${sIdx + 1}`)}
+                                                style={{ backgroundColor: '#fff', borderWidth: 1, borderColor: '#4F46E5', borderRadius: radius.sm, paddingHorizontal: 10, paddingVertical: 5 }}
+                                              >
+                                                <Text style={{ color: '#4F46E5', fontWeight: '800', fontSize: 11.5 }}>
+                                                  📎 {soportesEd.length > 1 ? `Ver Soporte Entrega #${sIdx + 1}` : 'Ver Soporte / Foto de Entrega'}
+                                                </Text>
+                                              </TouchableOpacity>
+                                            ))}
+                                            {(canReceive || canWrite || isAdmin) && !tieneFacEd ? (
+                                              <TouchableOpacity
+                                                onPress={() => setSoporteEdit({ req: r, tipo: 'factura', archivos: [] })}
+                                                style={{ backgroundColor: '#0284C7', borderRadius: radius.sm, paddingHorizontal: 10, paddingVertical: 5 }}
+                                              >
+                                                <Text style={{ color: '#fff', fontWeight: '800', fontSize: 11.5 }}>🧾 Subir Factura</Text>
+                                              </TouchableOpacity>
+                                            ) : null}
+                                            {canReceive || canWrite || isAdmin ? (
+                                              <TouchableOpacity
+                                                onPress={() => abrirEntregaDirecta(r)}
+                                                style={{ backgroundColor: '#fff', borderWidth: 1, borderColor: '#6366F1', borderRadius: radius.sm, paddingHorizontal: 10, paddingVertical: 5 }}
+                                              >
+                                                <Text style={{ color: '#4338CA', fontWeight: '800', fontSize: 11.5 }}>✏️ Editar Entrega Directa</Text>
+                                              </TouchableOpacity>
+                                            ) : null}
+                                          </View>
+                                        );
+                                      })()}
                                     </View>
                                   );
                                 }
@@ -5670,6 +5864,14 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                 {(canReceive || canWrite || isAdmin) && (r.status === 'aprobado' || estDinamico.codigo === 'esperando_recepcion' || (r.status as string) === 'esperando_recepcion') ? (
                                   <TouchableOpacity onPress={() => abrirEntregaDirecta(r)} style={{ backgroundColor: '#4F46E5', borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
                                     <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>🚀 Entrega Directa</Text>
+                                  </TouchableOpacity>
+                                ) : null}
+                                {(canWrite || canReceive || isAdmin) && r.status !== 'rechazado' && !resolverFacturaDeReqYCuenta(r).tiene ? (
+                                  <TouchableOpacity
+                                    onPress={() => setSoporteEdit({ req: r, tipo: 'factura', archivos: [] })}
+                                    style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: '#0284C7', borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}
+                                  >
+                                    <Text style={{ color: '#0284C7', fontWeight: '800', fontSize: 12 }}>🧾 Subir Factura</Text>
                                   </TouchableOpacity>
                                 ) : null}
                                 {/* Anular un requerimiento YA APROBADO: el mismo gerente lo rechaza y la
@@ -7455,9 +7657,77 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
               style={[inp, { minHeight: 70, textAlignVertical: 'top', marginBottom: spacing.md }]}
             />
 
+            {/* 🧾 Factura de Compra / Soporte Fiscal (sincronizada con Por Pagar) */}
+            <Card style={{ backgroundColor: colors.surfaceAlt, borderColor: colors.brand, borderWidth: 1.5, marginBottom: spacing.md }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 2 }}>
+                <Text style={{ fontSize: 16 }}>🧾</Text>
+                <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>
+                  Factura de Compra / Soporte Fiscal (opcional)
+                </Text>
+              </View>
+              <Text style={{ color: colors.muted, fontSize: 11.5, marginBottom: spacing.xs }}>
+                Adjunta la factura del proveedor (foto o PDF) para que quede guardada en este requerimiento y sincronizada automáticamente con Cuentas por Pagar («🧾 Con factura»).
+              </Text>
+
+              <Text style={{ color: colors.text, fontSize: 11.5, fontWeight: '700', marginBottom: 3 }}>
+                N° de Factura / Control (opcional):
+              </Text>
+              <TextInput
+                value={edFacturaNumero}
+                onChangeText={setEdFacturaNumero}
+                placeholder="Ej: FACT-009842 o CTRL-1102"
+                placeholderTextColor={colors.muted}
+                style={[inp, { marginBottom: spacing.xs }]}
+              />
+
+              <Text style={{ color: colors.text, fontSize: 11.5, fontWeight: '700', marginBottom: 4 }}>
+                Foto o Documento PDF de la Factura:
+              </Text>
+              {edFacturaArchivos.map((a, i) => (
+                <View key={`fac-ed-${a.url}-${i}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: colors.surface, padding: 8, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, marginBottom: spacing.xs }}>
+                  {a.tipo === 'pdf' ? (
+                    <Text style={{ fontSize: 20 }}>📄</Text>
+                  ) : (
+                    <Image source={{ uri: a.url }} style={{ width: 42, height: 42, borderRadius: 4 }} resizeMode="cover" />
+                  )}
+                  <TouchableOpacity onPress={() => abrirVisorFactura(a.url, a.tipo, a.nombre || `Factura #${i + 1}`)} style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 12, color: colors.brandText, fontWeight: '700' }} numberOfLines={1}>
+                      #{i + 1} {a.nombre || 'Factura adjunta'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => setEdFacturaArchivos((prev) => prev.filter((_, j) => j !== i))}>
+                    <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 12 }}>✕ Quitar</Text>
+                  </TouchableOpacity>
+                </View>
+              ))}
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                <TouchableOpacity
+                  onPress={() => subirFacturaEntregaDirecta('camara')}
+                  disabled={edSubiendoFactura}
+                  style={{ flex: 1, minWidth: 140, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, paddingVertical: 10, borderRadius: radius.md, alignItems: 'center', opacity: edSubiendoFactura ? 0.6 : 1 }}
+                >
+                  <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>
+                    {edSubiendoFactura ? '⏳ Subiendo…' : edFacturaArchivos.length ? '📷 + Otra Foto de Factura' : '📷 Tomar Foto de Factura'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => subirFacturaEntregaDirecta('archivo')}
+                  disabled={edSubiendoFactura}
+                  style={{ flex: 1, minWidth: 140, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, paddingVertical: 10, borderRadius: radius.md, alignItems: 'center', opacity: edSubiendoFactura ? 0.6 : 1 }}
+                >
+                  <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>
+                    {edSubiendoFactura ? '⏳ Subiendo…' : '🖼️ Galería / PDF (Factura)'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </Card>
+
             <Card style={{ backgroundColor: colors.surfaceAlt, borderColor: colors.border, marginBottom: spacing.md }}>
-              <Text style={{ color: colors.text, fontSize: 12, fontWeight: '800', marginBottom: spacing.xs }}>
-                📷 Foto o Soporte de Entrega (opcional)
+              <Text style={{ color: colors.text, fontSize: 12, fontWeight: '800', marginBottom: 2 }}>
+                📷 Foto o Comprobante de Entrega en Campo (opcional)
+              </Text>
+              <Text style={{ color: colors.muted, fontSize: 11.5, marginBottom: spacing.xs }}>
+                Evidencia física de quién recibió el material o servicio en obra/maquinaria (separada de la factura).
               </Text>
               {edSoporteArchivos.map((a, i) => (
                 <View key={`${a.url}-${i}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: colors.surface, padding: 8, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, marginBottom: spacing.xs }}>
@@ -7472,23 +7742,23 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                   </TouchableOpacity>
                 </View>
               ))}
-              <View style={{ flexDirection: 'row', gap: spacing.xs }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
                 <TouchableOpacity
                   onPress={() => subirSoporteEntregaDirecta('camara')}
                   disabled={edSubiendoSoporte}
-                  style={{ flex: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: '#4F46E5', paddingVertical: 10, borderRadius: radius.md, alignItems: 'center', opacity: edSubiendoSoporte ? 0.6 : 1 }}
+                  style={{ flex: 1, minWidth: 140, backgroundColor: colors.surface, borderWidth: 1, borderColor: '#4F46E5', paddingVertical: 10, borderRadius: radius.md, alignItems: 'center', opacity: edSubiendoSoporte ? 0.6 : 1 }}
                 >
                   <Text style={{ color: '#4F46E5', fontWeight: '800', fontSize: 12 }}>
-                    {edSubiendoSoporte ? '⏳ Subiendo…' : '📷 Tomar Foto'}
+                    {edSubiendoSoporte ? '⏳ Subiendo…' : '📷 Tomar Foto Entrega'}
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   onPress={() => subirSoporteEntregaDirecta('archivo')}
                   disabled={edSubiendoSoporte}
-                  style={{ flex: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: '#4F46E5', paddingVertical: 10, borderRadius: radius.md, alignItems: 'center', opacity: edSubiendoSoporte ? 0.6 : 1 }}
+                  style={{ flex: 1, minWidth: 140, backgroundColor: colors.surface, borderWidth: 1, borderColor: '#4F46E5', paddingVertical: 10, borderRadius: radius.md, alignItems: 'center', opacity: edSubiendoSoporte ? 0.6 : 1 }}
                 >
                   <Text style={{ color: '#4F46E5', fontWeight: '800', fontSize: 12 }}>
-                    {edSubiendoSoporte ? '⏳ Subiendo…' : '🖼️ Galería / PDF'}
+                    {edSubiendoSoporte ? '⏳ Subiendo…' : '🖼️ Galería / PDF (Entrega)'}
                   </Text>
                 </TouchableOpacity>
               </View>

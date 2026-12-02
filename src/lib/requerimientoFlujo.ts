@@ -429,6 +429,12 @@ export type CodigoEstadoDinamico =
   | 'rechazado'
   | 'aclaratoria_solicitada';
 
+export interface EntregaDirectaArchivo {
+  url: string;
+  tipo: 'image' | 'pdf';
+  nombre?: string | null;
+}
+
 export interface EntregaDirectaData {
   receptor: string;
   maquinaria?: string | null;
@@ -436,6 +442,7 @@ export interface EntregaDirectaData {
   fecha?: string | null;
   nota?: string | null;
   soporteUrl?: string | null;
+  soporteArchivos?: EntregaDirectaArchivo[];
 }
 
 /**
@@ -459,13 +466,37 @@ export function extraerEntregaDirecta(r?: Partial<InventoryRequirement> | null):
     const match = cuerpo.match(rx);
     return match ? match[1].trim() || null : null;
   };
+  const soporteUrl = getCampo('SoporteUrl');
+  const rawArch = getCampo('SoporteArchivos');
+  let soporteArchivos: EntregaDirectaArchivo[] = [];
+  if (rawArch) {
+    try {
+      const parsed = JSON.parse(decodeURIComponent(rawArch));
+      if (Array.isArray(parsed)) {
+        soporteArchivos = parsed
+          .filter((a: any) => a && typeof a.url === 'string' && a.url.trim())
+          .map((a: any) => ({
+            url: String(a.url).trim(),
+            tipo: a.tipo === 'pdf' || /\.pdf($|\?|#)/i.test(String(a.url)) ? ('pdf' as const) : ('image' as const),
+            nombre: a.nombre ? String(a.nombre).trim() : null,
+          }));
+      }
+    } catch {
+      // respaldo a SoporteUrl individual
+    }
+  }
+  if (soporteArchivos.length === 0 && soporteUrl) {
+    const esPdf = /\.pdf($|\?|#)/i.test(soporteUrl);
+    soporteArchivos = [{ url: soporteUrl, tipo: esPdf ? 'pdf' : 'image', nombre: esPdf ? 'Soporte de entrega.pdf' : 'Foto de entrega' }];
+  }
   return {
     receptor: getCampo('Receptor') || 'Campo / Solicitante',
     maquinaria: getCampo('Maquinaria'),
     entregadoPor: getCampo('EntregadoPor'),
     fecha: getCampo('Fecha'),
     nota: getCampo('Nota'),
-    soporteUrl: getCampo('SoporteUrl'),
+    soporteUrl: soporteUrl || soporteArchivos[0]?.url || null,
+    soporteArchivos,
   };
 }
 
@@ -482,13 +513,33 @@ export function inyectarEntregaDirectaEnObservaciones(
       .replace(/\s+/g, ' ')
       .trim();
 
+  const archivosValidos = Array.isArray(data.soporteArchivos)
+    ? data.soporteArchivos
+        .filter((a) => a && a.url && String(a.url).trim())
+        .map((a) => ({
+          url: String(a.url).trim(),
+          tipo: a.tipo === 'pdf' ? ('pdf' as const) : ('image' as const),
+          nombre: a.nombre ? String(a.nombre).trim() : null,
+        }))
+    : [];
+  const urlPrimaria = data.soporteUrl || archivosValidos[0]?.url || null;
+  let encArchivos = '';
+  if (archivosValidos.length > 0) {
+    try {
+      encArchivos = encodeURIComponent(JSON.stringify(archivosValidos));
+    } catch {
+      encArchivos = '';
+    }
+  }
+
   const partes = [
     `Receptor: ${limpiar(data.receptor) || 'Campo'}`,
     data.maquinaria ? `Maquinaria: ${limpiar(data.maquinaria)}` : '',
     data.entregadoPor ? `EntregadoPor: ${limpiar(data.entregadoPor)}` : '',
     data.fecha ? `Fecha: ${limpiar(data.fecha)}` : '',
     data.nota ? `Nota: ${limpiar(data.nota)}` : '',
-    data.soporteUrl ? `SoporteUrl: ${limpiar(data.soporteUrl)}` : '',
+    urlPrimaria ? `SoporteUrl: ${limpiar(urlPrimaria)}` : '',
+    encArchivos ? `SoporteArchivos: ${encArchivos}` : '',
   ].filter(Boolean);
 
   const tag = `[ENTREGA_DIRECTA: ${partes.join(' | ')}]`;
