@@ -35,6 +35,8 @@ const {
   claveFiltroTexto,
   construirOpcionesFiltroMantenimiento,
   toggleValorFiltro,
+  seleccionarMultiplesFiltro,
+  resumenBotonDimension,
   buscarOpcionesFiltro,
   contarFiltrosActivosMantenimiento,
   hayFiltrosActivosMantenimiento,
@@ -221,8 +223,23 @@ ok(
   ),
 );
 
-// 8. Buscador rápido de opciones, toggle y chips legibles
+// 8. Buscador rápido de opciones, toggle, multi-selección y resumen en botones
 eq('toggleValorFiltro agrega y quita limpiamente', toggleValorFiltro(toggleValorFiltro([], 'alberto'), 'alberto'), []);
+eq(
+  'seleccionarMultiplesFiltro une varias selecciones sin duplicar claves',
+  seleccionarMultiplesFiltro(['alberto'], ['alberto', 'cheli', SIN_ENCARGADO_KEY]),
+  ['alberto', 'cheli', SIN_ENCARGADO_KEY],
+);
+eq(
+  'resumenBotonDimension con 0, 1 y 2+ opciones seleccionadas',
+  [
+    resumenBotonDimension([], catalogo.empresas, { genero: 'F' }),
+    resumenBotonDimension(['carbozulia'], catalogo.empresas, { genero: 'F' }),
+    resumenBotonDimension(['carbozulia', 'golden touch 1127 ca'], catalogo.empresas, { genero: 'F' }),
+    resumenBotonDimension(['alberto', 'cheli'], catalogo.encargados, { genero: 'M' }),
+  ],
+  ['Todas (3)', 'CARBOZULIA', '2 seleccionadas', '2 seleccionados'],
+);
 eq('buscarOpcionesFiltro ignora mayúsculas y tildes', buscarOpcionesFiltro(catalogo.inspectores, 'maria').map((o) => o.key), ['maria rodriguez']);
 const chips = obtenerChipsFiltrosActivos(fCombinado, catalogo);
 eq('obtenerChipsFiltrosActivos devuelve 4 chips legibles', chips.length, 4);
@@ -236,7 +253,12 @@ const srcInfTab = fs.readFileSync(path.join(ROOT, 'src/screens/InformeTecnicoTab
 
 ok('MantenimientoFiltrosBar NO usa ScrollView horizontal (regla PC/mouse)', !/ScrollView[^>]*horizontal/.test(srcBar));
 ok('MantenimientoFiltrosBar usa flexWrap: wrap para mostrar pastillas clicables en PC y móvil', /flexWrap:\s*'wrap'/.test(srcBar));
-ok('MantenimientoFiltrosBar incluye buscador rápido de encargados y modelos', /Buscar encargado/.test(srcBar) && /Buscar modelo/.test(srcBar));
+ok(
+  'MantenimientoFiltrosBar expone botones individuales visibles de Empresa, Encargado y Categoría maquinaria',
+  srcBar.includes("titulo: 'Empresa'") && srcBar.includes("titulo: 'Encargado'") && srcBar.includes("titulo: 'Categoría maquinaria'"),
+);
+ok('MantenimientoFiltrosBar muestra casillas visuales ☑ / ☐ para multi-selección clara', srcBar.includes("'☑' : '☐'"));
+ok('MantenimientoFiltrosBar incluye buscador rápido de empresas, encargados, categorías y modelos', /Buscar empresa/.test(srcBar) && /Buscar encargado/.test(srcBar) && /Buscar categoría/.test(srcBar) && /Buscar modelo/.test(srcBar));
 ok('MantenimientoMaquinariaScreen monta MantenimientoFiltrosBar', /<MantenimientoFiltrosBar/.test(srcScreen));
 ok('MantenimientoMaquinariaScreen carga asignaciones de inspectores desde load()', /listInspectorAssignments\(\)/.test(srcScreen));
 ok('ServicioRegistroTab e InformeTecnicoTab respetan allowedMachineIds', /allowedMachineIds/.test(srcServTab) && /allowedMachineIds/.test(srcInfTab));

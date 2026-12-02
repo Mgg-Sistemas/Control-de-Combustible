@@ -2070,6 +2070,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
                     </Text>
                     <View style={{ marginTop: 3, gap: 1 }}>
                       <Text style={{ color: colors.muted, fontSize: 12 }}>🏢 Empresa: <Text style={{ color: colors.text, fontWeight: '600' }}>{m.company}</Text></Text>
+                      <Text style={{ color: colors.muted, fontSize: 12 }}>🗂️ Categoría: <Text style={{ color: colors.text, fontWeight: '600' }}>{m.clasificacion || '—'}</Text></Text>
                       <Text style={{ color: colors.muted, fontSize: 12 }}>👤 Encargado: <Text style={{ color: colors.text, fontWeight: '600' }}>{m.encargado || '—'}</Text></Text>
                       <Text style={{ color: colors.muted, fontSize: 12 }}>👮 Inspector: <Text style={{ color: colors.text, fontWeight: '600' }}>{inspTxt}</Text></Text>
                       <Text style={{ color: colors.muted, fontSize: 12 }}>🔖 Placa / Serial: <Text style={{ color: colors.text, fontWeight: '600' }}>{ident || '—'}</Text></Text>

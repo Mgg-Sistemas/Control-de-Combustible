@@ -243,6 +243,40 @@ export function toggleValorFiltro(actual: string[], key: string): string[] {
 }
 
 /**
+ * Une varias claves seleccionadas sin duplicar ninguna (útil para «☑ Marcar visibles»).
+ */
+export function seleccionarMultiplesFiltro(actual: string[], nuevasClaves: string[]): string[] {
+  const set = new Set(actual);
+  for (const k of nuevasClaves) {
+    if (k) set.add(k);
+  }
+  return Array.from(set);
+}
+
+/**
+ * Texto corto de estado para el botón desplegable de una dimensión:
+ * - 0 seleccionadas -> `Todas (N)` / `Todos (N)`
+ * - 1 seleccionada  -> etiqueta exacta de la opción elegida
+ * - 2+ seleccionadas -> `K seleccionadas` / `K seleccionados`
+ */
+export function resumenBotonDimension(
+  seleccionados: string[],
+  opciones: OpcionFiltroFlota[],
+  opts?: { genero?: 'F' | 'M'; mostrarConteoTotal?: boolean },
+): string {
+  const esMasc = opts?.genero === 'M';
+  if (seleccionados.length === 0) {
+    const base = esMasc ? 'Todos' : 'Todas';
+    return opts?.mostrarConteoTotal === false ? base : `${base} (${opciones.length})`;
+  }
+  if (seleccionados.length === 1) {
+    const k = seleccionados[0];
+    return opciones.find((o) => o.key === k)?.label ?? k;
+  }
+  return `${seleccionados.length} ${esMasc ? 'seleccionados' : 'seleccionadas'}`;
+}
+
+/**
  * Filtra una lista de opciones por texto de búsqueda rápido (sin distinguir mayúsculas ni tildes).
  */
 export function buscarOpcionesFiltro(opciones: OpcionFiltroFlota[], query: string): OpcionFiltroFlota[] {
