@@ -30,12 +30,14 @@ const auth = leer('src/context/AuthContext.tsx');
 ok('AuthContext consolida perfil/permisos/ficha/cop en auth-sync', /const syncTopic = `auth-sync-\$\{uid\}`;/.test(auth));
 ok('AuthContext aplica cooldown en latir()', /lastLatidoAt/.test(auth));
 
-// 5. actividadUsuarios: LATIDO_MS de 2 min (< VENTANA_CONECTADO_MIN de 3 min)
+// 5. actividadUsuarios: LATIDO_MS de 5 min (< VENTANA_CONECTADO_MIN de 6 min)
 const act = leer('src/lib/actividadUsuarios.ts');
-ok('LATIDO_MS es 120_000 ms', /export const LATIDO_MS = 120_000;/.test(act));
+ok('LATIDO_MS es 300_000 ms', /export const LATIDO_MS = 300_000;/.test(act));
+ok('VENTANA_CONECTADO_MIN es 6 min', /export const VENTANA_CONECTADO_MIN = 6;/.test(act));
 
-// 6. DashboardScreen: salta intervalos cuando la pestaña está oculta
+// 6. DashboardScreen: salta intervalos cuando la pestaña está oculta y usa useRealtimeRefresh con debounce 5000
 const dash = leer('src/screens/DashboardScreen.tsx');
 ok('DashboardScreen salta polling cuando visibilityState === hidden', (dash.match(/visibilityState === 'hidden'/g) || []).length >= 2);
+ok('DashboardScreen usa useRealtimeRefresh con debounceMs: 5000', /useRealtimeRefresh\(/.test(dash) && /debounceMs:\s*5000/.test(dash) && !/rt-dashboard-counts/.test(dash));
 
 console.log(`✅ test-optimizacion-logs-supabase: todas las verificaciones pasaron (${pass}/${pass}).`);

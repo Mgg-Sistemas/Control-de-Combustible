@@ -6,7 +6,7 @@ import { TankLevel as TankGauge } from '../components/TankLevel'; // rediseño: 
 import { AsistenciaButton } from '../components/AsistenciaButton';
 import { useTable } from '../hooks/useTable';
 import { supabase, selectAllRows } from '../lib/supabase';
-import { nextRtInstanceId } from '../hooks/useRealtime';
+import { useRealtimeRefresh } from '../hooks/useRealtime';
 import { TankLevel } from '../types/database';
 // Fórmula CANÓNICA de horas del día (la misma que usa el Reporte del día por empresa y
 // el Informe por jornada): suma jornadas EN CURSO desde el inicio nominal del turno.
@@ -230,47 +230,40 @@ export default function DashboardScreen({ navigation }: any) {
     setChartTotal(list.reduce((s, x) => s + x.value, 0));
   }, []);
 
-  const rtId = useRef(0);
-  if (!rtId.current) rtId.current = nextRtInstanceId();
+  // Sincronización en vivo por el bus compartido: agrupa ráfagas (5 s / 15 s) y pausa
+  // cuando la pestaña está oculta (evita cientos de miles de lecturas en segundo plano).
+  useRealtimeRefresh(
+    ['machine_rounds', 'machinery', 'vehicles', 'maintenance_requests', 'machine_inspectors'],
+    () => { loadCounts(); loadChart(chartModeRef.current); },
+    { debounceMs: 5000, maxWaitMs: 15000 }
+  );
 
   useEffect(() => {
     loadCounts();
-    let timer: any;
-    // También refresca la gráfica de jornadas: sin esto, una ronda registrada desde
-    // otro dispositivo no aparecía en el gráfico hasta cambiar de pestaña día/mes/año.
-    const bump = () => { clearTimeout(timer); timer = setTimeout(() => { loadCounts(); loadChart(chartModeRef.current); }, 300); };
-    const ch = supabase.channel(`rt-dashboard-counts-${rtId.current}`);
-    // maintenance_requests/machine_inspectors: sin estas, marcar una avería/parada o
-    // reasignar el inspector "SIEMPRE ACTIVO" de una máquina no refrescaba este widget
-    // en vivo (solo lo hacía al recargar la pantalla).
-    ['machine_rounds', 'machinery', 'vehicles', 'maintenance_requests', 'machine_inspectors'].forEach((t) =>
-      ch.on('postgres_changes' as any, { event: '*', schema: 'public', table: t }, bump)
-    );
-    ch.subscribe();
     // 🔄 RED DE SEGURIDAD (06-nov-2026): si el canal en vivo se cae EN SILENCIO, este
     //    widget se quedaba con la foto vieja y el Inicio se "desincronizaba" del
     //    Catálogo (161/20 vs 163/18 con la MISMA regla y los MISMOS datos). Un sondeo
-    //    suave cada 3 min (solo si la pestaña está visible) y una recarga al VOLVER
+    //    suave cada 5 min (solo si la pestaña está visible) y una recarga al VOLVER
     //    a la pantalla lo mantienen al día sin generar consultas en segundo plano.
     const poll = setInterval(() => {
       if ((globalThis as any).document?.visibilityState === 'hidden') return;
       loadCounts();
-    }, 180_000);
+    }, 300_000);
     const unFocus = (navigation as any)?.addListener?.('focus', () => loadCounts());
-    return () => { clearTimeout(timer); clearInterval(poll); if (typeof unFocus === 'function') unFocus(); supabase.removeChannel(ch); };
+    return () => { clearInterval(poll); if (typeof unFocus === 'function') unFocus(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadCounts]);
 
   useEffect(() => {
     setChart(null);
     loadChart(chartMode);
-    // EN VIVO: en modo Día, refresca cada 2 min (solo si la pestaña está visible) para que
+    // EN VIVO: en modo Día, refresca cada 5 min (solo si la pestaña está visible) para que
     // las jornadas en curso vayan sumando su tiempo transcurrido sin gastar en background.
     if (chartMode !== 'dia') return;
     const id = setInterval(() => {
       if ((globalThis as any).document?.visibilityState === 'hidden') return;
       loadChart('dia');
-    }, 120_000);
+    }, 300_000);
     return () => clearInterval(id);
   }, [chartMode, loadChart]);
 

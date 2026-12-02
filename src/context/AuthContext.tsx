@@ -316,8 +316,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       });
 
-    // 👥 LATIDO DE ACTIVIDAD (09-nov-2026, panel «Usuarios» de 📜 Auditoría): cada 2 min, solo
-    //    con la pantalla visible y nunca en las sesiones anónimas de los QR. Cooldown de 60 s
+    // 👥 LATIDO DE ACTIVIDAD (09-nov-2026, panel «Usuarios» de 📜 Auditoría): cada 5 min, solo
+    //    con la pantalla visible y nunca en las sesiones anónimas de los QR. Cooldown de 120 s
     //    para que cambiar de pestaña repetidas veces no dispare RPCs redundantes.
     const esAnonima = !!(session.user as any)?.is_anonymous;
     let lastLatidoAt = 0;
@@ -326,7 +326,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (Platform.OS === 'web' && (globalThis as any).document?.visibilityState === 'hidden') return;
       if (Platform.OS !== 'web' && AppState.currentState !== 'active') return;
       const now = Date.now();
-      if (now - lastLatidoAt < 60_000) return;
+      if (now - lastLatidoAt < 120_000) return;
       lastLatidoAt = now;
       void enviarLatido();
     };

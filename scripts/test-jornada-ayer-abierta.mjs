@@ -102,8 +102,8 @@ check(/const nowParadaMs = ahoraParaCerrarRonda\(nominalEndMs\);/.test(sup)
 check(/cierreRondaVieja \? ' · jornada de otro día que quedó abierta/.test(sup),
   'la bitácora dice cuándo fue el cierre de una ronda vieja');
 const dash = fs.readFileSync(path.join(ROOT, 'src/screens/DashboardScreen.tsx'), 'utf8');
-check(/setInterval\(\(\) => loadCounts\(\), 90000\)/.test(dash) && /addListener\?\.\('focus', \(\) => loadCounts\(\)\)/.test(dash),
-  'el Inicio se recarga al volver a la pantalla y cada 90 s (no se desincroniza del Catálogo)');
+check(/const poll = setInterval\([\s\S]*?loadCounts\(\);\s*\}, [\d_]+\)/.test(dash) && /addListener\?\.\('focus', \(\) => loadCounts\(\)\)/.test(dash),
+  'el Inicio se recarga al volver a la pantalla y por sondeo periódico (no se desincroniza del Catálogo)');
 
 if (fallas.length) {
   console.error(fallas.join('\n'));
