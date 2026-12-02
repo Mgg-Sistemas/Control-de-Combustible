@@ -300,10 +300,13 @@ Deno.serve(async (req) => {
     const runId = runRow.id as string;
 
     try {
-      // 1) Obtener lista dinámica de tablas
-      const { data: tablasData, error: tabErr } = await admin.rpc('tablas_para_respaldo');
-      if (tabErr) throw new Error(`No se pudo consultar tablas_para_respaldo: ${tabErr.message}`);
+      // 1) Obtener lista dinámica de tablas (función exclusiva para service_role)
+      const { data: tablasData, error: tabErr } = await admin.rpc('tablas_para_respaldo_servidor');
+      if (tabErr) throw new Error(`No se pudo consultar tablas_para_respaldo_servidor: ${tabErr.message}`);
       const tablas = ((tablasData ?? []) as { tabla: string }[]).map((r) => r.tabla).filter(seRespalda);
+      if (tablas.length === 0) {
+        throw new Error('La lista de tablas devolvió 0 tablas; se canceló para no generar un respaldo vacío.');
+      }
 
       const cuerpo: string[] = [];
       let totalFilas = 0;
