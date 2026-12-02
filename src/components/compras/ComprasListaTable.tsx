@@ -110,11 +110,16 @@ const ListaRowInner = <T,>({
           </View>
         </View>
 
-        {/* Línea 2: Estado + Empresa + Maquinaria */}
+        {/* Línea 2: Estado + Factura/Moneda + Empresa + Maquinaria */}
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
           <View style={{ backgroundColor: tc.bg, borderWidth: 1, borderColor: tc.border, borderRadius: radius.pill, paddingHorizontal: 7, paddingVertical: 1 }}>
             <Text style={{ color: tc.text, fontSize: 10.5, fontWeight: '800' }}>{item.estadoLabel}</Text>
           </View>
+          {item.monedaBadge ? (
+            <View style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: 6, paddingVertical: 1 }}>
+              <Text style={{ color: colors.brandText, fontSize: 10, fontWeight: '800' }}>{item.monedaBadge}</Text>
+            </View>
+          ) : null}
           <Text style={{ color: colors.brandText, fontSize: 11.5, fontWeight: '700' }} numberOfLines={1}>
             🏢 {item.empresaNombre || 'General'}
           </Text>

@@ -1032,6 +1032,15 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
     }));
 
     const cuentaVinc = buscarCuentaPorServicio(h.servicioCode);
+    if (presupuestosCargados.length === 0 && cuentaVinc?.factura_url) {
+      const esPdfCta = /\.pdf($|\?|#)/i.test(cuentaVinc.factura_url);
+      presupuestosCargados.push({
+        id: `cxp-${cuentaVinc.id}`,
+        url: cuentaVinc.factura_url,
+        kind: esPdfCta ? 'pdf' : 'image',
+        name: cuentaVinc.documento ? `Factura ${cuentaVinc.documento}` : 'Factura en Por Pagar',
+      });
+    }
 
     setEditingMaintId(h.servicioId);
     setEditingMaintCode(h.servicioCode);

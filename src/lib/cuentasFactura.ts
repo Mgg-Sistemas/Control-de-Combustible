@@ -59,17 +59,23 @@ function extraerUrlsDeBloquesFactura(texto: string | null | undefined, destino: 
   }
 }
 
-/** Cuenta cuántos archivos de factura distintos tiene subidos la cuenta o su requerimiento. */
+/** Cuenta cuántos archivos de factura distintos tiene subidos la cuenta, su requerimiento o su servicio vinculado. */
 export function cantidadFacturasSubidas(
   c: CuentaFacturaMin | null | undefined,
   reqVinc?: ReqFacturaMin | null,
+  archivosServicio?: ReadonlyArray<{ url?: string | null }> | null,
 ): number {
   if (!c) return 0;
   const urls = new Set<string>();
   const direct = String(c.factura_url ?? '').trim();
-  if (direct) urls.add(direct);
+  if (esUrlValida(direct)) urls.add(direct);
   extraerUrlsDeBloquesFactura(c.nota, urls);
   extraerUrlsDeBloquesFactura(reqVinc?.observaciones, urls);
+  if (Array.isArray(archivosServicio)) {
+    for (const a of archivosServicio) {
+      if (a && esUrlValida(a.url)) urls.add(String(a.url).trim());
+    }
+  }
   return urls.size;
 }
 
@@ -77,8 +83,9 @@ export function cantidadFacturasSubidas(
 export function cuentaTieneFacturaSubida(
   c: CuentaFacturaMin | null | undefined,
   reqVinc?: ReqFacturaMin | null,
+  archivosServicio?: ReadonlyArray<{ url?: string | null }> | null,
 ): boolean {
-  return cantidadFacturasSubidas(c, reqVinc) > 0;
+  return cantidadFacturasSubidas(c, reqVinc, archivosServicio) > 0;
 }
 
 /** Cuenta cuántas filas del listado visible tienen o no factura subida. */

@@ -36,6 +36,7 @@ import { Cuenta, CuentaAbono, CuentaTipo, CuentaEquipoDesglose, ServicioRecord, 
 import {
   coincideBusquedaMaquinaria,
   coincideBusquedaVehiculo,
+  cuentaEsDeServicio,
   etiquetaMaquinariaConPlaca,
   etiquetaObraDestino,
   etiquetaVehiculoConPlaca,
@@ -43,6 +44,7 @@ import {
   resolverDesgloseMaquinasDeCuenta,
   SISTEMAS_INTERVENCION,
 } from '../lib/serviciosManoObra';
+import { construirIndiceFacturasServicios } from '../lib/serviciosFacturas';
 import { DateField } from '../components/DateField';
 import {
   resolverTrazabilidadPorPagar,
@@ -476,7 +478,57 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   };
   const { data: machinery } = useTable<Machinery>('machinery', { orderBy: 'code' });
   const { data: vehicles } = useTable<Vehicle>('vehicles', { orderBy: 'plate' });
-  const { data: servicios } = useTable<ServicioRecord>('servicios', { orderBy: 'created_at', ascending: false });
+  const { data: servicios, refetch: refetchServicios } = useTable<ServicioRecord>('servicios', {
+    orderBy: 'created_at',
+    ascending: false,
+    realtimeFrom: 'servicios',
+  });
+  const indiceFacturasSrv = useMemo(
+    () => (tipo === 'por_pagar' ? construirIndiceFacturasServicios(servicios, todas) : null),
+    [tipo, servicios, todas],
+  );
+  const resolverArchivosFacturaCuenta = (
+    c: Pick<Cuenta, 'id' | 'factura_url' | 'nota' | 'inventory_requirement_id'>,
+  ): ArchivoSoporte[] => {
+    const out: ArchivoSoporte[] = [];
+    const seen = new Set<string>();
+    const add = (url?: string | null, tipoArch?: string | null, nombre?: string | null) => {
+      const u = String(url ?? '').trim();
+      if (!u || !/^https?:\/\//i.test(u) || seen.has(u)) return;
+      seen.add(u);
+      const esPdf = tipoArch === 'pdf' || /\.pdf($|\?|#)/i.test(u);
+      out.push({
+        url: u,
+        tipo: esPdf ? 'pdf' : 'image',
+        nombre: String(nombre ?? '').trim() || (esPdf ? 'Factura.pdf' : 'Factura'),
+      });
+    };
+
+    const facCta = extraerFacturaCuenta(c as Cuenta);
+    if (facCta?.archivos?.length) {
+      facCta.archivos.forEach((a) => add(a.url, a.tipo, a.nombre));
+    }
+    const reqVinc = c.inventory_requirement_id ? requirements.find((r) => r.id === c.inventory_requirement_id) : null;
+    const facReq = reqVinc ? extraerFactura(reqVinc) : null;
+    if (facReq?.archivos?.length) {
+      facReq.archivos.forEach((a) => add(a.url, a.tipo, a.nombre));
+    }
+    if (c.factura_url) {
+      add(c.factura_url, null, facCta?.nombre || facReq?.nombre || 'Factura');
+    }
+    if (facReq?.url) {
+      add(facReq.url, facReq.tipo, facReq.nombre || 'Factura');
+    }
+    const docsSrv = indiceFacturasSrv?.porCuentaId.get(c.id) ?? [];
+    for (const d of docsSrv) {
+      const etiqueta =
+        d.origen === 'servicio_hermano' && d.origenCodigo
+          ? `${d.name} · en ${d.origenCodigo}`
+          : d.name;
+      add(d.url, d.kind, etiqueta);
+    }
+    return out;
+  };
   const { data: contactos } = useTable<Contacto>('contactos', { orderBy: 'name', realtimeFrom: 'contactos' });
 
   // 🚜 Estado para vincular/desglosar Máquina, Vehículo u Obra directo en Por Pagar
@@ -1122,16 +1174,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     const facCta = extraerFacturaCuenta(c);
     const reqVinc = c.inventory_requirement_id ? requirements.find((r) => r.id === c.inventory_requirement_id) : null;
     const facReq = reqVinc ? extraerFactura(reqVinc) : null;
-    const archivosIni: ArchivoSoporte[] =
-      facCta?.archivos && facCta.archivos.length > 0
-        ? facCta.archivos
-        : facReq?.archivos && facReq.archivos.length > 0
-          ? facReq.archivos
-          : c.factura_url
-            ? [{ url: c.factura_url, tipo: c.factura_url.toLowerCase().endsWith('.pdf') ? 'pdf' : 'image', nombre: facCta?.nombre || facReq?.nombre || 'Factura adjunta' }]
-            : facReq?.url
-              ? [{ url: facReq.url, tipo: facReq.tipo === 'pdf' ? 'pdf' : 'image', nombre: facReq.nombre || 'Factura adjunta' }]
-              : [];
+    const archivosIni = resolverArchivosFacturaCuenta(c);
     setFacArchivos(archivosIni);
     setFacNumero(facCta?.numero || facReq?.numero || c.documento || '');
     setFacEmpresa(facCta?.empresa || facReq?.empresa || c.contraparte || '');
@@ -1239,9 +1282,62 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         }
       }
 
+      // Sincronizar bidireccionalmente con el Servicio asociado si existe
+      const srvVinc = servicios.find(
+        (s) => s.code !== 'AC-CATALOG-MASTER' && cuentaEsDeServicio(facturaDe, s),
+      );
+      if (srvVinc) {
+        try {
+          const nroSrv =
+            facNumero.trim() && facNumero.trim().toUpperCase() !== String(srvVinc.code || '').toUpperCase()
+              ? facNumero.trim().toUpperCase()
+              : srvVinc.numero_factura || null;
+          const esSrvAc = (srvVinc.items || []).some(
+            (it: any) => Boolean(it?.ac_unit_id) || norm(it?.categoria || '').includes('AIRE ACONDICIONADO'),
+          );
+          let itemsSrv = srvVinc.items || [];
+          let notaSrv = srvVinc.note || null;
+          if (esSrvAc) {
+            const formatosAc = facArchivos.map((a, idx) => ({
+              id: `cxp-${facturaDe.id}-${idx}`,
+              url: a.url,
+              kind: a.tipo === 'pdf' ? ('pdf' as const) : ('image' as const),
+              name: a.nombre || `Factura #${idx + 1}`,
+            }));
+            itemsSrv = (srvVinc.items || []).map((it: any, idx: number) =>
+              idx === 0 ? { ...it, ac_presupuestos: formatosAc } : it,
+            );
+            const limpiaFmt = limpiarObservacionesFormatos(String(srvVinc.note ?? ''));
+            notaSrv = empaquetarFormatosEnObservaciones(limpiaFmt, formatosAc) || null;
+          }
+          await supabase
+            .from('servicios')
+            .update({
+              factura_url: primerArch?.url || null,
+              factura_type: primerArch?.tipo || null,
+              factura_name: primerArch?.nombre || null,
+              numero_factura: nroSrv,
+              items: itemsSrv,
+              note: notaSrv,
+              updated_at: nowISO(),
+            })
+            .eq('id', srvVinc.id)
+            .select('id');
+          refetchServicios();
+        } catch (eSyncSrv) {
+          console.warn('Sync factura cxp a servicios error:', eSyncSrv);
+        }
+      }
+
       setFacturaDe(null);
       refetch();
-      toast.success('Factura(s) guardada(s) y sincronizada(s) con el Requerimiento.');
+      toast.success(
+        srvVinc
+          ? `Factura(s) guardada(s) y sincronizada(s) con el Servicio ${srvVinc.code}.`
+          : facturaDe.inventory_requirement_id
+            ? 'Factura(s) guardada(s) y sincronizada(s) con el Requerimiento.'
+            : 'Factura(s) guardada(s) en Por Pagar.',
+      );
     } catch (e: any) {
       toast.error(e?.message || 'No se pudo guardar la factura.');
     } finally {
@@ -2392,8 +2488,9 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           equiposUnicosLabels.length > 0
             ? equiposUnicosLabels.join(' + ')
             : baseCalc.traza.destinoTexto || null;
-        const facturasSubidasCount = cantidadFacturasSubidas(c, reqVincDesglose);
-        const tieneFacturaSubida = cuentaTieneFacturaSubida(c, reqVincDesglose);
+        const docsFacSrv = indiceFacturasSrv?.porCuentaId.get(c.id) ?? null;
+        const facturasSubidasCount = cantidadFacturasSubidas(c, reqVincDesglose, docsFacSrv);
+        const tieneFacturaSubida = cuentaTieneFacturaSubida(c, reqVincDesglose, docsFacSrv);
         return {
           ...baseCalc,
           desgloseProveedores,
@@ -2518,7 +2615,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     const uni = ord.filter(pasaVerPagadas);
 
     return { lista: vis, listaConPagadas: visConPagadas, tot: t, empresaCounts: arrEmpresas, ordenadas: ord, universo: uni, porEmpresasCounts: countsCxp, tarjetasFiltroCxp: tarjetasCxp, facturaCounts };
-  }, [todas, abonos, tipo, q, verPagadas, hoy, nombreDe, suppliers, tasaBcv, companies, requirements, orders, machinery, vehicles, servicios, empresaSel, configAprobacion, filtroEstadoCxp, modoFechaCxp, campoFechaCxp, fechaDesdeCxp, fechaHastaCxp, monedaFiltroCxp, filtroFactura, usarTasaEseDiaGlobal, usarTasaEseDiaCuentasIds, tasasPorFecha]);
+  }, [todas, abonos, tipo, q, verPagadas, hoy, nombreDe, suppliers, tasaBcv, companies, requirements, orders, machinery, vehicles, servicios, indiceFacturasSrv, empresaSel, configAprobacion, filtroEstadoCxp, modoFechaCxp, campoFechaCxp, fechaDesdeCxp, fechaHastaCxp, monedaFiltroCxp, filtroFactura, usarTasaEseDiaGlobal, usarTasaEseDiaCuentasIds, tasasPorFecha]);
 
   const itemsVistaCuentas = useMemo<OrdenVistaItem<(typeof lista)[number]>[]>(() => {
     return lista.map((c) => {
@@ -4122,14 +4219,24 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                         🏢 {c.empresaNombre}
                       </Text>
                     </View>
-                    <View
+                    <TouchableOpacity
+                      onPress={(e) => {
+                        e?.stopPropagation?.();
+                        if (c.tieneFacturaSubida) {
+                          const archs = resolverArchivosFacturaCuenta(c);
+                          if (archs[0]?.url) Linking.openURL(archs[0].url);
+                        } else if (tipo === 'por_pagar' && puedeOperarCxp) {
+                          abrirSubirFactura(c);
+                        }
+                      }}
+                      activeOpacity={c.tieneFacturaSubida || (tipo === 'por_pagar' && puedeOperarCxp) ? 0.7 : 1}
                       style={{
                         backgroundColor: c.tieneFacturaSubida ? colors.successSoftBg : colors.warningSoftBg,
                         borderWidth: 1,
                         borderColor: c.tieneFacturaSubida ? colors.successSoftBorder : colors.warningSoftBorder,
                         borderRadius: radius.pill,
-                        paddingHorizontal: 6,
-                        paddingVertical: 1,
+                        paddingHorizontal: 7,
+                        paddingVertical: 1.5,
                       }}
                     >
                       <Text
@@ -4140,10 +4247,12 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                         }}
                       >
                         {c.tieneFacturaSubida
-                          ? `🧾 Con factura${c.facturasSubidasCount > 1 ? ` (${c.facturasSubidasCount})` : ''}`
-                          : '⚠️ Sin factura'}
+                          ? `🧾 Ver factura${c.facturasSubidasCount > 1 ? ` (${c.facturasSubidasCount})` : ''}`
+                          : tipo === 'por_pagar' && puedeOperarCxp
+                            ? '⚠️ Sin factura · Subir'
+                            : '⚠️ Sin factura'}
                       </Text>
-                    </View>
+                    </TouchableOpacity>
                     <Text style={{ color: colors.muted, fontSize: 12, flex: 1, minWidth: 120 }} numberOfLines={1}>
                       {c.concepto}{c.documento ? ` · ${c.documento}` : ''}
                     </Text>
@@ -5011,21 +5120,10 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                   {/* Soportes adjuntos: Factura(s) y Comprobante(s) de Pago (1 o más fotos/PDFs) */}
                   {(() => {
                     const rp = extraerReciboPagoCuenta(c);
-                    const facCta = extraerFacturaCuenta(c);
                     const reqVinc = c.inventory_requirement_id ? requirements.find((r) => r.id === c.inventory_requirement_id) : null;
-                    const facReq = reqVinc ? extraerFactura(reqVinc) : null;
                     const recReq = reqVinc ? extraerReciboPago(reqVinc) : null;
 
-                    const listaFacturas: ArchivoSoporte[] =
-                      facCta?.archivos && facCta.archivos.length > 0
-                        ? facCta.archivos
-                        : facReq?.archivos && facReq.archivos.length > 0
-                          ? facReq.archivos
-                          : c.factura_url
-                            ? [{ url: c.factura_url, tipo: c.factura_url.toLowerCase().endsWith('.pdf') ? 'pdf' : 'image', nombre: facCta?.nombre || facReq?.nombre || 'Factura' }]
-                            : facReq?.url
-                              ? [{ url: facReq.url, tipo: facReq.tipo === 'pdf' ? 'pdf' : 'image', nombre: facReq.nombre || 'Factura' }]
-                              : [];
+                    const listaFacturas: ArchivoSoporte[] = resolverArchivosFacturaCuenta(c);
 
                     const listaComprobantes: ArchivoSoporte[] =
                       rp?.archivos && rp.archivos.length > 0

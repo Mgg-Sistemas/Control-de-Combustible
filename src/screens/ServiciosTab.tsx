@@ -36,7 +36,7 @@ import {
 } from '../types/database';
 import { generalCompanies } from '../lib/companies';
 import { SupplierListPicker } from '../components/SelectoresComprasList';
-import { pickAndUploadDocFile, takeAndUploadDocPhoto } from '../lib/photo';
+import { pickAndUploadDocFile, pickAndUploadDocFiles, takeAndUploadDocPhoto } from '../lib/photo';
 import { spacing, radius } from '../theme';
 import { useTheme } from '../theme/ThemeContext';
 import { cmpText, norm, onlyDecimal } from '../lib/text';
@@ -50,8 +50,20 @@ import {
   limpiarCondicionesPagoDeNota,
   inyectarCondicionesPagoEnNota,
   inyectarIvaEnCuentaNota,
+  inyectarFacturaEnCuentaNota,
+  type ArchivoSoporte,
+  type FacturaData,
 } from '../lib/cuentasPago';
 import { inyectarEmpresaEnNota } from '../lib/cuentasEmpresa';
+import { empaquetarFormatosEnObservaciones, limpiarObservacionesFormatos } from '../lib/formatosAdjuntos';
+import {
+  construirIndiceFacturasServicios,
+  contarServiciosPorFactura,
+  extraerBloquesRawFormatosAdjuntos,
+  extraerFacturasPropiasDeServicio,
+  type FacturaServicioDoc,
+  type FiltroFacturaServicio,
+} from '../lib/serviciosFacturas';
 import { ComprasViewToggle, useComprasVista } from '../components/compras/ComprasViewToggle';
 import { ComprasListaTable } from '../components/compras/ComprasListaTable';
 import { ComprasDetalleModal } from '../components/compras/ComprasDetalleModal';
@@ -136,8 +148,9 @@ function masDiasISO(iso: string, n: number): string {
 }
 
 function limpiarTagsInternosNotaSrv(nota?: string | null): string {
-  return limpiarCondicionesPagoDeNota(String(nota ?? ''))
+  return limpiarObservacionesFormatos(limpiarCondicionesPagoDeNota(String(nota ?? '')))
     .replace(/\[IVA_CUENTA:[^\]]*\]/gi, '')
+    .replace(/\[(?:FACTURA_CUENTA|FACTURA PROVEEDOR):[^\]]*\]/gi, '')
     .trim();
 }
 
@@ -154,7 +167,7 @@ export function ServiciosTab({
   onOpenInteligenciaFlota?: () => void;
 }) {
   const { colors } = useTheme();
-  const { session } = useAuth();
+  const { session, fullName } = useAuth();
   const toast = useToast();
   const confirm = useConfirm();
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -162,6 +175,7 @@ export function ServiciosTab({
   const [modoVista, setModoVista] = useComprasVista('servicios', session?.user?.id, ['actual', 'lista']);
   const [qSrv, setQSrv] = useState('');
   const [filtroRubro, setFiltroRubro] = useState<'todos' | 'maquinaria' | 'vehiculo' | 'obra' | 'aires' | 'pendientes_cxp'>('todos');
+  const [filtroFacturaSrv, setFiltroFacturaSrv] = useState<FiltroFacturaServicio>('todas');
   const [detalleSrvId, setDetalleSrvId] = useState<string | null>(null);
 
   const { data: serviciosRaw, loading, refetch } = useTable<ServicioRecord>('servicios', {
@@ -180,8 +194,13 @@ export function ServiciosTab({
   });
   const { data: vehicles, refetch: refetchVehicles } = useTable<Vehicle>('vehicles', { orderBy: 'plate' });
   const { data: invItems } = useTable<Inv>('inventory_items', { select: 'id, name, unit', orderBy: 'name' });
-  const { data: cuentas, refetch: refetchCuentas } = useTable<Cuenta>('cuentas', { orderBy: 'created_at', ascending: false });
+  const { data: cuentas, refetch: refetchCuentas } = useTable<Cuenta>('cuentas', { orderBy: 'created_at', ascending: false, realtimeFrom: 'cuentas' });
   const { data: abonos } = useTable<CuentaAbono>('cuenta_abonos');
+
+  const indiceFacturas = useMemo(
+    () => construirIndiceFacturasServicios(servicios, cuentas),
+    [servicios, cuentas],
+  );
 
   const abonosPorCuenta = useMemo(() => {
     const m = new Map<string, number>();
@@ -200,6 +219,7 @@ export function ServiciosTab({
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingCode, setEditingCode] = useState<string | null>(null);
+  const [editingNoteRaw, setEditingNoteRaw] = useState<string | null>(null);
   const [company, setCompany] = useState('');
   const [supplier, setSupplier] = useState('');
   const [serviceDate, setServiceDate] = useState(todayISO());
@@ -214,7 +234,16 @@ export function ServiciosTab({
   const [subiendo, setSubiendo] = useState(false);
   const [busy, setBusy] = useState(false);
   const [draftId] = useState(() => (globalThis as any)?.crypto?.randomUUID?.() ?? String(Date.now()));
-  const [preview, setPreview] = useState<ServicioRecord | null>(null);
+  const [previewState, setPreviewState] = useState<{ srv: ServicioRecord; docs: FacturaServicioDoc[]; idx: number } | null>(null);
+
+  // Subida o vinculación rápida de factura directo desde cualquier tarjeta de servicio
+  const [subirFacSrv, setSubirFacSrv] = useState<ServicioRecord | null>(null);
+  const [facSrvArchivos, setFacSrvArchivos] = useState<Array<{ url: string; kind: 'image' | 'pdf'; name: string }>>([]);
+  const [facSrvNumero, setFacSrvNumero] = useState('');
+  const [subiendoFacRapida, setSubiendoFacRapida] = useState(false);
+  const [guardandoFacRapida, setGuardandoFacRapida] = useState(false);
+  const [mostrarVincHermano, setMostrarVincHermano] = useState(false);
+  const [busqHermanoFac, setBusqHermanoFac] = useState('');
 
   const [creandoProv, setCreandoProv] = useState(false);
 
@@ -281,6 +310,7 @@ export function ServiciosTab({
     setOpen(false);
     setEditingId(null);
     setEditingCode(null);
+    setEditingNoteRaw(null);
     setCompany(generalCompanies(companies)[0]?.id ?? '');
     setSupplier('');
     setServiceDate(todayISO());
@@ -303,13 +333,17 @@ export function ServiciosTab({
   const abrirEditar = (s: ServicioRecord) => {
     setDetalleSrvId(null);
     const ctaVinc = buscarCuentaDeServicio(s);
+    const esAcIvaYaIncluido =
+      (s.items || []).some((it: any) => Boolean(it?.ac_unit_id) || norm(it?.categoria || '').includes('AIRE ACONDICIONADO')) &&
+      (s.alicuota_iva === null || s.alicuota_iva === undefined);
     setEditingId(s.id);
     setEditingCode(s.code);
+    setEditingNoteRaw(s.note ?? null);
     setCompany(s.company_id ?? '');
     setSupplier(s.supplier_id ?? ctaVinc?.supplier_id ?? '');
     setServiceDate(String(s.service_date ?? todayISO()).slice(0, 10));
     setNumeroFactura(s.numero_factura ?? '');
-    setAlicuotaIva(Number(s.alicuota_iva ?? ctaVinc?.alicuota_iva ?? 0) || 0);
+    setAlicuotaIva(esAcIvaYaIncluido ? 0 : Number(s.alicuota_iva ?? ctaVinc?.alicuota_iva ?? 0) || 0);
     setCondicionesPago(extraerCondicionesPago(s.note));
     setEnviarPorPagar(ctaVinc ? ctaVinc.estado !== 'anulada' : Boolean(s.supplier_id));
     setVencePorPagar(ctaVinc?.fecha_vencimiento ?? '');
@@ -326,10 +360,14 @@ export function ServiciosTab({
       })),
     );
     setCrudo({});
+    const docsSrv = indiceFacturas.porServicioId.get(s.id) ?? [];
+    const docPropioOCxp = docsSrv.find((d) => d.origen !== 'servicio_hermano') ?? null;
     setFactura(
       s.factura_url
         ? { url: s.factura_url, kind: (s.factura_type as 'image' | 'pdf') ?? 'image', name: s.factura_name ?? 'factura' }
-        : null,
+        : docPropioOCxp
+          ? { url: docPropioOCxp.url, kind: docPropioOCxp.kind, name: docPropioOCxp.name }
+          : null,
     );
     setOpen(true);
   };
@@ -507,7 +545,11 @@ export function ServiciosTab({
     }
 
     const condSrv = extraerCondicionesPago(srv.note);
-    const ivaNum = Number(srv.alicuota_iva ?? 0) || 0;
+    const ivaTagEnNota = (() => {
+      const m = String(srv.note ?? '').match(/\[IVA_CUENTA:\s*(\d+(?:\.\d+)?)\s*\]/i);
+      return m ? Number(m[1]) || 0 : 0;
+    })();
+    const ivaNum = Number(srv.alicuota_iva ?? ivaTagEnNota ?? 0) || 0;
     const notaHumana = limpiarTagsInternosNotaSrv(srv.note);
 
     let baseNota = notaHumana;
@@ -528,6 +570,24 @@ export function ServiciosTab({
     let notaCxp = inyectarEmpresaEnNota(baseNota, srv.company_id, companyName(srv.company_id)) || baseNota;
     notaCxp = inyectarCondicionesPagoEnNota(notaCxp, condSrv || null) || notaCxp;
     notaCxp = inyectarIvaEnCuentaNota(notaCxp, ivaNum) || notaCxp;
+
+    if (srv.factura_url) {
+      const esPdfFac = /\.pdf($|\?|#)/i.test(srv.factura_url);
+      const autorFac = fullName || session?.user?.email || 'Servicios';
+      const dataFacSync: FacturaData = {
+        numero: srv.numero_factura?.trim() || srvCode || 'FACT',
+        empresa: supplierName(srv.supplier_id) !== '—' ? supplierName(srv.supplier_id) : 'Proveedor',
+        fecha: String(srv.service_date || todayISO()).slice(0, 10),
+        url: srv.factura_url,
+        tipo: esPdfFac ? 'pdf' : 'image',
+        nombre: srv.numero_factura ? `Factura ${srv.numero_factura}` : `Factura ${srvCode}`,
+        archivos: [{ url: srv.factura_url, tipo: esPdfFac ? 'pdf' : 'image', nombre: srv.numero_factura ? `Factura ${srv.numero_factura}` : `Factura ${srvCode}` }],
+        nota: null,
+        subidaPor: autorFac,
+        subidaAt: new Date().toISOString(),
+      };
+      notaCxp = inyectarFacturaEnCuentaNota(notaCxp, dataFacSync) || notaCxp;
+    }
 
     const venceFinal =
       vencimientoOpt !== undefined ? vencimientoOpt || null : cuentaExistente?.fecha_vencimiento || null;
@@ -669,7 +729,16 @@ export function ServiciosTab({
       note.trim().toUpperCase() || null,
       condicionesPago.trim().toUpperCase() || null,
     );
-    notaFinal = inyectarIvaEnCuentaNota(notaFinal, alicuotaIva) || notaFinal;
+    const ivaTagPrevio = (() => {
+      const m = String(editingNoteRaw ?? '').match(/\[IVA_CUENTA:\s*(\d+(?:\.\d+)?)\s*\]/i);
+      return m ? Number(m[1]) || 0 : 0;
+    })();
+    const ivaTagGuardar = alicuotaIva > 0 ? alicuotaIva : ivaTagPrevio;
+    notaFinal = inyectarIvaEnCuentaNota(notaFinal, ivaTagGuardar) || notaFinal;
+    const bloquesFormatosPrevios = extraerBloquesRawFormatosAdjuntos(editingNoteRaw);
+    if (bloquesFormatosPrevios.length > 0) {
+      notaFinal = [notaFinal, ...bloquesFormatosPrevios].filter(Boolean).join('\n');
+    }
 
     const payload = {
       company_id: company,
@@ -772,13 +841,198 @@ export function ServiciosTab({
     toast.success(`Servicio ${s.code} eliminado.`);
   };
 
-  const verFactura = (s: ServicioRecord) => {
-    if (!s.factura_url) return;
+  const verFactura = (s: ServicioRecord, idxInicial = 0) => {
+    const docs = indiceFacturas.porServicioId.get(s.id) ?? [];
+    if (docs.length === 0) return;
+    const idx = Math.max(0, Math.min(idxInicial, docs.length - 1));
     if (Platform.OS === 'web') {
-      setPreview(s);
+      setPreviewState({ srv: s, docs, idx });
       return;
     }
-    Linking.openURL(s.factura_url);
+    Linking.openURL(docs[idx].url);
+  };
+
+  const abrirSubirFacturaRapida = (s: ServicioRecord) => {
+    const docsActuales = (indiceFacturas.porServicioId.get(s.id) ?? []).filter(
+      (d) => d.origen !== 'servicio_hermano',
+    );
+    setSubirFacSrv(s);
+    setFacSrvArchivos(docsActuales.map((d) => ({ url: d.url, kind: d.kind, name: d.name })));
+    setFacSrvNumero(s.numero_factura ?? docsActuales[0]?.numeroFactura ?? '');
+    setMostrarVincHermano(false);
+    setBusqHermanoFac('');
+  };
+
+  const subirArchivoFacturaRapida = async (origen: 'camara' | 'archivo') => {
+    if (!subirFacSrv) return;
+    setSubiendoFacRapida(true);
+    try {
+      if (origen === 'camara') {
+        const res = await takeAndUploadDocPhoto('servicios', subirFacSrv.id);
+        if (res?.ok && res.url) {
+          setFacSrvArchivos((prev) => [
+            ...prev,
+            { url: res.url!, kind: 'image', name: res.name || `Foto Factura ${subirFacSrv.code} #${prev.length + 1}.jpg` },
+          ]);
+          toast.success('Foto de factura agregada.');
+        } else if (res?.error) {
+          toast.error(res.error);
+        }
+      } else {
+        const res = await pickAndUploadDocFiles('servicios', subirFacSrv.id);
+        if (res?.ok && res.files && res.files.length > 0) {
+          const nuevos = res.files.map((f, i) => ({
+            url: f.url,
+            kind: (f.kind === 'pdf' ? 'pdf' : 'image') as 'image' | 'pdf',
+            name: f.name || `Factura ${subirFacSrv.code} #${i + 1}`,
+          }));
+          setFacSrvArchivos((prev) => [...prev, ...nuevos]);
+          toast.success(`${nuevos.length} archivo(s) de factura agregado(s).`);
+        } else if (res?.error) {
+          toast.error(res.error);
+        }
+      }
+    } finally {
+      setSubiendoFacRapida(false);
+    }
+  };
+
+  const vincularFacturaDeHermano = (hermano: ServicioRecord) => {
+    const propiosHerm = extraerFacturasPropiasDeServicio(hermano);
+    if (propiosHerm.length === 0) return;
+    setFacSrvArchivos((prev) => {
+      const seen = new Set(prev.map((x) => x.url));
+      const next = [...prev];
+      for (const p of propiosHerm) {
+        if (!seen.has(p.url)) {
+          seen.add(p.url);
+          next.push({
+            url: p.url,
+            kind: p.kind,
+            name: `${p.name} (${hermano.code})`,
+          });
+        }
+      }
+      return next;
+    });
+    if (!facSrvNumero.trim() && hermano.numero_factura) {
+      setFacSrvNumero(hermano.numero_factura);
+    }
+    setMostrarVincHermano(false);
+    toast.success(`Factura de ${hermano.code} vinculada. Pulsa «Guardar factura» para confirmar.`);
+  };
+
+  const guardarFacturaRapida = async () => {
+    if (!subirFacSrv) return;
+    if (facSrvArchivos.length === 0 && !facSrvNumero.trim()) {
+      return toast.error('Sube una foto/PDF de la factura, vincula una existente o indica el N° de factura.');
+    }
+    setGuardandoFacRapida(true);
+    try {
+      const s = subirFacSrv;
+      const nroLimpio = facSrvNumero.trim().toUpperCase() || null;
+      const principal = facSrvArchivos[0] ?? null;
+
+      // Si es un mantenimiento de Aires Acondicionados, mantener sincronizados `ac_presupuestos` y `FORMATOS_ADJUNTOS`
+      const esServicioAire = (s.items || []).some(
+        (it: any) => Boolean(it?.ac_unit_id) || norm(it?.categoria || '').includes('AIRE ACONDICIONADO'),
+      );
+      let itemsActualizados = s.items || [];
+      let notaActualizada = s.note || null;
+      if (esServicioAire) {
+        const formatosAc = facSrvArchivos.map((a, idx) => ({
+          id: `fac-${s.id}-${idx}`,
+          url: a.url,
+          kind: a.kind,
+          name: a.name,
+        }));
+        itemsActualizados = (s.items || []).map((it: any, idx: number) =>
+          idx === 0 ? { ...it, ac_presupuestos: formatosAc } : it,
+        );
+        const notaSinFmt = limpiarObservacionesFormatos(String(s.note ?? ''));
+        notaActualizada = empaquetarFormatosEnObservaciones(notaSinFmt, formatosAc) || null;
+      }
+
+      const { data: updSrv, error: errSrv } = await supabase
+        .from('servicios')
+        .update({
+          factura_url: principal?.url ?? null,
+          factura_type: principal?.kind ?? null,
+          factura_name: principal?.name ?? null,
+          numero_factura: nroLimpio,
+          items: itemsActualizados,
+          note: notaActualizada,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', s.id)
+        .select('id');
+      if (errSrv) throw errSrv;
+      if (!updSrv || updSrv.length === 0) {
+        throw new Error('No se pudo guardar la factura en el servicio (verifica tus permisos en Compras).');
+      }
+
+      // Sincronizar también en la Cuenta por Pagar asociada (si existe y el rol tiene acceso a CXP)
+      const srvCode = String(s.code || '').trim().toUpperCase();
+      let ctaVinc = buscarCuentaDeServicio(s);
+      if (!ctaVinc && srvCode) {
+        const { data: rem } = await supabase
+          .from('cuentas')
+          .select('*')
+          .eq('tipo', 'por_pagar')
+          .or(`servicio_id.eq.${s.id},documento.eq.${srvCode}`)
+          .limit(1);
+        if (rem && rem.length > 0) ctaVinc = rem[0] as Cuenta;
+      }
+
+      if (ctaVinc) {
+        const autor = fullName || session?.user?.email || 'Servicios';
+        const archSoporte: ArchivoSoporte[] = facSrvArchivos.map((a) => ({
+          url: a.url,
+          tipo: a.kind,
+          nombre: a.name,
+        }));
+        const dataFac: FacturaData = {
+          numero: nroLimpio || ctaVinc.documento || srvCode || 'FACT',
+          empresa: supplierName(s.supplier_id) !== '—' ? supplierName(s.supplier_id) : 'Proveedor',
+          fecha: String(s.service_date || todayISO()).slice(0, 10),
+          url: principal?.url ?? null,
+          tipo: principal?.kind ?? 'image',
+          nombre: principal?.name ?? null,
+          archivos: archSoporte,
+          nota: null,
+          subidaPor: autor,
+          subidaAt: new Date().toISOString(),
+        };
+        const docCxp = nroLimpio ? `${srvCode} · FACT ${nroLimpio}` : ctaVinc.documento || srvCode;
+        const notaCxp =
+          facSrvArchivos.length > 0 || nroLimpio
+            ? inyectarFacturaEnCuentaNota(ctaVinc.nota, dataFac)
+            : ctaVinc.nota;
+        await supabase
+          .from('cuentas')
+          .update({
+            servicio_id: s.id,
+            documento: docCxp,
+            factura_url: principal?.url ?? null,
+            nota: notaCxp,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', ctaVinc.id)
+          .select('id');
+      }
+
+      setSubirFacSrv(null);
+      await Promise.all([refetch(), refetchCuentas()]);
+      toast.success(
+        ctaVinc
+          ? `Factura de ${s.code} guardada y sincronizada con Por Pagar.`
+          : `Factura de ${s.code} guardada.`,
+      );
+    } catch (e: any) {
+      toast.error(e?.message || 'No se pudo guardar la factura.');
+    } finally {
+      setGuardandoFacRapida(false);
+    }
   };
 
   const machFiltradas = useMemo(() => {
@@ -959,7 +1213,7 @@ export function ServiciosTab({
 
       {(() => {
         const nq = norm(qSrv);
-        const srvFiltrados = servicios.filter((s) => {
+        const srvBase = servicios.filter((s) => {
           if (filtroRubro !== 'todos') {
             const itemsS = s.items || [];
             const esAire = itemsS.some((l) => norm(l.categoria).includes('AIRE ACONDICIONADO'));
@@ -998,14 +1252,16 @@ export function ServiciosTab({
           }
 
           if (!nq) return true;
+          const docsFacS = indiceFacturas.porServicioId.get(s.id) ?? [];
           const hay = [
             s.code,
             s.numero_factura,
             companyName(s.company_id),
             supplierName(s.supplier_id),
             s.note,
+            ...docsFacS.map((d) => `${d.name} ${d.origenCodigo || ''} ${d.numeroFactura || ''}`),
             ...(s.items || []).map(
-              (l) => `${l.categoria} ${l.tipo} ${l.sistema || ''} ${l.machine_label || ''} ${l.area_obra || ''} ${l.item_name || ''} ${l.detalle || ''}`,
+              (l) => `${l.categoria} ${l.tipo} ${l.sistema || ''} ${l.machine_label || ''} ${l.placa || ''} ${l.area_obra || ''} ${l.item_name || ''} ${l.detalle || ''}`,
             ),
           ]
             .filter(Boolean)
@@ -1013,17 +1269,78 @@ export function ServiciosTab({
           return norm(hay).includes(nq);
         });
 
+        const conteoFacturasSrv = contarServiciosPorFactura(srvBase, indiceFacturas.porServicioId);
+        const srvFiltrados = srvBase.filter((s) => {
+          if (filtroFacturaSrv === 'todas') return true;
+          const tiene = (indiceFacturas.porServicioId.get(s.id)?.length ?? 0) > 0;
+          return filtroFacturaSrv === 'con_factura' ? tiene : !tiene;
+        });
+
+        const barraFiltroFacturas = (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginBottom: spacing.sm }}>
+            <Text style={{ color: colors.muted, fontSize: 11.5, fontWeight: '800', marginRight: 2 }}>Factura:</Text>
+            {(
+              [
+                { key: 'todas' as const, label: `🧾 Todas (${conteoFacturasSrv.total})` },
+                { key: 'con_factura' as const, label: `✅ Con factura (${conteoFacturasSrv.conFactura})` },
+                { key: 'sin_factura' as const, label: `⚠️ Sin factura (${conteoFacturasSrv.sinFactura})` },
+              ]
+            ).map((ff) => {
+              const act = filtroFacturaSrv === ff.key;
+              return (
+                <TouchableOpacity
+                  key={ff.key}
+                  onPress={() => setFiltroFacturaSrv(ff.key)}
+                  style={{
+                    borderRadius: radius.pill,
+                    borderWidth: 1,
+                    borderColor: act
+                      ? ff.key === 'sin_factura'
+                        ? colors.warning
+                        : colors.brand
+                      : colors.border,
+                    backgroundColor: act
+                      ? ff.key === 'sin_factura'
+                        ? colors.warningSoftBg
+                        : colors.brand
+                      : colors.surfaceAlt,
+                    paddingHorizontal: 11,
+                    paddingVertical: 4,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: act
+                        ? ff.key === 'sin_factura'
+                          ? colors.warningSoftText
+                          : colors.brandContrast
+                        : colors.text,
+                      fontWeight: '800',
+                      fontSize: 11.5,
+                    }}
+                  >
+                    {ff.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        );
+
         if (loading) return <Loading />;
         if (srvFiltrados.length === 0) {
           return (
-            <EmptyState
-              title="Sin servicios ni mano de obra"
-              subtitle={
-                qSrv || filtroRubro !== 'todos'
-                  ? 'Ningún servicio coincide con el filtro actual.'
-                  : 'Pulsa «＋ Registrar Servicio / Mano de Obra» para cargar un mecánico, reparación o frente de obra.'
-              }
-            />
+            <>
+              {barraFiltroFacturas}
+              <EmptyState
+                title="Sin servicios ni mano de obra"
+                subtitle={
+                  qSrv || filtroRubro !== 'todos' || filtroFacturaSrv !== 'todas'
+                    ? 'Ningún servicio coincide con el filtro actual.'
+                    : 'Pulsa «＋ Registrar Servicio / Mano de Obra» para cargar un mecánico, reparación o frente de obra.'
+                }
+              />
+            </>
           );
         }
 
@@ -1037,6 +1354,11 @@ export function ServiciosTab({
               ? 0
               : Math.max(0, Math.round(((Number(cta.monto) || 0) - abonadoCta) * 100) / 100)
             : 0;
+
+          const docsFactura = indiceFacturas.porServicioId.get(s.id) ?? [];
+          const tieneFactura = docsFactura.length > 0;
+          const docPrincipal = docsFactura[0] ?? null;
+          const nroFacturaVisible = s.numero_factura || docPrincipal?.numeroFactura || null;
 
           const badgeCxp = (() => {
             if (!cta) return { label: 'Sin enviar a Por Pagar', bg: colors.surfaceAlt, fg: colors.muted, border: colors.border };
@@ -1058,7 +1380,7 @@ export function ServiciosTab({
                 <View>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.xs, flexWrap: 'wrap' }}>
                     <Text style={{ fontWeight: '800', fontSize: 15, color: colors.brandText, flex: 1 }} numberOfLines={1}>
-                      🧰 {s.code}{s.numero_factura ? ` · Fact. ${s.numero_factura}` : ''}
+                      🧰 {s.code}{nroFacturaVisible && nroFacturaVisible !== s.code ? ` · Fact. ${nroFacturaVisible}` : ''}
                     </Text>
                     <Text style={{ color: colors.brandText, fontSize: 15, fontWeight: '900' }}>{usd(s.total)}</Text>
                   </View>
@@ -1083,9 +1405,73 @@ export function ServiciosTab({
                     >
                       <Text style={{ color: badgeCxp.fg, fontSize: 11, fontWeight: '800' }}>{badgeCxp.label}</Text>
                     </View>
+                    <View
+                      style={{
+                        backgroundColor: tieneFactura ? colors.successSoftBg : colors.warningSoftBg,
+                        borderWidth: 1,
+                        borderColor: tieneFactura ? colors.successSoftBorder : colors.warningSoftBorder,
+                        borderRadius: radius.pill,
+                        paddingHorizontal: 9,
+                        paddingVertical: 3,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: tieneFactura ? colors.successSoftText : colors.warningSoftText,
+                          fontSize: 11,
+                          fontWeight: '800',
+                        }}
+                      >
+                        {tieneFactura
+                          ? `🧾 Con factura${docsFactura.length > 1 ? ` (${docsFactura.length})` : ''}${docPrincipal?.origen === 'servicio_hermano' && docPrincipal.origenCodigo ? ` · en ${docPrincipal.origenCodigo}` : ''}`
+                          : '⚠️ Sin factura'}
+                      </Text>
+                    </View>
+                    {tieneFactura ? (
+                      <TouchableOpacity
+                        onPress={(e) => {
+                          e?.stopPropagation?.();
+                          verFactura(s, 0);
+                        }}
+                        style={{
+                          backgroundColor: colors.surface,
+                          borderWidth: 1,
+                          borderColor: colors.brand,
+                          borderRadius: radius.pill,
+                          paddingHorizontal: 10,
+                          paddingVertical: 3,
+                        }}
+                      >
+                        <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '800' }}>
+                          📎 Ver factura{docPrincipal?.kind === 'pdf' ? ' (PDF)' : ''}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : canWrite ? (
+                      <TouchableOpacity
+                        onPress={(e) => {
+                          e?.stopPropagation?.();
+                          abrirSubirFacturaRapida(s);
+                        }}
+                        style={{
+                          backgroundColor: colors.surface,
+                          borderWidth: 1,
+                          borderColor: colors.accent,
+                          borderRadius: radius.pill,
+                          paddingHorizontal: 10,
+                          paddingVertical: 3,
+                        }}
+                      >
+                        <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '800' }}>
+                          🧾 Subir factura
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
                     {!cta && canWrite && Number(s.total) > 0 && s.supplier_id ? (
                       <TouchableOpacity
-                        onPress={() => enviarTarjetaExistenteAPorPagar(s)}
+                        onPress={(e) => {
+                          e?.stopPropagation?.();
+                          enviarTarjetaExistenteAPorPagar(s);
+                        }}
                         disabled={syncingCxpId === s.id}
                         style={{
                           backgroundColor: colors.accent,
@@ -1144,18 +1530,27 @@ export function ServiciosTab({
                     </Text>
                   ) : null}
                   <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: spacing.sm, flexWrap: 'wrap' }}>
-                    {s.factura_url ? (
+                    {docsFactura.map((df, dIdx) => (
                       <TouchableOpacity
-                        onPress={() => verFactura(s)}
+                        key={`${df.url}-${dIdx}`}
+                        onPress={() => verFactura(s, dIdx)}
                         style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.md, alignItems: 'center' }}
                       >
                         <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>
-                          📎 Ver factura{s.factura_type === 'pdf' ? ' (PDF)' : ''}
+                          📎 Ver factura{docsFactura.length > 1 ? ` #${dIdx + 1}` : ''}{df.kind === 'pdf' ? ' (PDF)' : ''}{df.origen === 'servicio_hermano' && df.origenCodigo ? ` · ${df.origenCodigo}` : ''}
                         </Text>
                       </TouchableOpacity>
-                    ) : null}
+                    ))}
                     {canWrite ? (
                       <>
+                        <TouchableOpacity
+                          onPress={() => abrirSubirFacturaRapida(s)}
+                          style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.md, alignItems: 'center' }}
+                        >
+                          <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>
+                            🧾 {tieneFactura ? 'Subir / Cambiar factura' : 'Subir factura'}
+                          </Text>
+                        </TouchableOpacity>
                         <TouchableOpacity
                           onPress={() => abrirEditar(s)}
                           style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.accent, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.md, alignItems: 'center' }}
@@ -1183,6 +1578,9 @@ export function ServiciosTab({
         const itemsVistaSrv: OrdenVistaItem<ServicioRecord>[] = srvFiltrados.map((s) => {
           const primer = s.items?.[0];
           const cta = buscarCuentaDeServicio(s);
+          const docsFac = indiceFacturas.porServicioId.get(s.id) ?? [];
+          const tieneFac = docsFac.length > 0;
+          const doc0 = docsFac[0] ?? null;
           const fechaIso = s.service_date || s.created_at || '';
           const fechaCorta = fechaIso ? `${fechaIso.slice(8, 10)}/${fechaIso.slice(5, 7)}` : '—';
           const estPagado = cta?.estado === 'pagada';
@@ -1202,7 +1600,11 @@ export function ServiciosTab({
             columnaId: estPagado ? 'pagado' : 'completado',
             montoUsd: Number(s.total) || 0,
             saldoUsd: Number(s.total) || 0,
-            monedaBadge: s.factura_url ? '📎 Factura' : null,
+            monedaBadge: tieneFac
+              ? doc0?.origen === 'servicio_hermano' && doc0.origenCodigo
+                ? `🧾 Factura (${doc0.origenCodigo})`
+                : '🧾 Con factura'
+              : '⚠️ Sin factura',
             montoBsTexto: null,
             prioridad: null,
             esUrgente: false,
@@ -1227,6 +1629,7 @@ export function ServiciosTab({
 
         return (
           <>
+            {barraFiltroFacturas}
             {modoVista === 'lista' ? (
               <ComprasListaTable filas={construirFilasLista(itemsVistaSrv).filas} onSelectItem={(it) => setDetalleSrvId(it.id)} />
             ) : (
@@ -2089,35 +2492,309 @@ export function ServiciosTab({
         </Screen>
       </Modal>
 
-      {/* Ver factura (web) */}
-      <Modal visible={!!preview} animationType="slide" transparent onRequestClose={() => setPreview(null)}>
+      {/* Ver factura(s) (web + abrir original) */}
+      <Modal visible={Boolean(previewState)} animationType="slide" transparent onRequestClose={() => setPreviewState(null)}>
         <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.85)', justifyContent: 'center', padding: spacing.md }}>
+          <View style={{ backgroundColor: colors.surface, borderRadius: radius.md, padding: spacing.md, maxHeight: '92%' }}>
+            {(() => {
+              const docAct = previewState ? previewState.docs[previewState.idx] ?? previewState.docs[0] : null;
+              return (
+                <>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm }}>
+                    <View style={{ flex: 1, minWidth: 180 }}>
+                      <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15 }} numberOfLines={1}>
+                        📎 {docAct?.name || 'Factura'} · {previewState?.srv.code}
+                      </Text>
+                      {docAct?.origen === 'servicio_hermano' && docAct.origenCodigo ? (
+                        <Text style={{ color: colors.infoSoftText, fontSize: 11.5, fontWeight: '700' }}>
+                          🔗 Factura subida en {docAct.origenCodigo} (mismo proveedor y equipo)
+                        </Text>
+                      ) : docAct?.origen === 'cuenta_cxp' ? (
+                        <Text style={{ color: colors.muted, fontSize: 11.5 }}>
+                          💳 Adjuntada en Cuentas por Pagar
+                        </Text>
+                      ) : null}
+                    </View>
+                    {docAct?.url ? (
+                      <TouchableOpacity
+                        onPress={() => Linking.openURL(docAct.url)}
+                        style={{ paddingHorizontal: spacing.md, paddingVertical: spacing.xs, backgroundColor: colors.brand, borderRadius: radius.pill }}
+                      >
+                        <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12 }}>↗ Abrir afuera</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                    <TouchableOpacity
+                      onPress={() => setPreviewState(null)}
+                      style={{ paddingHorizontal: spacing.md, paddingVertical: spacing.xs, backgroundColor: colors.surfaceAlt, borderRadius: radius.pill }}
+                    >
+                      <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>Cerrar</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {previewState && previewState.docs.length > 1 ? (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.sm }}>
+                      {previewState.docs.map((d, idx) => {
+                        const sel = idx === previewState.idx;
+                        return (
+                          <TouchableOpacity
+                            key={`${d.url}-${idx}`}
+                            onPress={() => setPreviewState((prev) => (prev ? { ...prev, idx } : null))}
+                            style={{
+                              borderRadius: radius.pill,
+                              borderWidth: 1,
+                              borderColor: sel ? colors.brand : colors.border,
+                              backgroundColor: sel ? colors.brand : colors.surfaceAlt,
+                              paddingHorizontal: 10,
+                              paddingVertical: 4,
+                            }}
+                          >
+                            <Text style={{ color: sel ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 11.5 }}>
+                              #{idx + 1} · {d.name}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  ) : null}
+
+                  {docAct?.url ? (
+                    docAct.kind === 'pdf' ? (
+                      Platform.OS === 'web' ? (
+                        React.createElement('iframe', {
+                          src: docAct.url,
+                          style: { width: '100%', height: '70vh', border: 'none', borderRadius: 8 },
+                        })
+                      ) : (
+                        <Text style={{ color: colors.muted }}>Abriendo PDF…</Text>
+                      )
+                    ) : (
+                      <Image source={{ uri: docAct.url }} style={{ width: '100%', height: 460, borderRadius: radius.md }} resizeMode="contain" />
+                    )
+                  ) : null}
+                </>
+              );
+            })()}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Subir o vincular factura directo desde la tarjeta del servicio (sincronizado con Por Pagar y Aires) */}
+      <Modal visible={Boolean(subirFacSrv)} animationType="slide" transparent onRequestClose={() => setSubirFacSrv(null)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.75)', justifyContent: 'center', padding: spacing.md }}>
           <View style={{ backgroundColor: colors.surface, borderRadius: radius.md, padding: spacing.md, maxHeight: '90%' }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginBottom: spacing.sm }}>
-              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15, flex: 1 }} numberOfLines={1}>
-                📎 {preview?.factura_name || 'Factura'} · {preview?.code}
+            <ScrollView keyboardShouldPersistTaps="handled">
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 16, flex: 1 }}>
+                  🧾 Factura de {subirFacSrv?.code} ({usd(subirFacSrv?.total ?? 0)})
+                </Text>
+                <TouchableOpacity
+                  onPress={() => setSubirFacSrv(null)}
+                  style={{ paddingHorizontal: 10, paddingVertical: 4, backgroundColor: colors.surfaceAlt, borderRadius: radius.pill }}
+                >
+                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>✕ Cerrar</Text>
+                </TouchableOpacity>
+              </View>
+              <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.sm }}>
+                🏭 {supplierName(subirFacSrv?.supplier_id ?? null)} · Al guardar aquí se actualiza automáticamente en Servicios y en Cuentas por Pagar.
               </Text>
-              <TouchableOpacity
-                onPress={() => setPreview(null)}
-                style={{ paddingHorizontal: spacing.md, paddingVertical: spacing.xs, backgroundColor: colors.surfaceAlt, borderRadius: radius.pill }}
-              >
-                <Text style={{ color: colors.text, fontWeight: '800' }}>Cerrar</Text>
-              </TouchableOpacity>
-            </View>
-            {preview?.factura_url ? (
-              preview.factura_type === 'pdf' ? (
-                Platform.OS === 'web' ? (
-                  React.createElement('iframe', {
-                    src: preview.factura_url,
-                    style: { width: '100%', height: '70vh', border: 'none', borderRadius: 8 },
-                  })
-                ) : (
-                  <Text style={{ color: colors.muted }}>Abriendo PDF…</Text>
-                )
-              ) : (
-                <Image source={{ uri: preview.factura_url }} style={{ width: '100%', height: 460, borderRadius: radius.md }} resizeMode="contain" />
-              )
-            ) : null}
+
+              <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700', marginBottom: 4 }}>
+                N° de Factura / Talonario (opcional)
+              </Text>
+              {input(facSrvNumero, (t) => setFacSrvNumero(t.toUpperCase()), 'Ej. FACT-0045', { autoCapitalize: 'characters' })}
+
+              <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700', marginTop: spacing.sm, marginBottom: 6 }}>
+                Adjuntar foto o PDF de la factura
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
+                <TouchableOpacity
+                  onPress={() => subirArchivoFacturaRapida('camara')}
+                  disabled={subiendoFacRapida}
+                  style={{
+                    flex: 1,
+                    minWidth: 140,
+                    backgroundColor: colors.surfaceAlt,
+                    borderWidth: 1,
+                    borderColor: colors.brand,
+                    borderRadius: radius.md,
+                    paddingVertical: spacing.sm + 2,
+                    alignItems: 'center',
+                    opacity: subiendoFacRapida ? 0.6 : 1,
+                  }}
+                >
+                  <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>
+                    {subiendoFacRapida ? '⏳ Subiendo…' : '📷 Tomar foto (Cámara)'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => subirArchivoFacturaRapida('archivo')}
+                  disabled={subiendoFacRapida}
+                  style={{
+                    flex: 1,
+                    minWidth: 140,
+                    backgroundColor: colors.surfaceAlt,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    borderRadius: radius.md,
+                    paddingVertical: spacing.sm + 2,
+                    alignItems: 'center',
+                    opacity: subiendoFacRapida ? 0.6 : 1,
+                  }}
+                >
+                  <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>
+                    {subiendoFacRapida ? '⏳ Subiendo…' : '🖼️ Galería o PDF'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* Opción para vincular una factura ya subida en otro SRV del mismo proveedor */}
+              {(() => {
+                if (!subirFacSrv) return null;
+                const candidatosHermano = servicios.filter((h) => {
+                  if (h.id === subirFacSrv.id) return false;
+                  if (subirFacSrv.supplier_id && h.supplier_id && h.supplier_id !== subirFacSrv.supplier_id) return false;
+                  return extraerFacturasPropiasDeServicio(h).length > 0;
+                });
+                if (candidatosHermano.length === 0) return null;
+                const qH = norm(busqHermanoFac);
+                const filtradosHerm = qH
+                  ? candidatosHermano.filter((h) => {
+                      const txt = [
+                        h.code,
+                        h.numero_factura,
+                        String(h.total),
+                        h.service_date,
+                        ...(h.items || []).map((it) => `${it.machine_label || ''} ${it.placa || ''} ${it.area_obra || ''} ${it.detalle || ''}`),
+                      ].join(' ');
+                      return norm(txt).includes(qH);
+                    })
+                  : candidatosHermano;
+
+                return (
+                  <View style={{ marginTop: spacing.sm }}>
+                    <TouchableOpacity
+                      onPress={() => setMostrarVincHermano((v) => !v)}
+                      style={{
+                        backgroundColor: colors.infoSoftBg,
+                        borderWidth: 1,
+                        borderColor: colors.infoSoftBorder,
+                        borderRadius: radius.md,
+                        paddingHorizontal: spacing.sm,
+                        paddingVertical: 7,
+                      }}
+                    >
+                      <Text style={{ color: colors.infoSoftText, fontWeight: '800', fontSize: 12 }}>
+                        🔗 {mostrarVincHermano ? 'Ocultar lista' : `Vincular factura ya subida en otro Servicio (${candidatosHermano.length})`}
+                      </Text>
+                    </TouchableOpacity>
+                    {mostrarVincHermano ? (
+                      <View style={{ marginTop: 6, padding: 8, backgroundColor: colors.surfaceAlt, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, gap: 6 }}>
+                        {input(busqHermanoFac, setBusqHermanoFac, 'Buscar SRV por código, monto, fecha, máquina o placa…')}
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                          {filtradosHerm.slice(0, 24).map((h) => {
+                            const eqH = (h.items || [])
+                              .map((it) => it.machine_label || (it.area_obra ? `OBRA: ${it.area_obra}` : ''))
+                              .filter(Boolean)
+                              .join(' · ');
+                            return (
+                              <TouchableOpacity
+                                key={h.id}
+                                onPress={() => vincularFacturaDeHermano(h)}
+                                style={{
+                                  width: '100%',
+                                  backgroundColor: colors.surface,
+                                  borderWidth: 1,
+                                  borderColor: colors.border,
+                                  borderRadius: radius.sm,
+                                  paddingHorizontal: 9,
+                                  paddingVertical: 6,
+                                }}
+                              >
+                                <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>
+                                  📎 {h.code} · {usd(h.total)} · 📅 {String(h.service_date).slice(0, 10)}
+                                </Text>
+                                {eqH ? (
+                                  <Text style={{ color: colors.muted, fontSize: 11 }} numberOfLines={1}>
+                                    🚜 {eqH}
+                                  </Text>
+                                ) : null}
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })()}
+
+              {facSrvArchivos.length > 0 ? (
+                <View style={{ marginTop: spacing.sm, gap: 6 }}>
+                  <Text style={{ color: colors.text, fontSize: 12, fontWeight: '800' }}>
+                    Archivos listos ({facSrvArchivos.length}):
+                  </Text>
+                  {facSrvArchivos.map((a, idx) => (
+                    <View
+                      key={`${a.url}-${idx}`}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        backgroundColor: colors.surfaceAlt,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        borderRadius: radius.sm,
+                        paddingHorizontal: 8,
+                        paddingVertical: 6,
+                      }}
+                    >
+                      <TouchableOpacity onPress={() => Linking.openURL(a.url)} style={{ flex: 1 }}>
+                        <Text style={{ color: colors.success, fontSize: 12, fontWeight: '700' }} numberOfLines={1}>
+                          {a.kind === 'pdf' ? '📄' : '🖼️'} {a.name}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity onPress={() => setFacSrvArchivos((prev) => prev.filter((_, k) => k !== idx))}>
+                        <Text style={{ color: colors.danger, fontSize: 12, fontWeight: '800' }}>Quitar</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.md }}>
+                <TouchableOpacity
+                  onPress={() => setSubirFacSrv(null)}
+                  style={{
+                    flex: 1,
+                    minWidth: 120,
+                    backgroundColor: colors.surfaceAlt,
+                    borderRadius: radius.md,
+                    paddingVertical: spacing.sm + 2,
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>Cancelar</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={guardarFacturaRapida}
+                  disabled={guardandoFacRapida || subiendoFacRapida}
+                  style={{
+                    flex: 2,
+                    minWidth: 160,
+                    backgroundColor: colors.brand,
+                    borderRadius: radius.md,
+                    paddingVertical: spacing.sm + 2,
+                    alignItems: 'center',
+                    opacity: guardandoFacRapida || subiendoFacRapida ? 0.6 : 1,
+                  }}
+                >
+                  <Text style={{ color: colors.brandContrast, fontWeight: '900', fontSize: 13.5 }}>
+                    {guardandoFacRapida ? '⏳ Guardando…' : '💾 Guardar factura y sincronizar'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
           </View>
         </View>
       </Modal>
