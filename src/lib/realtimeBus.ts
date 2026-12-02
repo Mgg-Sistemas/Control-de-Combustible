@@ -12,7 +12,13 @@
 // estabiliza y ya no hay reconstrucciones. Los bindings de postgres_changes deben
 // agregarse ANTES de `subscribe()` (no se pueden añadir después), por eso "tabla nueva"
 // obliga a recrear el canal; el anterior se retira recién cuando el nuevo queda SUBSCRIBED
-// (sin ventana sin escucha). En RECONEXIÓN de red se resincroniza a TODOS los listeners.
+// (sin ventana sin escucha).
+//
+// Una tabla que NO está en la publicación `supabase_realtime` no rompe el canal: el
+// join responde SUBSCRIBED igual y simplemente nunca llegan eventos para ella
+// (verificado 02-dic-2026). Por eso sacar de la publicación tablas sin uso es seguro
+// aunque alguna pantalla vieja siga suscribiéndose: queda muda, no bloquea al resto.
+// En RECONEXIÓN de red se resincroniza a TODOS los listeners.
 import { supabase, isSupabaseConfigured } from './supabase';
 
 type Listener = { tables: Set<string>; cb: () => void };

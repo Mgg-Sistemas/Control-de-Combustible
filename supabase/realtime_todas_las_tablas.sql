@@ -31,9 +31,12 @@ declare
     'profiles','purchase_orders','purchase_requests','staff_cargo_tariffs',
     'staff_pay_items','staff_pay_payments','staff_pay_periods','staff_payments',
     'stock_movements','supervisor_visits','suppliers','tanks','truck_attendance',
-    'truck_yard_logs','uniform_deliveries','vehicles','wo_time_logs','work_centers',
-    'work_orders'
+    'truck_yard_logs','uniform_deliveries','vehicles','work_centers'
   ];
+  -- 02-dic-2026: se quitaron 'work_orders' y 'wo_time_logs' (y no se incluyen las de
+  -- Geodesta ni Obras Públicas, ya retiradas de la app): módulos sin uso y sin
+  -- escrituras. Volver a publicarlas solo agrega carga de Realtime sin beneficio.
+  -- Si algún día se reactiva Fabricación, se agregan de nuevo aquí a propósito.
 begin
   foreach t in array tablas loop
     begin
