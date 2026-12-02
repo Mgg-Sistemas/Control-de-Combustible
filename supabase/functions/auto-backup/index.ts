@@ -1,0 +1,478 @@
+// ============================================================================
+// Edge Function: auto-backup
+// Genera respaldo completo .sql comprimido (.sql.gz) de todas las tablas de
+// negocio, lo guarda en el bucket privado `backups-privados` (conservando los
+// últimos `keep_last` respaldos), genera un enlace firmado de 7 días y lo envía
+// por correo (vía Resend) según la programación en `backup_schedule_config` o
+// bajo demanda desde Ajustes (solo administradores).
+// ============================================================================
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+const cors = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-cron-secret',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+};
+
+const BUCKET = 'backups-privados';
+const MAX_EMAIL_ATTACHMENT_BYTES = 18 * 1024 * 1024; // 18 MB (límite seguro para Gmail/Resend)
+const TABLAS_EXCLUIDAS = ['audit_log', 'sesiones_usuario', 'backup_runs'];
+const FILAS_POR_INSERT = 200;
+const MAX_CARACTERES_POR_INSERT = 512_000;
+const PAGINA_POR_DEFECTO = 1000;
+const TABLAS_PAGINA_CHICA: Record<string, number> = {
+  actas_recepcion: 2,
+  informes_archivos: 5,
+  staff_pay_item_docs: 5,
+  tique_config: 5,
+  employee_commitment_acts: 10,
+  reportes_personalizados_historial: 20,
+  control_closures: 25,
+};
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...cors, 'Content-Type': 'application/json' },
+  });
+}
+
+function esTablaDeRespaldoViejo(t: string): boolean {
+  return /^_?(backup|bkp|bk|respaldo|rls_backup|permisos_backup)[_-]|[_-](backup|bkp|respaldo)[_-]\d{6,8}/i.test(
+    String(t ?? ''),
+  );
+}
+
+function seRespalda(t: string): boolean {
+  return !!t && !TABLAS_EXCLUIDAS.includes(t) && !esTablaDeRespaldoViejo(t);
+}
+
+function ident(v: string): string {
+  return `"${String(v ?? '').replace(/"/g, '""')}"`;
+}
+
+function valorSql(v: unknown): string {
+  if (v === null || v === undefined) return 'NULL';
+  if (typeof v === 'boolean') return v ? 'true' : 'false';
+  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : 'NULL';
+  if (typeof v === 'string') return `'${v.replace(/'/g, "''")}'`;
+  if (Array.isArray(v) || typeof v === 'object') {
+    return `'${JSON.stringify(v).replace(/'/g, "''")}'::jsonb`;
+  }
+  return `'${String(v).replace(/'/g, "''")}'`;
+}
+
+function columnasDe(filas: Record<string, unknown>[]): string[] {
+  const cols: string[] = [];
+  const vistas = new Set<string>();
+  for (const f of filas) {
+    if (!f || typeof f !== 'object') continue;
+    for (const k of Object.keys(f)) {
+      if (!vistas.has(k)) {
+        vistas.add(k);
+        cols.push(k);
+      }
+    }
+  }
+  return cols;
+}
+
+function insertsDeTabla(tabla: string, filas: Record<string, unknown>[]): string {
+  if (!filas || !filas.length) return `-- ${tabla}: 0 filas\n`;
+  const cols = columnasDe(filas);
+  if (!cols.length) return `-- ${tabla}: sin columnas\n`;
+  const encabezado = `INSERT INTO public.${ident(tabla)} (${cols.map(ident).join(', ')}) VALUES\n`;
+  const bloques: string[] = [`-- ── ${tabla} (${filas.length} fila${filas.length === 1 ? '' : 's'}) ──`];
+
+  let lote: string[] = [];
+  let charsLote = encabezado.length;
+
+  const vaciar = () => {
+    if (!lote.length) return;
+    bloques.push(`${encabezado}${lote.join(',\n')}\nON CONFLICT DO NOTHING;`);
+    lote = [];
+    charsLote = encabezado.length;
+  };
+
+  for (const f of filas) {
+    const tupla = `  (${cols.map((c) => valorSql(f[c])).join(', ')})`;
+    const excedeFilas = lote.length >= FILAS_POR_INSERT;
+    const excedeTamano = lote.length > 0 && charsLote + tupla.length + 2 > MAX_CARACTERES_POR_INSERT;
+    if (excedeFilas || excedeTamano) vaciar();
+    lote.push(tupla);
+    charsLote += tupla.length + 2;
+  }
+  vaciar();
+
+  return bloques.join('\n\n') + '\n';
+}
+
+function siguienteTamanoPagina(actual: number): number | null {
+  if (actual > 50) return 50;
+  if (actual > 5) return 5;
+  if (actual > 1) return 1;
+  return null;
+}
+
+function esErrorPorPesoOTiempo(motivo: string): boolean {
+  if (/permission denied|42501|42P01|does not exist/i.test(motivo)) return false;
+  return /timeout|tardó más de|canceling statement|fetch|network|aborted|502|503|504|payload|memory|too large|json/i.test(
+    motivo,
+  );
+}
+
+async function paginarTabla(
+  admin: ReturnType<typeof createClient>,
+  tabla: string,
+): Promise<Record<string, unknown>[]> {
+  const todas: Record<string, unknown>[] = [];
+  let lote = TABLAS_PAGINA_CHICA[tabla] ?? PAGINA_POR_DEFECTO;
+  let desde = 0;
+  const maxFilas = 1_000_000;
+
+  while (desde < maxFilas) {
+    const { data, error } = await admin
+      .from(tabla)
+      .select('*')
+      .range(desde, desde + lote - 1);
+
+    if (error) {
+      const msg = String(error.message ?? error);
+      const menor = siguienteTamanoPagina(lote);
+      if (menor !== null && esErrorPorPesoOTiempo(msg)) {
+        lote = menor;
+        continue;
+      }
+      throw new Error(msg);
+    }
+
+    const filas = (data ?? []) as Record<string, unknown>[];
+    todas.push(...filas);
+    if (filas.length < lote) break;
+    desde += filas.length;
+  }
+  return todas;
+}
+
+function caracasAhora(now: Date = new Date()) {
+  const d = new Date(now.getTime() - 4 * 60 * 60 * 1000);
+  const yyyy = d.getUTCFullYear();
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  const hh = d.getUTCHours();
+  const mi = d.getUTCMinutes();
+  return {
+    isoDate: `${yyyy}-${mm}-${dd}`,
+    dayOfWeek: d.getUTCDay(),
+    hour: hh,
+    minute: mi,
+    stamp: `${yyyy}-${mm}-${dd}_${String(hh).padStart(2, '0')}${String(mi).padStart(2, '0')}`,
+    human: `${dd}/${mm}/${yyyy} ${String(hh).padStart(2, '0')}:${String(mi).padStart(2, '0')} (Caracas)`,
+  };
+}
+
+async function gzipText(text: string): Promise<Uint8Array> {
+  const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
+  const ab = await new Response(stream).arrayBuffer();
+  return new Uint8Array(ab);
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
+
+  const url = Deno.env.get('SUPABASE_URL')!;
+  const anon = Deno.env.get('SUPABASE_ANON_KEY')!;
+  const service = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+  const cronSecret = Deno.env.get('BACKUP_CRON_SECRET') ?? '';
+  const resendKey = Deno.env.get('RESEND_API_KEY') ?? '';
+  const resendFrom = Deno.env.get('BACKUP_FROM_EMAIL') || 'Respaldos SOS La Guaira <onboarding@resend.dev>';
+
+  const admin = createClient(url, service);
+
+  try {
+    const reqCronSecret = req.headers.get('x-cron-secret') ?? '';
+    const isCron = Boolean(cronSecret && reqCronSecret && reqCronSecret === cronSecret);
+
+    let callerId: string | null = null;
+    let body: Record<string, unknown> = {};
+    try {
+      body = (await req.json()) ?? {};
+    } catch {
+      body = {};
+    }
+
+    if (!isCron) {
+      const authHeader = req.headers.get('Authorization') ?? '';
+      const caller = createClient(url, anon, { global: { headers: { Authorization: authHeader } } });
+      const { data: who } = await caller.auth.getUser();
+      if (!who?.user) return json({ error: 'No autenticado' }, 401);
+      callerId = who.user.id;
+      const { data: prof } = await admin.from('profiles').select('role').eq('id', callerId).maybeSingle();
+      if (prof?.role !== 'admin') {
+        return json({ error: 'Solo un administrador puede ejecutar o descargar respaldos automáticos.' }, 403);
+      }
+    }
+
+    const action = String(body.action ?? (isCron ? 'cron' : 'run_now'));
+
+    // Acción rápida: firmar descarga de un respaldo guardado en la bóveda privada
+    if (action === 'signed_url') {
+      const storagePath = String(body.storage_path ?? '').trim();
+      if (!storagePath || storagePath.includes('..')) {
+        return json({ error: 'Ruta de respaldo inválida.' }, 400);
+      }
+      const { data: signed, error: signErr } = await admin.storage
+        .from(BUCKET)
+        .createSignedUrl(storagePath, 3600);
+      if (signErr || !signed?.signedUrl) {
+        return json({ error: signErr?.message || 'No se pudo generar el enlace de descarga.' }, 400);
+      }
+      return json({ signedUrl: signed.signedUrl });
+    }
+
+    // Leer configuración actual
+    const { data: cfg } = await admin
+      .from('backup_schedule_config')
+      .select('*')
+      .eq('id', 1)
+      .maybeSingle();
+
+    const ccs = caracasAhora(new Date());
+
+    if (isCron) {
+      if (!cfg?.enabled) {
+        return json({ skipped: true, reason: 'Respaldo automático desactivado.' });
+      }
+      const dias: number[] = Array.isArray(cfg.days_of_week) ? cfg.days_of_week : [];
+      if (!dias.includes(ccs.dayOfWeek)) {
+        return json({ skipped: true, reason: `Hoy (${ccs.isoDate}) no está en los días programados.` });
+      }
+      const ahoraMin = ccs.hour * 60 + ccs.minute;
+      const progMin = (Number(cfg.hour_caracas) || 0) * 60 + (Number(cfg.minute_caracas) || 0);
+      if (ahoraMin < progMin) {
+        return json({ skipped: true, reason: 'Aún no llega la hora programada en Caracas.' });
+      }
+
+      // Evitar doble ejecución en el mismo día de Caracas (ventana desde 00:00 Caracas = 04:00 UTC)
+      const inicioDiaUtc = `${ccs.isoDate}T04:00:00.000Z`;
+      const { data: yaCorrio } = await admin
+        .from('backup_runs')
+        .select('id, status')
+        .eq('trigger_kind', 'cron')
+        .gte('started_at', inicioDiaUtc)
+        .in('status', ['sent', 'stored_no_email', 'partial', 'running'])
+        .limit(1);
+      if (yaCorrio && yaCorrio.length > 0) {
+        return json({ skipped: true, reason: 'Ya existe un respaldo automático ejecutado hoy.' });
+      }
+    }
+
+    // Registrar inicio de ejecución
+    const triggerKind = isCron ? 'cron' : 'manual_test';
+    const { data: runRow, error: insRunErr } = await admin
+      .from('backup_runs')
+      .insert({
+        trigger_kind: triggerKind,
+        triggered_by: callerId,
+        status: 'running',
+      })
+      .select('id')
+      .single();
+
+    if (insRunErr || !runRow?.id) {
+      return json({ error: insRunErr?.message || 'No se pudo iniciar el registro de respaldo.' }, 500);
+    }
+    const runId = runRow.id as string;
+
+    try {
+      // 1) Obtener lista dinámica de tablas
+      const { data: tablasData, error: tabErr } = await admin.rpc('tablas_para_respaldo');
+      if (tabErr) throw new Error(`No se pudo consultar tablas_para_respaldo: ${tabErr.message}`);
+      const tablas = ((tablasData ?? []) as { tabla: string }[]).map((r) => r.tabla).filter(seRespalda);
+
+      const cuerpo: string[] = [];
+      let totalFilas = 0;
+      let tablasOk = 0;
+      const tablasFallidas: string[] = [];
+
+      for (const t of tablas) {
+        try {
+          const filas = await paginarTabla(admin, t);
+          cuerpo.push(insertsDeTabla(t, filas));
+          totalFilas += filas.length;
+          tablasOk += 1;
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          tablasFallidas.push(`${t}: ${msg}`);
+          cuerpo.push(`-- ❌ ${t}: NO SE PUDO RESPALDAR (${msg})\n`);
+        }
+      }
+
+      const cabecera = [
+        '-- ============================================================================',
+        '-- Control de Combustible · SOS La Guaira — Respaldo automático .SQL',
+        `-- Generado (Caracas): ${ccs.human}`,
+        `-- Tablas respaldadas: ${tablasOk}/${tablas.length} · Filas: ${totalFilas}`,
+        tablasFallidas.length > 0
+          ? `-- ⚠️ TABLAS FALLIDAS (${tablasFallidas.length}): ${tablasFallidas.join(' | ')}`
+          : '-- ✅ Estado: COMPLETO (0 tablas fallidas)',
+        '-- ============================================================================',
+        'BEGIN;',
+        '',
+      ].join('\n');
+      const pie = '\nCOMMIT;\n';
+      const sqlText = cabecera + cuerpo.join('\n') + pie;
+      const bytesSql = new TextEncoder().encode(sqlText).byteLength;
+      const gzBytes = await gzipText(sqlText);
+      const bytesGz = gzBytes.byteLength;
+
+      // 2) Guardar en bóveda privada de Supabase Storage
+      const filename = `respaldo-sos-${ccs.stamp}.sql.gz`;
+      const storagePath = `auto/${filename}`;
+      const { error: upErr } = await admin.storage
+        .from(BUCKET)
+        .upload(storagePath, gzBytes, {
+          contentType: 'application/gzip',
+          upsert: true,
+        });
+      if (upErr) throw new Error(`No se pudo guardar en Storage (${BUCKET}): ${upErr.message}`);
+
+      // 3) Mantener solo los últimos `keep_last` respaldos en la bóveda
+      const keepLast = Math.max(1, Math.min(60, Number(cfg?.keep_last) || 10));
+      const { data: existentes } = await admin.storage
+        .from(BUCKET)
+        .list('auto', { limit: 100, sortBy: { column: 'name', order: 'desc' } });
+      if (existentes && existentes.length > keepLast) {
+        const borrar = existentes.slice(keepLast).map((f) => `auto/${f.name}`);
+        await admin.storage.from(BUCKET).remove(borrar);
+      }
+
+      // 4) Generar enlace firmado temporal de 7 días
+      const { data: signed } = await admin.storage
+        .from(BUCKET)
+        .createSignedUrl(storagePath, 60 * 60 * 24 * 7);
+      const signedUrl = signed?.signedUrl ?? null;
+
+      // 5) Enviar por correo si hay destinatarios y RESEND_API_KEY configurado
+      const destinatarios: string[] = Array.isArray(body.test_emails) && body.test_emails.length > 0
+        ? body.test_emails.map(String)
+        : Array.isArray(cfg?.emails)
+          ? cfg.emails.map(String)
+          : [];
+
+      let finalStatus = tablasFallidas.length > 0 ? 'partial' : 'stored_no_email';
+      let emailNote = '';
+      const emailsSentTo: string[] = [];
+
+      if (destinatarios.length === 0) {
+        emailNote = 'Respaldo guardado en bóveda privada; no hay correos destinatarios configurados.';
+      } else if (!resendKey) {
+        emailNote = 'Respaldo guardado en bóveda privada; falta configurar RESEND_API_KEY en Supabase para enviar correos.';
+      } else {
+        const adjuntoIncluido = bytesGz <= MAX_EMAIL_ATTACHMENT_BYTES;
+        const htmlBody = `
+          <div style="font-family:Segoe UI,Arial,sans-serif;max-width:600px;margin:0 auto;padding:20px;background:#f8fafc;border-radius:10px;border:1px solid #e2e8f0">
+            <h2 style="margin:0 0 8px;color:#0f172a">🛡️ Respaldo de Base de Datos — SOS La Guaira</h2>
+            <p style="color:#475569;font-size:14px;margin:0 0 16px">Generado automáticamente el <b>${ccs.human}</b>.</p>
+            <div style="background:#fff;padding:14px;border-radius:8px;border:1px solid #cbd5e1;font-size:13px;color:#1e293b">
+              <p style="margin:4px 0"><b>Estado:</b> ${tablasFallidas.length ? `⚠️ Parcial (${tablasFallidas.length} tabla(s) con error)` : '✅ Completo (0 fallos)'}</p>
+              <p style="margin:4px 0"><b>Tablas respaldadas:</b> ${tablasOk} de ${tablas.length}</p>
+              <p style="margin:4px 0"><b>Total de filas:</b> ${totalFilas.toLocaleString('es-VE')}</p>
+              <p style="margin:4px 0"><b>Tamaño:</b> ${fmtBytes(bytesGz)} comprimido (${fmtBytes(bytesSql)} sin comprimir)</p>
+              ${adjuntoIncluido ? '<p style="margin:6px 0 0;color:#047857"><b>📎 El archivo .sql.gz va adjunto en este correo.</b></p>' : '<p style="margin:6px 0 0;color:#b45309">Por su tamaño (&gt;18 MB), descárgalo de forma segura con el botón de abajo.</p>'}
+            </div>
+            ${signedUrl ? `<p style="margin:18px 0"><a href="${signedUrl}" style="display:inline-block;background:#0284c7;color:#fff;text-decoration:none;padding:12px 18px;border-radius:8px;font-weight:700;font-size:14px">⬇️ Descargar respaldo (.sql.gz)</a></p><p style="color:#64748b;font-size:12px">Enlace privado válido por 7 días.</p>` : ''}
+          </div>
+        `;
+
+        const payloadResend: Record<string, unknown> = {
+          from: resendFrom,
+          to: destinatarios,
+          subject: `${tablasFallidas.length ? '⚠️' : '✅'} Respaldo SOS La Guaira · ${ccs.isoDate} (${totalFilas.toLocaleString('es-VE')} filas)`,
+          html: htmlBody,
+        };
+        if (adjuntoIncluido) {
+          payloadResend.attachments = [
+            {
+              filename,
+              content: toBase64(gzBytes),
+            },
+          ];
+        }
+
+        const respMail = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${resendKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(payloadResend),
+        });
+
+        if (!respMail.ok) {
+          const errTxt = await respMail.text();
+          finalStatus = 'error';
+          emailNote = `Respaldo guardado en bóveda, pero falló el envío de correo: ${errTxt}`;
+        } else {
+          finalStatus = tablasFallidas.length > 0 ? 'partial' : 'sent';
+          emailsSentTo.push(...destinatarios);
+          emailNote = `Correo enviado a ${destinatarios.join(', ')}.`;
+        }
+      }
+
+      const { data: runFinal } = await admin
+        .from('backup_runs')
+        .update({
+          finished_at: new Date().toISOString(),
+          status: finalStatus,
+          tablas_ok: tablasOk,
+          tablas_fallidas: tablasFallidas,
+          total_filas: totalFilas,
+          bytes_sql: bytesSql,
+          bytes_gz: bytesGz,
+          storage_path: storagePath,
+          emails_sent_to: emailsSentTo,
+          error_message: emailNote || null,
+        })
+        .eq('id', runId)
+        .select('*')
+        .single();
+
+      return json({
+        ok: true,
+        run: runFinal,
+        signedUrl,
+        emailSent: emailsSentTo.length > 0,
+        emailNote,
+      });
+    } catch (eRun) {
+      const errMsg = eRun instanceof Error ? eRun.message : String(eRun);
+      await admin
+        .from('backup_runs')
+        .update({
+          finished_at: new Date().toISOString(),
+          status: 'error',
+          error_message: errMsg,
+        })
+        .eq('id', runId);
+      return json({ error: errMsg }, 500);
+    }
+  } catch (e) {
+    return json({ error: e instanceof Error ? e.message : String(e) }, 500);
+  }
+});

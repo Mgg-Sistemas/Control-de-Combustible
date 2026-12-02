@@ -1,8 +1,19 @@
-import React, { useState } from 'react';
-import { Text, TouchableOpacity, View, Platform } from 'react-native';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Linking, Platform, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Screen, Card, SectionTitle } from '../components/ui';
 import { useToast } from '../components/ToastProvider';
 import { useAuth } from '../context/AuthContext';
+import { supabase } from '../lib/supabase';
+import {
+  BackupRunRecord,
+  DIAS_SEMANA_RESPALDO,
+  etiquetaEstadoRespaldo,
+  formatearHora12,
+  formatearTamanoBytes,
+  HORAS_PREDEFINIDAS_RESPALDO,
+  parsearCorreosDestino,
+  toggleDiaRespaldo,
+} from '../lib/backupAuto';
 import { spacing, radius } from '../theme';
 import { useTheme } from '../theme/ThemeContext';
 
@@ -27,6 +38,8 @@ export default function AjustesScreen() {
   // "frank vargas" también existe, por eso se exige ANTONI + VARGAS.
   const esAntoniVargas = nfull.includes('ANTONI') && nfull.includes('VARGAS');
   const puedeBackup = role === 'admin' || esSuperadmin || esAntoniVargas;
+  const esAdmin = role === 'admin';
+
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
   const doBackup = async () => {
@@ -56,6 +69,150 @@ export default function AjustesScreen() {
     }
   };
 
+  // ── Respaldo automático programado en servidor (por correo + bóveda privada) ──
+  const [autoLoaded, setAutoLoaded] = useState(false);
+  const [autoEnabled, setAutoEnabled] = useState(false);
+  const [autoEmailsText, setAutoEmailsText] = useState('');
+  const [autoDays, setAutoDays] = useState<number[]>([1, 3, 5]);
+  const [autoHour, setAutoHour] = useState(6);
+  const [autoMinute, setAutoMinute] = useState(0);
+  const [autoSaving, setAutoSaving] = useState(false);
+  const [autoRunning, setAutoRunning] = useState(false);
+  const [autoStatusMsg, setAutoStatusMsg] = useState<string | null>(null);
+  const [autoRuns, setAutoRuns] = useState<BackupRunRecord[]>([]);
+  const [downloadingPath, setDownloadingPath] = useState<string | null>(null);
+
+  const cargarAutoRespaldo = useCallback(async () => {
+    if (!esAdmin) return;
+    try {
+      const [{ data: cfg }, { data: runs }] = await Promise.all([
+        supabase.from('backup_schedule_config').select('*').eq('id', 1).maybeSingle(),
+        supabase.from('backup_runs').select('*').order('started_at', { ascending: false }).limit(5),
+      ]);
+      if (cfg) {
+        setAutoEnabled(Boolean(cfg.enabled));
+        setAutoEmailsText(Array.isArray(cfg.emails) ? cfg.emails.join(', ') : '');
+        setAutoDays(Array.isArray(cfg.days_of_week) ? cfg.days_of_week : [1, 3, 5]);
+        setAutoHour(Number(cfg.hour_caracas ?? 6));
+        setAutoMinute(Number(cfg.minute_caracas ?? 0));
+      }
+      if (Array.isArray(runs)) {
+        setAutoRuns(runs as BackupRunRecord[]);
+      }
+      setAutoLoaded(true);
+    } catch {
+      // silencioso hasta que exista la tabla
+    }
+  }, [esAdmin]);
+
+  useEffect(() => {
+    cargarAutoRespaldo();
+  }, [cargarAutoRespaldo]);
+
+  const guardarProgramacion = async () => {
+    const { validos, invalidos } = parsearCorreosDestino(autoEmailsText);
+    if (invalidos.length > 0) {
+      toast.error(`Revisa estos correos: ${invalidos.join(', ')}`);
+      return;
+    }
+    if (autoEnabled && validos.length === 0) {
+      toast.error('Escribe al menos un correo destinatario para activar el respaldo automático.');
+      return;
+    }
+    if (autoEnabled && autoDays.length === 0) {
+      toast.error('Elige al menos un día de la semana.');
+      return;
+    }
+
+    setAutoSaving(true);
+    setAutoStatusMsg(null);
+    try {
+      const { data: upd, error } = await supabase
+        .from('backup_schedule_config')
+        .update({
+          enabled: autoEnabled,
+          emails: validos,
+          days_of_week: autoDays,
+          hour_caracas: autoHour,
+          minute_caracas: autoMinute,
+          updated_by: session?.user?.id ?? null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', 1)
+        .select('id');
+
+      if (error) throw error;
+      if (!upd || upd.length === 0) {
+        throw new Error('No tienes permisos de administrador para guardar la programación.');
+      }
+      setAutoEmailsText(validos.join(', '));
+      setAutoStatusMsg(
+        autoEnabled
+          ? `✅ Programación guardada: ${validos.join(', ')} a las ${formatearHora12(autoHour, autoMinute)} (Caracas).`
+          : '✅ Programación guardada (envío automático desactivado).',
+      );
+      toast.success('Programación de respaldo guardada.');
+    } catch (e: any) {
+      const msg = e?.message || 'No se pudo guardar la programación.';
+      setAutoStatusMsg(`❌ ${msg}`);
+      toast.error(msg);
+    } finally {
+      setAutoSaving(false);
+    }
+  };
+
+  const ejecutarPruebaAutoRespaldo = async () => {
+    const { validos, invalidos } = parsearCorreosDestino(autoEmailsText);
+    if (invalidos.length > 0) {
+      toast.error(`Revisa estos correos: ${invalidos.join(', ')}`);
+      return;
+    }
+    setAutoRunning(true);
+    setAutoStatusMsg('⏳ Generando respaldo completo comprimido en el servidor… (puede tardar 1-2 minutos)');
+    try {
+      const { data, error } = await supabase.functions.invoke('auto-backup', {
+        body: {
+          action: 'run_now',
+          test_emails: validos,
+        },
+      });
+      if (error) throw new Error(error.message || 'No se pudo ejecutar el respaldo en el servidor.');
+      if (data?.error) throw new Error(String(data.error));
+
+      const msg = data?.emailNote
+        ? String(data.emailNote)
+        : data?.emailSent
+          ? `✅ Respaldo generado y enviado a ${validos.join(', ')}.`
+          : '📦 Respaldo generado y guardado en la bóveda privada.';
+      setAutoStatusMsg(msg);
+      if (data?.emailSent) toast.success('Respaldo enviado al correo.');
+      else toast.success('Respaldo guardado en bóveda privada.');
+      await cargarAutoRespaldo();
+    } catch (e: any) {
+      const msg = e?.message || 'Error al ejecutar respaldo en servidor.';
+      setAutoStatusMsg(`❌ ${msg}`);
+      toast.error(msg);
+    } finally {
+      setAutoRunning(false);
+    }
+  };
+
+  const descargarRespaldoBoveda = async (storagePath: string) => {
+    setDownloadingPath(storagePath);
+    try {
+      const { data, error } = await supabase.functions.invoke('auto-backup', {
+        body: { action: 'signed_url', storage_path: storagePath },
+      });
+      if (error) throw new Error(error.message);
+      if (data?.error || !data?.signedUrl) throw new Error(data?.error || 'No se pudo generar el enlace.');
+      await Linking.openURL(String(data.signedUrl));
+    } catch (e: any) {
+      toast.error(e?.message || 'No se pudo descargar el respaldo.');
+    } finally {
+      setDownloadingPath(null);
+    }
+  };
+
   return (
     <Screen>
       {/* Apariencia (modo oscuro) y Seguridad (contraseña + huella) viven SOLO en la
@@ -65,7 +222,7 @@ export default function AjustesScreen() {
         <>
           <SectionTitle>Respaldo</SectionTitle>
           <Card>
-            <Text style={{ fontWeight: '700', color: colors.text }}>Respaldo de la base de datos</Text>
+            <Text style={{ fontWeight: '700', color: colors.text }}>Respaldo manual en esta computadora</Text>
             <Text style={{ color: colors.muted, fontSize: 13, marginBottom: spacing.sm }}>
               Descarga un archivo <Text style={{ fontWeight: '800' }}>.sql</Text> con los datos de TODAS las tablas
               (máquinas, jornadas, empleados, pagos, inventario, ventas, compras…), listo para volver a meterlo en
@@ -76,6 +233,230 @@ export default function AjustesScreen() {
               <Text style={{ color: colors.primaryContrast, fontWeight: '800' }}>{backupBusy ? 'Generando…' : '⬇️ Descargar respaldo (.sql)'}</Text>
             </TouchableOpacity>
             {backupMsg ? <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm }}>{backupMsg}</Text> : null}
+          </Card>
+        </>
+      ) : null}
+
+      {esAdmin ? (
+        <>
+          <View style={{ height: spacing.md }} />
+          <SectionTitle>Respaldo automático por correo</SectionTitle>
+          <Card>
+            <Text style={{ fontWeight: '800', color: colors.text, fontSize: 14, marginBottom: 4 }}>
+              📧 Envío automático programado y bóveda privada
+            </Text>
+            <Text style={{ color: colors.muted, fontSize: 12.5, marginBottom: spacing.sm }}>
+              El servidor genera automáticamente el archivo <Text style={{ fontWeight: '800' }}>.sql.gz</Text> comprimido,
+              guarda una copia privada en la nube (últimos 10 respaldos) y lo envía a tu correo en los días y hora que elijas.
+            </Text>
+
+            <TouchableOpacity
+              onPress={() => setAutoEnabled((v) => !v)}
+              activeOpacity={0.8}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 8,
+                paddingVertical: 8,
+                paddingHorizontal: 10,
+                borderRadius: radius.md,
+                backgroundColor: autoEnabled ? colors.successSoftBg : colors.surfaceAlt,
+                borderWidth: 1,
+                borderColor: autoEnabled ? colors.successSoftBorder : colors.border,
+                marginBottom: spacing.sm,
+              }}
+            >
+              <Text style={{ fontSize: 18 }}>{autoEnabled ? '☑️' : '⬜'}</Text>
+              <Text style={{ color: autoEnabled ? colors.successSoftText : colors.text, fontWeight: '800', fontSize: 13 }}>
+                {autoEnabled ? 'Envío automático ACTIVADO' : 'Envío automático DESACTIVADO'}
+              </Text>
+            </TouchableOpacity>
+
+            <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700', marginBottom: 4 }}>
+              Correo(s) destinatario(s) (separados por coma):
+            </Text>
+            <TextInput
+              value={autoEmailsText}
+              onChangeText={setAutoEmailsText}
+              placeholder="ejemplo@gmail.com, otro@empresa.com"
+              placeholderTextColor={colors.muted}
+              autoCapitalize="none"
+              keyboardType="email-address"
+              style={{
+                backgroundColor: colors.surface,
+                borderWidth: 1,
+                borderColor: colors.border,
+                borderRadius: radius.md,
+                paddingHorizontal: spacing.sm,
+                paddingVertical: 8,
+                color: colors.text,
+                fontSize: 13,
+                marginBottom: spacing.sm,
+              }}
+            />
+
+            <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700', marginBottom: 6 }}>
+              Días de la semana:
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.sm }}>
+              {DIAS_SEMANA_RESPALDO.map((d) => {
+                const on = autoDays.includes(d.id);
+                return (
+                  <TouchableOpacity
+                    key={d.id}
+                    onPress={() => setAutoDays((prev) => toggleDiaRespaldo(prev, d.id))}
+                    style={{
+                      borderRadius: radius.pill,
+                      borderWidth: 1,
+                      borderColor: on ? colors.brand : colors.border,
+                      backgroundColor: on ? colors.brand : colors.surfaceAlt,
+                      paddingHorizontal: 12,
+                      paddingVertical: 6,
+                    }}
+                  >
+                    <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
+                      {d.corto}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700', marginBottom: 6 }}>
+              Hora de envío (hora de Caracas):
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.md }}>
+              {HORAS_PREDEFINIDAS_RESPALDO.map((h) => {
+                const on = autoHour === h.hour && autoMinute === h.minute;
+                return (
+                  <TouchableOpacity
+                    key={h.label}
+                    onPress={() => {
+                      setAutoHour(h.hour);
+                      setAutoMinute(h.minute);
+                    }}
+                    style={{
+                      borderRadius: radius.pill,
+                      borderWidth: 1,
+                      borderColor: on ? colors.brand : colors.border,
+                      backgroundColor: on ? colors.brand : colors.surfaceAlt,
+                      paddingHorizontal: 11,
+                      paddingVertical: 6,
+                    }}
+                  >
+                    <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
+                      {h.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+              <TouchableOpacity
+                onPress={guardarProgramacion}
+                disabled={autoSaving || !autoLoaded}
+                style={{
+                  flex: 1,
+                  minWidth: 160,
+                  backgroundColor: colors.primary,
+                  borderRadius: radius.md,
+                  paddingVertical: 11,
+                  alignItems: 'center',
+                  opacity: autoSaving ? 0.6 : 1,
+                }}
+              >
+                <Text style={{ color: colors.primaryContrast, fontWeight: '800', fontSize: 13 }}>
+                  {autoSaving ? 'Guardando…' : '💾 Guardar programación'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={ejecutarPruebaAutoRespaldo}
+                disabled={autoRunning}
+                style={{
+                  flex: 1,
+                  minWidth: 180,
+                  backgroundColor: colors.accent,
+                  borderRadius: radius.md,
+                  paddingVertical: 11,
+                  alignItems: 'center',
+                  opacity: autoRunning ? 0.6 : 1,
+                }}
+              >
+                <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 13 }}>
+                  {autoRunning ? '⏳ Generando respaldo…' : '📧 Generar y enviar prueba ahora'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {autoStatusMsg ? (
+              <Text style={{ color: colors.text, fontSize: 12, marginTop: spacing.sm, fontWeight: '600' }}>
+                {autoStatusMsg}
+              </Text>
+            ) : null}
+
+            {autoRuns.length > 0 ? (
+              <View style={{ marginTop: spacing.md, paddingTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border, gap: 6 }}>
+                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12.5 }}>
+                  Últimos respaldos en servidor:
+                </Text>
+                {autoRuns.map((run) => {
+                  const est = etiquetaEstadoRespaldo(run.status);
+                  const fechaFmt = new Date(run.started_at).toLocaleString('es-VE', {
+                    day: '2-digit',
+                    month: '2-digit',
+                    year: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  });
+                  return (
+                    <View
+                      key={run.id}
+                      style={{
+                        backgroundColor: colors.surfaceAlt,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        borderRadius: radius.sm,
+                        padding: 8,
+                        gap: 3,
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>
+                          {est.icono} {est.texto} · {fechaFmt}
+                        </Text>
+                        {run.storage_path ? (
+                          <TouchableOpacity
+                            onPress={() => descargarRespaldoBoveda(run.storage_path!)}
+                            disabled={downloadingPath === run.storage_path}
+                            style={{
+                              backgroundColor: colors.surface,
+                              borderWidth: 1,
+                              borderColor: colors.brand,
+                              borderRadius: radius.pill,
+                              paddingHorizontal: 10,
+                              paddingVertical: 3,
+                            }}
+                          >
+                            <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11 }}>
+                              {downloadingPath === run.storage_path ? '⏳…' : '⬇️ Descargar (.sql.gz)'}
+                            </Text>
+                          </TouchableOpacity>
+                        ) : null}
+                      </View>
+                      <Text style={{ color: colors.muted, fontSize: 11 }}>
+                        {run.trigger_kind === 'cron' ? '⏰ Automático' : '🧪 Prueba manual'} · {run.tablas_ok} tablas · {(Number(run.total_filas) || 0).toLocaleString('es-VE')} filas · {formatearTamanoBytes(run.bytes_gz)} comprimido
+                      </Text>
+                      {run.error_message ? (
+                        <Text style={{ color: colors.muted, fontSize: 11 }} numberOfLines={2}>
+                          {run.error_message}
+                        </Text>
+                      ) : null}
+                    </View>
+                  );
+                })}
+              </View>
+            ) : null}
           </Card>
         </>
       ) : null}
