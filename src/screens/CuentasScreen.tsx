@@ -8983,6 +8983,36 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                           </View>
                         </View>
 
+                        {f.items && f.items.length > 0 ? (
+                          <View style={{ marginTop: 6, padding: 6, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, gap: 2 }}>
+                            <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11 }}>🍽️ Detalle por plato:</Text>
+                            {f.items.map((it, idxIt) => {
+                              const nomPlato = it.plato
+                                ? it.plato
+                                : it.categoria === 'desayuno'
+                                  ? 'Desayuno'
+                                  : it.categoria === 'almuerzo'
+                                    ? 'Almuerzo'
+                                    : it.categoria === 'lunch'
+                                      ? 'Lunch'
+                                      : it.categoria === 'cena'
+                                        ? 'Cena'
+                                        : it.categoria;
+                              return (
+                                <View key={`it-${idxIt}`} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                                  <Text style={{ color: colors.text, fontSize: 11.5, flex: 1 }}>
+                                    • {nomPlato}: {it.cantidad} × {it.precio !== null ? usd(it.precio) : '⚠️ Sin precio'}
+                                    {!it.seCobra ? ' (interno)' : ''}
+                                  </Text>
+                                  <Text style={{ color: it.seCobra ? colors.brandText : colors.muted, fontWeight: '800', fontSize: 11.5 }}>
+                                    {it.precio !== null ? usd(it.monto) : '—'}
+                                  </Text>
+                                </View>
+                              );
+                            })}
+                          </View>
+                        ) : null}
+
                         {existenteRaw ? (
                           <View style={{ marginTop: spacing.xs, padding: spacing.xs, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, gap: 4 }}>
                             <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>
