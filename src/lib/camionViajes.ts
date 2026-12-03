@@ -1,4 +1,5 @@
 import { supabase, selectAllRows } from './supabase';
+import { leerTodoEnParalelo } from './paginarParalelo';
 import { esRolListero } from './rolListero';
 import { jornadaDeFecha, jornadaWindowISO } from './caracasDay';
 import { unidadTarifa, type UnidadTarifaViaje } from './tarifaViajeUnidad';
@@ -317,6 +318,51 @@ function esColumnaQueFalta(e: any): boolean {
 }
 
 /**
+ * ⚡ LECTURA DE VIAJES EN PARALELO (03-dic-2026).
+ *
+ * Misma lectura que `selectAllRows('camion_viajes', …)` —mismas filas, mismo
+ * orden por `id`, sin repetidos— pero la primera página trae el conteo y el resto
+ * se pide a la vez, con reintento ante un fallo de red. Si lo leído no cuadra con
+ * el conteo, vuelve a la lectura secuencial de siempre (`respaldoSecuencial`).
+ * Un error de la base (p. ej. 42703, columna que no existe) NO se reintenta: sube
+ * tal cual para que `leerViajes` baje su escalera de columnas como siempre.
+ */
+async function selectAllViajes(columns: string, filtro?: (q: any) => any): Promise<any[]> {
+  return leerTodoEnParalelo<any>({
+    pedirPagina: async (desde, hasta, conConteo) => {
+      let q: any = supabase.from('camion_viajes').select(columns, conConteo ? { count: 'exact' } : undefined);
+      if (filtro) q = filtro(q);
+      q = q.order('id', { ascending: true }).range(desde, hasta);
+      const { data, error, count } = await q;
+      if (error) throw error;
+      return { rows: data ?? [], count: count ?? null };
+    },
+    respaldoSecuencial: () => selectAllRows('camion_viajes', columns, filtro),
+    claveFila: (r: any) => (r?.id != null ? String(r.id) : null),
+    // Un error de la base trae `code` (42703, PGRST…): reintentar no lo arregla.
+    // Un corte de red no lo trae («Failed to fetch»): ese sí se reintenta.
+    noReintentar: (e: any) => !!e?.code || esColumnaQueFalta(e),
+  });
+}
+
+/**
+ * Cuántos viajes hay AHORA en la base para un rango (un solo conteo, sin bajar
+ * filas). Sirve para comprobar, justo antes de sacar un reporte, que lo que hay
+ * cargado en pantalla es todo. `null` = no se pudo contar (no se bloquea nada).
+ */
+export async function contarViajesRango(desdeISO: string, hastaExclusivoISO?: string): Promise<number | null> {
+  try {
+    let q: any = supabase.from('camion_viajes').select('id', { count: 'exact', head: true }).gte('registered_at', desdeISO);
+    if (hastaExclusivoISO) q = q.lt('registered_at', hastaExclusivoISO);
+    const { count, error } = await q;
+    if (error || count == null) return null;
+    return count;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Lee viajes pidiendo las columnas de obra, y si no están, sin ellas.
  *
  * El interruptor solo se apaga cuando el SEGUNDO intento funciona: si fallara
@@ -325,7 +371,7 @@ function esColumnaQueFalta(e: any): boolean {
  */
 async function leerViajes(filtro?: (q: any) => any): Promise<any[]> {
   try {
-    const data = await selectAllRows('camion_viajes', colsViaje(), filtro);
+    const data = await selectAllViajes(colsViaje(), filtro);
     if (hayColumnasDeObra === null) hayColumnasDeObra = true;
     if (hayColumnasDeTique === null) hayColumnasDeTique = true;
     if (hayColumnasDePeso === null) hayColumnasDePeso = true;
@@ -342,8 +388,7 @@ async function leerViajes(filtro?: (q: any) => any): Promise<any[]> {
     // quedaría sin viajes. Los viajes antiguos siguen leyéndose igual.
     if (hayColumnasDeResponsable !== false) {
       try {
-        const data = await selectAllRows('camion_viajes',
-          [SELECT_COLS, COLS_OBRA, COLS_TIQUE, COLS_PESO, COLS_TIPO, COLS_FRENTE, COLS_CLASIFICACION].join(', '), filtro);
+        const data = await selectAllViajes([SELECT_COLS, COLS_OBRA, COLS_TIQUE, COLS_PESO, COLS_TIPO, COLS_FRENTE, COLS_CLASIFICACION].join(', '), filtro);
         hayColumnasDeResponsable = false;
         hayColumnasDeObra = true;
         hayColumnasDeTique = true;
@@ -360,7 +405,7 @@ async function leerViajes(filtro?: (q: any) => any): Promise<any[]> {
     // ESCALÓN -3: sin sentido / material / proyecto_operacion.
     if (hayColumnasDeClasificacion !== false) {
       try {
-        const data = await selectAllRows('camion_viajes', `${SELECT_COLS}, ${COLS_OBRA}, ${COLS_TIQUE}, ${COLS_PESO}, ${COLS_TIPO}, ${COLS_FRENTE}`, filtro);
+        const data = await selectAllViajes(`${SELECT_COLS}, ${COLS_OBRA}, ${COLS_TIQUE}, ${COLS_PESO}, ${COLS_TIPO}, ${COLS_FRENTE}`, filtro);
         hayColumnasDeClasificacion = false;
         hayColumnasDeFrente = true;
         hayColumnasDeTipo = true;
@@ -377,7 +422,7 @@ async function leerViajes(filtro?: (q: any) => any): Promise<any[]> {
     // ESCALÓN -2: sin el frente de trabajo, que es lo más nuevo de todo.
     if (hayColumnasDeFrente !== false) {
       try {
-        const data = await selectAllRows('camion_viajes', `${SELECT_COLS}, ${COLS_OBRA}, ${COLS_TIQUE}, ${COLS_PESO}, ${COLS_TIPO}`, filtro);
+        const data = await selectAllViajes(`${SELECT_COLS}, ${COLS_OBRA}, ${COLS_TIQUE}, ${COLS_PESO}, ${COLS_TIPO}`, filtro);
         hayColumnasDeFrente = false;
         hayColumnasDeTipo = true;
         hayColumnasDePeso = true;
@@ -393,7 +438,7 @@ async function leerViajes(filtro?: (q: any) => any): Promise<any[]> {
     // ESCALÓN -1: sin el tipo de viaje (ni el frente, que llegó después).
     if (hayColumnasDeTipo !== false) {
       try {
-        const data = await selectAllRows('camion_viajes', `${SELECT_COLS}, ${COLS_OBRA}, ${COLS_TIQUE}, ${COLS_PESO}`, filtro);
+        const data = await selectAllViajes(`${SELECT_COLS}, ${COLS_OBRA}, ${COLS_TIQUE}, ${COLS_PESO}`, filtro);
         hayColumnasDeFrente = false;
         hayColumnasDeTipo = false;
         hayColumnasDePeso = true;
@@ -410,7 +455,7 @@ async function leerViajes(filtro?: (q: any) => any): Promise<any[]> {
     // llegaron después). Obra y ticketera pueden estar perfectamente.
     if (hayColumnasDePeso !== false) {
       try {
-        const data = await selectAllRows('camion_viajes', `${SELECT_COLS}, ${COLS_OBRA}, ${COLS_TIQUE}`, filtro);
+        const data = await selectAllViajes(`${SELECT_COLS}, ${COLS_OBRA}, ${COLS_TIQUE}`, filtro);
         hayColumnasDePeso = false;
         hayColumnasDeTipo = false;
         hayColumnasDeFrente = false;
@@ -427,7 +472,7 @@ async function leerViajes(filtro?: (q: any) => any): Promise<any[]> {
     // llegaron en ese orden). La obra puede estar.
     if (hayColumnasDeTique !== false) {
       try {
-        const data = await selectAllRows('camion_viajes', `${SELECT_COLS}, ${COLS_OBRA}`, filtro);
+        const data = await selectAllViajes(`${SELECT_COLS}, ${COLS_OBRA}`, filtro);
         hayColumnasDeTique = false;
         hayColumnasDePeso = false;
         hayColumnasDeTipo = false;
@@ -441,7 +486,7 @@ async function leerViajes(filtro?: (q: any) => any): Promise<any[]> {
     }
 
     // ESCALÓN 2: pelado. Si esto también falla, el problema no eran las columnas.
-    const data = await selectAllRows('camion_viajes', SELECT_COLS, filtro);
+    const data = await selectAllViajes(SELECT_COLS, filtro);
     hayColumnasDeObra = false;
     hayColumnasDeTique = false;
     hayColumnasDePeso = false;
