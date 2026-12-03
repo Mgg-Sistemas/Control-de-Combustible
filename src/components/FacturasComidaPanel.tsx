@@ -14,7 +14,7 @@ import {
   ESTADO_FACTURA, FacturaComida, FiltroFacturas, PagoComida, dmy, estadoFactura, filtrarFacturas, numeroFactura,
   pagosDe, periodoTexto, resumenFacturas, textoPago, urlComprobanteSegura, usd,
 } from '../lib/comidaFacturas';
-import { anularFacturaComida, anularPagoComida, cargarFacturasYPagos, MSG_SIN_TABLA } from '../lib/comidaFacturasDb';
+import { anularFacturaComida, anularPagoComida, cargarFacturasEnPorCobrar, cargarFacturasYPagos, MSG_SIN_TABLA } from '../lib/comidaFacturasDb';
 import { CSS_FACTURA_COMIDA, cuerpoFacturaComida, tituloFacturaComida } from '../lib/comidaFacturaHtml';
 import { PagoComidaModal } from './PagoComidaModal';
 
@@ -27,6 +27,7 @@ export function FacturasComidaPanel({ visible, onClose, modo, hoy }: {
   const { colors } = useTheme();
   const [facturas, setFacturas] = useState<FacturaComida[]>([]);
   const [pagos, setPagos] = useState<PagoComida[]>([]);
+  const [enPorCobrar, setEnPorCobrar] = useState<Set<string>>(new Set());
   const [sinTabla, setSinTabla] = useState(false);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,14 +42,14 @@ export function FacturasComidaPanel({ visible, onClose, modo, hoy }: {
   const cargar = useCallback(async () => {
     setCargando(true);
     try {
-      const r = await cargarFacturasYPagos();
-      setFacturas(r.facturas); setPagos(r.pagos); setSinTabla(r.sinTabla); setError(null);
+      const [r, espejo] = await Promise.all([cargarFacturasYPagos(), cargarFacturasEnPorCobrar()]);
+      setFacturas(r.facturas); setPagos(r.pagos); setSinTabla(r.sinTabla); setEnPorCobrar(espejo); setError(null);
     } catch (e: any) {
       setError(`No se pudieron leer las facturas (${e?.message ?? 'revisa la conexión'}).`);
     } finally { setCargando(false); }
   }, []);
   useEffect(() => { if (visible) cargar(); }, [visible, cargar]);
-  useRealtimeRefresh(['comida_facturas', 'comida_pagos'], () => { if (visible) cargar(); });
+  useRealtimeRefresh(['comida_facturas', 'comida_pagos', 'cuentas'], () => { if (visible) cargar(); });
 
   const lista = useMemo(() => filtrarFacturas(facturas, pagos, filtro, q), [facturas, pagos, filtro, q]);
   const tot = useMemo(() => resumenFacturas(facturas, pagos), [facturas, pagos]);
@@ -147,6 +148,9 @@ export function FacturasComidaPanel({ visible, onClose, modo, hoy }: {
                 <TouchableOpacity onPress={() => setAbierta(open ? null : f.id)} style={{ padding: spacing.sm }}>
                   <Text style={{ color: colors.text, fontWeight: '900', fontSize: 17 }}>{f.cuenta_clase === 'contacto' ? '📇' : '🏢'} {f.cuenta_nombre}</Text>
                   <Text style={{ color: colors.text, fontSize: 14, marginTop: 2 }}>📅 Comidas {periodoTexto(f.desde, f.hasta)} · {f.comidas} comida(s)</Text>
+                  {enPorCobrar.has(f.id) ? (
+                    <Text style={{ color: colors.infoSoftText, fontWeight: '800', fontSize: 12, marginTop: 2 }}>🍽️ En Por Cobrar · los abonos se registran allá</Text>
+                  ) : null}
                   <Text style={{ color: colors.text, fontSize: 15, marginTop: 4 }}>
                     Total <Text style={{ fontWeight: '900' }}>{usd(f.monto_usd)}</Text> · Pagado <Text style={{ fontWeight: '900', color: colors.success }}>{usd(pagado)}</Text>
                     {estado !== 'anulada' ? <> · Falta <Text style={{ fontWeight: '900', color: falta > 0 ? colors.danger : colors.success }}>{usd(falta)}</Text></> : null}

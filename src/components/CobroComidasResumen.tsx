@@ -37,7 +37,7 @@ import {
   ESTADO_FACTURA, FacturaComida, PagoComida, diferenciaDesdeFactura, estadoFactura, facturasQueTocan, filaNuevaFactura,
   numeroFactura, periodoTexto, sePuedeFacturar,
 } from '../lib/comidaFacturas';
-import { cargarFacturasYPagos, emitirFactura } from '../lib/comidaFacturasDb';
+import { cargarFacturasEnPorCobrar, cargarFacturasYPagos, emitirFactura } from '../lib/comidaFacturasDb';
 import { FacturasComidaPanel } from './FacturasComidaPanel';
 import { PagoComidaModal } from './PagoComidaModal';
 
@@ -107,6 +107,8 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
   // 🧾 Facturas y pagos (03-nov-2026): lo facturado se congela; acá se ve si se pagó.
   const [facturas, setFacturas] = useState<FacturaComida[]>([]);
   const [pagosF, setPagosF] = useState<PagoComida[]>([]);
+  // 🍽️ Facturas que ya se espejaron en Por Cobrar (02-dic-2026).
+  const [enPorCobrar, setEnPorCobrar] = useState<Set<string>>(new Set());
   const [sinTablaFact, setSinTablaFact] = useState(false);
   const [facturasOpen, setFacturasOpen] = useState(false);
   const [porFacturar, setPorFacturar] = useState<CuentaComida | null>(null);
@@ -116,12 +118,12 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
   const [pagandoF, setPagandoF] = useState<FacturaComida | null>(null);
   const cargarFacturas = useCallback(async () => {
     try {
-      const r = await cargarFacturasYPagos();
-      setFacturas(r.facturas); setPagosF(r.pagos); setSinTablaFact(r.sinTabla);
+      const [r, espejo] = await Promise.all([cargarFacturasYPagos(), cargarFacturasEnPorCobrar()]);
+      setFacturas(r.facturas); setPagosF(r.pagos); setSinTablaFact(r.sinTabla); setEnPorCobrar(espejo);
     } catch { /* sin facturas no se bloquea el cobro: solo no se ve el estado */ }
   }, []);
   useEffect(() => { cargarFacturas(); }, [cargarFacturas]);
-  useRealtimeRefresh(['comida_facturas', 'comida_pagos'], () => { cargarFacturas(); });
+  useRealtimeRefresh(['comida_facturas', 'comida_pagos', 'cuentas'], () => { cargarFacturas(); });
 
   const facturar = async () => {
     if (!porFacturar) return;
@@ -130,7 +132,7 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
     const r = await emitirFactura(filaNuevaFactura(porFacturar, desde, hasta, etiquetaItem, notaFactura));
     setEmitiendo(false);
     if (!r.ok) { setAvisoFactura(`⚠️ ${r.error}`); return; }
-    setAvisoFactura(`✅ Factura ${numeroFactura(r.data.numero)} hecha: ${porFacturar.nombre}, ${usd(porFacturar.monto)}. Ya aparece en «🧾 Facturas y pagos».`);
+    setAvisoFactura(`✅ Factura ${numeroFactura(r.data.numero)} hecha: ${porFacturar.nombre}, ${usd(porFacturar.monto)}. Ya está en Por Cobrar y en «🧾 Facturas y pagos».`);
     setPorFacturar(null);
     setNotaFactura('');
     cargarFacturas();
@@ -338,7 +340,7 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
                   return (
                     <TouchableOpacity onPress={() => { setPorFacturar(c); setNotaFactura(''); setAvisoFactura(null); }}
                       style={{ marginTop: 4, borderWidth: 1, borderStyle: 'dashed', borderColor: colors.brand, borderRadius: radius.md, padding: spacing.sm, alignItems: 'center' }}>
-                      <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>🧾 Facturar {periodoTexto(desde, hasta)} · {usd(c.monto)}</Text>
+                      <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>📤 Enviar a Por Cobrar · {periodoTexto(desde, hasta)} · {usd(c.monto)}</Text>
                     </TouchableOpacity>
                   );
                 }
@@ -351,6 +353,11 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
                       <Text style={{ color: ui.color, fontWeight: '900', fontSize: 13 }}>
                         {ui.icon} {ui.texto}{e.falta > 0 ? ` · faltan ${usd(e.falta)}` : ''} · {numeroFactura(f.numero)} {periodoTexto(f.desde, f.hasta)} · {usd(f.monto_usd)}
                       </Text>
+                      {enPorCobrar.has(f.id) ? (
+                        <Text style={{ color: colors.infoSoftText, fontSize: 12, fontWeight: '800', marginTop: 2 }}>
+                          🍽️ Ya está en Por Cobrar: los abonos se registran allá y se reflejan aquí.
+                        </Text>
+                      ) : null}
                       {dif !== 0 ? (
                         <Text style={{ color: colors.warning, fontSize: 12, marginTop: 2 }}>
                           ⚠️ Desde que se facturó, lo entregado en estos días {dif > 0 ? 'subió' : 'bajó'} {usd(Math.abs(dif))} (hoy da {usd(c.monto)}). La factura sigue en {usd(f.monto_usd)}.
@@ -400,7 +407,7 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
         <Modal visible transparent animationType="fade" onRequestClose={() => setPorFacturar(null)}>
           <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', padding: spacing.md, zIndex: 9999 }}>
             <View style={{ backgroundColor: colors.background, borderRadius: radius.md, padding: spacing.md, maxWidth: 520, width: '100%', alignSelf: 'center' }}>
-              <Text style={{ color: colors.text, fontWeight: '900', fontSize: 18 }}>🧾 Hacer la factura</Text>
+              <Text style={{ color: colors.text, fontWeight: '900', fontSize: 18 }}>📤 Enviar a Por Cobrar</Text>
               <Text style={{ color: colors.text, fontSize: 16, marginTop: spacing.sm, lineHeight: 23 }}>
                 A <Text style={{ fontWeight: '900' }}>{porFacturar.nombre}</Text> por las comidas {periodoTexto(desde, hasta)}:{' '}
                 <Text style={{ fontWeight: '900' }}>{porFacturar.cobradas} comida(s) · {usd(porFacturar.monto)}</Text>.
@@ -411,8 +418,9 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
                 </Text>
               ) : null}
               <Text style={{ color: colors.muted, fontSize: 12, marginTop: 6 }}>
-                Al hacerla, el monto queda fijo: si después se agregan o corrigen comidas de esos días, la factura no cambia y aquí se avisa la diferencia.
-                La cocina la verá en «🧾 Facturas» y podrá marcar cuando paguen.
+                Al enviarla se crea la factura y su cuenta en Por Cobrar, con el mismo monto. El monto queda fijo: si después se
+                agregan o corrigen comidas de esos días, la factura no cambia y aquí se avisa la diferencia. Los abonos se
+                registran en Por Cobrar y se reflejan aquí, en «🧾 Facturas y pagos».
               </Text>
               <TextInput value={notaFactura} onChangeText={setNotaFactura} placeholder="Nota (opcional)" placeholderTextColor={colors.muted}
                 style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, color: colors.text, marginTop: spacing.sm }} />
@@ -422,7 +430,7 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
                   <Text style={{ color: colors.text, fontWeight: '800' }}>Cancelar</Text>
                 </TouchableOpacity>
                 <TouchableOpacity onPress={facturar} disabled={emitiendo} style={{ flex: 2, backgroundColor: colors.brand, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center', opacity: emitiendo ? 0.6 : 1 }}>
-                  <Text style={{ color: colors.brandContrast, fontWeight: '900' }}>{emitiendo ? 'Guardando…' : '✅ Sí, hacer la factura'}</Text>
+                  <Text style={{ color: colors.brandContrast, fontWeight: '900' }}>{emitiendo ? 'Guardando…' : '✅ Sí, enviar a Por Cobrar'}</Text>
                 </TouchableOpacity>
               </View>
             </View>

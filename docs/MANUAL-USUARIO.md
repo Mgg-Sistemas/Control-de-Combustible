@@ -3174,8 +3174,8 @@ Toca **«🙈 Ocultar»** en las empresas que ya no se usan y **«👁️ Mostra
 
 #### 🧾💵 Facturas de comida y quién pagó (03/11/2026)
 
-**Hacer la factura (oficina, permiso completo).** En **«💵 Cobro de comidas»** elige las fechas y, en cada empresa o
-contacto, toca **«🧾 Facturar del … al …»**. Se confirma y queda una factura con **número (COM-0001…)**, a quién, de qué
+**Enviar a Por Cobrar (oficina, permiso completo).** En **«💵 Cobro de comidas»** elige las fechas y, en cada empresa o
+contacto, toca **«📤 Enviar a Por Cobrar»**. Se confirma y queda una factura con **número (COM-0001…)**, a quién, de qué
 días, cuántas comidas y **el monto de ese momento**, que ya no cambia. Si después se agregan o corrigen comidas de esos
 días, la tarjeta avisa la diferencia. Las comidas sin precio no entran (se avisa antes). La nómina propia (consumo
 interno) no se factura.
@@ -3197,7 +3197,25 @@ La cocina tiene en su teléfono el botón verde **«🧾 Facturas de comida · �
 pagos, pero no hace ni anula facturas.
 
 **Nada se borra.** Una factura o un pago equivocado se **anula** con motivo (solo con permiso completo) y queda a la
-vista, tachado. No deja hacer dos facturas de los mismos días a la misma cuenta ni pagar más de lo que falta.
+vista, tachado. No deja hacer dos facturas de los mismos días a la misma cuenta ni pagar más de lo que falta. Desde el
+**02/12/2026** una factura **con pagos vigentes no se puede anular**: primero se anulan los pagos.
+
+#### 🍽️ La factura de comida en Por Cobrar (02/12/2026)
+
+Al **«📤 Enviar a Por Cobrar»** una cuenta del cobro de comidas se crea la factura **y también una cuenta por cobrar** en
+**Compras → 💰 Por cobrar**, por el mismo monto, con el nombre de la empresa y la etiqueta **«🍽️ Comida · COM-0001»**.
+
+- En Por Cobrar esa cuenta es **solo para abonar**: se registra el abono (con su comprobante) y el pago se refleja en
+  Comidas. **No se edita, no se anula y no se marca pagada desde Por Cobrar**: el monto, el documento y el estado mandan
+  desde **Distribución de comida**.
+- Los dos lados quedan iguales: si se **quita un abono** en Por Cobrar, el pago queda **anulado** en Comidas; y si se
+  anula un pago o una factura en Comidas, se refleja en Por Cobrar (la cuenta de una factura anulada queda anulada y no
+  se borra).
+- En **«🧾 Facturas y pagos»** cada factura ya enviada avisa **«🍽️ En Por Cobrar»**.
+- Si la factura se anula, su cuenta de Por Cobrar **no se borra**: queda anulada a la vista.
+
+> Las cuentas de comida no mueven **Caja** por ahora. Los abonos se guardan en la cuenta por cobrar y en el pago de
+> comida; la conciliación con Caja se hará cuando se resuelva su inconsistencia pendiente.
 
 #### 🧺 Registrar varias comidas de una vez (05/10/2026)
 

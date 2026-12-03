@@ -24,6 +24,21 @@ export async function cargarFacturasYPagos(): Promise<{ facturas: FacturaComida[
   return { facturas: (f.data ?? []).map(numF), pagos: (p.data ?? []).map(numP), sinTabla: false };
 }
 
+/**
+ * Qué facturas de comida ya están espejadas en Por Cobrar (02-dic-2026).
+ * Si el usuario no tiene permiso de Cuentas, la RLS devuelve 0 filas y el aviso
+ * simplemente no aparece: no se bloquea nada.
+ */
+export async function cargarFacturasEnPorCobrar(): Promise<Set<string>> {
+  const { data, error } = await supabase
+    .from('cuentas')
+    .select('comida_factura_id')
+    .not('comida_factura_id', 'is', null)
+    .limit(5000);
+  if (error || !data) return new Set();
+  return new Set(data.map((r: any) => String(r.comida_factura_id)));
+}
+
 type R<T> = { ok: true; data: T } | { ok: false; error: string };
 const fallo = (error: any, sinPermiso: string): { ok: false; error: string } => {
   if (esTablaFaltante(error)) return { ok: false, error: MSG_SIN_TABLA };

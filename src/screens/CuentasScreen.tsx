@@ -25,6 +25,7 @@ import { DesgloseProveedoresCxp } from '../components/DesgloseProveedoresCxp';
 import { OrderLinkPicker, SupplierListPicker } from '../components/SelectoresComprasList';
 import { NotaEspera, TABLA_NOTAS_ESPERA, notasPorCuenta, ultimaNotaActiva } from '../lib/cuentaNotasEspera';
 import { ConfigBanner } from '../components/ConfigBanner';
+import { AVISO_CUENTA_COMIDA, esCuentaDeComida, etiquetaOrigenComida, puedeAccionCuenta } from '../lib/comidaPorCobrar';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { usePermisosAprobacion } from '../lib/permisosAprobacion';
@@ -2222,7 +2223,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     await supabase
       .from('cuentas')
       .update({
-        ...(c.estado === 'pagada' ? { estado: 'pendiente', settled_by: null, settled_at: null } : {}),
+        ...(c.estado === 'pagada' && !esCuentaDeComida(c) ? { estado: 'pendiente', settled_by: null, settled_at: null } : {}),
         nota: notaConEvDel,
         updated_at: nowISO(),
       })
@@ -4101,6 +4102,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           const dias = c.fecha_vencimiento ? diasEntre(hoy, c.fecha_vencimiento) : null;
           const vencida = c.situacion === 'vencida';
           const abiertas = c.situacion !== 'pagada' && c.situacion !== 'anulada';
+          // 🍽️ Cuenta espejo de una factura de comida: solo abonos (02-dic-2026).
+          const esComida = esCuentaDeComida(c);
           return (
             <ExpandableCard
               key={c.id}
@@ -4219,6 +4222,13 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                         🏢 {c.empresaNombre}
                       </Text>
                     </View>
+                    {esComida ? (
+                      <View style={{ backgroundColor: colors.infoSoftBg, borderWidth: 1, borderColor: colors.infoSoftBorder, borderRadius: radius.sm, paddingHorizontal: 6, paddingVertical: 1 }}>
+                        <Text style={{ color: colors.infoSoftText, fontSize: 10, fontWeight: '800' }}>
+                          {etiquetaOrigenComida(c.documento)}
+                        </Text>
+                      </View>
+                    ) : (
                     <TouchableOpacity
                       onPress={(e) => {
                         e?.stopPropagation?.();
@@ -4253,10 +4263,18 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                             : '⚠️ Sin factura'}
                       </Text>
                     </TouchableOpacity>
+                    )}
                     <Text style={{ color: colors.muted, fontSize: 12, flex: 1, minWidth: 120 }} numberOfLines={1}>
                       {c.concepto}{c.documento ? ` · ${c.documento}` : ''}
                     </Text>
                   </View>
+                  {esComida ? (
+                    <View style={{ marginTop: 4, backgroundColor: colors.infoSoftBg, borderWidth: 1, borderColor: colors.infoSoftBorder, borderRadius: radius.sm, paddingHorizontal: 8, paddingVertical: 4 }}>
+                      <Text style={{ color: colors.infoSoftText, fontSize: 11, fontWeight: '700' }}>
+                        {AVISO_CUENTA_COMIDA}
+                      </Text>
+                    </View>
+                  ) : null}
 
                   {/* Productos a solicitar visibles de una vez en la tarjeta */}
                   {tipo === 'por_pagar' && c.traza.items.length > 0 ? (
@@ -5232,6 +5250,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                   <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: spacing.sm, flexWrap: 'wrap' }}>
                     {puedeOperarCxp ? (
                       <>
+                        {puedeAccionCuenta(esComida, 'subirFactura') ? (
                         <TouchableOpacity
                           onPress={() => abrirSubirFactura(c)}
                           style={{
@@ -5249,6 +5268,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                             {c.tieneFacturaSubida ? '🧾 Editar / + Fotos Factura' : '🧾 Subir Factura(s)'}
                           </Text>
                         </TouchableOpacity>
+                        ) : null}
+                        {puedeAccionCuenta(esComida, 'subirComprobante') ? (
                         <TouchableOpacity
                           onPress={() => abrirSubirComprobante(c)}
                           style={{
@@ -5266,6 +5287,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                             {extraerReciboPagoCuenta(c)?.url ? '💳 Editar / + Fotos Comprobante' : '📤 Subir Comprobante(s) de Pago'}
                           </Text>
                         </TouchableOpacity>
+                        ) : null}
                         {tipo === 'por_pagar' ? (
                           <TouchableOpacity
                             onPress={() => abrirEditorItemsCxp(c)}
@@ -5317,24 +5339,32 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                               <Text style={{ color: colors.infoSoftText, fontWeight: '900', fontSize: 13 }}>👔 Autorizar Pago</Text>
                             </TouchableOpacity>
                           ) : null}
+                          {puedeAccionCuenta(esComida, 'marcarPagada') ? (
                           <TouchableOpacity onPress={() => marcarPagada(c)} style={{ flexGrow: 1, backgroundColor: colors.successSoftBg, borderWidth: 1, borderColor: colors.successSoftBorder, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
                             <Text style={{ color: colors.successSoftText, fontWeight: '800', fontSize: 13 }}>✅ Marcar pagada</Text>
                           </TouchableOpacity>
+                          ) : null}
+                          {puedeAccionCuenta(esComida, 'registrarAbono') ? (
                           <TouchableOpacity onPress={() => abrirAbono(c)} style={{ flexGrow: 1, backgroundColor: colors.accent, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
                             <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 13 }}>💵 Registrar abono</Text>
                           </TouchableOpacity>
+                          ) : null}
+                          {puedeAccionCuenta(esComida, 'editar') ? (
                           <TouchableOpacity onPress={() => abrirEdicion(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
                             <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>✎ Editar</Text>
                           </TouchableOpacity>
+                          ) : null}
+                          {puedeAccionCuenta(esComida, 'anular') ? (
                           <TouchableOpacity onPress={() => anular(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.danger, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
                             <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 13 }}>⛔ Anular</Text>
                           </TouchableOpacity>
+                          ) : null}
                         </>
-                      ) : (
+                      ) : !esComida ? (
                         <TouchableOpacity onPress={() => reabrir(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
                           <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>↩ Volver a pendiente</Text>
                         </TouchableOpacity>
-                      )}
+                      ) : null}
                     </View>
                   ) : null}
                 </>

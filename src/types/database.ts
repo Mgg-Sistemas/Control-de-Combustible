@@ -2090,6 +2090,9 @@ export interface Cuenta {
   company_id: string | null;    // 'por_cobrar' del catálogo companies (o null si es por nombre)
   client_id?: string | null;    // 'por_cobrar' nacida en Ventas (catálogo contactos)
   sale_id?: string | null;      // venta que originó la cuenta por cobrar
+  /** Factura de comida que esta cuenta ESPEJA (02-dic-2026). No es null → solo
+   *  se registran abonos acá; monto/estado/documento mandan desde Comidas. */
+  comida_factura_id?: string | null;
   /** Nombre libre de la contraparte cuando NO viene del catálogo (p. ej. empresa
    *  de mangueras): una 'por_cobrar' vale con company_id O con contraparte. */
   contraparte: string | null;
@@ -2129,6 +2132,8 @@ export interface CuentaAbono {
   metodo: string | null;          // efectivo / transferencia / cheque…
   referencia: string | null;
   nota: string | null;
+  /** Pago de comida que este abono ESPEJA (02-dic-2026): borrarlo anula el pago. */
+  comida_pago_id?: string | null;
   created_by: string | null;
   created_at: string;
 }

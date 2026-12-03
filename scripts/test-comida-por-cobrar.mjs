@@ -1,0 +1,110 @@
+/*
+ * 🍽️ COMIDAS ↔ POR COBRAR (02-dic-2026).
+ *
+ * Blinda lo que ve el usuario cuando una factura de comida se espeja como
+ * cuenta por cobrar:
+ *   · la cuenta se reconoce por `comida_factura_id` y muestra su origen;
+ *   · en Por Cobrar SOLO queda abonar/recibo/quitar abono — nada de editar,
+ *     anular, marcar pagada ni subir factura/comprobante (la base lo bloquea);
+ *   · en Comidas el botón dice «📤 Enviar a Por Cobrar» y avisa cuáles ya
+ *     están allá.
+ *
+ * Sin este arreglo la lib no existe y las pruebas de pantalla fallan: la
+ * persona vuelve a ver botones que la base rechaza con 42501.
+ *
+ *   node scripts/test-comida-por-cobrar.mjs
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.join(HERE, '..');
+const require = createRequire(path.join(ROOT, 'package.json'));
+const ts = require('typescript');
+
+const leer = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+
+// comidaPorCobrar.ts es PURA (sin imports) → se transpila y evalúa directo.
+const srcLib = leer('src/lib/comidaPorCobrar.ts');
+const js = ts.transpileModule(srcLib, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 },
+}).outputText;
+const mod = { exports: {} };
+new Function('exports', 'module', js)(mod.exports, mod);
+const { AVISO_CUENTA_COMIDA, esCuentaDeComida, etiquetaOrigenComida, puedeAccionCuenta } = mod.exports;
+
+let pass = 0, fail = 0; const failures = [];
+const ok = (name, cond, extra = '') => {
+  if (cond) pass++; else { fail++; failures.push(name + (extra ? `  → ${extra}` : '')); }
+};
+
+console.log('COMIDAS ↔ POR COBRAR — reglas de la cuenta espejo\n');
+
+// ── 1) Origen de la cuenta ───────────────────────────────────────────────────
+ok('sin comida_factura_id NO es cuenta de comida', esCuentaDeComida({ comida_factura_id: null }) === false);
+ok('undefined NO es cuenta de comida', esCuentaDeComida({}) === false);
+ok('cuenta nula NO es cuenta de comida', esCuentaDeComida(null) === false);
+ok('con comida_factura_id SÍ es cuenta de comida', esCuentaDeComida({ comida_factura_id: 'abc' }) === true);
+
+ok('etiqueta con documento', etiquetaOrigenComida('COM-0001') === '🍽️ Comida · COM-0001', etiquetaOrigenComida('COM-0001'));
+ok('etiqueta sin documento', etiquetaOrigenComida('') === '🍽️ Comida', etiquetaOrigenComida(''));
+ok('etiqueta con espacios', etiquetaOrigenComida('  COM-0007  ') === '🍽️ Comida · COM-0007');
+ok('el aviso dice de dónde se edita', /solo se registran abonos/i.test(AVISO_CUENTA_COMIDA) && /Distribución de comida/i.test(AVISO_CUENTA_COMIDA));
+
+// ── 2) Acciones permitidas ───────────────────────────────────────────────────
+const PROHIBIDAS = ['marcarPagada', 'editar', 'anular', 'volverPendiente', 'subirFactura', 'subirComprobante'];
+for (const a of PROHIBIDAS) {
+  ok(`comida: NO se muestra «${a}»`, puedeAccionCuenta(true, a) === false);
+  ok(`normal: SÍ se muestra «${a}»`, puedeAccionCuenta(false, a) === true);
+}
+for (const a of ['registrarAbono', 'recibo', 'quitarAbono']) {
+  ok(`comida: SÍ se muestra «${a}»`, puedeAccionCuenta(true, a) === true);
+}
+
+ok('la lib es pura (no importa supabase)', !/from\s+['"][^'"]*supabase/.test(srcLib));
+
+// ── 3) CuentasScreen: esconde justo lo que la base bloquea ───────────────────
+const cuentas = leer('src/screens/CuentasScreen.tsx');
+ok('CuentasScreen importa las reglas', /from '\.\.\/lib\/comidaPorCobrar'/.test(cuentas));
+ok('CuentasScreen marca la cuenta de comida', /esCuentaDeComida\(c\)/.test(cuentas));
+ok('CuentasScreen muestra la etiqueta de origen', /etiquetaOrigenComida\(c\.documento\)/.test(cuentas));
+ok('CuentasScreen muestra el aviso', /AVISO_CUENTA_COMIDA/.test(cuentas));
+for (const a of PROHIBIDAS.filter((x) => x !== 'volverPendiente')) {
+  ok(`CuentasScreen condiciona «${a}»`, new RegExp(`puedeAccionCuenta\\(esComida, '${a}'\\)`).test(cuentas));
+}
+ok('CuentasScreen deja «registrarAbono» condicionado (y permitido)',
+  /puedeAccionCuenta\(esComida, 'registrarAbono'\)/.test(cuentas));
+ok('CuentasScreen NO deja «Volver a pendiente» en comida', /!esComida \? \(\s*<TouchableOpacity onPress=\{\(\) => reabrir\(c\)\}/.test(cuentas));
+
+// ── 4) Comidas: «Enviar a Por Cobrar» + aviso de espejo ─────────────────────
+const resumen = leer('src/components/CobroComidasResumen.tsx');
+ok('el botón dice «Enviar a Por Cobrar»', /📤 Enviar a Por Cobrar/.test(resumen));
+ok('ya no dice «🧾 Facturar» en el botón', !/🧾 Facturar/.test(resumen));
+ok('el modal confirma «enviar a Por Cobrar»', /Sí, enviar a Por Cobrar/.test(resumen));
+ok('el aviso dice que se refleja en Comidas', /Ya está en Por Cobrar/.test(resumen));
+ok('el resumen lee el espejo de cuentas', /cargarFacturasEnPorCobrar/.test(resumen) && /'cuentas'/.test(resumen));
+
+const panel = leer('src/components/FacturasComidaPanel.tsx');
+ok('el panel de facturas avisa «En Por Cobrar»', /🍽️ En Por Cobrar/.test(panel));
+ok('el panel lee el espejo de cuentas', /cargarFacturasEnPorCobrar/.test(panel) && /'cuentas'/.test(panel));
+
+// ── 5) Lectura tolerante del puente ─────────────────────────────────────────
+const db = leer('src/lib/comidaFacturasDb.ts');
+ok('cargarFacturasEnPorCobrar existe', /export async function cargarFacturasEnPorCobrar/.test(db));
+ok('lee solo las cuentas con factura de comida', /\.not\('comida_factura_id', 'is', null\)/.test(db));
+ok('si no hay permiso/columna devuelve vacío sin romper', /if \(error \|\| !data\) return new Set\(\)/.test(db));
+
+const tipos = leer('src/types/database.ts');
+ok('Cuenta declara comida_factura_id', /comida_factura_id\?: string \| null/.test(tipos));
+ok('CuentaAbono declara comida_pago_id', /comida_pago_id\?: string \| null/.test(tipos));
+
+// ── Resumen ──────────────────────────────────────────────────────────────────
+console.log(`\n${pass} pasaron, ${fail} fallaron`);
+if (fail) {
+  console.log('\nFallaron:');
+  failures.forEach((f) => console.log(` ❌ ${f}`));
+  process.exit(1);
+}
+console.log('✅ Comidas ↔ Por Cobrar en orden.');
