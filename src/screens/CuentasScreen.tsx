@@ -1111,6 +1111,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const [alimEstadoFiltro, setAlimEstadoFiltro] = useState<'todos' | 'pendiente' | 'pagada' | 'sin_cargar'>('todos');
   const [alimEntidadSel, setAlimEntidadSel] = useState<string | null>(null);
   const [alimVerTodasEntidades, setAlimVerTodasEntidades] = useState(false);
+  const [alimTab, setAlimTab] = useState<'cuentas' | 'cocina'>('cuentas');
+  const [alimLoteGuardando, setAlimLoteGuardando] = useState(false);
   const [alimGuardandoClave, setAlimGuardandoClave] = useState<string | null>(null);
 
   // Filtro adicional por Persona / Aliado / Cliente en Por Cobrar
@@ -2563,6 +2565,70 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       }
     } finally {
       setAlimGuardandoClave(null);
+    }
+  };
+
+  const cargarTodoLoCobrableDeCocina = async (pendientes: FilaAlimentacionPorCobrar[]) => {
+    if (pendientes.length === 0) return;
+    const totalLote = pendientes.reduce((s, f) => s + f.monto, 0);
+    const ok = await confirm({
+      title: 'Cargar todo lo cobrable a Por Cobrar',
+      message: `Se crearán ${pendientes.length} cuenta(s) en Por Cobrar por un total de ${usd(totalLote)} del ${alimDesde} al ${alimHasta}. ¿Continuar?`,
+      confirmText: 'Cargar todo',
+    });
+    if (!ok) return;
+    setAlimLoteGuardando(true);
+    let okCount = 0;
+    let firstErr: string | null = null;
+    try {
+      const fmtCorta = (iso: string) => (iso.length >= 10 ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}` : iso);
+      for (const f of pendientes) {
+        const metaAlim: AlimentacionCxcInfo = {
+          clave: f.clave,
+          nombre: f.nombre,
+          clase: f.claseCxc,
+          desde: alimDesde,
+          hasta: alimHasta,
+          comidas: f.comidas,
+          bruto: redondear2(f.monto),
+        };
+        const notaInicial = inyectarAlimentacionEnNota(
+          `Generado en lote desde Por Cobrar · QR: ${f.porQr} · Carnet: ${f.porCarnet} · Contactos: ${f.porContacto}`,
+          metaAlim,
+        );
+        const { data: ins, error } = await supabase
+          .from('cuentas')
+          .insert({
+            tipo: 'por_cobrar',
+            supplier_id: null,
+            company_id: f.companyId,
+            contraparte: f.companyId ? null : f.nombre,
+            concepto: `Alimentación del ${fmtCorta(alimDesde)} al ${fmtCorta(alimHasta)} (${f.comidas} comidas)`,
+            documento: `ALIM-${alimDesde.replace(/-/g, '').slice(4)}-${alimHasta.replace(/-/g, '').slice(4)}`,
+            monto: redondear2(f.monto),
+            fecha_emision: alimHasta || hoy,
+            fecha_vencimiento: null,
+            nota: notaInicial,
+            estado: 'pendiente',
+            created_by: session?.user?.id ?? null,
+          })
+          .select('id');
+        if (error || !ins || ins.length === 0) {
+          if (!firstErr) firstErr = error?.message || 'Sin permiso para insertar algunas cuentas.';
+        } else {
+          okCount += 1;
+        }
+      }
+      if (okCount > 0) {
+        refetch();
+        setAlimTab('cuentas');
+        toast.success(`✅ Se cargaron ${okCount} cuenta(s) a Por Cobrar.`);
+      }
+      if (firstErr) {
+        toast.error(`Algunas cuentas no se pudieron cargar: ${firstErr}`);
+      }
+    } finally {
+      setAlimLoteGuardando(false);
     }
   };
 
@@ -8352,28 +8418,80 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
               </TouchableOpacity>
             </View>
             <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.sm }}>
-              Gestiona todo lo de Alimentación directamente desde Por Cobrar: registra cobros de comidas manualmente sin esperar a Cocina, aplica descuentos a empresas/aliados/personas, modifica montos o marca si ya se pagó.
+              Gestiona todo lo de Alimentación directamente desde Por Cobrar: registra cobros sin esperar a Cocina, aplica descuentos, marca pagos o carga lo despachado por Cocina.
             </Text>
 
-            <TouchableOpacity
-              onPress={() => setAlimManualOpen((v) => !v)}
-              style={{
-                backgroundColor: alimManualOpen ? colors.surfaceAlt : colors.accent,
-                borderWidth: 1,
-                borderColor: alimManualOpen ? colors.border : colors.accent,
-                borderRadius: radius.md,
-                paddingVertical: 11,
-                paddingHorizontal: spacing.md,
-                alignItems: 'center',
-                marginBottom: spacing.sm,
-              }}
-            >
-              <Text style={{ color: alimManualOpen ? colors.text : colors.accentContrast, fontWeight: '900', fontSize: 13 }}>
-                {alimManualOpen ? '▲ Cerrar registro manual' : '➕ Registrar cobro de Alimentación (sin esperar a Cocina)'}
-              </Text>
-            </TouchableOpacity>
+            {(() => {
+              const todasAlim = ordenadas.filter((c) => c.tipo === 'por_cobrar' && esCuentaAlimentacion(c.nota, c.concepto) && c.situacion !== 'anulada');
+              const pendUsd = todasAlim.reduce((s, c) => s + (c.situacion === 'pagada' ? 0 : c.saldo), 0);
+              const cobradoUsd = todasAlim.reduce((s, c) => s + (c.situacion === 'pagada' ? (Number(c.monto) || 0) : c.abonado), 0);
+              const descUsd = todasAlim.reduce((s, c) => s + (extraerDescuentoDeNota(c.nota)?.descuentoUsd ?? 0), 0);
+              return (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm }}>
+                  <Card style={{ flex: 1, minWidth: 115, padding: spacing.sm, borderColor: colors.warningSoftBorder, backgroundColor: colors.warningSoftBg }}>
+                    <Text style={{ color: colors.warningSoftText, fontSize: 10.5, fontWeight: '800' }}>⏳ POR COBRAR</Text>
+                    <Text style={{ color: colors.warningSoftText, fontSize: 16, fontWeight: '900' }}>{usd(pendUsd)}</Text>
+                  </Card>
+                  <Card style={{ flex: 1, minWidth: 115, padding: spacing.sm, borderColor: colors.successSoftBorder, backgroundColor: colors.successSoftBg }}>
+                    <Text style={{ color: colors.successSoftText, fontSize: 10.5, fontWeight: '800' }}>✅ YA COBRADO</Text>
+                    <Text style={{ color: colors.successSoftText, fontSize: 16, fontWeight: '900' }}>{usd(cobradoUsd)}</Text>
+                  </Card>
+                  <Card style={{ flex: 1, minWidth: 115, padding: spacing.sm, borderColor: '#C084FC', backgroundColor: '#FAF5FF' }}>
+                    <Text style={{ color: '#6B21A8', fontSize: 10.5, fontWeight: '800' }}>🏷️ DESCUENTOS</Text>
+                    <Text style={{ color: '#6B21A8', fontSize: 16, fontWeight: '900' }}>{usd(descUsd)}</Text>
+                  </Card>
+                </View>
+              );
+            })()}
 
-            {alimManualOpen ? (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: spacing.sm }}>
+              {([
+                ['cuentas', `📋 Cuentas por cobrar (${ordenadas.filter((c) => c.tipo === 'por_cobrar' && esCuentaAlimentacion(c.nota, c.concepto)).length})`],
+                ['cocina', `🍽️ Despachos de Cocina (${alimFilas.length})`],
+              ] as const).map(([tk, tlbl]) => {
+                const on = alimTab === tk;
+                return (
+                  <TouchableOpacity
+                    key={`atab-${tk}`}
+                    onPress={() => setAlimTab(tk)}
+                    style={{
+                      flexGrow: 1,
+                      paddingHorizontal: spacing.md,
+                      paddingVertical: 10,
+                      borderRadius: radius.md,
+                      borderWidth: 1.5,
+                      borderColor: on ? colors.brand : colors.border,
+                      backgroundColor: on ? colors.brand : colors.surfaceAlt,
+                      alignItems: 'center',
+                    }}
+                  >
+                    <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '900', fontSize: 12.5 }}>{tlbl}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            {alimTab === 'cuentas' ? (
+              <TouchableOpacity
+                onPress={() => setAlimManualOpen((v) => !v)}
+                style={{
+                  backgroundColor: alimManualOpen ? colors.surfaceAlt : colors.accent,
+                  borderWidth: 1,
+                  borderColor: alimManualOpen ? colors.border : colors.accent,
+                  borderRadius: radius.md,
+                  paddingVertical: 11,
+                  paddingHorizontal: spacing.md,
+                  alignItems: 'center',
+                  marginBottom: spacing.sm,
+                }}
+              >
+                <Text style={{ color: alimManualOpen ? colors.text : colors.accentContrast, fontWeight: '900', fontSize: 13 }}>
+                  {alimManualOpen ? '▲ Cerrar registro manual' : '➕ Registrar cobro de Alimentación (sin esperar a Cocina)'}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+
+            {alimTab === 'cuentas' && alimManualOpen ? (
               <Card style={{ marginBottom: spacing.sm, borderColor: colors.brand, borderWidth: 1.5 }}>
                 <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 13.5, marginBottom: 6 }}>
                   📝 Nuevo cobro de Alimentación desde Por Cobrar
@@ -8670,7 +8788,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
               ) : null}
             </Card>
 
-            {(() => {
+            {alimTab === 'cuentas' ? (() => {
               const nqAlim = norm(alimBusq);
               const cuentasAlim = ordenadas.filter((c) => {
                 if (c.tipo !== 'por_cobrar' || !esCuentaAlimentacion(c.nota, c.concepto)) return false;
@@ -8688,7 +8806,14 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                 if (nqAlim && !norm(`${c.contraparte} ${c.concepto} ${c.notaLimpia}`).includes(nqAlim)) return false;
                 return true;
               });
-              if (cuentasAlim.length === 0) return null;
+              if (cuentasAlim.length === 0) {
+                return (
+                  <EmptyState
+                    title="No hay cuentas de Alimentación con ese filtro"
+                    subtitle="Usa el botón de arriba para registrar un cobro manual o entra a «Despachos de Cocina»."
+                  />
+                );
+              }
               return (
                 <View style={{ marginBottom: spacing.sm }}>
                   <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 13, marginBottom: 6 }}>
@@ -8743,9 +8868,11 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                   })}
                 </View>
               );
-            })()}
+            })() : null}
 
-            <Card>
+            {alimTab === 'cocina' ? (
+              <>
+                <Card>
               <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12, marginBottom: 6 }}>📅 Período a consultar</Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.xs }}>
                 {([
@@ -8803,6 +8930,9 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
               });
               const totBruto = visibles.reduce((s, f) => s + f.monto, 0);
               const totComidas = visibles.reduce((s, f) => s + f.comidas, 0);
+              const pendientesLote = visibles.filter(
+                (f) => f.monto > 0 && !buscarCuentaPorAlimentacionFila(f, alimDesde, alimHasta),
+              );
 
               return (
                 <>
@@ -8810,6 +8940,19 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                     <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 13 }}>
                       Total calculado ({visibles.length} cuentas · {totComidas} comidas): {usd(totBruto)}
                     </Text>
+                    {pendientesLote.length > 0 ? (
+                      <TouchableOpacity
+                        disabled={alimLoteGuardando}
+                        onPress={() => cargarTodoLoCobrableDeCocina(pendientesLote)}
+                        style={{ marginTop: spacing.xs, backgroundColor: colors.accent, borderRadius: radius.md, paddingVertical: 10, paddingHorizontal: spacing.md, alignItems: 'center' }}
+                      >
+                        <Text style={{ color: colors.accentContrast, fontWeight: '900', fontSize: 12.5 }}>
+                          {alimLoteGuardando
+                            ? 'Cargando lote…'
+                            : `⚡ Cargar todo lo cobrable del rango (${pendientesLote.length} · ${usd(pendientesLote.reduce((s, x) => s + x.monto, 0))})`}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
                   </Card>
                   {visibles.length === 0 ? (
                     <EmptyState title="Sin entregas en este rango" subtitle="Prueba ampliando las fechas o cambiando el filtro." />
@@ -8884,6 +9027,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                         ) : (
                           <TouchableOpacity
                             onPress={() => {
+                              setAlimTab('cuentas');
                               setAlimManualOpen(true);
                               if (f.companyId) {
                                 setAlimManTipo('empresa');
@@ -8910,6 +9054,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                 </>
               );
             })()}
+              </>
+            ) : null}
           </ScrollView>
         </Screen>
       </Modal>
