@@ -17,7 +17,6 @@ const MODULE_NAV: Record<string, { label: string; route: string; icon: string; d
   servicio: { label: 'Servicio de Maquinaria', route: 'ServicioMaquinaria', icon: '🔧', desc: 'Averías reportadas, taller y reporte de gasto' },
   operadores: { label: 'Operadores', route: 'Operadores', icon: '👷', desc: 'Jornadas de operadores (quién trabaja y en qué máquina)' },
   supervision: { label: 'Inspecciones', route: 'Supervision', icon: '🪖', desc: 'Rondas de inspectores: check-ins por máquina' },
-  inspecciones_maq: { label: 'Inspecciones de Maquinaria', route: 'InspeccionesMaq', icon: '🔍', desc: 'Control por equipo: herramientas/accesorios y reporte de inspección' },
   equipos: { label: 'Catálogo (equipos)', route: 'Equipos', icon: '🚜', desc: 'Lista de máquinas' },
   mapa: { label: 'Mapa', route: 'Map', icon: '🗺️', desc: 'Ubicación de las máquinas' },
   reportes: { label: 'Reportes', route: 'Reports', icon: '📊', desc: 'Combustible y rondas (PDF)' },

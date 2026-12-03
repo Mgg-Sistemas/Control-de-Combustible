@@ -112,7 +112,6 @@ console.log('LOS MODULOS DE LA AUDITORIA\n');
     supervision: 'inspecciones',
     obras_publicas: 'obras',
     lavado_maquinaria: 'lavado',
-    inspecciones_maq: 'inspecciones_maq',
     geodesta: 'geodesta',
     comida: 'alimentacion',
     equipos: 'equipos',                   // Empresas (tabla companies -> empresas) y Escanear QR
@@ -143,8 +142,8 @@ console.log('LOS MODULOS DE LA AUDITORIA\n');
   }
   // Las secciones fijas del menu (fuera de la lista `items`) y la pestaña Control.
   for (const k of ['combustible', 'usuarios', 'control']) ok(`* la seccion fija "${k}" tiene modulo`, claves.has(k));
-  // Y al reves: ningun modulo de auditoria que no sea una seccion (salvo Avisos).
-  const destinos = new Set(Object.values(MENU_A_MODULO).filter(Boolean).concat(['combustible', 'usuarios', 'control', 'avisos', 'empresas']));
+  // Y al reves: ningun modulo de auditoria que no sea una seccion (salvo Avisos e históricos retirados).
+  const destinos = new Set(Object.values(MENU_A_MODULO).filter(Boolean).concat(['combustible', 'usuarios', 'control', 'avisos', 'empresas', 'inspecciones_maq']));
   for (const m of MODULOS_AUDITORIA) ok(`* el modulo "${m.key}" corresponde a una seccion`, destinos.has(m.key));
 }
 

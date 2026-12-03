@@ -184,7 +184,7 @@ const TABLA_A_MODULO: Record<string, string> = {
   // 🪖 Inspecciones: las rondas de los inspectores, sus guardias y a quién le toca cada máquina
   supervisor_visits: 'inspecciones', machine_inspectors: 'inspecciones', machine_guards: 'inspecciones',
   guard_shifts: 'inspecciones', guard_inspector_meta: 'inspecciones',
-  // 🔍 Inspecciones de maquinaria: el inventario de herramientas/accesorios por equipo
+  // 🔍 Inspecciones de maquinaria: el inventario de herramientas/accesorios por equipo (histórico)
   machine_inspections: 'inspecciones_maq',
   // 📦 Inventario
   inventory_items: 'inventario', inventory_movements: 'inventario', inventory_transfers: 'inventario',

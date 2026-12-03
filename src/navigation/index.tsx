@@ -70,7 +70,6 @@ import InventarioScreen from '../screens/InventarioScreen';
 import SolicitudMaterialScreen from '../screens/SolicitudMaterialScreen';
 import CentroOperacionesScreen from '../screens/CentroOperacionesScreen';
 import GpsScreen from '../screens/GpsScreen';
-import InspeccionesScreen from '../screens/InspeccionesScreen';
 import ManguerasScreen from '../screens/ManguerasScreen';
 import MachineTraceabilityScreen from '../screens/MachineTraceabilityScreen';
 import FabricacionHubScreen from '../screens/FabricacionHubScreen';
@@ -292,7 +291,6 @@ function MoreStack() {
       <Stack.Screen name="SolicitudMaterial" component={SolicitudMaterialScreen} options={{ title: 'Pedir Material / Repuesto' }} />
       <Stack.Screen name="CentroOperaciones" component={CentroOperacionesScreen} options={{ title: 'Centro de Operaciones' }} />
       <Stack.Screen name="Gps" component={GpsScreen} options={{ title: 'GPS de los vehículos' }} />
-      <Stack.Screen name="InspeccionesMaq" component={InspeccionesScreen} options={{ title: 'Inspecciones de Maquinaria' }} />
       <Stack.Screen name="FabricacionHub" component={FabricacionHubScreen} options={{ title: 'Fabricación' }} />
       <Stack.Screen name="Mangueras" component={ManguerasScreen} options={{ title: 'Mangueras hidráulicas' }} />
       <Stack.Screen name="WorkCenters" component={WorkCentersScreen} options={{ title: 'Centros de trabajo' }} />
@@ -346,7 +344,6 @@ function CoordinadorStack() {
       <Stack.Screen name="Map" component={MapScreen} options={{ title: 'Mapa' }} />
       <Stack.Screen name="Reports" component={ReportsScreen} options={{ title: 'Reportes' }} />
       <Stack.Screen name="Inventario" component={InventarioScreen} options={{ title: 'Inventario' }} />
-      <Stack.Screen name="InspeccionesMaq" component={InspeccionesScreen} options={{ title: 'Inspecciones de Maquinaria' }} />
       <Stack.Screen name="Comida" component={ComidaScreen} options={{ title: 'Distribución de comida' }} />
       <Stack.Screen name="ControlMaquinaria" component={ControlMaquinariaScreen} options={{ title: 'Control de maquinaria' }} />
       <Stack.Screen name="TrasladoMaquinaria" component={TrasladoMaquinariaScreen} options={{ title: 'Traslados y Salidas' }} />
@@ -851,7 +848,6 @@ const moreScreens = {
   SolicitudMaterial: 'pedir-material',
   CentroOperaciones: 'centro-operaciones',
   Gps: 'gps',
-  InspeccionesMaq: 'inspecciones-maquinaria',
   FabricacionHub: 'fabricacion',
   Mangueras: 'fabricacion/mangueras',
   WorkCenters: 'fabricacion/centros-trabajo',
@@ -931,7 +927,6 @@ const TREE_LINKING: Partial<Record<TreeKey, NonNullable<LinkingOptions<any>['con
     Map: 'mapa',
     Reports: 'reportes',
     Inventario: 'inventario',
-    InspeccionesMaq: 'inspecciones-maquinaria',
     Comida: 'comida',
     ControlMaquinaria: 'control',
     EmployeeCard: 'ficha-empleado',

@@ -44,7 +44,6 @@ export const MODULES: { key: string; label: string }[] = [
   { key: 'servicio', label: 'Servicio de maquinaria (averías)' },
   { key: 'operadores', label: 'Operadores' },
   { key: 'supervision', label: 'Inspecciones (rondas)' },
-  { key: 'inspecciones_maq', label: 'Inspecciones de Maquinaria' },
   { key: 'coordinador_inspectores', label: 'Coordinador de inspectores' },
   { key: 'coordinacion_operadores', label: 'Coordinador de operadores (máquinas)' },
   { key: 'comida', label: 'Distribución de comida' },
@@ -122,7 +121,7 @@ export function nivelDeFicha(ficha: FichaRol | null | undefined, moduleKey: stri
 /** Nivel por defecto para un usuario no-admin sin fila explícita.
  *  Control de Pagos y Usuarios quedan restringidos; el resto abierto (compat.). */
 export function defaultLevel(moduleKey: string): PermLevel {
-  if (moduleKey === 'control_pagos' || moduleKey === 'margen_ganancia' || moduleKey === 'usuarios' || moduleKey === 'empleados' || moduleKey === 'aliados' || moduleKey === 'nomina' || moduleKey === 'uniformes' || moduleKey === 'compras' || moduleKey === 'inventario' || moduleKey === 'supervision' || moduleKey === 'comida' || moduleKey === 'asistencia' || moduleKey === 'asistencia_camiones' || moduleKey === 'viajes_camiones' || moduleKey === 'inspecciones_maq' || moduleKey === 'coordinador_inspectores' || moduleKey === 'coordinacion_operadores' || moduleKey === 'mangueras' || moduleKey === 'fabricacion_planta' || moduleKey === 'acarreo' || moduleKey === 'geodesta' || moduleKey === 'lavado_maquinaria' || moduleKey === 'cuentas' || moduleKey === 'ventas' || moduleKey === 'contactos' || moduleKey === 'caja' || moduleKey === 'cobro_viajes' || moduleKey === 'horometros' || moduleKey === 'frentes_maquinaria' || moduleKey === 'actas_recepcion' || moduleKey === 'traslados_maquinaria' || moduleKey === 'centro_operaciones' || moduleKey === 'gps') return 'none';
+  if (moduleKey === 'control_pagos' || moduleKey === 'margen_ganancia' || moduleKey === 'usuarios' || moduleKey === 'empleados' || moduleKey === 'aliados' || moduleKey === 'nomina' || moduleKey === 'uniformes' || moduleKey === 'compras' || moduleKey === 'inventario' || moduleKey === 'supervision' || moduleKey === 'comida' || moduleKey === 'asistencia' || moduleKey === 'asistencia_camiones' || moduleKey === 'viajes_camiones' || moduleKey === 'coordinador_inspectores' || moduleKey === 'coordinacion_operadores' || moduleKey === 'mangueras' || moduleKey === 'fabricacion_planta' || moduleKey === 'acarreo' || moduleKey === 'geodesta' || moduleKey === 'lavado_maquinaria' || moduleKey === 'cuentas' || moduleKey === 'ventas' || moduleKey === 'contactos' || moduleKey === 'caja' || moduleKey === 'cobro_viajes' || moduleKey === 'horometros' || moduleKey === 'frentes_maquinaria' || moduleKey === 'actas_recepcion' || moduleKey === 'traslados_maquinaria' || moduleKey === 'centro_operaciones' || moduleKey === 'gps') return 'none';
   if (moduleKey === 'informes_archivos') return 'none';
   // ⭐ 'cobro_viajes' y 'horometros' (14-sep-2026) todavía no existen como módulos: están
   //    acá ANTES de crearlos para que nazcan CERRADOS. Un módulo nuevo sin fila en

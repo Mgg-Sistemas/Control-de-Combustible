@@ -287,13 +287,10 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
 
   // ── Reporte / Dashboard de averías ──────────────────────────────────────────
   const [gastoByMachine, setGastoByMachine] = useState<Record<string, number>>({});
-  // Inspecciones por máquina (para cruzar inspección ↔ avería en el detalle).
-  const [inspByMachine, setInspByMachine] = useState<Record<string, any[]>>({});
   const [reportLoaded, setReportLoaded] = useState(false);
   const [reportLoading, setReportLoading] = useState(false);
   const [repGroupBy, setRepGroupBy] = useState<'equipo' | 'empresa' | 'tipo'>('equipo');
   const [repClasFilter, setRepClasFilter] = useState<string>('__all__'); // filtro por clasificación (tipo de maquinaria)
-  const [repCaseFilter, setRepCaseFilter] = useState<'all' | 'con' | 'sin_insp' | 'sin_averia'>('all'); // avería+insp / avería sin insp / insp sin avería
   const [repDetailId, setRepDetailId] = useState<string | null>(null);   // máquina cuyo detalle se ve
 
   // ── Pestaña Horómetros: última lectura + foto que ingresó el inspector/operador ──
@@ -421,19 +418,10 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
     // paginar el GASTO salía POR DEBAJO de lo real y los equipos con inspección vieja
     // se caían del reporte (bug 17-ago-2026). El resto del proyecto ya usaba este
     // helper justamente por esto; acá se había quedado con el `select` simple.
-    const [mv, items, inspRaw] = await Promise.all([
+    const [mv, items] = await Promise.all([
       selectAllRows('inventory_movements', 'item_id, qty, unit_cost, machinery_id, reason, kind', (q) => q.in('kind', ['salida', 'consumo'])),
       selectAllRows('inventory_items', 'id, machinery_id, avg_cost'),
-      selectAllRows('machine_inspections', 'id, machinery_id, inspected_at, inspector_name, condicion_general, items'),
     ]);
-    // `selectAllRows` pagina por id, así que el orden del `order(...)` se pierde: se
-    // reordena acá porque el reporte asume que la PRIMERA inspección de cada equipo es
-    // la MÁS RECIENTE (`flaggedOf` usa `ins[0]`).
-    const insp = (inspRaw ?? []).slice().sort((a: any, b: any) => String(b.inspected_at ?? '').localeCompare(String(a.inspected_at ?? '')));
-    // Inspecciones agrupadas por equipo (para cruzarlas con las averías en el detalle).
-    const inspMap: Record<string, any[]> = {};
-    (insp ?? []).forEach((r: any) => { if (r.machinery_id) (inspMap[r.machinery_id] ??= []).push(r); });
-    setInspByMachine(inspMap);
     const itemMap = new Map<string, { machinery_id: string | null; avg_cost: number }>();
     (items ?? []).forEach((it: any) => itemMap.set(it.id, { machinery_id: it.machinery_id ?? null, avg_cost: Number(it.avg_cost) || 0 }));
     // Códigos de más largo a más corto para que el match del texto sea el más específico.
@@ -452,7 +440,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
     // que un fallo (RLS, timeout, sin red) quedaba CACHEADO como "cargado": el reporte se
     // veía en $0.00 para siempre y no se reintentaba nunca, sin avisar de nada.
     setReportLoaded(true);
-    return { gasto, inspMap };
+    return { gasto };
     } catch (e: any) {
       // Antes no había try/catch: si la promesa se rechazaba, nunca se llegaba a
       // `setReportLoading(false)` y el spinner giraba sin fin.
@@ -464,7 +452,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
   };
   useEffect(() => { if (tab === 'reporte' && !reportLoaded && !loading) loadReportData(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [tab, loading]);
   // Solo refresca el reporte si ya se cargó (evita gastar la consulta cuando nadie visitó la pestaña).
-  useRealtimeRefresh(['inventory_movements', 'inventory_items', 'machine_inspections'], () => { if (reportLoaded) loadReportData(); });
+  useRealtimeRefresh(['inventory_movements', 'inventory_items'], () => { if (reportLoaded) loadReportData(); });
 
   // Última jornada con horómetro por máquina (lectura + foto + quién la registró).
   // La foto y la lectura las coloca el inspector/operador al iniciar/finalizar la jornada
@@ -776,18 +764,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
   // ── Exportar el reporte de averías a PDF (por empresa → equipo) ──────────────
   const exportReportePdf = async () => {
     if (!reportLoaded) await loadReportData();
-    // UNIVERSO: equipos con avería + equipos con inspección (aunque no tengan avería).
-    const statById = new Map(machineStats.map((s) => [s.id, s]));
     const universe = machineStats.map((s) => ({ ...s }));
-    Object.keys(inspByMachine).forEach((id) => {
-      if (statById.has(id)) return;
-      const mac = machById.get(id); // rendimiento: índice en vez de machines.find()
-      if (!mac) return;
-      if (tieneFiltrosFlota && !pasaFiltrosMantenimientoMaquina(mac, filtrosFlota, ctxFiltro)) return;
-      universe.push({ id, code: mac.code, company: mac.company, plate: mac.plate, serial: mac.serial, clasificacion: mac.clasificacion, tipo: mac.tipo ?? null, total: 0, byMat: {} as Record<string, number> });
-    });
-    const flaggedOf = (id: string) => { const ins = inspByMachine[id] ?? []; return ins.length ? (ins[0].items ?? []).filter((it: any) => it.nivel === 'warn' || it.nivel === 'bad').length : 0; };
-    const casoTxt = (id: string, total: number) => (total > 0 ? ((inspByMachine[id] ?? []).length ? `🔧🔍 Avería + insp. (${flaggedOf(id)} obs.)` : '🔧 Avería sin insp.') : `🔍 Insp. sin avería (${flaggedOf(id)} obs.)`);
     // Agrupa por empresa → equipos.
     const byCompany = new Map<string, typeof universe>();
     universe.forEach((s) => { const arr = byCompany.get(s.company) ?? []; arr.push(s); byCompany.set(s.company, arr); });
@@ -795,24 +772,21 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
     const mats = ['caucho', 'aceite', 'filtro', 'repuesto', 'otro'];
     const matHead = mats.map((m) => `<th>${matLabel(m)}</th>`).join('');
     let grandAv = 0, grandGasto = 0;
-    const cnt = { con: 0, sin_insp: 0, sin_averia: 0 };
     const sections = companies.map(([company, list]) => {
       list.sort((a, b) => b.total - a.total);
       let cAv = 0, cGasto = 0;
       const rows = list.map((s) => {
         const g = gastoByMachine[s.id] ?? 0; cAv += s.total; cGasto += g;
-        if (s.total > 0) { if ((inspByMachine[s.id] ?? []).length) cnt.con++; else cnt.sin_insp++; } else cnt.sin_averia++;
         const matCells = mats.map((m) => `<td style="text-align:center">${s.byMat[m] ?? 0}</td>`).join('');
         const ident = [s.plate, s.serial].filter(Boolean).join(' · ') || '—';
-        return `<tr><td>${s.code}${s.tipo ? `<br/><span style="color:#888;font-weight:400">🏷️ ${s.tipo}</span>` : ''}</td><td style="color:#666">${ident}</td><td style="text-align:center;font-weight:700">${s.total}</td>${matCells}<td style="text-align:right;font-weight:700">${usd(g)}</td><td style="font-size:11px">${casoTxt(s.id, s.total)}</td></tr>`;
+        return `<tr><td>${s.code}${s.tipo ? `<br/><span style="color:#888;font-weight:400">🏷️ ${s.tipo}</span>` : ''}</td><td style="color:#666">${ident}</td><td style="text-align:center;font-weight:700">${s.total}</td>${matCells}<td style="text-align:right;font-weight:700">${usd(g)}</td></tr>`;
       }).join('');
       grandAv += cAv; grandGasto += cGasto;
       return `<h3 style="margin:14px 0 4px">🏢 ${company} · ${list.length} equipo(s) · ${cAv} avería(s) · ${usd(cGasto)}</h3>
-        <table><thead><tr><th>Equipo</th><th>Placa / Serial</th><th>Averías</th>${matHead}<th>Gasto</th><th>Caso</th></tr></thead><tbody>${rows}</tbody></table>`;
+        <table><thead><tr><th>Equipo</th><th>Placa / Serial</th><th>Averías</th>${matHead}<th>Gasto</th></tr></thead><tbody>${rows}</tbody></table>`;
     }).join('');
-    const body = `<div style="margin-bottom:8px;font-weight:700">TOTAL: ${grandAv} avería(s) · Gasto ${usd(grandGasto)}</div>
-      <div style="margin-bottom:8px;font-size:12px">🔧🔍 Avería + inspección: ${cnt.con} &nbsp;·&nbsp; 🔧 Avería sin inspección: ${cnt.sin_insp} &nbsp;·&nbsp; 🔍 Inspección sin avería: ${cnt.sin_averia}</div>${sections}
-      <p style="color:#888;font-size:11px;margin-top:10px">El gasto corresponde a los materiales que salieron del almacén para cada equipo (cantidad × costo). La columna Caso cruza las averías con la última inspección del equipo.</p>`;
+    const body = `<div style="margin-bottom:8px;font-weight:700">TOTAL: ${grandAv} avería(s) · Gasto ${usd(grandGasto)}</div>${sections}
+      <p style="color:#888;font-size:11px;margin-top:10px">El gasto corresponde a los materiales que salieron del almacén para cada equipo (cantidad × costo).</p>`;
     const subFlota = chipsFiltrosFlota.length > 0
       ? ` · Filtros: ${chipsFiltrosFlota.map((c) => `${c.prefijo.replace(/^[^\wÁÉÍÓÚÑáéíóúñ]+\s*/, '')}: ${c.label}`).join(', ')}`
       : '';
@@ -2158,30 +2132,9 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
       ) : (
         // ── 📊 REPORTE / DASHBOARD ────────────────────────────────────────────
         (() => {
-          // UNIVERSO = equipos con avería (machineStats) + equipos con inspección (aunque no
-          // tengan avería). Así se cubren los 3 casos: avería+inspección, avería sin inspección,
-          // e inspección sin avería.
-          const statById = new Map(machineStats.map((s) => [s.id, s]));
           const universe = machineStats.map((s) => ({ ...s }));
-          Object.keys(inspByMachine).forEach((id) => {
-            if (statById.has(id)) return;
-            const mac = machById.get(id); // rendimiento: índice en vez de machines.find()
-            if (!mac) return; // inspección de un equipo ya inactivo/borrado
-            if (tieneFiltrosFlota && !pasaFiltrosMantenimientoMaquina(mac, filtrosFlota, ctxFiltro)) return;
-            universe.push({ id, code: mac.code, company: mac.company, plate: mac.plate, serial: mac.serial, clasificacion: mac.clasificacion, tipo: mac.tipo ?? null, total: 0, byMat: {} });
-          });
-          if (universe.length === 0) return <EmptyState title="Sin averías ni inspecciones" subtitle="Cuando se reporten averías o inspecciones podrás ver aquí el reporte y el dashboard." />;
+          if (universe.length === 0) return <EmptyState title="Sin averías" subtitle="Cuando se reporten averías podrás ver aquí el reporte y el dashboard." />;
           const gastoOf = (id: string) => gastoByMachine[id] ?? 0;
-          const flaggedOf = (id: string) => { const ins = inspByMachine[id] ?? []; return ins.length ? (ins[0].items ?? []).filter((it: any) => it.nivel === 'warn' || it.nivel === 'bad').length : 0; };
-          const hasInsp = (id: string) => (inspByMachine[id] ?? []).length > 0;
-          // Caso de cada equipo.
-          const casoOf = (id: string, total: number): 'con' | 'sin_insp' | 'sin_averia' => (total > 0 ? (hasInsp(id) ? 'con' : 'sin_insp') : 'sin_averia');
-          const CASO_BADGE: Record<string, { label: string; color: string }> = {
-            con: { label: '🔧🔍 Avería + inspección', color: colors.warning },
-            sin_insp: { label: '🔧 Avería sin inspección', color: colors.danger },
-            sin_averia: { label: '🔍 Inspección sin avería', color: colors.brandText },
-          };
-          // Conteo por caso (sobre el universo filtrado por clasificación).
           const clasValues = Array.from(new Set(universe.map((s) => s.clasificacion || 'Sin clasificación'))).sort(cmpText);
           // BUSCADOR: esta pestaña era la ÚNICA que no aplicaba el filtro de la caja de
           // búsqueda, aunque la caja se dibuja igual arriba y su placeholder promete
@@ -2189,20 +2142,14 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
           // se movía — "el buscador no funciona" (17-ago-2026). Se filtra el universo
           // ANTES de agrupar, para que los totales y el ranking cuadren con lo buscado.
           const byQuery = universe.filter((s) => matchesQ(s.code, s.company, s.plate, s.serial, s.clasificacion, s.tipo));
-          const byClas = byQuery.filter((s) => repClasFilter === '__all__' || (s.clasificacion || 'Sin clasificación') === repClasFilter);
-          const casoCount = { con: 0, sin_insp: 0, sin_averia: 0 };
-          byClas.forEach((s) => { casoCount[casoOf(s.id, s.total)]++; });
-          // Aplica también el filtro por caso.
-          const statsF = byClas.filter((s) => repCaseFilter === 'all' || casoOf(s.id, s.total) === repCaseFilter);
+          const statsF = byQuery.filter((s) => repClasFilter === '__all__' || (s.clasificacion || 'Sin clasificación') === repClasFilter);
           // Filas según el agrupador.
-          type Row = { key: string; title: string; sub: string; total: number; gasto: number; caso?: 'con' | 'sin_insp' | 'sin_averia'; onPress?: () => void };
+          type Row = { key: string; title: string; sub: string; total: number; gasto: number; onPress?: () => void };
           let rows: Row[] = [];
           if (repGroupBy === 'equipo') {
             rows = statsF.map((s) => {
-              const flagged = flaggedOf(s.id);
-              const inspHint = hasInsp(s.id) ? ` · 🔍 ${flagged} obs.` : '';
               const ident = [s.plate, s.serial].filter(Boolean).join(' · ');
-              return { key: s.id, title: s.code, sub: `${s.tipo ? `🏷️ ${s.tipo} · ` : ''}🏢 ${s.company}${ident ? ` · ${ident}` : ''}${inspHint}`, total: s.total, gasto: gastoOf(s.id), caso: casoOf(s.id, s.total), onPress: () => setRepDetailId(s.id) };
+              return { key: s.id, title: s.code, sub: `${s.tipo ? `🏷️ ${s.tipo} · ` : ''}🏢 ${s.company}${ident ? ` · ${ident}` : ''}`, total: s.total, gasto: gastoOf(s.id), onPress: () => setRepDetailId(s.id) };
             });
           } else {
             const agg = new Map<string, { total: number; gasto: number; machs: Set<string> }>();
@@ -2221,25 +2168,13 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
             <View>
               {/* Totales */}
               <Card style={{ backgroundColor: colors.brand }}>
-                <Text style={{ color: colors.brandContrast, fontWeight: '900', fontSize: 15 }}>📊 Reporte de averías + inspección</Text>
+                <Text style={{ color: colors.brandContrast, fontWeight: '900', fontSize: 15 }}>📊 Reporte de averías y gasto</Text>
                 <View style={{ flexDirection: 'row', gap: spacing.md, marginTop: spacing.xs }}>
                   <View><Text style={{ color: colors.brandContrast, opacity: 0.8, fontSize: 11 }}>Total averías</Text><Text style={{ color: colors.brandContrast, fontWeight: '900', fontSize: 22, fontVariant: ['tabular-nums'] as any }}>{grandAverias}</Text></View>
                   <View><Text style={{ color: colors.brandContrast, opacity: 0.8, fontSize: 11 }}>Gasto total</Text><Text style={{ color: colors.accent, fontWeight: '900', fontSize: 22, fontVariant: ['tabular-nums'] as any }}>{usd(grandGasto)}</Text></View>
                 </View>
                 <Text style={{ color: colors.brandContrast, opacity: 0.7, fontSize: 10, marginTop: 4 }}>El gasto = materiales que salieron del almacén para cada equipo × su costo.</Text>
               </Card>
-
-              {/* Filtro por CASO (los 3 estados) con su conteo */}
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm }}>
-                {([['all', `Todos (${byClas.length})`, colors.brand], ['con', `🔧🔍 Avería + insp. (${casoCount.con})`, colors.warning], ['sin_insp', `🔧 Avería sin insp. (${casoCount.sin_insp})`, colors.danger], ['sin_averia', `🔍 Insp. sin avería (${casoCount.sin_averia})`, colors.infoSoftBorder]] as const).map(([k, label, col]) => {
-                  const on = repCaseFilter === k;
-                  return (
-                    <TouchableOpacity key={k} onPress={() => setRepCaseFilter(k)} style={{ paddingVertical: spacing.xs, paddingHorizontal: spacing.md, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? col : colors.border, backgroundColor: on ? col : colors.surfaceAlt }}>
-                      <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{label}</Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
 
               {/* Agrupador */}
               <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: spacing.sm }}>
@@ -2277,12 +2212,10 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
               {/* Gráfico de barras: quién genera más averías */}
               <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.md, marginBottom: spacing.xs }}>Ranking por nº de averías{repGroupBy === 'equipo' ? ' · toca un equipo para ver el detalle' : ''}:</Text>
               {rows.length === 0 ? (
-                <EmptyState title="Sin equipos en este filtro" subtitle="Prueba con otro caso o quita el filtro por tipo." />
+                <EmptyState title="Sin equipos en este filtro" subtitle="Prueba quitando el filtro por tipo." />
               ) : null}
               {rows.map((r, i) => {
                 const pct = Math.max(0.06, r.total / maxTotal);
-                const badge = r.caso ? CASO_BADGE[r.caso] : null;
-                const barColor = r.caso === 'sin_averia' ? colors.infoSoftBorder : colors.warning;
                 return (
                   <TouchableOpacity key={r.key} activeOpacity={r.onPress ? 0.7 : 1} onPress={r.onPress} style={{ marginBottom: spacing.sm }}>
                     <Card>
@@ -2290,7 +2223,6 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
                         <View style={{ flex: 1 }}>
                           <Text style={{ color: colors.text, fontWeight: '800', fontSize: 14 }}>{i + 1}. {r.title}{r.onPress ? '  ›' : ''}</Text>
                           <Text style={{ color: colors.muted, fontSize: 12 }} numberOfLines={1}>{r.sub}</Text>
-                          {badge ? <Text style={{ color: badge.color, fontSize: 11, fontWeight: '800', marginTop: 2 }}>{badge.label}</Text> : null}
                         </View>
                         <View style={{ alignItems: 'flex-end' }}>
                           <Text style={{ color: colors.warning, fontWeight: '900', fontSize: 16, fontVariant: ['tabular-nums'] as any }}>{r.total}</Text>
@@ -2298,7 +2230,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
                         </View>
                       </View>
                       <View style={{ height: 8, backgroundColor: colors.surfaceAlt, borderRadius: 4, marginTop: spacing.xs, overflow: 'hidden' }}>
-                        <View style={{ width: `${pct * 100}%`, height: 8, backgroundColor: barColor, borderRadius: 4 }} />
+                        <View style={{ width: `${pct * 100}%`, height: 8, backgroundColor: colors.warning, borderRadius: 4 }} />
                       </View>
                     </Card>
                   </TouchableOpacity>
@@ -2677,38 +2609,6 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
                       </View>
                     </View>
                   ))}
-
-                  {/* Cruce con INSPECCIÓN DE MAQUINARIA: qué observó la última inspección del equipo. */}
-                  {(() => {
-                    const insps = inspByMachine[repDetailId] ?? [];
-                    return (
-                      <>
-                        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginTop: spacing.md, marginBottom: spacing.xs }}>🔍 Inspección de maquinaria{insps.length ? ` (${insps.length})` : ''}</Text>
-                        {insps.length === 0 ? (
-                          <Text style={{ color: colors.muted, fontSize: 12 }}>Sin inspecciones registradas para este equipo.</Text>
-                        ) : (() => {
-                          const last = insps[0];
-                          const flagged = (last.items ?? []).filter((it: any) => it.nivel === 'warn' || it.nivel === 'bad');
-                          return (
-                            <View style={{ backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, padding: spacing.sm, gap: 3 }}>
-                              <Text style={{ color: colors.muted, fontSize: 13 }}>📅 Última: <Text style={{ color: colors.text, fontWeight: '700' }}>{fmtDMY(last.inspected_at)}</Text>{last.inspector_name ? <Text style={{ color: colors.text }}>  ·  🪖 {last.inspector_name}</Text> : null}</Text>
-                              {last.condicion_general ? <Text style={{ color: colors.muted, fontSize: 13 }}>Condición general: <Text style={{ color: colors.text, fontWeight: '700' }}>{last.condicion_general}</Text></Text> : null}
-                              {flagged.length ? (
-                                <View style={{ marginTop: 2 }}>
-                                  <Text style={{ color: colors.warning, fontWeight: '800', fontSize: 12 }}>⚠️ Puntos observados en la inspección ({flagged.length}):</Text>
-                                  {flagged.map((it: any, i: number) => (
-                                    <Text key={i} style={{ color: colors.text, fontSize: 12, marginTop: 1 }}>{it.nivel === 'bad' ? '🔴' : '🟠'} {it.descripcion}{it.estado ? <Text style={{ color: colors.muted }}> · {it.estado}</Text> : null}</Text>
-                                  ))}
-                                </View>
-                              ) : (
-                                <Text style={{ color: colors.success, fontSize: 12, fontWeight: '700', marginTop: 2 }}>✓ Sin puntos observados en la última inspección.</Text>
-                              )}
-                            </View>
-                          );
-                        })()}
-                      </>
-                    );
-                  })()}
 
                   <TouchableOpacity onPress={() => setRepDetailId(null)} style={{ marginTop: spacing.lg, padding: spacing.md, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surfaceAlt }}>
                     <Text style={{ color: colors.text, fontWeight: '700' }}>Cerrar</Text>
