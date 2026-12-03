@@ -71,6 +71,7 @@ ok('CuentasScreen importa las reglas', /from '\.\.\/lib\/comidaPorCobrar'/.test(
 ok('CuentasScreen marca la cuenta de comida', /esCuentaDeComida\(c\)/.test(cuentas));
 ok('CuentasScreen muestra la etiqueta de origen', /etiquetaOrigenComida\(c\.documento\)/.test(cuentas));
 ok('CuentasScreen muestra el aviso', /AVISO_CUENTA_COMIDA/.test(cuentas));
+ok('CuentasScreen usa el contacto cuando la factura no tiene empresa', /esComida && c\.empresaId === ID_SIN_EMPRESA/.test(cuentas) && /📇 \$\{c\.contraparte\}/.test(cuentas));
 for (const a of PROHIBIDAS.filter((x) => x !== 'volverPendiente')) {
   ok(`CuentasScreen condiciona «${a}»`, new RegExp(`puedeAccionCuenta\\(esComida, '${a}'\\)`).test(cuentas));
 }

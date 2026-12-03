@@ -4219,7 +4219,9 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                   <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 3 }}>
                     <View style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 6, paddingVertical: 1 }}>
                       <Text style={{ color: colors.brandText, fontSize: 10, fontWeight: '800' }}>
-                        🏢 {c.empresaNombre}
+                        {esComida && c.empresaId === ID_SIN_EMPRESA
+                          ? `📇 ${c.contraparte}`
+                          : `🏢 ${c.empresaNombre}`}
                       </Text>
                     </View>
                     {esComida ? (
