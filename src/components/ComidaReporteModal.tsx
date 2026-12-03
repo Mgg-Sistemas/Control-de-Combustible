@@ -25,6 +25,7 @@ import { DateField } from './DateField';
 import { useTheme } from '../theme/ThemeContext';
 import { spacing, radius } from '../theme';
 import { exportPdf, pdfDocument } from '../lib/pdf';
+import { supabase } from '../lib/supabase';
 import { COMPANY_MEALS } from '../lib/foodCompanyMeals';
 import { FoodCompanyMeal, FoodDistribution } from '../types/database';
 import { PrecioComida } from '../lib/cobroComidas';
@@ -207,6 +208,22 @@ export function ComidaReporteModal({
       const e = previo.e;
       const gE = previo.gE;
       const gP = previo.gP;
+      let cuentaContacto = previo.cuenta;
+      if (cuentaContacto) {
+        const { data: cRow } = await supabase
+          .from('comida_contactos')
+          .select('encargado_id')
+          .eq('id', cuentaContacto.contactoId)
+          .maybeSingle();
+        if (cRow?.encargado_id) {
+          const { data: eRow } = await supabase
+            .from('comida_encargados')
+            .select('name')
+            .eq('id', cRow.encargado_id)
+            .maybeSingle();
+          if (eRow?.name) cuentaContacto = { ...cuentaContacto, encargado: eRow.name };
+        }
+      }
       const cuerpo = cuerpoReporteComida({
         filtro,
         opciones: opcionesReales,
@@ -218,7 +235,7 @@ export function ComidaReporteModal({
         lineas: opcionesReales.sinDetalle ? [] : lineasDetalle(e, precios, platoAPrecio),
         totales: previo.totales,
         nombres,
-        cuentaContacto: previo.cuenta,
+        cuentaContacto,
       });
       const html = pdfDocument({
         title: tituloReporteComida(previo.cuenta),

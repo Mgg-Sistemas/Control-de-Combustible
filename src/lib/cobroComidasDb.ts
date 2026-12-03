@@ -41,17 +41,21 @@ export async function cargarEmpresaDePersonas(employeeIds: string[]): Promise<Ma
 
 /** Historial de «se cobra / encargado» de todas las cuentas (tabla chica). */
 export async function cargarConfigCuentas(): Promise<ConfigCuenta[]> {
-  return (await selectAllRows(
+  const rows = await selectAllRows(
     'comida_cuentas_config',
-    'id, tipo, clave, desde, encargado_id, se_cobra, nota, created_at, created_by_nombre',
-  )) as ConfigCuenta[];
+    'id, tipo, clave, desde, encargado_id, comida_encargado_id, se_cobra, nota, created_at, created_by_nombre',
+  );
+  return (rows as any[]).map((r) => ({
+    ...r,
+    encargado_id: r.comida_encargado_id ?? r.encargado_id ?? null,
+  })) as ConfigCuenta[];
 }
 
 export type EncargadoCatalogo = { id: string; name: string; active: boolean };
 
-/** El catálogo de encargados (el mismo de Mangueras). */
+/** El catálogo de encargados exclusivo de Cocina (`comida_encargados`). */
 export async function cargarEncargados(): Promise<EncargadoCatalogo[]> {
-  const rows = await selectAllRows('encargados', 'id, name, active');
+  const rows = await selectAllRows('comida_encargados', 'id, name, active');
   return (rows as any[]).map((e) => ({ id: e.id, name: String(e.name ?? ''), active: e.active !== false }));
 }
 
@@ -80,7 +84,7 @@ export async function guardarConfigCuentas(filas: { tipo: TipoCuenta; clave: str
   if (!filas.length) return {};
   const { data, error } = await supabase
     .from('comida_cuentas_config')
-    .insert(filas.map((f) => ({ tipo: f.tipo, clave: f.clave, desde: f.desde, encargado_id: f.encargadoId || null, se_cobra: f.seCobra, nota: f.nota?.trim() || null })))
+    .insert(filas.map((f) => ({ tipo: f.tipo, clave: f.clave, desde: f.desde, encargado_id: null, comida_encargado_id: f.encargadoId || null, se_cobra: f.seCobra, nota: f.nota?.trim() || null })))
     .select('id');
   if (error) return { error: error.message };
   if (!data?.length) return { error: SIN_PERMISO_COMIDA };

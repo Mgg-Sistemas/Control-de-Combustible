@@ -30,7 +30,7 @@ export function faltaLaTablaContactos(e: any): boolean {
     || msg.includes('does not exist') || msg.includes('schema cache');
 }
 
-const COLUMNAS = 'id, nombre, apellido, cedula, telefono1, telefono2, company_id, cobrar_a, nota, activo, created_at, created_by_nombre';
+const COLUMNAS = 'id, nombre, apellido, cedula, telefono1, telefono2, company_id, encargado_id, cobrar_a, nota, activo, created_at, created_by_nombre';
 
 function aContacto(r: any): ContactoCocina {
   return {
@@ -41,6 +41,7 @@ function aContacto(r: any): ContactoCocina {
     telefono1: limpiarTexto(r.telefono1) || null,
     telefono2: limpiarTexto(r.telefono2) || null,
     company_id: r.company_id ? String(r.company_id) : null,
+    encargado_id: r.encargado_id ? String(r.encargado_id) : null,
     cobrar_a: r.cobrar_a === 'independiente' ? 'independiente' : 'empresa',
     nota: limpiarTexto(r.nota) || null,
     activo: r.activo !== false,
@@ -58,6 +59,7 @@ function aFila(d: DatosContacto) {
     telefono1: limpiarTexto(d.telefono1) || null,
     telefono2: limpiarTexto(d.telefono2) || null,
     company_id: limpiarTexto(d.companyId) || null,
+    encargado_id: limpiarTexto(d.encargadoId) || null,
     nota: limpiarTexto(d.nota) || null,
   };
 }

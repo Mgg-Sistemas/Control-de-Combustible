@@ -33,6 +33,8 @@ export type ContactoCocina = {
   telefono2: string | null;
   /** Empresa a la que pertenece, del catálogo `companies`. null = por su cuenta. */
   company_id: string | null;
+  /** Encargado asignado en Cocina (`comida_encargados.id`). null = sin encargado. */
+  encargado_id?: string | null;
   /** A quién se le cobra POR DEFECTO lo que pida. Solo manda si tiene empresa. */
   cobrar_a?: CobrarA | null;
   nota?: string | null;
@@ -225,6 +227,7 @@ export type DatosContacto = {
   telefono1?: unknown;
   telefono2?: unknown;
   companyId?: unknown;
+  encargadoId?: unknown;
   nota?: unknown;
 };
 

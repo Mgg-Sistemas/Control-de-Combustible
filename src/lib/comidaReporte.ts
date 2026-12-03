@@ -443,6 +443,8 @@ export type CuentaDeContacto = {
   independiente: number;
   /** Comidas que se le cobraron a una empresa, por empresa. */
   aEmpresa: { empresa: string; comidas: number }[];
+  /** Encargado asignado al contacto en Cocina (si tiene). */
+  encargado?: string | null;
 };
 
 export function cuentaDeContacto(e: { empresas: EntregaEmpresa[]; personas: EntregaPersona[] }): CuentaDeContacto | null {

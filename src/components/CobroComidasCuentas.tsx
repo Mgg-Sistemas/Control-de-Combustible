@@ -10,6 +10,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Card } from './ui';
 import { DateField } from './DateField';
+import { EncargadoCocinaSelector } from './EncargadoCocinaSelector';
 import { useTheme } from '../theme/ThemeContext';
 import { spacing, radius } from '../theme';
 import { cmpText, norm } from '../lib/text';
@@ -134,16 +135,15 @@ export function CobroComidasCuentas({ canEdit, hoy, onChanged }: Props) {
           </View>
         ) : null}
         {abierto === k ? (
-          <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginTop: 4 }}>
-            {activos.map((e) => (
-              <TouchableOpacity key={e.id} disabled={ocupado} onPress={() => guardar(f, { encargadoId: e.id })} style={chip(encargadoId === e.id)}>
-                <Text style={chipTxt(encargadoId === e.id)}>{e.name}</Text>
-              </TouchableOpacity>
-            ))}
-            <TouchableOpacity disabled={ocupado} onPress={() => guardar(f, { encargadoId: null })} style={chip(!encargadoId)}>
-              <Text style={chipTxt(!encargadoId)}>✕ Sin encargado</Text>
-            </TouchableOpacity>
-          </View>
+          <EncargadoCocinaSelector
+            encargados={encargados}
+            selectedId={encargadoId}
+            sinEncargado={!encargadoId}
+            canEdit={canEdit}
+            disabled={ocupado}
+            onSelect={(id, sin) => guardar(f, { encargadoId: sin ? null : id })}
+            onCatalogoChanged={setEncargados}
+          />
         ) : null}
       </View>
     );
@@ -167,7 +167,7 @@ export function CobroComidasCuentas({ canEdit, hoy, onChanged }: Props) {
         <DateField value={fecha} onChange={setFecha} />
         <Text style={{ color: colors.muted, fontSize: 11, marginTop: 4 }}>
           Lo que ves en cada cuenta es lo que rige en esa fecha. Sin configurar, una empresa se cobra y la nómina propia es
-          consumo interno (se valora, pero no suma al total a cobrar). El encargado es el del catálogo de Mangueras.
+          consumo interno (se valora, pero no suma al total a cobrar). El encargado se guarda solo en Cocina.
         </Text>
         <TextInput value={buscar} onChangeText={setBuscar} placeholder="🔎 Buscar empresa o departamento…" placeholderTextColor={colors.muted} style={{ ...input, marginTop: spacing.sm }} />
       </Card>

@@ -27,6 +27,9 @@ import {
 //    «no la tiene a la mano»: sin cédula no se registra a nadie, y la base lo exige
 //    igual, así que por acá tampoco puede colarse.
 import { actualizarContacto, crearContacto, reconocerCedula } from '../lib/comidaContactosDb';
+import { EncargadoCocinaSelector } from './EncargadoCocinaSelector';
+import { EncargadoCocina, resolverEncargadoSeleccion } from '../lib/comidaEncargados';
+import { cargarEncargadosCocina } from '../lib/comidaEncargadosDb';
 
 type Props = {
   visible: boolean;
@@ -58,6 +61,9 @@ export function ContactoCocinaForm({
   const [tel1, setTel1] = useState('');
   const [tel2, setTel2] = useState('');
   const [companyId, setCompanyId] = useState('');
+  const [encargadoId, setEncargadoId] = useState<string | null>(null);
+  const [sinEncargado, setSinEncargado] = useState(false);
+  const [encargados, setEncargados] = useState<EncargadoCocina[]>([]);
   const [nota, setNota] = useState('');
   const [aviso, setAviso] = useState<string | null>(null);
   const [guardando, setGuardando] = useState(false);
@@ -77,7 +83,10 @@ export function ContactoCocinaForm({
     setTel1(contacto?.telefono1 ?? '');
     setTel2(contacto?.telefono2 ?? '');
     setCompanyId(contacto?.company_id ?? '');
+    setEncargadoId(contacto?.encargado_id ?? null);
+    setSinEncargado(editando ? !contacto?.encargado_id : false);
     setNota(contacto?.nota ?? '');
+    cargarEncargadosCocina().then(setEncargados).catch(() => {});
     setAviso(null);
     setHallazgo(null);
     setConfirmar(false);
@@ -116,7 +125,16 @@ export function ContactoCocinaForm({
   const yaEsContacto = hallazgo?.tipo === 'contacto' ? hallazgo.contacto : null;
   const esDeNomina = hallazgo?.tipo === 'nomina';
 
-  const datos = { nombre, apellido, cedula, telefono1: tel1, telefono2: tel2, companyId, nota };
+  const datos = {
+    nombre,
+    apellido,
+    cedula,
+    telefono1: tel1,
+    telefono2: tel2,
+    companyId,
+    encargadoId: resolverEncargadoSeleccion(sinEncargado, encargadoId),
+    nota,
+  };
   const parecidos = useMemo(
     () => posiblesDuplicados({ nombre, apellido, telefono1: tel1, telefono2: tel2 }, contactos, contacto?.id ?? null),
     [nombre, apellido, tel1, tel2, contactos, contacto],
@@ -259,7 +277,18 @@ export function ContactoCocinaForm({
               </Text>
             ) : null}
 
-            <Text style={rotulo}>Nota</Text>
+            <Text style={rotulo}>Encargado (solo Cocina)</Text>
+            <EncargadoCocinaSelector
+              encargados={encargados}
+              selectedId={encargadoId}
+              sinEncargado={sinEncargado}
+              canEdit={canEdit}
+              disabled={guardando}
+              onSelect={(id, sin) => { setEncargadoId(id); setSinEncargado(sin); }}
+              onCatalogoChanged={setEncargados}
+            />
+
+            <Text style={[rotulo, { marginTop: spacing.xs }]}>Nota</Text>
             <TextInput
               value={nota} onChangeText={setNota} style={campo} placeholder="Lo que haga falta recordar"
               placeholderTextColor={colors.muted} multiline

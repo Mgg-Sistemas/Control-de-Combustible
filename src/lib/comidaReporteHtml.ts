@@ -253,7 +253,7 @@ function cuadroCuentaContacto(c: CuentaDeContacto): string {
   const aviso = deEmpresa === 0 ? '' : `<div class="cc-aviso">⚠️ De las comidas de este papel, ${c.aEmpresa
     .map((x) => `<b>${x.comidas}</b> se le cobran a <b>${escapar(x.empresa)}</b>`).join(' y ')}${c.independiente
     ? `; las otras <b>${c.independiente}</b> las paga ${escapar(c.nombre)}` : `: ${escapar(c.nombre)} no paga ninguna`}.</div>`;
-  return `<div class="cc">📇 Contacto de cocina: <b>${escapar(c.nombre)}</b>${c.cedula ? ` · C.I ${escapar(c.cedula)}` : ''}${aviso}</div>`;
+  return `<div class="cc">📇 Contacto de cocina: <b>${escapar(c.nombre)}</b>${c.cedula ? ` · C.I ${escapar(c.cedula)}` : ''}${c.encargado ? ` · 👤 Encargado: <b>${escapar(c.encargado)}</b>` : ''}${aviso}</div>`;
 }
 
 /** El cuerpo del documento. El membrete lo pone `pdfDocument`. */

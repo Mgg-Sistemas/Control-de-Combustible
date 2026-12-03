@@ -13,7 +13,7 @@
 //    La base tampoco deja borrarlo: la llave de `food_distributions` lo impide.
 //
 // Las reglas viven en src/lib/comidaContactos.ts; lo que escribe, en comidaContactosDb.ts.
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Card } from './ui';
 import { useTheme } from '../theme/ThemeContext';
@@ -24,6 +24,8 @@ import {
   limpiarTexto, nombreDeContacto, ordenarContactos,
 } from '../lib/comidaContactos';
 import { cambiarCobrarA, cambiarListaContacto } from '../lib/comidaContactosDb';
+import { cargarEncargadosCocina } from '../lib/comidaEncargadosDb';
+import { EncargadoCocina } from '../lib/comidaEncargados';
 import { ContactoCocinaForm } from './ContactoCocinaForm';
 
 type Props = {
@@ -48,6 +50,16 @@ export function CobroComidasContactos({ canEdit, contactos, empresas, cargando, 
   // Segundo toque para quitar de la lista: es reversible, pero no debe pasar de un roce.
   const [confirmarQuitar, setConfirmarQuitar] = useState<string | null>(null);
   const [verQuitados, setVerQuitados] = useState(false);
+  const [encargados, setEncargados] = useState<EncargadoCocina[]>([]);
+
+  useEffect(() => {
+    cargarEncargadosCocina().then(setEncargados).catch(() => {});
+  }, [contactos, formAbierto]);
+
+  const nombreEncargado = useMemo(
+    () => new Map(encargados.map((e) => [e.id, e.name])),
+    [encargados],
+  );
 
   const nombreEmpresa = useMemo(
     () => new Map(empresas.map((e) => [e.id, e.name])),
@@ -214,6 +226,11 @@ export function CobroComidasContactos({ canEdit, contactos, empresas, cargando, 
                 {' · se le cobra a '}
                 <Text style={{ fontWeight: '800' }}>{cobro === 'empresa' ? (emp ?? 'su empresa') : 'él mismo'}</Text>
               </Text>
+              {c.encargado_id ? (
+                <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>
+                  👤 Encargado: <Text style={{ color: colors.text, fontWeight: '700' }}>{nombreEncargado.get(c.encargado_id) ?? 'Encargado'}</Text>
+                </Text>
+              ) : null}
               {c.nota ? (
                 <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>🗒️ {c.nota}</Text>
               ) : null}
