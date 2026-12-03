@@ -10217,6 +10217,8 @@ Incluye los **reportes de Consumos y de Entradas**, el soporte de **máquinas de
 
 Complemento directo del **🤝 Acta de Compromiso y Entrega de Herramientas**, para dejar constancia formal cuando el trabajador **regresa lo que se le entregó** y registrar **en qué estado regresó cada implemento**:
 
+> 📦 **Buscador de inventario/almacén en el Acta de Entrega (03/12/2026):** dentro del Acta de Compromiso/Entrega ahora hay un buscador conectado al inventario activo. Al escribir el nombre o código/SKU y tocar un artículo, se autocompletan la descripción, el serial/código y el valor de reposición ($) usando el costo promedio del inventario. Si el artículo no aparece o faltan datos, los renglones se pueden seguir llenando o corrigiendo manualmente.
+
 1. **Dónde entrar:**
    - En **Nómina → 🪪 Empleados**: al tocar un trabajador, dispones del botón **«📥 Acta de recepción»** justo al lado de **«🤝 Acta de compromiso»**.
    - En la **🪪 Ficha del trabajador**: dentro de la sección de Actas dispones del botón **«📥 Nueva Acta de Recepción / Devolución»** y del botón **«📥 Recibir»** sobre cada acta de entrega previa.

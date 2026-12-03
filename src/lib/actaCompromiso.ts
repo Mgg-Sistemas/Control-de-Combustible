@@ -185,6 +185,27 @@ export function esActaRecepcion(
   return false;
 }
 
+/** Forma mínima de un ítem de inventario/almacén para precargar el acta. */
+export type InventarioItemParaActa = {
+  name?: string | null;
+  sku?: string | null;
+  avg_cost?: number | string | null;
+};
+
+/**
+ * Convierte un ítem del inventario en los campos que el acta puede autocompletar.
+ * Solo rellena lo que existe; lo demás queda vacío para edición manual.
+ */
+export function itemActaDesdeInventario(
+  item: InventarioItemParaActa | null | undefined,
+): Pick<CommitmentToolItem, 'nombre' | 'serial' | 'valor_usd'> {
+  const nombre = String(item?.name ?? '').replace(/\s+/g, ' ').trim();
+  const serial = String(item?.sku ?? '').replace(/\s+/g, ' ').trim() || null;
+  const valRaw = item?.avg_cost != null && String(item.avg_cost).trim() !== '' ? leerNumero(item.avg_cost) : null;
+  const valor_usd = valRaw != null && valRaw > 0 ? Math.round(valRaw * 100) / 100 : null;
+  return { nombre, serial, valor_usd };
+}
+
 /** Limpia y normaliza la lista de herramientas antes de guardar o imprimir. */
 export function limpiarItemsActa(items?: readonly Partial<CommitmentToolItem>[] | null): CommitmentToolItem[] {
   if (!Array.isArray(items)) return [];

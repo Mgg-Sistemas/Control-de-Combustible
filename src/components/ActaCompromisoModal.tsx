@@ -20,6 +20,7 @@ import {
   EmployeeCommitmentAct,
   EstadoRetornoHerramienta,
   ResultadoRecepcionActa,
+  InventoryItem,
 } from '../types/database';
 import { useTheme } from '../theme/ThemeContext';
 import { spacing, radius } from '../theme';
@@ -37,6 +38,7 @@ import {
   esActaRecepcion,
   normalizarEstadoRetorno,
   limpiarItemsActa,
+  itemActaDesdeInventario,
   totalValorReposicionUsd,
   calcularCargoSugeridoItem,
   totalCargoReposicionUsd,
@@ -51,6 +53,8 @@ import {
 import { leerNumero } from '../lib/numeros';
 import { exportPdf } from '../lib/pdf';
 import { takePhotoAndUpload, pickPhotoAndUpload } from '../lib/photo';
+import { supabase } from '../lib/supabase';
+import { norm } from '../lib/text';
 import { SignaturePadModal } from './SignaturePadModal';
 
 type EditableItem = {
@@ -135,6 +139,12 @@ export function ActaCompromisoModal({
   const [testigoCedula, setTestigoCedula] = useState('');
   const [buscarEntregador, setBuscarEntregador] = useState('');
   const [items, setItems] = useState<EditableItem[]>([emptyEditableItem()]);
+  // Buscador de inventario/almacén para autocompletar renglones del acta.
+  type InvActa = Pick<InventoryItem, 'id' | 'name' | 'sku' | 'avg_cost' | 'unit' | 'category' | 'tipo' | 'estado' | 'active'>;
+  const [invQ, setInvQ] = useState('');
+  const [invItems, setInvItems] = useState<InvActa[]>([]);
+  const [invLoading, setInvLoading] = useState(false);
+  const [invLoaded, setInvLoaded] = useState(false);
   const [observaciones, setObservaciones] = useState('');
   const [employeeSignatureUrl, setEmployeeSignatureUrl] = useState<string>('');
   const [delivererSignatureUrl, setDelivererSignatureUrl] = useState<string>('');
@@ -251,8 +261,30 @@ export function ActaCompromisoModal({
     }
   };
 
+  const cargarInventario = async () => {
+    if (invLoading || invLoaded) return;
+    setInvLoading(true);
+    try {
+      const { data, error } = await supabase
+        .from('inventory_items')
+        .select('id,name,sku,avg_cost,unit,category,tipo,estado,active')
+        .eq('active', true)
+        .order('name', { ascending: true })
+        .limit(800);
+      if (error) throw error;
+      setInvItems((data as InvActa[]) ?? []);
+      setInvLoaded(true);
+    } catch (e: any) {
+      // El acta sigue siendo manual si el inventario no se puede leer.
+      toast.error('No se pudo cargar el inventario: ' + (e?.message || 'Error'));
+    } finally {
+      setInvLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (visible && emp?.id) {
+      void cargarInventario();
       cargarExpediente(emp.id).then((rows) => {
         if (initialActaOrigen) {
           iniciarRecepcionDesdeActa(initialActaOrigen, rows, true);
@@ -270,12 +302,27 @@ export function ActaCompromisoModal({
     }
   }, [visible, emp?.id, initialTipoActa, initialActaOrigen?.id]);
 
+  useEffect(() => {
+    if (!visible) {
+      setInvLoaded(false);
+      setInvItems([]);
+      setInvQ('');
+    }
+  }, [visible]);
+
   if (!visible || !emp) return null;
 
   const membrete = MEMBRETES_CONSTANCIA.find((m) => m.key === membreteKey) || MEMBRETE_POR_DEFECTO;
   const companyObj = companies.find((co) => co.id === emp.company_id) || null;
   const esModoRecepcion = tipoActa === 'recepcion';
   const actasEntregaExistentes = actasGuardadas.filter((a) => !esActaRecepcion(a));
+  const invQNorm = norm(invQ.trim());
+  const invFiltrados = invQNorm
+    ? invItems.filter((it) => {
+        const blob = norm([it.name, it.sku, it.category, it.tipo, it.unit].filter(Boolean).join(' '));
+        return blob.includes(invQNorm);
+      }).slice(0, 12)
+    : [];
 
   const convertirItems = (): CommitmentToolItem[] => {
     const raw: CommitmentToolItem[] = items.map((it) => {
@@ -333,6 +380,26 @@ export function ActaCompromisoModal({
         },
       ];
     });
+  };
+
+  const agregarDesdeInventario = (inv: InvActa) => {
+    const base = itemActaDesdeInventario(inv);
+    setItems((prev) => {
+      const limpias = prev.filter((p) => p.nombre.trim() !== '' || p.serial.trim() !== '' || p.valor_usd.trim() !== '');
+      const nuevo: EditableItem = {
+        nombre: base.nombre,
+        cantidad: '1',
+        cantidad_devuelta: '1',
+        serial: base.serial ?? '',
+        estado: 'BUENO',
+        estado_retorno: 'BUENO / OPERATIVO',
+        observacion_retorno: '',
+        valor_usd: base.valor_usd != null ? String(base.valor_usd) : '',
+        cargo_usd: '',
+      };
+      return [...(limpias.length ? limpias : []), nuevo];
+    });
+    setInvQ('');
   };
 
   const actualizarItem = (idx: number, patch: Partial<EditableItem>) => {
@@ -1412,6 +1479,57 @@ export function ActaCompromisoModal({
                     </Text>
                   ) : null}
                 </View>
+              </View>
+
+              <View style={{ backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, borderRadius: radius.sm, padding: 8, marginBottom: 8 }}>
+                <Text style={{ color: c.text, fontSize: 11, fontWeight: '900', marginBottom: 4 }}>📦 Buscar en inventario / almacén</Text>
+                <Text style={{ color: c.muted, fontSize: 10, marginBottom: 6 }}>
+                  Escribe el nombre o código del artículo. Al seleccionarlo se llena la descripción, el serial/código y el valor de reposición. También puedes escribirlo manualmente abajo.
+                </Text>
+                <TextInput
+                  value={invQ}
+                  onChangeText={setInvQ}
+                  placeholder={invLoading ? 'Cargando inventario...' : 'Buscar artículo del inventario...'}
+                  placeholderTextColor={c.muted}
+                  style={{
+                    color: c.text,
+                    backgroundColor: c.surfaceAlt,
+                    borderWidth: 1,
+                    borderColor: c.border,
+                    borderRadius: radius.sm,
+                    paddingHorizontal: 8,
+                    paddingVertical: 6,
+                    fontSize: 12,
+                  }}
+                />
+                {invLoading ? (
+                  <Text style={{ color: c.muted, fontSize: 10, marginTop: 6 }}>Cargando inventario...</Text>
+                ) : null}
+                {!invLoading && invQNorm && invFiltrados.length === 0 ? (
+                  <Text style={{ color: c.muted, fontSize: 10, marginTop: 6 }}>No se encontraron artículos con “{invQ.trim()}”. Puedes escribirlo manualmente.</Text>
+                ) : null}
+                {invFiltrados.length > 0 ? (
+                  <View style={{ marginTop: 6, borderWidth: 1, borderColor: c.border, borderRadius: radius.sm, overflow: 'hidden' }}>
+                    {invFiltrados.map((inv, i) => (
+                      <TouchableOpacity
+                        key={inv.id}
+                        onPress={() => agregarDesdeInventario(inv)}
+                        style={{
+                          paddingHorizontal: 8,
+                          paddingVertical: 7,
+                          backgroundColor: i % 2 === 0 ? c.surface : c.surfaceAlt,
+                          borderBottomWidth: i === invFiltrados.length - 1 ? 0 : 1,
+                          borderBottomColor: c.border,
+                        }}
+                      >
+                        <Text style={{ color: c.text, fontSize: 12, fontWeight: '800' }}>{inv.name}</Text>
+                        <Text style={{ color: c.muted, fontSize: 10, marginTop: 1 }}>
+                          {[inv.sku ? `Código/SKU: ${inv.sku}` : null, inv.category || inv.tipo || null, inv.avg_cost != null ? `Reposición: $${Number(inv.avg_cost).toFixed(2)}` : null].filter(Boolean).join(' · ')}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                ) : null}
               </View>
 
               <Text style={{ color: c.muted, fontSize: 10, marginBottom: 4 }}>
