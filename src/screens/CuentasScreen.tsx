@@ -1107,8 +1107,16 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const [alimError, setAlimError] = useState<string | null>(null);
   const [alimFilas, setAlimFilas] = useState<FilaAlimentacionPorCobrar[]>([]);
   const [alimBusq, setAlimBusq] = useState('');
-  const [alimClaseFiltro, setAlimClaseFiltro] = useState<'todos' | 'empresa' | 'contacto' | 'nomina'>('todos');
+  const [alimClaseFiltro, setAlimClaseFiltro] = useState<'todos' | 'empresa' | 'aliado' | 'contacto' | 'nomina'>('todos');
+  const [alimEstadoFiltro, setAlimEstadoFiltro] = useState<'todos' | 'pendiente' | 'pagada' | 'sin_cargar'>('todos');
+  const [alimEntidadSel, setAlimEntidadSel] = useState<string | null>(null);
+  const [alimVerTodasEntidades, setAlimVerTodasEntidades] = useState(false);
   const [alimGuardandoClave, setAlimGuardandoClave] = useState<string | null>(null);
+
+  // Filtro adicional por Persona / Aliado / Cliente en Por Cobrar
+  const [contraparteSelCxc, setContraparteSelCxc] = useState<Set<string>>(new Set());
+  const [contraparteFiltroOpen, setContraparteFiltroOpen] = useState(false);
+  const [contraparteFiltroQ, setContraparteFiltroQ] = useState('');
 
   // Modal rápido de Descuento / Modificación de monto para Por Cobrar (aliado, empresa o persona)
   const [descCuenta, setDescCuenta] = useState<CuentaCalc | null>(null);
@@ -2822,7 +2830,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   };
 
   // ── Lista + totales con filtro por empresa (una o varias), fechas, factura y estados de Por Pagar ──
-  const { lista, listaConPagadas, tot, empresaCounts, ordenadas, universo, porEmpresasCounts, tarjetasFiltroCxp, facturaCounts, origenCxcCounts } = useMemo(() => {
+  const { lista, listaConPagadas, tot, empresaCounts, contraparteCountsCxc, ordenadas, universo, porEmpresasCounts, tarjetasFiltroCxp, facturaCounts, origenCxcCounts } = useMemo(() => {
     const porCuenta = new Map<string, CuentaAbono[]>();
     abonos.forEach((a) => {
       const arr = porCuenta.get(a.cuenta_id) ?? [];
@@ -3051,17 +3059,39 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
 
     const facturaCounts = contarCuentasPorFactura(visPreFactura);
     const visTrasFactura = filtrarCuentasPorFactura(visPreFactura, filtroFactura);
+
+    // Conteo por Persona / Aliado / Cliente en Por Cobrar
+    const mContra = new Map<string, { nombre: string; count: number; saldo: number }>();
+    if (tipo === 'por_cobrar') {
+      calc.forEach((c) => {
+        if (c.situacion === 'anulada') return;
+        const nomC = (c.contraparte || '').trim();
+        if (!nomC || nomC === '—') return;
+        const k = norm(nomC);
+        const ex = mContra.get(k) ?? { nombre: nomC, count: 0, saldo: 0 };
+        ex.count += 1;
+        if (c.situacion !== 'pagada') ex.saldo = redondear2(ex.saldo + c.saldo);
+        mContra.set(k, ex);
+      });
+    }
+    const contraparteCountsCxc = Array.from(mContra.values()).sort((a, b) => cmpText(a.nombre, b.nombre));
+
+    const visTrasContraparte =
+      tipo === 'por_cobrar' && contraparteSelCxc.size > 0
+        ? visTrasFactura.filter((c) => contraparteSelCxc.has(norm(c.contraparte || '')))
+        : visTrasFactura;
+
     const origenCxcCounts = {
-      todas: visTrasFactura.length,
-      alimentacion: visTrasFactura.filter((c) => esCuentaAlimentacion(c.nota, c.concepto)).length,
-      conDescuento: visTrasFactura.filter((c) => Boolean(extraerDescuentoDeNota(c.nota))).length,
+      todas: visTrasContraparte.length,
+      alimentacion: visTrasContraparte.filter((c) => esCuentaAlimentacion(c.nota, c.concepto)).length,
+      conDescuento: visTrasContraparte.filter((c) => Boolean(extraerDescuentoDeNota(c.nota))).length,
     };
     const vis =
       tipo === 'por_cobrar' && filtroOrigenCxc === 'alimentacion'
-        ? visTrasFactura.filter((c) => esCuentaAlimentacion(c.nota, c.concepto))
+        ? visTrasContraparte.filter((c) => esCuentaAlimentacion(c.nota, c.concepto))
         : tipo === 'por_cobrar' && filtroOrigenCxc === 'con_descuento'
-          ? visTrasFactura.filter((c) => Boolean(extraerDescuentoDeNota(c.nota)))
-          : visTrasFactura;
+          ? visTrasContraparte.filter((c) => Boolean(extraerDescuentoDeNota(c.nota)))
+          : visTrasContraparte;
 
     const visConPagadas = filtrarCuentasPorFactura(
       basePreEstado
@@ -3079,8 +3109,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     const ord = calc.slice().sort(ordenUrgencia);
     const uni = ord.filter(pasaVerPagadas);
 
-    return { lista: vis, listaConPagadas: visConPagadas, tot: t, empresaCounts: arrEmpresas, ordenadas: ord, universo: uni, porEmpresasCounts: countsCxp, tarjetasFiltroCxp: tarjetasCxp, facturaCounts, origenCxcCounts };
-  }, [todas, abonos, tipo, q, verPagadas, hoy, nombreDe, suppliers, tasaBcv, companies, requirements, orders, machinery, vehicles, servicios, indiceFacturasSrv, empresaSel, configAprobacion, filtroEstadoCxp, modoFechaCxp, campoFechaCxp, fechaDesdeCxp, fechaHastaCxp, monedaFiltroCxp, filtroFactura, filtroOrigenCxc, usarTasaEseDiaGlobal, usarTasaEseDiaCuentasIds, tasasPorFecha]);
+    return { lista: vis, listaConPagadas: visConPagadas, tot: t, empresaCounts: arrEmpresas, contraparteCountsCxc, ordenadas: ord, universo: uni, porEmpresasCounts: countsCxp, tarjetasFiltroCxp: tarjetasCxp, facturaCounts, origenCxcCounts };
+  }, [todas, abonos, tipo, q, verPagadas, hoy, nombreDe, suppliers, tasaBcv, companies, requirements, orders, machinery, vehicles, servicios, indiceFacturasSrv, empresaSel, contraparteSelCxc, configAprobacion, filtroEstadoCxp, modoFechaCxp, campoFechaCxp, fechaDesdeCxp, fechaHastaCxp, monedaFiltroCxp, filtroFactura, filtroOrigenCxc, usarTasaEseDiaGlobal, usarTasaEseDiaCuentasIds, tasasPorFecha]);
 
   const itemsVistaCuentas = useMemo<OrdenVistaItem<(typeof lista)[number]>[]>(() => {
     return lista.map((c) => {
@@ -4429,6 +4459,80 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           );
         })}
       </View>
+
+      {/* 👤 Filtro por Persona / Aliado / Cliente en Por Cobrar */}
+      {tipo === 'por_cobrar' && contraparteCountsCxc.length > 0 ? (
+        <View style={{ marginBottom: spacing.xs }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+            <TouchableOpacity
+              onPress={() => setContraparteFiltroOpen((v) => !v)}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: radius.pill,
+                borderWidth: 1,
+                borderColor: contraparteSelCxc.size > 0 ? colors.brand : colors.border,
+                backgroundColor: contraparteSelCxc.size > 0 ? colors.infoSoftBg : colors.surfaceAlt,
+              }}
+            >
+              <Text style={{ color: contraparteSelCxc.size > 0 ? colors.brandText : colors.text, fontWeight: '800', fontSize: 11.5 }}>
+                👤 {contraparteSelCxc.size === 0 ? `Personas / Aliados / Clientes (${contraparteCountsCxc.length})` : `Filtrando ${contraparteSelCxc.size} cliente(s)`} {contraparteFiltroOpen ? '▲' : '▼'}
+              </Text>
+            </TouchableOpacity>
+            {contraparteSelCxc.size > 0 ? (
+              <TouchableOpacity
+                onPress={() => setContraparteSelCxc(new Set())}
+                style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.danger, backgroundColor: colors.surface }}
+              >
+                <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 11 }}>✕ Quitar</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+          {contraparteFiltroOpen ? (
+            <Card style={{ marginTop: 6 }}>
+              <TextInput
+                value={contraparteFiltroQ}
+                onChangeText={setContraparteFiltroQ}
+                placeholder="🔎 Buscar empresa, persona o aliado…"
+                placeholderTextColor={colors.muted}
+                style={[inputStyle, { marginBottom: 6 }]}
+              />
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                <TouchableOpacity
+                  onPress={() => setContraparteSelCxc(new Set())}
+                  style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: contraparteSelCxc.size === 0 ? colors.brand : colors.border, backgroundColor: contraparteSelCxc.size === 0 ? colors.brand : colors.surface }}
+                >
+                  <Text style={{ color: contraparteSelCxc.size === 0 ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 11.5 }}>Todas</Text>
+                </TouchableOpacity>
+                {contraparteCountsCxc
+                  .filter((it) => !contraparteFiltroQ.trim() || norm(it.nombre).includes(norm(contraparteFiltroQ)))
+                  .map((it) => {
+                    const k = norm(it.nombre);
+                    const on = contraparteSelCxc.has(k);
+                    return (
+                      <TouchableOpacity
+                        key={`ccxc-${k}`}
+                        onPress={() =>
+                          setContraparteSelCxc((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(k)) next.delete(k);
+                            else next.add(k);
+                            return next;
+                          })
+                        }
+                        style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.infoSoftBg : colors.surfaceAlt }}
+                      >
+                        <Text style={{ color: on ? colors.brandText : colors.text, fontWeight: '700', fontSize: 11.5 }}>
+                          {it.nombre} ({it.count}){it.saldo > 0 ? ` · ${usd(it.saldo)}` : ''}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+              </View>
+            </Card>
+          ) : null}
+        </View>
+      ) : null}
 
       {/* 🍽️ Filtro de origen en Por Cobrar (Alimentación / Con descuento) */}
       {tipo === 'por_cobrar' ? (
@@ -8435,10 +8539,152 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
               </Card>
             ) : null}
 
+            {/* 🔎 Buscador y filtros completos (por Empresa, Persona, Aliado, Tipo y Estado) */}
+            <Card style={{ marginBottom: spacing.sm }}>
+              <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 12.5, marginBottom: 6 }}>
+                🔎 Filtrar por empresa, persona, aliado, tipo o estado
+              </Text>
+              <TextInput
+                value={alimBusq}
+                onChangeText={setAlimBusq}
+                placeholder="Buscar por nombre de empresa, persona, aliado, concepto o nota…"
+                placeholderTextColor={colors.muted}
+                style={[inputStyle, { marginBottom: spacing.xs }]}
+              />
+
+              <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700', marginBottom: 4 }}>Tipo:</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.xs }}>
+                {([
+                  ['todos', '📋 Todos'],
+                  ['empresa', '🏢 Empresas'],
+                  ['aliado', '🤝 Aliados'],
+                  ['contacto', '👤 Personas / Contactos'],
+                  ['nomina', '🪪 Nómina / Sin ficha'],
+                ] as const).map(([ck, clbl]) => {
+                  const on = alimClaseFiltro === ck;
+                  return (
+                    <TouchableOpacity
+                      key={`acf-${ck}`}
+                      onPress={() => setAlimClaseFiltro(ck)}
+                      style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surface }}
+                    >
+                      <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 11.5 }}>{clbl}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700', marginBottom: 4 }}>Estado:</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.xs }}>
+                {([
+                  ['todos', '📋 Todos'],
+                  ['pendiente', '⏳ Pendientes'],
+                  ['pagada', '✅ Pagadas'],
+                  ['sin_cargar', '🆕 Sin cargar aún'],
+                ] as const).map(([ek, elbl]) => {
+                  const on = alimEstadoFiltro === ek;
+                  return (
+                    <TouchableOpacity
+                      key={`aef-${ek}`}
+                      onPress={() => setAlimEstadoFiltro(ek)}
+                      style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? '#0369A1' : colors.border, backgroundColor: on ? '#0369A1' : colors.surface }}
+                    >
+                      <Text style={{ color: on ? '#fff' : colors.text, fontWeight: '800', fontSize: 11.5 }}>{elbl}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              {(() => {
+                const nqEnt = norm(alimBusq);
+                const entidadesMap = new Map<string, string>();
+                ordenadas.forEach((c) => {
+                  if (c.tipo === 'por_cobrar' && esCuentaAlimentacion(c.nota, c.concepto) && c.contraparte && c.contraparte !== '—') {
+                    const k = norm(c.contraparte);
+                    if (!entidadesMap.has(k)) entidadesMap.set(k, c.contraparte);
+                  }
+                });
+                alimFilas.forEach((f) => {
+                  if (f.nombre) {
+                    const k = norm(f.nombre);
+                    if (!entidadesMap.has(k)) entidadesMap.set(k, f.nombre);
+                  }
+                });
+                const entidades = Array.from(entidadesMap.entries())
+                  .map(([k, nombre]) => ({ k, nombre }))
+                  .filter((e) => !nqEnt || e.k.includes(nqEnt))
+                  .sort((a, b) => cmpText(a.nombre, b.nombre));
+                if (entidades.length === 0) return null;
+                const mostradas = alimVerTodasEntidades ? entidades : entidades.slice(0, 12);
+                return (
+                  <View style={{ marginTop: 2 }}>
+                    <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700', marginBottom: 4 }}>
+                      Empresa / Persona / Aliado específico:
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                      <TouchableOpacity
+                        onPress={() => setAlimEntidadSel(null)}
+                        style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: !alimEntidadSel ? colors.brand : colors.border, backgroundColor: !alimEntidadSel ? colors.infoSoftBg : colors.surfaceAlt }}
+                      >
+                        <Text style={{ color: !alimEntidadSel ? colors.brandText : colors.text, fontWeight: '800', fontSize: 11 }}>Todos ({entidades.length})</Text>
+                      </TouchableOpacity>
+                      {mostradas.map((e) => {
+                        const on = alimEntidadSel === e.k;
+                        return (
+                          <TouchableOpacity
+                            key={`aent-${e.k}`}
+                            onPress={() => setAlimEntidadSel(on ? null : e.k)}
+                            style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt }}
+                          >
+                            <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 11 }}>{e.nombre}</Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                      {entidades.length > 12 ? (
+                        <TouchableOpacity
+                          onPress={() => setAlimVerTodasEntidades((v) => !v)}
+                          style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}
+                        >
+                          <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11 }}>
+                            {alimVerTodasEntidades ? 'Ver menos ▲' : `Ver todas (+${entidades.length - 12}) ▼`}
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+                  </View>
+                );
+              })()}
+
+              {(alimBusq || alimClaseFiltro !== 'todos' || alimEstadoFiltro !== 'todos' || alimEntidadSel) ? (
+                <TouchableOpacity
+                  onPress={() => {
+                    setAlimBusq('');
+                    setAlimClaseFiltro('todos');
+                    setAlimEstadoFiltro('todos');
+                    setAlimEntidadSel(null);
+                  }}
+                  style={{ alignSelf: 'flex-start', marginTop: spacing.xs, paddingHorizontal: 10, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.danger }}
+                >
+                  <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 11 }}>✕ Limpiar filtros</Text>
+                </TouchableOpacity>
+              ) : null}
+            </Card>
+
             {(() => {
               const nqAlim = norm(alimBusq);
               const cuentasAlim = ordenadas.filter((c) => {
                 if (c.tipo !== 'por_cobrar' || !esCuentaAlimentacion(c.nota, c.concepto)) return false;
+                if (alimEstadoFiltro === 'sin_cargar') return false;
+                if (alimEstadoFiltro === 'pendiente' && (c.situacion === 'pagada' || c.situacion === 'anulada')) return false;
+                if (alimEstadoFiltro === 'pagada' && c.situacion !== 'pagada') return false;
+                const meta = extraerAlimentacionDeNota(c.nota);
+                if (alimClaseFiltro !== 'todos') {
+                  if (alimClaseFiltro === 'empresa' && meta?.clase !== 'empresa' && !c.company_id) return false;
+                  if (alimClaseFiltro === 'aliado' && meta?.clase !== 'aliado') return false;
+                  if (alimClaseFiltro === 'contacto' && meta?.clase !== 'contacto' && !(!c.company_id && meta?.clase !== 'aliado' && meta?.clase !== 'nomina' && meta?.clase !== 'sin_ficha')) return false;
+                  if (alimClaseFiltro === 'nomina' && meta?.clase !== 'nomina' && meta?.clase !== 'sin_ficha') return false;
+                }
+                if (alimEntidadSel && norm(c.contraparte || '') !== alimEntidadSel) return false;
                 if (nqAlim && !norm(`${c.contraparte} ${c.concepto} ${c.notaLimpia}`).includes(nqAlim)) return false;
                 return true;
               });
@@ -8534,34 +8780,6 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
               </View>
             </Card>
 
-            <TextInput
-              value={alimBusq}
-              onChangeText={setAlimBusq}
-              placeholder="🔎 Buscar empresa, aliado o persona…"
-              placeholderTextColor={colors.muted}
-              style={[inputStyle, { marginBottom: spacing.xs }]}
-            />
-
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.sm }}>
-              {([
-                ['todos', '📋 Todos'],
-                ['empresa', '🏢 Empresas'],
-                ['contacto', '📇 Personas / Contactos'],
-                ['nomina', '🪪 Nómina / Sin ficha'],
-              ] as const).map(([ck, clbl]) => {
-                const on = alimClaseFiltro === ck;
-                return (
-                  <TouchableOpacity
-                    key={`acf-${ck}`}
-                    onPress={() => setAlimClaseFiltro(ck)}
-                    style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surface }}
-                  >
-                    <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 11.5 }}>{clbl}</Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-
             {alimCargando ? (
               <Card><Text style={{ color: colors.muted, textAlign: 'center', padding: spacing.md, fontWeight: '700' }}>⏳ Calculando comidas y deudas del período…</Text></Card>
             ) : alimError ? (
@@ -8570,8 +8788,16 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
               const nqAlim = norm(alimBusq);
               const visibles = alimFilas.filter((f) => {
                 if (alimClaseFiltro === 'empresa' && f.claseCxc !== 'empresa') return false;
+                if (alimClaseFiltro === 'aliado' && f.claseCxc !== 'aliado') return false;
                 if (alimClaseFiltro === 'contacto' && f.claseCxc !== 'contacto') return false;
                 if (alimClaseFiltro === 'nomina' && f.claseCxc !== 'nomina' && f.claseCxc !== 'sin_ficha') return false;
+                if (alimEntidadSel && norm(f.nombre) !== alimEntidadSel) return false;
+                if (alimEstadoFiltro !== 'todos') {
+                  const ex = buscarCuentaPorAlimentacionFila(f, alimDesde, alimHasta);
+                  if (alimEstadoFiltro === 'sin_cargar' && ex) return false;
+                  if (alimEstadoFiltro === 'pendiente' && (!ex || ex.estado === 'pagada' || ex.estado === 'anulada')) return false;
+                  if (alimEstadoFiltro === 'pagada' && (!ex || ex.estado !== 'pagada')) return false;
+                }
                 if (nqAlim && !norm(`${f.nombre} ${f.detalle.join(' ')}`).includes(nqAlim)) return false;
                 return true;
               });
