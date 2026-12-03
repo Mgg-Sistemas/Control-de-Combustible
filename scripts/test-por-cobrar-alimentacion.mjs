@@ -132,6 +132,7 @@ const {
   assert.ok(cuentasSrc.includes('alimEntidadSel'), 'Falta filtro rápido por empresa/persona/aliado en Gestión de Alimentación');
   assert.ok(cuentasSrc.includes('cargarTodoLoCobrableDeCocina'), 'Falta carga en lote de lo cobrable');
   assert.ok(cuentasSrc.includes("setAlimTab('cuentas')"), 'Falta separación en 2 pestañas (Cuentas / Cocina)');
+  assert.ok(cuentasSrc.includes('formatearDesgloseMenuTexto'), 'Falta desglose de menú en Recibo de Cobro');
 
   const pagoSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/cuentasPago.ts'), 'utf8');
   assert.ok(pagoSrc.includes('DESCUENTO_CXC'), 'limpiarNotaCuentasVisual debe limpiar DESCUENTO_CXC');

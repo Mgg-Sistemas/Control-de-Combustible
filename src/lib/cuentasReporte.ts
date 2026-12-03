@@ -28,6 +28,7 @@ import type {
   BancoMinParaResolver,
 } from './cuentaPagoResuelto';
 import type { PlanPago } from './planPago';
+import { formatearDesgloseMenuTexto, extraerDescuentoDeNota } from './porCobrarAlimentacion';
 
 function extraerCondicionesDeNotaInterna(nota?: string | null): string {
   if (!nota) return '';
@@ -1328,6 +1329,15 @@ export function textoWhatsappReporteCuentas(args: {
     const lineas: string[] = [
       `${idx}. ${iconoFila} ${prefijoCodigo}${contraparte} — *USD ${miles(mUsd)}*${sufijoPrioridad}${sufijoPagada}`,
     ];
+
+    const lineasMenu = formatearDesgloseMenuTexto(c.nota);
+    if (lineasMenu.length > 0 && wop.incluirConcepto) {
+      lineasMenu.forEach((lm) => lineas.push(`   🍽️ ${lm}`));
+    }
+    const descCxc = extraerDescuentoDeNota(c.nota);
+    if (descCxc) {
+      lineas.push(`   🏷️ Descuento: -USD ${miles(descCxc.descuentoUsd)} (Bruto USD ${miles(descCxc.bruto)})${descCxc.motivo ? ` · ${descCxc.motivo}` : ''}`);
+    }
 
     if (desglose.length > 1) {
       const montoOrig = Number(c.monto) || 0;

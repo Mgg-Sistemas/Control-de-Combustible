@@ -175,6 +175,7 @@ import {
   inyectarAlimentacionEnNota,
   esCuentaAlimentacion,
   claveAlimentacionPeriodo,
+  formatearDesgloseMenuTexto,
   redondear2,
   type TipoDescuentoCxc,
   type DescuentoCxcInfo,
@@ -2492,6 +2493,23 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         hasta: alimHasta,
         comidas: fila.comidas,
         bruto: redondear2(fila.monto),
+        items: (fila.items ?? []).map((it) => ({
+          label: it.plato
+            ? it.plato
+            : it.categoria === 'desayuno'
+              ? 'Desayuno'
+              : it.categoria === 'almuerzo'
+                ? 'Almuerzo'
+                : it.categoria === 'lunch'
+                  ? 'Lunch'
+                  : it.categoria === 'cena'
+                    ? 'Cena'
+                    : it.categoria,
+          cant: it.cantidad,
+          precio: it.precio,
+          monto: it.monto,
+          seCobra: it.seCobra,
+        })),
       };
       const fmtCorta = (iso: string) => (iso.length >= 10 ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}` : iso);
       const conceptoAuto = `Alimentación del ${fmtCorta(alimDesde)} al ${fmtCorta(alimHasta)} (${fila.comidas} comidas)`;
@@ -2591,6 +2609,23 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           hasta: alimHasta,
           comidas: f.comidas,
           bruto: redondear2(f.monto),
+          items: (f.items ?? []).map((it) => ({
+            label: it.plato
+              ? it.plato
+              : it.categoria === 'desayuno'
+                ? 'Desayuno'
+                : it.categoria === 'almuerzo'
+                  ? 'Almuerzo'
+                  : it.categoria === 'lunch'
+                    ? 'Lunch'
+                    : it.categoria === 'cena'
+                      ? 'Cena'
+                      : it.categoria,
+            cant: it.cantidad,
+            precio: it.precio,
+            monto: it.monto,
+            seCobra: it.seCobra,
+          })),
         };
         const notaInicial = inyectarAlimentacionEnNota(
           `Generado en lote desde Por Cobrar · QR: ${f.porQr} · Carnet: ${f.porCarnet} · Contactos: ${f.porContacto}`,
@@ -2780,6 +2815,27 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   // aunque el usuario no tenga permiso de escritura.
   const generarRecibo = async (c: CuentaCalc) => {
     try {
+      const lineasMenu = formatearDesgloseMenuTexto(c.nota);
+      const descCxc = extraerDescuentoDeNota(c.nota);
+      let incluirDesglose = false;
+      if (lineasMenu.length > 0) {
+        incluirDesglose = await confirm({
+          title: 'Desglose del menú en el recibo',
+          message: 'Esta cuenta tiene detalle por plato y precio unitario. ¿Deseas incluir el desglose del menú en el Recibo de Cobro?',
+          confirmText: 'Sí, incluir desglose',
+          cancelText: 'No, solo resumen',
+        });
+      }
+      const partesNota: string[] = [];
+      if (c.notaLimpia) partesNota.push(c.notaLimpia);
+      if (incluirDesglose && lineasMenu.length > 0) {
+        partesNota.push(`DESGLOSE DEL MENÚ:\n${lineasMenu.map((l) => `• ${l}`).join('\n')}`);
+      }
+      if (descCxc) {
+        partesNota.push(
+          `DESCUENTO APLICADO: -${usd(descCxc.descuentoUsd)} (${descCxc.tipo === 'pct' ? `${descCxc.valor}%` : 'fijo'}) sobre ${usd(descCxc.bruto)}${descCxc.motivo ? ` · Motivo: ${descCxc.motivo}` : ''}`,
+        );
+      }
       const abs = abonos
         .filter((a) => a.cuenta_id === c.id)
         .map((a) => ({ fecha: fmtFecha(a.fecha), monto: Number(a.monto) || 0, metodo: a.metodo, referencia: a.referencia }));
@@ -2799,7 +2855,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           fechaEmision: c.fecha_emision ? fmtFecha(c.fecha_emision) : null,
           fechaVencimiento: c.fecha_vencimiento ? fmtFecha(c.fecha_vencimiento) : null,
           condicionesPago: c.condicionesPago || null,
-          nota: c.notaLimpia || null,
+          nota: partesNota.join('\n\n') || null,
           abonos: abs,
         }),
         `${tipo === 'por_cobrar' ? 'Recibo de cobro' : 'Recibo de pago'} ${c.contraparte} ${fmtFecha(hoy)}`,

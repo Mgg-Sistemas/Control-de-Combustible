@@ -24,6 +24,14 @@ export type ClaseContraparteAlimentacion =
   | 'nomina'
   | 'sin_ficha';
 
+export type AlimentacionItemCxc = {
+  label: string;
+  cant: number;
+  precio: number | null;
+  monto: number;
+  seCobra: boolean;
+};
+
 export type AlimentacionCxcInfo = {
   clave: string;
   nombre: string;
@@ -32,6 +40,7 @@ export type AlimentacionCxcInfo = {
   hasta: string;
   comidas: number;
   bruto: number;
+  items?: AlimentacionItemCxc[];
 };
 
 const RE_DESCUENTO = /\[DESCUENTO_CXC:\s*([^\]]+)\]/gi;
@@ -162,9 +171,23 @@ export function extraerAlimentacionDeNota(nota: string | null | undefined): Alim
   const hasta = map.hasta || '';
   const comidas = Math.max(0, Math.round(Number(map.comidas) || 0));
   const bruto = redondear2(Number(map.bruto) || 0);
+  const items: AlimentacionItemCxc[] = [];
+  if (map.items) {
+    for (const rawIt of map.items.split(';')) {
+      const cols = rawIt.split('~');
+      if (cols.length < 4) continue;
+      const label = cols[0].trim();
+      if (!label) continue;
+      const cant = Math.max(0, Math.round(Number(cols[1]) || 0));
+      const precio = cols[2] === '-' || cols[2] === '' ? null : redondear2(Number(cols[2]) || 0);
+      const monto = redondear2(Number(cols[3]) || 0);
+      const seCobra = cols[4] !== '0';
+      items.push({ label, cant, precio, monto, seCobra });
+    }
+  }
 
   if (!clave && !nombre) return null;
-  return { clave, nombre, clase, desde, hasta, comidas, bruto };
+  return { clave, nombre, clase, desde, hasta, comidas, bruto, ...(items.length > 0 ? { items } : {}) };
 }
 
 /** Inserta o reemplaza `[ALIMENTACION_CXC: ...]` en `nota`. */
@@ -174,6 +197,13 @@ export function inyectarAlimentacionEnNota(
 ): string | null {
   const base = String(nota ?? '').replace(RE_ALIMENTACION, '').replace(/\n{3,}/g, '\n\n').trim();
   if (!info) return base || null;
+  const itemsStr = (info.items ?? [])
+    .map((it) => {
+      const lbl = limpiarValorTag(it.label).replace(/[~;]/g, ' ');
+      const pr = it.precio === null ? '-' : redondear2(it.precio).toFixed(2);
+      return `${lbl}~${Math.max(0, Math.round(it.cant))}~${pr}~${redondear2(it.monto).toFixed(2)}~${it.seCobra ? 1 : 0}`;
+    })
+    .join(';');
   const tag =
     `[ALIMENTACION_CXC: Clave: ${limpiarValorTag(info.clave)}` +
     ` | Nombre: ${limpiarValorTag(info.nombre)}` +
@@ -181,8 +211,21 @@ export function inyectarAlimentacionEnNota(
     ` | Desde: ${limpiarValorTag(info.desde)}` +
     ` | Hasta: ${limpiarValorTag(info.hasta)}` +
     ` | Comidas: ${Math.max(0, Math.round(info.comidas))}` +
-    ` | Bruto: ${redondear2(info.bruto).toFixed(2)}]`;
+    ` | Bruto: ${redondear2(info.bruto).toFixed(2)}` +
+    (itemsStr ? ` | Items: ${itemsStr}` : '') +
+    `]`;
   return base ? `${base}\n${tag}` : tag;
+}
+
+/** Devuelve líneas legibles del desglose de menú con precio para recibos, PDF y WhatsApp. */
+export function formatearDesgloseMenuTexto(nota: string | null | undefined): string[] {
+  const meta = extraerAlimentacionDeNota(nota);
+  if (!meta?.items || meta.items.length === 0) return [];
+  return meta.items.map((it) => {
+    const pTxt = it.precio === null ? 'Sin precio' : `$${it.precio.toFixed(2)}`;
+    const mTxt = it.precio === null ? '—' : `$${it.monto.toFixed(2)}`;
+    return `${it.label}: ${it.cant} × ${pTxt} = ${mTxt}${it.seCobra ? '' : ' (interno)'}`;
+  });
 }
 
 /** Limpia los tags internos de Alimentación y Descuento para mostrar la nota limpia al usuario. */
