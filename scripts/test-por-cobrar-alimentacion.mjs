@@ -125,6 +125,8 @@ const {
   assert.ok(cuentasSrc.includes('Marcar NO pagada'), 'Falta opción Marcar NO pagada en CuentasScreen.tsx');
   assert.ok(cuentasSrc.includes("['aliado', '🤝 Aliado']"), 'Falta selector de Aliado en Por Cobrar');
   assert.ok(cuentasSrc.includes("['persona', '👤 Persona / Libre']"), 'Falta selector de Persona en Por Cobrar');
+  assert.ok(cuentasSrc.includes('guardarAlimentacionManual'), 'Falta registro manual sin esperar a Cocina');
+  assert.ok(cuentasSrc.includes('Cobrar desde Por Cobrar (manual'), 'Falta botón para cobrar filas marcadas como consumo interno');
 
   const pagoSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/cuentasPago.ts'), 'utf8');
   assert.ok(pagoSrc.includes('DESCUENTO_CXC'), 'limpiarNotaCuentasVisual debe limpiar DESCUENTO_CXC');

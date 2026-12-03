@@ -128,3 +128,30 @@ export async function cargarAliadosParaPorCobrar(): Promise<AliadoCxcOpcion[]> {
       tipo: a.tipo ? String(a.tipo).trim() : null,
     }));
 }
+
+export type ContactoCxcOpcion = {
+  id: string;
+  nombre: string;
+  cedula: string | null;
+  companyId: string | null;
+};
+
+/** Carga contactos de cocina activos para seleccionarlos en Por Cobrar sin esperar a Cocina. */
+export async function cargarContactosParaPorCobrar(): Promise<ContactoCxcOpcion[]> {
+  try {
+    const { data, error } = await supabase
+      .from('comida_contactos')
+      .select('id, nombre, apellido, cedula, company_id, activo')
+      .eq('activo', true)
+      .order('nombre', { ascending: true });
+    if (error || !data) return [];
+    return (data as any[]).map((r) => ({
+      id: String(r.id),
+      nombre: `${r.nombre ?? ''} ${r.apellido ?? ''}`.trim() || 'Contacto sin nombre',
+      cedula: r.cedula ? String(r.cedula).trim() : null,
+      companyId: r.company_id ? String(r.company_id) : null,
+    }));
+  } catch {
+    return [];
+  }
+}
