@@ -167,6 +167,27 @@ import { PLAN_PAGO_ACTIVO, PlanPago, normalizarPlan, estadoPartes, lineaParte, t
 import { DatosMensajeCuenta, DesgloseProveedorMensaje, ModoMensajeCuenta } from '../lib/cuentaMensaje';
 import { desgloseProveedoresDeReq } from '../lib/requerimientoPdfDatos';
 import { quitarTodasLasMarcasDeTexto } from '../lib/requerimientoFlujo';
+import {
+  calcularDescuentoCxc,
+  extraerDescuentoDeNota,
+  inyectarDescuentoEnNota,
+  extraerAlimentacionDeNota,
+  inyectarAlimentacionEnNota,
+  esCuentaAlimentacion,
+  claveAlimentacionPeriodo,
+  redondear2,
+  type TipoDescuentoCxc,
+  type DescuentoCxcInfo,
+  type AlimentacionCxcInfo,
+} from '../lib/porCobrarAlimentacion';
+import {
+  cargarAlimentacionPorCobrar,
+  cargarAliadosParaPorCobrar,
+  cargarContactosParaPorCobrar,
+  type FilaAlimentacionPorCobrar,
+  type AliadoCxcOpcion,
+  type ContactoCxcOpcion,
+} from '../lib/porCobrarAlimentacionDb';
 
 // Grado de prioridad (opcional). Orden de urgencia: alta > media > baja > (sin).
 type Prioridad = 'alta' | 'media' | 'baja';
@@ -1045,6 +1066,78 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const [empresasOpen, setEmpresasOpen] = useState(false);
   const [empresaQ, setEmpresaQ] = useState('');
 
+  // ── Gestión de Alimentación y Descuentos directamente en Por Cobrar ─────────
+  const [aliadosCxc, setAliadosCxc] = useState<AliadoCxcOpcion[]>([]);
+  const [contactosAlimCxc, setContactosAlimCxc] = useState<ContactoCxcOpcion[]>([]);
+  useEffect(() => {
+    if (tipo !== 'por_cobrar') return;
+    let alive = true;
+    Promise.all([cargarAliadosParaPorCobrar(), cargarContactosParaPorCobrar()]).then(([als, conts]) => {
+      if (!alive) return;
+      setAliadosCxc(als);
+      setContactosAlimCxc(conts);
+    });
+    return () => { alive = false; };
+  }, [tipo]);
+
+  // Registro manual de Alimentación desde Por Cobrar (sin esperar a Cocina)
+  const [alimManualOpen, setAlimManualOpen] = useState(false);
+  const [alimManTipo, setAlimManTipo] = useState<'empresa' | 'aliado' | 'persona'>('empresa');
+  const [alimManEmpresaId, setAlimManEmpresaId] = useState<string | null>(null);
+  const [alimManLibre, setAlimManLibre] = useState('');
+  const [alimManBusq, setAlimManBusq] = useState('');
+  const [alimManComidas, setAlimManComidas] = useState('');
+  const [alimManMonto, setAlimManMonto] = useState('');
+  const [alimManDescTipo, setAlimManDescTipo] = useState<TipoDescuentoCxc>('usd');
+  const [alimManDescVal, setAlimManDescVal] = useState('');
+  const [alimManDescMotivo, setAlimManDescMotivo] = useState('');
+  const [alimManPagada, setAlimManPagada] = useState(false);
+  const [alimManNota, setAlimManNota] = useState('');
+  const [alimManGuardando, setAlimManGuardando] = useState(false);
+
+  const [filtroOrigenCxc, setFiltroOrigenCxc] = useState<'todas' | 'alimentacion' | 'con_descuento'>('todas');
+  const [alimOpen, setAlimOpen] = useState(false);
+  const [alimDesde, setAlimDesde] = useState(() => {
+    const d = new Date();
+    d.setDate(1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
+  });
+  const [alimHasta, setAlimHasta] = useState(() => hoy);
+  const [alimCargando, setAlimCargando] = useState(false);
+  const [alimError, setAlimError] = useState<string | null>(null);
+  const [alimFilas, setAlimFilas] = useState<FilaAlimentacionPorCobrar[]>([]);
+  const [alimBusq, setAlimBusq] = useState('');
+  const [alimClaseFiltro, setAlimClaseFiltro] = useState<'todos' | 'empresa' | 'aliado' | 'contacto' | 'nomina'>('todos');
+  const [alimEstadoFiltro, setAlimEstadoFiltro] = useState<'todos' | 'pendiente' | 'pagada' | 'sin_cargar'>('todos');
+  const [alimEntidadSel, setAlimEntidadSel] = useState<string | null>(null);
+  const [alimVerTodasEntidades, setAlimVerTodasEntidades] = useState(false);
+  const [alimTab, setAlimTab] = useState<'cuentas' | 'cocina'>('cuentas');
+  const [alimLoteGuardando, setAlimLoteGuardando] = useState(false);
+  const [alimGuardandoClave, setAlimGuardandoClave] = useState<string | null>(null);
+
+  // Filtro adicional por Persona / Aliado / Cliente en Por Cobrar
+  const [contraparteSelCxc, setContraparteSelCxc] = useState<Set<string>>(new Set());
+  const [contraparteFiltroOpen, setContraparteFiltroOpen] = useState(false);
+  const [contraparteFiltroQ, setContraparteFiltroQ] = useState('');
+
+  // Modal rápido de Descuento / Modificación de monto para Por Cobrar (aliado, empresa o persona)
+  const [descCuenta, setDescCuenta] = useState<CuentaCalc | null>(null);
+  const [descTipo, setDescTipo] = useState<TipoDescuentoCxc>('usd');
+  const [descValor, setDescValor] = useState('');
+  const [descMotivo, setDescMotivo] = useState('');
+  const [descBrutoEdit, setDescBrutoEdit] = useState('');
+  const [descGuardando, setDescGuardando] = useState(false);
+
+  // Selector de contraparte extendido en Por Cobrar (Empresa / Aliado / Persona) y Descuento en form
+  const [contraparteTipoCxc, setContraparteTipoCxc] = useState<'empresa' | 'aliado' | 'persona'>('empresa');
+  const [contraparteLibreCxc, setContraparteLibreCxc] = useState('');
+  const [aliadoBusqForm, setAliadoBusqForm] = useState('');
+  const [formDescActivo, setFormDescActivo] = useState(false);
+  const [formDescTipo, setFormDescTipo] = useState<TipoDescuentoCxc>('usd');
+  const [formDescValor, setFormDescValor] = useState('');
+  const [formDescMotivo, setFormDescMotivo] = useState('');
+  const [formMontoBruto, setFormMontoBruto] = useState('');
+
   // Maestro de contrapartes: proveedores para pagar, empresas para cobrar.
   const maestro = useMemo(
     () => (cfg.maestro === 'suppliers'
@@ -1647,6 +1740,14 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     setAplicaIvaForm(true);
     setMontoBaseForm('');
     setEmpresaFormId(null);
+    setContraparteTipoCxc('empresa');
+    setContraparteLibreCxc('');
+    setAliadoBusqForm('');
+    setFormDescActivo(false);
+    setFormDescTipo('usd');
+    setFormDescValor('');
+    setFormDescMotivo('');
+    setFormMontoBruto('');
     setOpen(true);
   };
   const abrirEdicion = (c: Cuenta) => {
@@ -1694,6 +1795,30 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     }
     const empExtraida = (c as any).empresaId || extraerEmpresaDeNota(c.nota)?.id || c.company_id;
     setEmpresaFormId(empExtraida && empExtraida !== ID_SIN_EMPRESA ? empExtraida : null);
+    const libreNom = (c.contraparte ?? '').trim();
+    if (c.tipo === 'por_cobrar' && !c.company_id && libreNom) {
+      const esAliado = aliadosCxc.some((a) => norm(libreNom).includes(norm(a.nombre)));
+      setContraparteTipoCxc(esAliado ? 'aliado' : 'persona');
+      setContraparteLibreCxc(libreNom);
+    } else {
+      setContraparteTipoCxc('empresa');
+      setContraparteLibreCxc('');
+    }
+    setAliadoBusqForm('');
+    const descPrev = extraerDescuentoDeNota(c.nota);
+    if (descPrev) {
+      setFormDescActivo(true);
+      setFormDescTipo(descPrev.tipo);
+      setFormDescValor(String(descPrev.valor));
+      setFormDescMotivo(descPrev.motivo ?? '');
+      setFormMontoBruto(String(descPrev.bruto > 0 ? descPrev.bruto : mNum));
+    } else {
+      setFormDescActivo(false);
+      setFormDescTipo('usd');
+      setFormDescValor('');
+      setFormDescMotivo('');
+      setFormMontoBruto(String(mNum));
+    }
     setOpen(true);
   };
 
@@ -1778,16 +1903,52 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
 
   const guardar = async () => {
     // La contraparte es OBLIGATORIA: en Por cobrar también es válida cuando viene
-    // de Ventas (`client_id`) o por nombre libre (`contraparte`, p. ej. Mangueras).
+    // de Ventas (`client_id`) o por nombre libre / Aliado / Persona (`contraparteLibreCxc` o `edit.contraparte`).
+    const contraparteLibreFinal =
+      tipo === 'por_cobrar' && contraparteTipoCxc !== 'empresa' ? contraparteLibreCxc.trim() : '';
     const tieneContraparteExterna = Boolean(
-      tipo === 'por_cobrar' && edit && (edit.client_id || (edit.contraparte ?? '').trim()),
+      tipo === 'por_cobrar' &&
+        (contraparteLibreFinal || (edit && (edit.client_id || (edit.contraparte ?? '').trim()))),
     );
     if (!contraparteId && !tieneContraparteExterna) {
-      return toast.error(tipo === 'por_pagar' ? 'Elige el proveedor al que se le debe.' : 'Elige la empresa que debe.');
+      return toast.error(
+        tipo === 'por_pagar'
+          ? 'Elige el proveedor al que se le debe.'
+          : contraparteTipoCxc === 'aliado'
+            ? 'Elige o escribe el aliado que debe.'
+            : contraparteTipoCxc === 'persona'
+              ? 'Escribe el nombre de la persona que debe.'
+              : 'Elige la empresa que debe.',
+      );
     }
     if (!concepto.trim()) return toast.error('Escribe el concepto (por qué se debe).');
-    const importe = parseNum(monto);
-    if (!(importe > 0)) return toast.error('El monto debe ser mayor que cero.');
+    let importe = parseNum(monto);
+    let descuentoAplicar: DescuentoCxcInfo | null = null;
+    if (tipo === 'por_cobrar' && formDescActivo) {
+      const brutoForm = parseNum(formMontoBruto) || importe;
+      const valDesc = parseNum(formDescValor);
+      if (!(brutoForm > 0)) return toast.error('El monto bruto antes de descuento debe ser mayor que cero.');
+      if (valDesc > 0) {
+        const calcD = calcularDescuentoCxc(brutoForm, formDescTipo, valDesc);
+        if (calcD.neto <= 0 && !edit) {
+          return toast.error('El descuento deja el monto en $0.00. Si deseas exonerar por completo, usa Anular o deja al menos $0.01.');
+        }
+        importe = calcD.neto;
+        descuentoAplicar = {
+          bruto: calcD.bruto,
+          tipo: formDescTipo,
+          valor: valDesc,
+          descuentoUsd: calcD.descuentoUsd,
+          neto: calcD.neto,
+          motivo: formDescMotivo.trim() || null,
+          fecha: hoy,
+          aplicadoPor: miPerfil?.full_name || fullName || session?.user?.email || 'Administración',
+        };
+      }
+    }
+    if (!(importe >= 0) || (!formDescActivo && !(importe > 0))) {
+      return toast.error('El monto debe ser mayor que cero.');
+    }
     if (!fechaValida(emision)) return toast.error('La fecha de emisión debe ser AAAA-MM-DD.');
     if (vence && !fechaValida(vence)) return toast.error('La fecha de vencimiento debe ser AAAA-MM-DD.');
     if (vence && vence < emision) return toast.error('El vencimiento no puede ser anterior a la emisión.');
@@ -1835,6 +1996,15 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
 
     const alicuotaGuardar = aplicaIvaForm ? (Number(alicuotaIvaForm) || 0) : 0;
     notaFinal = inyectarIvaEnCuentaNota(notaFinal, alicuotaGuardar) || '';
+
+    // Preservar metadato de Alimentación y aplicar/quitar Descuento en Por Cobrar
+    const alimPrev = edit ? extraerAlimentacionDeNota(edit.nota) : null;
+    if (alimPrev) {
+      notaFinal = inyectarAlimentacionEnNota(notaFinal, alimPrev) || '';
+    }
+    if (tipo === 'por_cobrar') {
+      notaFinal = inyectarDescuentoEnNota(notaFinal, descuentoAplicar) || '';
+    }
 
     // 📜 Registrar en [[HISTORIAL_COMPRA]] cualquier edición realizada en el formulario de Cuenta
     const autorGuardar = miPerfil?.full_name || fullName || session?.user?.email || 'Administración';
@@ -1929,13 +2099,18 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     const fila: Record<string, any> = {
       tipo,
       supplier_id: tipo === 'por_pagar' ? contraparteId : null,
-      company_id: tipo === 'por_cobrar' ? contraparteId : null,
-      ...(tipo === 'por_cobrar' && edit && !contraparteId
+      company_id: tipo === 'por_cobrar' && contraparteTipoCxc === 'empresa' ? contraparteId : null,
+      ...(tipo === 'por_cobrar' && contraparteLibreFinal
         ? {
-          client_id: edit.client_id ?? null,
-          contraparte: edit.contraparte || (nombreDe(edit) !== '—' ? nombreDe(edit) : null),
+          client_id: edit?.client_id ?? null,
+          contraparte: contraparteLibreFinal,
         }
-        : {}),
+        : tipo === 'por_cobrar' && edit && !contraparteId
+          ? {
+            client_id: edit.client_id ?? null,
+            contraparte: edit.contraparte || (nombreDe(edit) !== '—' ? nombreDe(edit) : null),
+          }
+          : {}),
       order_id: orderId,
       concepto: concepto.trim(),
       documento: documento.trim() || null,
@@ -2198,6 +2373,359 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     toast.success('Pago revertido. La cuenta y el requerimiento volvieron a pendiente por pagar.');
   };
 
+  // ── Gestión directa de Alimentación y Descuentos en Por Cobrar ─────────────
+  const cargarGestionAlimentacion = async (d = alimDesde, h = alimHasta) => {
+    setAlimCargando(true);
+    setAlimError(null);
+    try {
+      const res = await cargarAlimentacionPorCobrar(d, h);
+      setAlimFilas(res.filas);
+      setAlimDesde(res.desde);
+      setAlimHasta(res.hasta);
+    } catch (e: any) {
+      setAlimError(e?.message || 'No se pudo cargar la deuda de alimentación.');
+    } finally {
+      setAlimCargando(false);
+    }
+  };
+
+  const abrirGestionAlimentacion = () => {
+    setAlimOpen(true);
+    cargarGestionAlimentacion(alimDesde, alimHasta);
+  };
+
+  const buscarCuentaPorAlimentacionFila = (fila: FilaAlimentacionPorCobrar, d: string, h: string) => {
+    const claveObj = claveAlimentacionPeriodo(fila.clave, d, h);
+    return todas.find((c) => {
+      if (c.tipo !== 'por_cobrar') return false;
+      const meta = extraerAlimentacionDeNota(c.nota);
+      if (!meta) return false;
+      return claveAlimentacionPeriodo(meta.clave, meta.desde, meta.hasta) === claveObj;
+    }) ?? null;
+  };
+
+  const abrirDescuentoModal = (c: CuentaCalc) => {
+    const descPrev = extraerDescuentoDeNota(c.nota);
+    const brutoIni = descPrev && descPrev.bruto > 0 ? descPrev.bruto : Number(c.monto) || 0;
+    setDescCuenta(c);
+    setDescBrutoEdit(String(brutoIni));
+    setDescTipo(descPrev?.tipo ?? 'usd');
+    setDescValor(descPrev ? String(descPrev.valor) : '');
+    setDescMotivo(descPrev?.motivo ?? '');
+  };
+
+  const guardarDescuentoModal = async (quitar = false) => {
+    if (!descCuenta) return;
+    const brutoNum = parseNum(descBrutoEdit);
+    if (!(brutoNum > 0)) return toast.error('El monto bruto debe ser mayor que cero.');
+    const valNum = quitar ? 0 : parseNum(descValor);
+    if (!quitar && !(valNum > 0)) {
+      return toast.error('Ingresa un monto o porcentaje de descuento mayor que cero, o usa «Quitar descuento».');
+    }
+
+    const calcD = calcularDescuentoCxc(brutoNum, descTipo, valNum);
+    if (!quitar && calcD.neto <= 0) {
+      return toast.error('El descuento no puede dejar la cuenta en $0.00. Si se exonera completa, anúlala.');
+    }
+
+    setDescGuardando(true);
+    try {
+      const autor = miPerfil?.full_name || fullName || session?.user?.email || 'Administración';
+      const ahora = nowISO();
+      const infoDesc: DescuentoCxcInfo | null = quitar
+        ? null
+        : {
+            bruto: calcD.bruto,
+            tipo: descTipo,
+            valor: valNum,
+            descuentoUsd: calcD.descuentoUsd,
+            neto: calcD.neto,
+            motivo: descMotivo.trim() || null,
+            fecha: hoy,
+            aplicadoPor: autor,
+          };
+      let notaAct = inyectarDescuentoEnNota(descCuenta.nota, infoDesc) || '';
+      const evDesc = {
+        tipo: 'condicion_actualizada' as const,
+        fecha: ahora,
+        usuarioNombre: autor,
+        usuarioId: uid,
+        origen: 'por_pagar' as const,
+        titulo: quitar ? 'Descuento eliminado en Por Cobrar' : `Descuento aplicado (${usd(calcD.descuentoUsd)})`,
+        detalle: quitar
+          ? `${autor} quitó el descuento. Monto restaurado a ${usd(brutoNum)}.`
+          : `${autor} aplicó descuento de ${usd(calcD.descuentoUsd)} (${calcD.porcentajeReal}%) sobre ${usd(calcD.bruto)} → Neto a cobrar: ${usd(calcD.neto)}.${descMotivo.trim() ? ` Motivo: ${descMotivo.trim()}` : ''}`,
+        montoAntes: Number(descCuenta.monto) || null,
+        montoDespues: quitar ? brutoNum : calcD.neto,
+      };
+      notaAct = anexarEventoHistorial(notaAct, evDesc);
+      const nuevoMonto = quitar ? brutoNum : calcD.neto;
+      const { data: upd, error } = await supabase
+        .from('cuentas')
+        .update({ monto: nuevoMonto, nota: notaAct, updated_at: ahora })
+        .eq('id', descCuenta.id)
+        .select('id');
+      if (error) return toast.error(error.message);
+      if (!upd || upd.length === 0) return toast.error('No se pudo actualizar la cuenta (verifica permisos).');
+      setDescCuenta(null);
+      refetch();
+      toast.success(quitar ? 'Descuento quitado y monto restaurado.' : `✅ Descuento guardado. Nuevo monto a cobrar: ${usd(nuevoMonto)}.`);
+    } finally {
+      setDescGuardando(false);
+    }
+  };
+
+  const cargarEnPorCobrarDesdeAlimentacion = async (fila: FilaAlimentacionPorCobrar, abrirDescAlCrear = false) => {
+    if (!(fila.monto > 0) && !abrirDescAlCrear) {
+      return toast.error('Esta fila tiene $0.00 por cobrar en el rango seleccionado.');
+    }
+    setAlimGuardandoClave(fila.clave);
+    try {
+      const existente = buscarCuentaPorAlimentacionFila(fila, alimDesde, alimHasta);
+      const autor = miPerfil?.full_name || fullName || session?.user?.email || 'Administración';
+      const ahora = nowISO();
+      const metaAlim: AlimentacionCxcInfo = {
+        clave: fila.clave,
+        nombre: fila.nombre,
+        clase: fila.claseCxc,
+        desde: alimDesde,
+        hasta: alimHasta,
+        comidas: fila.comidas,
+        bruto: redondear2(fila.monto),
+      };
+      const fmtCorta = (iso: string) => (iso.length >= 10 ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}` : iso);
+      const conceptoAuto = `Alimentación del ${fmtCorta(alimDesde)} al ${fmtCorta(alimHasta)} (${fila.comidas} comidas)`;
+
+      if (existente) {
+        const descPrev = extraerDescuentoDeNota(existente.nota);
+        let montoFinal = redondear2(fila.monto);
+        let notaAct = inyectarAlimentacionEnNota(existente.nota, metaAlim) || '';
+        if (descPrev) {
+          const recalc = calcularDescuentoCxc(fila.monto, descPrev.tipo, descPrev.valor);
+          montoFinal = recalc.neto;
+          notaAct = inyectarDescuentoEnNota(notaAct, {
+            ...descPrev,
+            bruto: recalc.bruto,
+            descuentoUsd: recalc.descuentoUsd,
+            neto: recalc.neto,
+          }) || '';
+        }
+        const { data: upd, error } = await supabase
+          .from('cuentas')
+          .update({
+            concepto: conceptoAuto,
+            monto: montoFinal,
+            nota: notaAct,
+            updated_at: ahora,
+          })
+          .eq('id', existente.id)
+          .select('id');
+        if (error) return toast.error(error.message);
+        if (!upd || upd.length === 0) return toast.error('No se pudo actualizar la cuenta existente.');
+        refetch();
+        toast.success(`✅ Alimentación actualizada para ${fila.nombre}: ${usd(montoFinal)}.`);
+        return;
+      }
+
+      const notaInicial = inyectarAlimentacionEnNota(
+        `Generado en Por Cobrar · QR: ${fila.porQr} · Carnet: ${fila.porCarnet} · Contactos: ${fila.porContacto}`,
+        metaAlim,
+      );
+      const filaInsert: Record<string, any> = {
+        tipo: 'por_cobrar',
+        supplier_id: null,
+        company_id: fila.companyId,
+        contraparte: fila.companyId ? null : fila.nombre,
+        concepto: conceptoAuto,
+        documento: `ALIM-${alimDesde.replace(/-/g, '').slice(4)}-${alimHasta.replace(/-/g, '').slice(4)}`,
+        monto: redondear2(fila.monto),
+        fecha_emision: alimHasta || hoy,
+        fecha_vencimiento: null,
+        nota: notaInicial,
+        estado: 'pendiente',
+        created_by: session?.user?.id ?? null,
+      };
+      const { data: ins, error } = await supabase
+        .from('cuentas')
+        .insert(filaInsert)
+        .select('id, tipo, company_id, contraparte, concepto, monto, nota, estado, fecha_emision');
+      if (error) return toast.error(error.message);
+      if (!ins || ins.length === 0) return toast.error('No se pudo crear la cuenta por cobrar.');
+      refetch();
+      toast.success(`✅ Cargado a Por Cobrar: ${fila.nombre} (${usd(fila.monto)}).`);
+      if (abrirDescAlCrear && ins[0]) {
+        const cTemp = {
+          ...(ins[0] as any),
+          contraparte: fila.nombre,
+          empresaNombre: fila.companyId ? fila.nombre : 'General',
+          saldo: redondear2(fila.monto),
+          abonado: 0,
+        } as CuentaCalc;
+        abrirDescuentoModal(cTemp);
+      }
+    } finally {
+      setAlimGuardandoClave(null);
+    }
+  };
+
+  const cargarTodoLoCobrableDeCocina = async (pendientes: FilaAlimentacionPorCobrar[]) => {
+    if (pendientes.length === 0) return;
+    const totalLote = pendientes.reduce((s, f) => s + f.monto, 0);
+    const ok = await confirm({
+      title: 'Cargar todo lo cobrable a Por Cobrar',
+      message: `Se crearán ${pendientes.length} cuenta(s) en Por Cobrar por un total de ${usd(totalLote)} del ${alimDesde} al ${alimHasta}. ¿Continuar?`,
+      confirmText: 'Cargar todo',
+    });
+    if (!ok) return;
+    setAlimLoteGuardando(true);
+    let okCount = 0;
+    let firstErr: string | null = null;
+    try {
+      const fmtCorta = (iso: string) => (iso.length >= 10 ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}` : iso);
+      for (const f of pendientes) {
+        const metaAlim: AlimentacionCxcInfo = {
+          clave: f.clave,
+          nombre: f.nombre,
+          clase: f.claseCxc,
+          desde: alimDesde,
+          hasta: alimHasta,
+          comidas: f.comidas,
+          bruto: redondear2(f.monto),
+        };
+        const notaInicial = inyectarAlimentacionEnNota(
+          `Generado en lote desde Por Cobrar · QR: ${f.porQr} · Carnet: ${f.porCarnet} · Contactos: ${f.porContacto}`,
+          metaAlim,
+        );
+        const { data: ins, error } = await supabase
+          .from('cuentas')
+          .insert({
+            tipo: 'por_cobrar',
+            supplier_id: null,
+            company_id: f.companyId,
+            contraparte: f.companyId ? null : f.nombre,
+            concepto: `Alimentación del ${fmtCorta(alimDesde)} al ${fmtCorta(alimHasta)} (${f.comidas} comidas)`,
+            documento: `ALIM-${alimDesde.replace(/-/g, '').slice(4)}-${alimHasta.replace(/-/g, '').slice(4)}`,
+            monto: redondear2(f.monto),
+            fecha_emision: alimHasta || hoy,
+            fecha_vencimiento: null,
+            nota: notaInicial,
+            estado: 'pendiente',
+            created_by: session?.user?.id ?? null,
+          })
+          .select('id');
+        if (error || !ins || ins.length === 0) {
+          if (!firstErr) firstErr = error?.message || 'Sin permiso para insertar algunas cuentas.';
+        } else {
+          okCount += 1;
+        }
+      }
+      if (okCount > 0) {
+        refetch();
+        setAlimTab('cuentas');
+        toast.success(`✅ Se cargaron ${okCount} cuenta(s) a Por Cobrar.`);
+      }
+      if (firstErr) {
+        toast.error(`Algunas cuentas no se pudieron cargar: ${firstErr}`);
+      }
+    } finally {
+      setAlimLoteGuardando(false);
+    }
+  };
+
+  const guardarAlimentacionManual = async () => {
+    const empSel = alimManTipo === 'empresa' ? maestro.find((m) => m.id === alimManEmpresaId) : null;
+    const nombreFinal = alimManTipo === 'empresa' ? (empSel?.name || '') : alimManLibre.trim();
+    if (!nombreFinal) {
+      return toast.error(
+        alimManTipo === 'empresa'
+          ? 'Selecciona una empresa.'
+          : alimManTipo === 'aliado'
+            ? 'Selecciona o escribe el aliado.'
+            : 'Escribe el nombre de la persona o contacto.',
+      );
+    }
+    const bruto = parseNum(alimManMonto);
+    if (!(bruto > 0)) return toast.error('El monto bruto debe ser mayor que cero.');
+
+    const comidasNum = Math.max(0, Math.round(parseNum(alimManComidas)));
+    const descValNum = parseNum(alimManDescVal);
+    const calcD = descValNum > 0 ? calcularDescuentoCxc(bruto, alimManDescTipo, descValNum) : null;
+    const montoNeto = calcD ? calcD.neto : redondear2(bruto);
+    if (!(montoNeto > 0)) {
+      return toast.error('El descuento no puede dejar la cuenta en $0.00.');
+    }
+
+    setAlimManGuardando(true);
+    try {
+      const autor = miPerfil?.full_name || fullName || session?.user?.email || 'Administración';
+      const ahora = nowISO();
+      const fmtCorta = (iso: string) => (iso.length >= 10 ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}` : iso);
+      const conceptoAuto = `Alimentación del ${fmtCorta(alimDesde)} al ${fmtCorta(alimHasta)}${comidasNum > 0 ? ` (${comidasNum} comidas)` : ''}`;
+      const claseMeta = alimManTipo === 'empresa' ? 'empresa' : alimManTipo === 'aliado' ? 'aliado' : 'contacto';
+      const claveMeta = alimManTipo === 'empresa' && empSel ? empSel.id : `manual:${norm(nombreFinal)}`;
+
+      let notaFinal = inyectarAlimentacionEnNota(
+        alimManNota.trim() || 'Registrado directamente desde Por Cobrar (sin esperar a Cocina)',
+        {
+          clave: claveMeta,
+          nombre: nombreFinal,
+          clase: claseMeta,
+          desde: alimDesde,
+          hasta: alimHasta,
+          comidas: comidasNum,
+          bruto: redondear2(bruto),
+        },
+      );
+      if (calcD && calcD.descuentoUsd > 0) {
+        notaFinal = inyectarDescuentoEnNota(notaFinal, {
+          bruto: calcD.bruto,
+          tipo: alimManDescTipo,
+          valor: descValNum,
+          descuentoUsd: calcD.descuentoUsd,
+          neto: calcD.neto,
+          motivo: alimManDescMotivo.trim() || null,
+          fecha: hoy,
+          aplicadoPor: autor,
+        });
+      }
+
+      const payload: Record<string, any> = {
+        tipo: 'por_cobrar',
+        supplier_id: null,
+        company_id: alimManTipo === 'empresa' ? empSel?.id ?? null : null,
+        contraparte: alimManTipo === 'empresa' ? null : nombreFinal,
+        concepto: conceptoAuto,
+        documento: `ALIM-MAN-${alimHasta.replace(/-/g, '').slice(4)}`,
+        monto: montoNeto,
+        fecha_emision: alimHasta || hoy,
+        fecha_vencimiento: null,
+        nota: notaFinal,
+        estado: alimManPagada ? 'pagada' : 'pendiente',
+        settled_by: alimManPagada ? (session?.user?.id ?? null) : null,
+        settled_at: alimManPagada ? ahora : null,
+        created_by: session?.user?.id ?? null,
+      };
+      const { data: ins, error } = await supabase.from('cuentas').insert(payload).select('id');
+      if (error) return toast.error(error.message);
+      if (!ins || ins.length === 0) return toast.error('No se pudo guardar el cobro (verifica permisos).');
+
+      setAlimManualOpen(false);
+      setAlimManEmpresaId(null);
+      setAlimManLibre('');
+      setAlimManBusq('');
+      setAlimManComidas('');
+      setAlimManMonto('');
+      setAlimManDescVal('');
+      setAlimManDescMotivo('');
+      setAlimManPagada(false);
+      setAlimManNota('');
+      refetch();
+      toast.success(`✅ Cobro de alimentación guardado para ${nombreFinal} (${usd(montoNeto)}).`);
+    } finally {
+      setAlimManGuardando(false);
+    }
+  };
+
   const eliminarAbono = async (a: CuentaAbono, c: CuentaCalc) => {
     const ok = await confirm({
       title: 'Eliminar abono',
@@ -2368,7 +2896,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   };
 
   // ── Lista + totales con filtro por empresa (una o varias), fechas, factura y estados de Por Pagar ──
-  const { lista, listaConPagadas, tot, empresaCounts, ordenadas, universo, porEmpresasCounts, tarjetasFiltroCxp, facturaCounts } = useMemo(() => {
+  const { lista, listaConPagadas, tot, empresaCounts, contraparteCountsCxc, ordenadas, universo, porEmpresasCounts, tarjetasFiltroCxp, facturaCounts, origenCxcCounts } = useMemo(() => {
     const porCuenta = new Map<string, CuentaAbono[]>();
     abonos.forEach((a) => {
       const arr = porCuenta.get(a.cuenta_id) ?? [];
@@ -2596,7 +3124,40 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       .sort(ordenUrgencia);
 
     const facturaCounts = contarCuentasPorFactura(visPreFactura);
-    const vis = filtrarCuentasPorFactura(visPreFactura, filtroFactura);
+    const visTrasFactura = filtrarCuentasPorFactura(visPreFactura, filtroFactura);
+
+    // Conteo por Persona / Aliado / Cliente en Por Cobrar
+    const mContra = new Map<string, { nombre: string; count: number; saldo: number }>();
+    if (tipo === 'por_cobrar') {
+      calc.forEach((c) => {
+        if (c.situacion === 'anulada') return;
+        const nomC = (c.contraparte || '').trim();
+        if (!nomC || nomC === '—') return;
+        const k = norm(nomC);
+        const ex = mContra.get(k) ?? { nombre: nomC, count: 0, saldo: 0 };
+        ex.count += 1;
+        if (c.situacion !== 'pagada') ex.saldo = redondear2(ex.saldo + c.saldo);
+        mContra.set(k, ex);
+      });
+    }
+    const contraparteCountsCxc = Array.from(mContra.values()).sort((a, b) => cmpText(a.nombre, b.nombre));
+
+    const visTrasContraparte =
+      tipo === 'por_cobrar' && contraparteSelCxc.size > 0
+        ? visTrasFactura.filter((c) => contraparteSelCxc.has(norm(c.contraparte || '')))
+        : visTrasFactura;
+
+    const origenCxcCounts = {
+      todas: visTrasContraparte.length,
+      alimentacion: visTrasContraparte.filter((c) => esCuentaAlimentacion(c.nota, c.concepto)).length,
+      conDescuento: visTrasContraparte.filter((c) => Boolean(extraerDescuentoDeNota(c.nota))).length,
+    };
+    const vis =
+      tipo === 'por_cobrar' && filtroOrigenCxc === 'alimentacion'
+        ? visTrasContraparte.filter((c) => esCuentaAlimentacion(c.nota, c.concepto))
+        : tipo === 'por_cobrar' && filtroOrigenCxc === 'con_descuento'
+          ? visTrasContraparte.filter((c) => Boolean(extraerDescuentoDeNota(c.nota)))
+          : visTrasContraparte;
 
     const visConPagadas = filtrarCuentasPorFactura(
       basePreEstado
@@ -2614,8 +3175,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     const ord = calc.slice().sort(ordenUrgencia);
     const uni = ord.filter(pasaVerPagadas);
 
-    return { lista: vis, listaConPagadas: visConPagadas, tot: t, empresaCounts: arrEmpresas, ordenadas: ord, universo: uni, porEmpresasCounts: countsCxp, tarjetasFiltroCxp: tarjetasCxp, facturaCounts };
-  }, [todas, abonos, tipo, q, verPagadas, hoy, nombreDe, suppliers, tasaBcv, companies, requirements, orders, machinery, vehicles, servicios, indiceFacturasSrv, empresaSel, configAprobacion, filtroEstadoCxp, modoFechaCxp, campoFechaCxp, fechaDesdeCxp, fechaHastaCxp, monedaFiltroCxp, filtroFactura, usarTasaEseDiaGlobal, usarTasaEseDiaCuentasIds, tasasPorFecha]);
+    return { lista: vis, listaConPagadas: visConPagadas, tot: t, empresaCounts: arrEmpresas, contraparteCountsCxc, ordenadas: ord, universo: uni, porEmpresasCounts: countsCxp, tarjetasFiltroCxp: tarjetasCxp, facturaCounts, origenCxcCounts };
+  }, [todas, abonos, tipo, q, verPagadas, hoy, nombreDe, suppliers, tasaBcv, companies, requirements, orders, machinery, vehicles, servicios, indiceFacturasSrv, empresaSel, contraparteSelCxc, configAprobacion, filtroEstadoCxp, modoFechaCxp, campoFechaCxp, fechaDesdeCxp, fechaHastaCxp, monedaFiltroCxp, filtroFactura, filtroOrigenCxc, usarTasaEseDiaGlobal, usarTasaEseDiaCuentasIds, tasasPorFecha]);
 
   const itemsVistaCuentas = useMemo<OrdenVistaItem<(typeof lista)[number]>[]>(() => {
     return lista.map((c) => {
@@ -3149,6 +3710,11 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                 </Text>
               </TouchableOpacity>
             </>
+          ) : null}
+          {tipo === 'por_cobrar' ? (
+            <TouchableOpacity onPress={abrirGestionAlimentacion} style={{ backgroundColor: colors.infoSoftBg, borderWidth: 1, borderColor: colors.brand, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, borderRadius: radius.pill }}>
+              <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>🍽️ Alimentación</Text>
+            </TouchableOpacity>
           ) : null}
           <TouchableOpacity onPress={() => setReporteOpen(true)} style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.brand, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, borderRadius: radius.pill }}>
             <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>📄 Reporte</Text>
@@ -3960,6 +4526,110 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         })}
       </View>
 
+      {/* 👤 Filtro por Persona / Aliado / Cliente en Por Cobrar */}
+      {tipo === 'por_cobrar' && contraparteCountsCxc.length > 0 ? (
+        <View style={{ marginBottom: spacing.xs }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+            <TouchableOpacity
+              onPress={() => setContraparteFiltroOpen((v) => !v)}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: radius.pill,
+                borderWidth: 1,
+                borderColor: contraparteSelCxc.size > 0 ? colors.brand : colors.border,
+                backgroundColor: contraparteSelCxc.size > 0 ? colors.infoSoftBg : colors.surfaceAlt,
+              }}
+            >
+              <Text style={{ color: contraparteSelCxc.size > 0 ? colors.brandText : colors.text, fontWeight: '800', fontSize: 11.5 }}>
+                👤 {contraparteSelCxc.size === 0 ? `Personas / Aliados / Clientes (${contraparteCountsCxc.length})` : `Filtrando ${contraparteSelCxc.size} cliente(s)`} {contraparteFiltroOpen ? '▲' : '▼'}
+              </Text>
+            </TouchableOpacity>
+            {contraparteSelCxc.size > 0 ? (
+              <TouchableOpacity
+                onPress={() => setContraparteSelCxc(new Set())}
+                style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.danger, backgroundColor: colors.surface }}
+              >
+                <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 11 }}>✕ Quitar</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+          {contraparteFiltroOpen ? (
+            <Card style={{ marginTop: 6 }}>
+              <TextInput
+                value={contraparteFiltroQ}
+                onChangeText={setContraparteFiltroQ}
+                placeholder="🔎 Buscar empresa, persona o aliado…"
+                placeholderTextColor={colors.muted}
+                style={[inputStyle, { marginBottom: 6 }]}
+              />
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                <TouchableOpacity
+                  onPress={() => setContraparteSelCxc(new Set())}
+                  style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: contraparteSelCxc.size === 0 ? colors.brand : colors.border, backgroundColor: contraparteSelCxc.size === 0 ? colors.brand : colors.surface }}
+                >
+                  <Text style={{ color: contraparteSelCxc.size === 0 ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 11.5 }}>Todas</Text>
+                </TouchableOpacity>
+                {contraparteCountsCxc
+                  .filter((it) => !contraparteFiltroQ.trim() || norm(it.nombre).includes(norm(contraparteFiltroQ)))
+                  .map((it) => {
+                    const k = norm(it.nombre);
+                    const on = contraparteSelCxc.has(k);
+                    return (
+                      <TouchableOpacity
+                        key={`ccxc-${k}`}
+                        onPress={() =>
+                          setContraparteSelCxc((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(k)) next.delete(k);
+                            else next.add(k);
+                            return next;
+                          })
+                        }
+                        style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.infoSoftBg : colors.surfaceAlt }}
+                      >
+                        <Text style={{ color: on ? colors.brandText : colors.text, fontWeight: '700', fontSize: 11.5 }}>
+                          {it.nombre} ({it.count}){it.saldo > 0 ? ` · ${usd(it.saldo)}` : ''}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+              </View>
+            </Card>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* 🍽️ Filtro de origen en Por Cobrar (Alimentación / Con descuento) */}
+      {tipo === 'por_cobrar' ? (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.xs, width: '100%' }}>
+          {([
+            ['todas', `📋 Todas (${origenCxcCounts.todas})`],
+            ['alimentacion', `🍽️ Alimentación (${origenCxcCounts.alimentacion})`],
+            ['con_descuento', `🏷️ Con descuento (${origenCxcCounts.conDescuento})`],
+          ] as const).map(([k, lbl]) => {
+            const on = filtroOrigenCxc === k;
+            const activeBg = k === 'alimentacion' ? '#0369A1' : k === 'con_descuento' ? '#7C3AED' : colors.brand;
+            return (
+              <TouchableOpacity
+                key={`origcxc-${k}`}
+                onPress={() => setFiltroOrigenCxc(k)}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: radius.pill,
+                  borderWidth: 1,
+                  borderColor: on ? activeBg : colors.border,
+                  backgroundColor: on ? activeBg : colors.surface,
+                }}
+              >
+                <Text style={{ color: on ? '#fff' : colors.text, fontWeight: '800', fontSize: 11.5 }}>{lbl}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      ) : null}
+
       <TouchableOpacity onPress={() => setVerPagadas((v) => !v)} style={{ alignSelf: 'flex-start', marginBottom: spacing.sm, borderRadius: radius.pill, borderWidth: 1, borderColor: verPagadas ? colors.brand : colors.border, backgroundColor: verPagadas ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
         <Text style={{ color: verPagadas ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>
           {verPagadas ? '✓ Mostrando pagadas y anuladas' : 'Mostrar también pagadas y anuladas'}
@@ -4257,6 +4927,31 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                       {c.concepto}{c.documento ? ` · ${c.documento}` : ''}
                     </Text>
                   </View>
+
+                  {(() => {
+                    if (tipo !== 'por_cobrar') return null;
+                    const metaAlim = extraerAlimentacionDeNota(c.nota);
+                    const descCxc = extraerDescuentoDeNota(c.nota);
+                    if (!metaAlim && !descCxc) return null;
+                    return (
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                        {metaAlim ? (
+                          <View style={{ backgroundColor: colors.infoSoftBg, borderWidth: 1, borderColor: colors.infoSoftBorder, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}>
+                            <Text style={{ color: colors.infoSoftText, fontSize: 10.5, fontWeight: '800' }}>
+                              🍽️ Alimentación · {metaAlim.comidas} comidas ({metaAlim.desde.slice(5)} a {metaAlim.hasta.slice(5)})
+                            </Text>
+                          </View>
+                        ) : null}
+                        {descCxc ? (
+                          <View style={{ backgroundColor: '#F3E8FF', borderWidth: 1, borderColor: '#C084FC', borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}>
+                            <Text style={{ color: '#6B21A8', fontSize: 10.5, fontWeight: '800' }}>
+                              🏷️ Descuento -{usd(descCxc.descuentoUsd)} ({descCxc.tipo === 'pct' ? `${descCxc.valor}%` : 'fijo'}) · Bruto {usd(descCxc.bruto)}{descCxc.motivo ? ` · ${descCxc.motivo}` : ''}
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                    );
+                  })()}
 
                   {/* Productos a solicitar visibles de una vez en la tarjeta */}
                   {tipo === 'por_pagar' && c.traza.items.length > 0 ? (
@@ -5323,6 +6018,11 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                           <TouchableOpacity onPress={() => abrirAbono(c)} style={{ flexGrow: 1, backgroundColor: colors.accent, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
                             <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 13 }}>💵 Registrar abono</Text>
                           </TouchableOpacity>
+                          {tipo === 'por_cobrar' ? (
+                            <TouchableOpacity onPress={() => abrirDescuentoModal(c)} style={{ flexGrow: 1, backgroundColor: '#F3E8FF', borderWidth: 1, borderColor: '#C084FC', borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
+                              <Text style={{ color: '#6B21A8', fontWeight: '800', fontSize: 13 }}>🏷️ Descuento</Text>
+                            </TouchableOpacity>
+                          ) : null}
                           <TouchableOpacity onPress={() => abrirEdicion(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
                             <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>✎ Editar</Text>
                           </TouchableOpacity>
@@ -5332,7 +6032,9 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                         </>
                       ) : (
                         <TouchableOpacity onPress={() => reabrir(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
-                          <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>↩ Volver a pendiente</Text>
+                          <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>
+                            {tipo === 'por_cobrar' ? '↩️ Marcar NO pagada / Pendiente' : '↩ Volver a pendiente'}
+                          </Text>
                         </TouchableOpacity>
                       )}
                     </View>
@@ -5408,23 +6110,135 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
             <Card>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>{cfg.contraparteLabel}</Text>
               <Text style={{ color: colors.muted, fontSize: 11, marginBottom: spacing.xs }}>{proveedorBloqueado ? '🔒 La cuenta ya está pagada: el proveedor queda como se pagó. Para cambiarlo, primero revierte el pago.' : cfg.contraparteHint}</Text>
-              <SupplierListPicker
-                items={maestro}
-                value={contraparteId}
-                onChange={setContraparteId}
-                disabled={proveedorBloqueado}
-                icon={tipo === 'por_pagar' ? '🏭' : '🏢'}
-                placeholder={
-                  tipo === 'por_pagar'
-                    ? '🔎 Toca para buscar y elegir proveedor…'
-                    : '🔎 Toca para buscar y elegir empresa…'
-                }
-                emptyMessage={
-                  tipo === 'por_pagar'
-                    ? 'No hay proveedores registrados. Créalos en Compras → Proveedores.'
-                    : 'No hay empresas registradas.'
-                }
-              />
+              {tipo === 'por_cobrar' && !proveedorBloqueado ? (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.xs }}>
+                  {([
+                    ['empresa', '🏢 Empresa'],
+                    ['aliado', '🤝 Aliado'],
+                    ['persona', '👤 Persona / Libre'],
+                  ] as const).map(([tk, tlbl]) => {
+                    const on = contraparteTipoCxc === tk;
+                    return (
+                      <TouchableOpacity
+                        key={`ct-cxc-${tk}`}
+                        onPress={() => {
+                          setContraparteTipoCxc(tk);
+                          if (tk !== 'empresa') setContraparteId(null);
+                        }}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                          borderRadius: radius.pill,
+                          borderWidth: 1,
+                          borderColor: on ? colors.brand : colors.border,
+                          backgroundColor: on ? colors.brand : colors.surface,
+                        }}
+                      >
+                        <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 11.5 }}>{tlbl}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              ) : null}
+
+              {tipo === 'por_cobrar' && contraparteTipoCxc === 'aliado' ? (
+                <View style={{ gap: 6 }}>
+                  <TextInput
+                    value={aliadoBusqForm}
+                    onChangeText={setAliadoBusqForm}
+                    placeholder="🔎 Buscar aliado por nombre u organización…"
+                    placeholderTextColor={colors.muted}
+                    style={inputStyle}
+                  />
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    {aliadosCxc
+                      .filter((a) => !aliadoBusqForm.trim() || norm(`${a.nombre} ${a.organizacion ?? ''}`).includes(norm(aliadoBusqForm)))
+                      .slice(0, 16)
+                      .map((a) => {
+                        const etiqueta = a.organizacion ? `${a.nombre} (${a.organizacion})` : a.nombre;
+                        const on = norm(contraparteLibreCxc) === norm(etiqueta);
+                        return (
+                          <TouchableOpacity
+                            key={a.id}
+                            onPress={() => setContraparteLibreCxc(etiqueta)}
+                            style={{
+                              paddingHorizontal: 9,
+                              paddingVertical: 5,
+                              borderRadius: radius.pill,
+                              borderWidth: 1,
+                              borderColor: on ? colors.brand : colors.border,
+                              backgroundColor: on ? colors.infoSoftBg : colors.surfaceAlt,
+                            }}
+                          >
+                            <Text style={{ color: on ? colors.brandText : colors.text, fontWeight: '700', fontSize: 11.5 }}>
+                              🤝 {etiqueta}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                  </View>
+                  <TextInput
+                    value={contraparteLibreCxc}
+                    onChangeText={setContraparteLibreCxc}
+                    placeholder="Nombre del aliado seleccionado o escribe uno…"
+                    placeholderTextColor={colors.muted}
+                    style={inputStyle}
+                  />
+                </View>
+              ) : tipo === 'por_cobrar' && contraparteTipoCxc === 'persona' ? (
+                <View style={{ gap: 6 }}>
+                  {contactosAlimCxc.length > 0 ? (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                      {contactosAlimCxc.slice(0, 14).map((ct) => {
+                        const on = norm(contraparteLibreCxc) === norm(ct.nombre);
+                        return (
+                          <TouchableOpacity
+                            key={ct.id}
+                            onPress={() => setContraparteLibreCxc(ct.nombre)}
+                            style={{
+                              paddingHorizontal: 9,
+                              paddingVertical: 5,
+                              borderRadius: radius.pill,
+                              borderWidth: 1,
+                              borderColor: on ? colors.brand : colors.border,
+                              backgroundColor: on ? colors.infoSoftBg : colors.surfaceAlt,
+                            }}
+                          >
+                            <Text style={{ color: on ? colors.brandText : colors.text, fontWeight: '700', fontSize: 11.5 }}>
+                              👤 {ct.nombre}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  ) : null}
+                  <TextInput
+                    value={contraparteLibreCxc}
+                    onChangeText={setContraparteLibreCxc}
+                    placeholder="Nombre de la persona, contacto o cliente…"
+                    placeholderTextColor={colors.muted}
+                    style={inputStyle}
+                  />
+                </View>
+              ) : (
+                <SupplierListPicker
+                  items={maestro}
+                  value={contraparteId}
+                  onChange={setContraparteId}
+                  disabled={proveedorBloqueado}
+                  icon={tipo === 'por_pagar' ? '🏭' : '🏢'}
+                  placeholder={
+                    tipo === 'por_pagar'
+                      ? '🔎 Toca para buscar y elegir proveedor…'
+                      : '🔎 Toca para buscar y elegir empresa…'
+                  }
+                  emptyMessage={
+                    tipo === 'por_pagar'
+                      ? 'No hay proveedores registrados. Créalos en Compras → Proveedores.'
+                      : 'No hay empresas registradas.'
+                  }
+                />
+              )}
             </Card>
 
             {/* Empresa asociada a la cuenta (para compras: qué empresa gasta / para cobros: empresa receptora) */}
@@ -5890,6 +6704,103 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                       </View>
                     );
                   })()}
+
+                  {tipo === 'por_cobrar' ? (
+                    <View style={{ marginTop: spacing.sm, borderWidth: 1, borderColor: '#C084FC', borderRadius: radius.md, backgroundColor: '#FAF5FF', padding: spacing.sm, gap: 6 }}>
+                      <TouchableOpacity
+                        onPress={() => {
+                          const next = !formDescActivo;
+                          setFormDescActivo(next);
+                          if (next && !formMontoBruto) setFormMontoBruto(monto);
+                        }}
+                        style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}
+                      >
+                        <Text style={{ color: '#6B21A8', fontWeight: '900', fontSize: 12.5 }}>
+                          🏷️ {formDescActivo ? 'Descuento activado' : '¿Aplicar descuento a este aliado / empresa / persona?'}
+                        </Text>
+                        <Text style={{ color: '#6B21A8', fontWeight: '800', fontSize: 11.5 }}>
+                          {formDescActivo ? '▼ Quitar' : '+ Agregar'}
+                        </Text>
+                      </TouchableOpacity>
+                      {formDescActivo ? (
+                        <View style={{ gap: 6 }}>
+                          <Text style={{ color: colors.muted, fontSize: 11 }}>Monto bruto original (USD):</Text>
+                          <TextInput
+                            value={formMontoBruto}
+                            onChangeText={(txt) => {
+                              setFormMontoBruto(txt);
+                              const b = parseNum(txt);
+                              const v = parseNum(formDescValor);
+                              if (b > 0) setMonto(String(calcularDescuentoCxc(b, formDescTipo, v).neto));
+                            }}
+                            keyboardType="numeric"
+                            placeholder="Ej: 150.00"
+                            placeholderTextColor={colors.muted}
+                            style={inputStyle}
+                          />
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            {([
+                              ['usd', '💵 Descuento fijo ($)'],
+                              ['pct', '％ Porcentaje (%)'],
+                            ] as const).map(([dt, dl]) => {
+                              const on = formDescTipo === dt;
+                              return (
+                                <TouchableOpacity
+                                  key={`fdesc-${dt}`}
+                                  onPress={() => {
+                                    setFormDescTipo(dt);
+                                    const b = parseNum(formMontoBruto) || parseNum(monto);
+                                    const v = parseNum(formDescValor);
+                                    if (b > 0) setMonto(String(calcularDescuentoCxc(b, dt, v).neto));
+                                  }}
+                                  style={{
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 5,
+                                    borderRadius: radius.pill,
+                                    borderWidth: 1,
+                                    borderColor: on ? '#7C3AED' : colors.border,
+                                    backgroundColor: on ? '#7C3AED' : colors.surface,
+                                  }}
+                                >
+                                  <Text style={{ color: on ? '#fff' : colors.text, fontWeight: '800', fontSize: 11.5 }}>{dl}</Text>
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </View>
+                          <TextInput
+                            value={formDescValor}
+                            onChangeText={(txt) => {
+                              setFormDescValor(txt);
+                              const b = parseNum(formMontoBruto) || parseNum(monto);
+                              const v = parseNum(txt);
+                              if (b > 0) setMonto(String(calcularDescuentoCxc(b, formDescTipo, v).neto));
+                            }}
+                            keyboardType="numeric"
+                            placeholder={formDescTipo === 'pct' ? 'Porcentaje de descuento (ej: 10)' : 'Monto a descontar en USD (ej: 25)'}
+                            placeholderTextColor={colors.muted}
+                            style={inputStyle}
+                          />
+                          <TextInput
+                            value={formDescMotivo}
+                            onChangeText={setFormDescMotivo}
+                            placeholder="Motivo del descuento (opcional, ej: Acuerdo aliado)"
+                            placeholderTextColor={colors.muted}
+                            style={inputStyle}
+                          />
+                          {(() => {
+                            const b = parseNum(formMontoBruto) || parseNum(monto);
+                            const v = parseNum(formDescValor);
+                            const cD = calcularDescuentoCxc(b, formDescTipo, v);
+                            return (
+                              <Text style={{ color: '#6B21A8', fontWeight: '800', fontSize: 12 }}>
+                                Bruto {usd(cD.bruto)} − Descuento {usd(cD.descuentoUsd)} ({cD.porcentajeReal}%) = Neto a cobrar {usd(cD.neto)}
+                              </Text>
+                            );
+                          })()}
+                        </View>
+                      ) : null}
+                    </View>
+                  ) : null}
                 </View>
               )}
             </Card>
@@ -7496,6 +8407,751 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           onClose={() => setReporteOpen(false)}
         />
       ) : null}
+      {/* ── Modal: Gestión completa de Alimentación directamente en Por Cobrar ── */}
+      <Modal visible={alimOpen} animationType="slide" onRequestClose={() => setAlimOpen(false)}>
+        <Screen>
+          <ScrollView>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.xs, marginBottom: spacing.xs }}>
+              <SectionTitle>🍽️ Gestión de Alimentación</SectionTitle>
+              <TouchableOpacity onPress={() => setAlimOpen(false)} style={{ paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceAlt }}>
+                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>✕ Cerrar</Text>
+              </TouchableOpacity>
+            </View>
+            <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.sm }}>
+              Gestiona todo lo de Alimentación directamente desde Por Cobrar: registra cobros sin esperar a Cocina, aplica descuentos, marca pagos o carga lo despachado por Cocina.
+            </Text>
+
+            {(() => {
+              const todasAlim = ordenadas.filter((c) => c.tipo === 'por_cobrar' && esCuentaAlimentacion(c.nota, c.concepto) && c.situacion !== 'anulada');
+              const pendUsd = todasAlim.reduce((s, c) => s + (c.situacion === 'pagada' ? 0 : c.saldo), 0);
+              const cobradoUsd = todasAlim.reduce((s, c) => s + (c.situacion === 'pagada' ? (Number(c.monto) || 0) : c.abonado), 0);
+              const descUsd = todasAlim.reduce((s, c) => s + (extraerDescuentoDeNota(c.nota)?.descuentoUsd ?? 0), 0);
+              return (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm }}>
+                  <Card style={{ flex: 1, minWidth: 115, padding: spacing.sm, borderColor: colors.warningSoftBorder, backgroundColor: colors.warningSoftBg }}>
+                    <Text style={{ color: colors.warningSoftText, fontSize: 10.5, fontWeight: '800' }}>⏳ POR COBRAR</Text>
+                    <Text style={{ color: colors.warningSoftText, fontSize: 16, fontWeight: '900' }}>{usd(pendUsd)}</Text>
+                  </Card>
+                  <Card style={{ flex: 1, minWidth: 115, padding: spacing.sm, borderColor: colors.successSoftBorder, backgroundColor: colors.successSoftBg }}>
+                    <Text style={{ color: colors.successSoftText, fontSize: 10.5, fontWeight: '800' }}>✅ YA COBRADO</Text>
+                    <Text style={{ color: colors.successSoftText, fontSize: 16, fontWeight: '900' }}>{usd(cobradoUsd)}</Text>
+                  </Card>
+                  <Card style={{ flex: 1, minWidth: 115, padding: spacing.sm, borderColor: '#C084FC', backgroundColor: '#FAF5FF' }}>
+                    <Text style={{ color: '#6B21A8', fontSize: 10.5, fontWeight: '800' }}>🏷️ DESCUENTOS</Text>
+                    <Text style={{ color: '#6B21A8', fontSize: 16, fontWeight: '900' }}>{usd(descUsd)}</Text>
+                  </Card>
+                </View>
+              );
+            })()}
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: spacing.sm }}>
+              {([
+                ['cuentas', `📋 Cuentas por cobrar (${ordenadas.filter((c) => c.tipo === 'por_cobrar' && esCuentaAlimentacion(c.nota, c.concepto)).length})`],
+                ['cocina', `🍽️ Despachos de Cocina (${alimFilas.length})`],
+              ] as const).map(([tk, tlbl]) => {
+                const on = alimTab === tk;
+                return (
+                  <TouchableOpacity
+                    key={`atab-${tk}`}
+                    onPress={() => setAlimTab(tk)}
+                    style={{
+                      flexGrow: 1,
+                      paddingHorizontal: spacing.md,
+                      paddingVertical: 10,
+                      borderRadius: radius.md,
+                      borderWidth: 1.5,
+                      borderColor: on ? colors.brand : colors.border,
+                      backgroundColor: on ? colors.brand : colors.surfaceAlt,
+                      alignItems: 'center',
+                    }}
+                  >
+                    <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '900', fontSize: 12.5 }}>{tlbl}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            {alimTab === 'cuentas' ? (
+              <TouchableOpacity
+                onPress={() => setAlimManualOpen((v) => !v)}
+                style={{
+                  backgroundColor: alimManualOpen ? colors.surfaceAlt : colors.accent,
+                  borderWidth: 1,
+                  borderColor: alimManualOpen ? colors.border : colors.accent,
+                  borderRadius: radius.md,
+                  paddingVertical: 11,
+                  paddingHorizontal: spacing.md,
+                  alignItems: 'center',
+                  marginBottom: spacing.sm,
+                }}
+              >
+                <Text style={{ color: alimManualOpen ? colors.text : colors.accentContrast, fontWeight: '900', fontSize: 13 }}>
+                  {alimManualOpen ? '▲ Cerrar registro manual' : '➕ Registrar cobro de Alimentación (sin esperar a Cocina)'}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+
+            {alimTab === 'cuentas' && alimManualOpen ? (
+              <Card style={{ marginBottom: spacing.sm, borderColor: colors.brand, borderWidth: 1.5 }}>
+                <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 13.5, marginBottom: 6 }}>
+                  📝 Nuevo cobro de Alimentación desde Por Cobrar
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.xs }}>
+                  {([
+                    ['empresa', '🏢 Empresa'],
+                    ['aliado', '🤝 Aliado'],
+                    ['persona', '👤 Persona / Contacto'],
+                  ] as const).map(([tk, tlbl]) => {
+                    const on = alimManTipo === tk;
+                    return (
+                      <TouchableOpacity
+                        key={`am-t-${tk}`}
+                        onPress={() => { setAlimManTipo(tk); setAlimManBusq(''); }}
+                        style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surface }}
+                      >
+                        <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 11.5 }}>{tlbl}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <TextInput
+                  value={alimManBusq}
+                  onChangeText={setAlimManBusq}
+                  placeholder={alimManTipo === 'empresa' ? '🔎 Buscar empresa…' : alimManTipo === 'aliado' ? '🔎 Buscar aliado…' : '🔎 Buscar contacto de cocina…'}
+                  placeholderTextColor={colors.muted}
+                  style={[inputStyle, { marginBottom: 6 }]}
+                />
+
+                {alimManTipo === 'empresa' ? (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.xs }}>
+                    {maestro
+                      .filter((m) => !alimManBusq.trim() || norm(m.name).includes(norm(alimManBusq)))
+                      .slice(0, 18)
+                      .map((m) => {
+                        const on = alimManEmpresaId === m.id;
+                        return (
+                          <TouchableOpacity
+                            key={`am-emp-${m.id}`}
+                            onPress={() => setAlimManEmpresaId(m.id)}
+                            style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.infoSoftBg : colors.surfaceAlt }}
+                          >
+                            <Text style={{ color: on ? colors.brandText : colors.text, fontWeight: '700', fontSize: 11.5 }}>🏢 {m.name}</Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                  </View>
+                ) : alimManTipo === 'aliado' ? (
+                  <>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+                      {aliadosCxc
+                        .filter((a) => !alimManBusq.trim() || norm(`${a.nombre} ${a.organizacion ?? ''}`).includes(norm(alimManBusq)))
+                        .slice(0, 14)
+                        .map((a) => {
+                          const etq = a.organizacion ? `${a.nombre} (${a.organizacion})` : a.nombre;
+                          const on = norm(alimManLibre) === norm(etq);
+                          return (
+                            <TouchableOpacity
+                              key={`am-al-${a.id}`}
+                              onPress={() => setAlimManLibre(etq)}
+                              style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.infoSoftBg : colors.surfaceAlt }}
+                            >
+                              <Text style={{ color: on ? colors.brandText : colors.text, fontWeight: '700', fontSize: 11.5 }}>🤝 {etq}</Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                    </View>
+                    <TextInput
+                      value={alimManLibre}
+                      onChangeText={setAlimManLibre}
+                      placeholder="Nombre del aliado…"
+                      placeholderTextColor={colors.muted}
+                      style={[inputStyle, { marginBottom: 6 }]}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+                      {contactosAlimCxc
+                        .filter((ct) => !alimManBusq.trim() || norm(ct.nombre).includes(norm(alimManBusq)))
+                        .slice(0, 14)
+                        .map((ct) => {
+                          const on = norm(alimManLibre) === norm(ct.nombre);
+                          return (
+                            <TouchableOpacity
+                              key={`am-ct-${ct.id}`}
+                              onPress={() => setAlimManLibre(ct.nombre)}
+                              style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.infoSoftBg : colors.surfaceAlt }}
+                            >
+                              <Text style={{ color: on ? colors.brandText : colors.text, fontWeight: '700', fontSize: 11.5 }}>👤 {ct.nombre}</Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                    </View>
+                    <TextInput
+                      value={alimManLibre}
+                      onChangeText={setAlimManLibre}
+                      placeholder="Nombre de la persona o contacto…"
+                      placeholderTextColor={colors.muted}
+                      style={[inputStyle, { marginBottom: 6 }]}
+                    />
+                  </>
+                )}
+
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                  <View style={{ flex: 1, minWidth: 130 }}>
+                    <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 3 }}>Cant. comidas (opcional)</Text>
+                    <TextInput value={alimManComidas} onChangeText={setAlimManComidas} keyboardType="numeric" placeholder="Ej: 20" placeholderTextColor={colors.muted} style={inputStyle} />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 130 }}>
+                    <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 3 }}>Monto bruto (USD) *</Text>
+                    <TextInput value={alimManMonto} onChangeText={setAlimManMonto} keyboardType="numeric" placeholder="Ej: 120.00" placeholderTextColor={colors.muted} style={inputStyle} />
+                  </View>
+                </View>
+
+                <Text style={{ color: '#6B21A8', fontWeight: '800', fontSize: 11.5, marginTop: spacing.xs, marginBottom: 4 }}>🏷️ Descuento opcional:</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+                  {([
+                    ['usd', '💵 Fijo ($)'],
+                    ['pct', '％ Porcentaje (%)'],
+                  ] as const).map(([dt, dl]) => {
+                    const on = alimManDescTipo === dt;
+                    return (
+                      <TouchableOpacity
+                        key={`am-d-${dt}`}
+                        onPress={() => setAlimManDescTipo(dt)}
+                        style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? '#7C3AED' : colors.border, backgroundColor: on ? '#7C3AED' : colors.surface }}
+                      >
+                        <Text style={{ color: on ? '#fff' : colors.text, fontWeight: '800', fontSize: 11 }}>{dl}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: 6 }}>
+                  <View style={{ flex: 1, minWidth: 120 }}>
+                    <TextInput value={alimManDescVal} onChangeText={setAlimManDescVal} keyboardType="numeric" placeholder={alimManDescTipo === 'pct' ? 'Descuento %' : 'Descuento $'} placeholderTextColor={colors.muted} style={inputStyle} />
+                  </View>
+                  <View style={{ flex: 2, minWidth: 160 }}>
+                    <TextInput value={alimManDescMotivo} onChangeText={setAlimManDescMotivo} placeholder="Motivo del descuento (opcional)" placeholderTextColor={colors.muted} style={inputStyle} />
+                  </View>
+                </View>
+
+                <TextInput value={alimManNota} onChangeText={setAlimManNota} placeholder="Nota / detalle adicional (opcional)…" placeholderTextColor={colors.muted} style={[inputStyle, { marginBottom: 6 }]} />
+
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.xs }}>
+                  <TouchableOpacity
+                    onPress={() => setAlimManPagada((v) => !v)}
+                    style={{ paddingHorizontal: 12, paddingVertical: 7, borderRadius: radius.pill, borderWidth: 1, borderColor: alimManPagada ? '#16A34A' : colors.border, backgroundColor: alimManPagada ? colors.successSoftBg : colors.surfaceAlt }}
+                  >
+                    <Text style={{ color: alimManPagada ? colors.successSoftText : colors.text, fontWeight: '800', fontSize: 12 }}>
+                      {alimManPagada ? '✅ Se guarda como PAGADA' : '⏳ Se guarda como PENDIENTE (toca si ya pagó)'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                <TouchableOpacity disabled={alimManGuardando} onPress={guardarAlimentacionManual} style={{ backgroundColor: colors.brand, borderRadius: radius.md, paddingVertical: 11, alignItems: 'center' }}>
+                  <Text style={{ color: colors.brandContrast, fontWeight: '900', fontSize: 13 }}>
+                    {alimManGuardando ? 'Guardando…' : '💾 Guardar cobro de Alimentación'}
+                  </Text>
+                </TouchableOpacity>
+              </Card>
+            ) : null}
+
+            {/* 🔎 Buscador y filtros completos (por Empresa, Persona, Aliado, Tipo y Estado) */}
+            <Card style={{ marginBottom: spacing.sm }}>
+              <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 12.5, marginBottom: 6 }}>
+                🔎 Filtrar por empresa, persona, aliado, tipo o estado
+              </Text>
+              <TextInput
+                value={alimBusq}
+                onChangeText={setAlimBusq}
+                placeholder="Buscar por nombre de empresa, persona, aliado, concepto o nota…"
+                placeholderTextColor={colors.muted}
+                style={[inputStyle, { marginBottom: spacing.xs }]}
+              />
+
+              <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700', marginBottom: 4 }}>Tipo:</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.xs }}>
+                {([
+                  ['todos', '📋 Todos'],
+                  ['empresa', '🏢 Empresas'],
+                  ['aliado', '🤝 Aliados'],
+                  ['contacto', '👤 Personas / Contactos'],
+                  ['nomina', '🪪 Nómina / Sin ficha'],
+                ] as const).map(([ck, clbl]) => {
+                  const on = alimClaseFiltro === ck;
+                  return (
+                    <TouchableOpacity
+                      key={`acf-${ck}`}
+                      onPress={() => setAlimClaseFiltro(ck)}
+                      style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surface }}
+                    >
+                      <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 11.5 }}>{clbl}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700', marginBottom: 4 }}>Estado:</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.xs }}>
+                {([
+                  ['todos', '📋 Todos'],
+                  ['pendiente', '⏳ Pendientes'],
+                  ['pagada', '✅ Pagadas'],
+                  ['sin_cargar', '🆕 Sin cargar aún'],
+                ] as const).map(([ek, elbl]) => {
+                  const on = alimEstadoFiltro === ek;
+                  return (
+                    <TouchableOpacity
+                      key={`aef-${ek}`}
+                      onPress={() => setAlimEstadoFiltro(ek)}
+                      style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? '#0369A1' : colors.border, backgroundColor: on ? '#0369A1' : colors.surface }}
+                    >
+                      <Text style={{ color: on ? '#fff' : colors.text, fontWeight: '800', fontSize: 11.5 }}>{elbl}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              {(() => {
+                const nqEnt = norm(alimBusq);
+                const entidadesMap = new Map<string, string>();
+                ordenadas.forEach((c) => {
+                  if (c.tipo === 'por_cobrar' && esCuentaAlimentacion(c.nota, c.concepto) && c.contraparte && c.contraparte !== '—') {
+                    const k = norm(c.contraparte);
+                    if (!entidadesMap.has(k)) entidadesMap.set(k, c.contraparte);
+                  }
+                });
+                alimFilas.forEach((f) => {
+                  if (f.nombre) {
+                    const k = norm(f.nombre);
+                    if (!entidadesMap.has(k)) entidadesMap.set(k, f.nombre);
+                  }
+                });
+                const entidades = Array.from(entidadesMap.entries())
+                  .map(([k, nombre]) => ({ k, nombre }))
+                  .filter((e) => !nqEnt || e.k.includes(nqEnt))
+                  .sort((a, b) => cmpText(a.nombre, b.nombre));
+                if (entidades.length === 0) return null;
+                const mostradas = alimVerTodasEntidades ? entidades : entidades.slice(0, 12);
+                return (
+                  <View style={{ marginTop: 2 }}>
+                    <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700', marginBottom: 4 }}>
+                      Empresa / Persona / Aliado específico:
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                      <TouchableOpacity
+                        onPress={() => setAlimEntidadSel(null)}
+                        style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: !alimEntidadSel ? colors.brand : colors.border, backgroundColor: !alimEntidadSel ? colors.infoSoftBg : colors.surfaceAlt }}
+                      >
+                        <Text style={{ color: !alimEntidadSel ? colors.brandText : colors.text, fontWeight: '800', fontSize: 11 }}>Todos ({entidades.length})</Text>
+                      </TouchableOpacity>
+                      {mostradas.map((e) => {
+                        const on = alimEntidadSel === e.k;
+                        return (
+                          <TouchableOpacity
+                            key={`aent-${e.k}`}
+                            onPress={() => setAlimEntidadSel(on ? null : e.k)}
+                            style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt }}
+                          >
+                            <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 11 }}>{e.nombre}</Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                      {entidades.length > 12 ? (
+                        <TouchableOpacity
+                          onPress={() => setAlimVerTodasEntidades((v) => !v)}
+                          style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}
+                        >
+                          <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11 }}>
+                            {alimVerTodasEntidades ? 'Ver menos ▲' : `Ver todas (+${entidades.length - 12}) ▼`}
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+                  </View>
+                );
+              })()}
+
+              {(alimBusq || alimClaseFiltro !== 'todos' || alimEstadoFiltro !== 'todos' || alimEntidadSel) ? (
+                <TouchableOpacity
+                  onPress={() => {
+                    setAlimBusq('');
+                    setAlimClaseFiltro('todos');
+                    setAlimEstadoFiltro('todos');
+                    setAlimEntidadSel(null);
+                  }}
+                  style={{ alignSelf: 'flex-start', marginTop: spacing.xs, paddingHorizontal: 10, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.danger }}
+                >
+                  <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 11 }}>✕ Limpiar filtros</Text>
+                </TouchableOpacity>
+              ) : null}
+            </Card>
+
+            {alimTab === 'cuentas' ? (() => {
+              const nqAlim = norm(alimBusq);
+              const cuentasAlim = ordenadas.filter((c) => {
+                if (c.tipo !== 'por_cobrar' || !esCuentaAlimentacion(c.nota, c.concepto)) return false;
+                if (alimEstadoFiltro === 'sin_cargar') return false;
+                if (alimEstadoFiltro === 'pendiente' && (c.situacion === 'pagada' || c.situacion === 'anulada')) return false;
+                if (alimEstadoFiltro === 'pagada' && c.situacion !== 'pagada') return false;
+                const meta = extraerAlimentacionDeNota(c.nota);
+                if (alimClaseFiltro !== 'todos') {
+                  if (alimClaseFiltro === 'empresa' && meta?.clase !== 'empresa' && !c.company_id) return false;
+                  if (alimClaseFiltro === 'aliado' && meta?.clase !== 'aliado') return false;
+                  if (alimClaseFiltro === 'contacto' && meta?.clase !== 'contacto' && !(!c.company_id && meta?.clase !== 'aliado' && meta?.clase !== 'nomina' && meta?.clase !== 'sin_ficha')) return false;
+                  if (alimClaseFiltro === 'nomina' && meta?.clase !== 'nomina' && meta?.clase !== 'sin_ficha') return false;
+                }
+                if (alimEntidadSel && norm(c.contraparte || '') !== alimEntidadSel) return false;
+                if (nqAlim && !norm(`${c.contraparte} ${c.concepto} ${c.notaLimpia}`).includes(nqAlim)) return false;
+                return true;
+              });
+              if (cuentasAlim.length === 0) {
+                return (
+                  <EmptyState
+                    title="No hay cuentas de Alimentación con ese filtro"
+                    subtitle="Usa el botón de arriba para registrar un cobro manual o entra a «Despachos de Cocina»."
+                  />
+                );
+              }
+              return (
+                <View style={{ marginBottom: spacing.sm }}>
+                  <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 13, marginBottom: 6 }}>
+                    📋 Cuentas de Alimentación en Por Cobrar ({cuentasAlim.length})
+                  </Text>
+                  {cuentasAlim.map((c) => {
+                    const descC = extraerDescuentoDeNota(c.nota);
+                    const pagada = c.situacion === 'pagada';
+                    const anulada = c.situacion === 'anulada';
+                    return (
+                      <Card key={`calim-${c.id}`} style={{ marginBottom: 6 }}>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ color: colors.text, fontWeight: '900', fontSize: 13.5 }}>{c.contraparte}</Text>
+                            <Text style={{ color: colors.muted, fontSize: 11.5 }}>{c.concepto}</Text>
+                            {descC ? (
+                              <Text style={{ color: '#6B21A8', fontSize: 11, fontWeight: '700', marginTop: 2 }}>
+                                🏷️ Descuento -{usd(descC.descuentoUsd)} (Bruto {usd(descC.bruto)}){descC.motivo ? ` · ${descC.motivo}` : ''}
+                              </Text>
+                            ) : null}
+                          </View>
+                          <View style={{ alignItems: 'flex-end' }}>
+                            <Text style={{ color: pagada ? colors.successSoftText : colors.brandText, fontWeight: '900', fontSize: 14 }}>
+                              {usd(Number(c.monto) || 0)}
+                            </Text>
+                            <Text style={{ color: colors.muted, fontSize: 10.5 }}>
+                              {pagada ? '✅ Pagada' : anulada ? '⛔ Anulada' : `Saldo: ${usd(c.saldo)}`}
+                            </Text>
+                          </View>
+                        </View>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                          {!pagada && !anulada ? (
+                            <>
+                              <TouchableOpacity onPress={() => marcarPagada(c)} style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: radius.md, backgroundColor: colors.successSoftBg, borderWidth: 1, borderColor: colors.successSoftBorder }}>
+                                <Text style={{ color: colors.successSoftText, fontWeight: '800', fontSize: 11 }}>✅ Marcar pagada</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity onPress={() => { setAlimOpen(false); abrirAbono(c); }} style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: radius.md, backgroundColor: colors.accent }}>
+                                <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 11 }}>💵 Abonar</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity onPress={() => { setAlimOpen(false); abrirDescuentoModal(c); }} style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: radius.md, backgroundColor: '#F3E8FF', borderWidth: 1, borderColor: '#C084FC' }}>
+                                <Text style={{ color: '#6B21A8', fontWeight: '800', fontSize: 11 }}>🏷️ Descuento / Modificar</Text>
+                              </TouchableOpacity>
+                            </>
+                          ) : (
+                            <TouchableOpacity onPress={() => reabrir(c)} style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: radius.md, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}>
+                              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 11 }}>↩️ Marcar NO pagada</Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                      </Card>
+                    );
+                  })}
+                </View>
+              );
+            })() : null}
+
+            {alimTab === 'cocina' ? (
+              <>
+                <Card>
+              <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12, marginBottom: 6 }}>📅 Período a consultar</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.xs }}>
+                {([
+                  ['Hoy', hoy, hoy],
+                  ['Últimos 7 días', (() => { const d = new Date(); d.setDate(d.getDate() - 6); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })(), hoy],
+                  ['Últimos 15 días', (() => { const d = new Date(); d.setDate(d.getDate() - 14); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })(), hoy],
+                  ['Mes actual', (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`; })(), hoy],
+                ] as const).map(([lbl, d1, d2]) => (
+                  <TouchableOpacity
+                    key={lbl}
+                    onPress={() => {
+                      setAlimDesde(d1);
+                      setAlimHasta(d2);
+                      cargarGestionAlimentacion(d1, d2);
+                    }}
+                    style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: alimDesde === d1 && alimHasta === d2 ? colors.brand : colors.border, backgroundColor: alimDesde === d1 && alimHasta === d2 ? colors.infoSoftBg : colors.surface }}
+                  >
+                    <Text style={{ color: alimDesde === d1 && alimHasta === d2 ? colors.brandText : colors.text, fontWeight: '700', fontSize: 11.5 }}>{lbl}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, alignItems: 'flex-end' }}>
+                <View style={{ flex: 1, minWidth: 140 }}>
+                  <DateField label="Desde" value={alimDesde} onChange={setAlimDesde} />
+                </View>
+                <View style={{ flex: 1, minWidth: 140 }}>
+                  <DateField label="Hasta" value={alimHasta} onChange={setAlimHasta} />
+                </View>
+                <TouchableOpacity onPress={() => cargarGestionAlimentacion(alimDesde, alimHasta)} style={{ backgroundColor: colors.brand, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: 10 }}>
+                  <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12.5 }}>🔄 Calcular</Text>
+                </TouchableOpacity>
+              </View>
+            </Card>
+
+            {alimCargando ? (
+              <Card><Text style={{ color: colors.muted, textAlign: 'center', padding: spacing.md, fontWeight: '700' }}>⏳ Calculando comidas y deudas del período…</Text></Card>
+            ) : alimError ? (
+              <Card><Text style={{ color: colors.danger, fontWeight: '700' }}>⚠️ {alimError}</Text></Card>
+            ) : (() => {
+              const nqAlim = norm(alimBusq);
+              const visibles = alimFilas.filter((f) => {
+                if (alimClaseFiltro === 'empresa' && f.claseCxc !== 'empresa') return false;
+                if (alimClaseFiltro === 'aliado' && f.claseCxc !== 'aliado') return false;
+                if (alimClaseFiltro === 'contacto' && f.claseCxc !== 'contacto') return false;
+                if (alimClaseFiltro === 'nomina' && f.claseCxc !== 'nomina' && f.claseCxc !== 'sin_ficha') return false;
+                if (alimEntidadSel && norm(f.nombre) !== alimEntidadSel) return false;
+                if (alimEstadoFiltro !== 'todos') {
+                  const ex = buscarCuentaPorAlimentacionFila(f, alimDesde, alimHasta);
+                  if (alimEstadoFiltro === 'sin_cargar' && ex) return false;
+                  if (alimEstadoFiltro === 'pendiente' && (!ex || ex.estado === 'pagada' || ex.estado === 'anulada')) return false;
+                  if (alimEstadoFiltro === 'pagada' && (!ex || ex.estado !== 'pagada')) return false;
+                }
+                if (nqAlim && !norm(`${f.nombre} ${f.detalle.join(' ')}`).includes(nqAlim)) return false;
+                return true;
+              });
+              const totBruto = visibles.reduce((s, f) => s + f.monto, 0);
+              const totComidas = visibles.reduce((s, f) => s + f.comidas, 0);
+              const pendientesLote = visibles.filter(
+                (f) => f.monto > 0 && !buscarCuentaPorAlimentacionFila(f, alimDesde, alimHasta),
+              );
+
+              return (
+                <>
+                  <Card style={{ marginBottom: spacing.sm }}>
+                    <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 13 }}>
+                      Total calculado ({visibles.length} cuentas · {totComidas} comidas): {usd(totBruto)}
+                    </Text>
+                    {pendientesLote.length > 0 ? (
+                      <TouchableOpacity
+                        disabled={alimLoteGuardando}
+                        onPress={() => cargarTodoLoCobrableDeCocina(pendientesLote)}
+                        style={{ marginTop: spacing.xs, backgroundColor: colors.accent, borderRadius: radius.md, paddingVertical: 10, paddingHorizontal: spacing.md, alignItems: 'center' }}
+                      >
+                        <Text style={{ color: colors.accentContrast, fontWeight: '900', fontSize: 12.5 }}>
+                          {alimLoteGuardando
+                            ? 'Cargando lote…'
+                            : `⚡ Cargar todo lo cobrable del rango (${pendientesLote.length} · ${usd(pendientesLote.reduce((s, x) => s + x.monto, 0))})`}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </Card>
+                  {visibles.length === 0 ? (
+                    <EmptyState title="Sin entregas en este rango" subtitle="Prueba ampliando las fechas o cambiando el filtro." />
+                  ) : visibles.map((f) => {
+                    const existenteRaw = buscarCuentaPorAlimentacionFila(f, alimDesde, alimHasta);
+                    const existenteCalc = existenteRaw ? ordenadas.find((x) => x.id === existenteRaw.id) ?? null : null;
+                    const descEx = existenteRaw ? extraerDescuentoDeNota(existenteRaw.nota) : null;
+                    const guardando = alimGuardandoClave === f.clave;
+
+                    return (
+                      <Card key={f.clave} style={{ marginBottom: spacing.xs }}>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: spacing.xs }}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ color: colors.text, fontWeight: '900', fontSize: 14 }}>{f.nombre}</Text>
+                            <Text style={{ color: colors.muted, fontSize: 11.5, marginTop: 2 }}>
+                              {f.comidas} comidas · QR: {f.porQr} · Carnet: {f.porCarnet} · Contactos: {f.porContacto}
+                              {f.sinPrecio > 0 ? ` · ⚠️ ${f.sinPrecio} sin precio` : ''}
+                            </Text>
+                            {f.montoInterno > 0 ? (
+                              <Text style={{ color: colors.muted, fontSize: 11 }}>
+                                ℹ️ Marcado como consumo interno en Cocina ({usd(f.montoInterno)} ref.) — puedes cobrarlo igual abajo si aplica.
+                              </Text>
+                            ) : null}
+                          </View>
+                          <View style={{ alignItems: 'flex-end' }}>
+                            <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 16 }}>{usd(f.monto)}</Text>
+                            <Text style={{ color: colors.muted, fontSize: 10 }}>Bruto comidas</Text>
+                          </View>
+                        </View>
+
+                        {existenteRaw ? (
+                          <View style={{ marginTop: spacing.xs, padding: spacing.xs, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, gap: 4 }}>
+                            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>
+                              {existenteRaw.estado === 'pagada' ? '✅ Pagada en Por Cobrar' : existenteRaw.estado === 'anulada' ? '⛔ Anulada' : '⏳ Pendiente en Por Cobrar'} · Monto actual: {usd(Number(existenteRaw.monto) || 0)}
+                              {existenteCalc ? ` · Saldo: ${usd(existenteCalc.saldo)}` : ''}
+                            </Text>
+                            {descEx ? (
+                              <Text style={{ color: '#6B21A8', fontWeight: '700', fontSize: 11 }}>
+                                🏷️ Descuento aplicado: -{usd(descEx.descuentoUsd)} ({descEx.tipo === 'pct' ? `${descEx.valor}%` : 'fijo'}){descEx.motivo ? ` · ${descEx.motivo}` : ''}
+                              </Text>
+                            ) : null}
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+                              <TouchableOpacity disabled={guardando} onPress={() => cargarEnPorCobrarDesdeAlimentacion(f, false)} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: radius.md, backgroundColor: colors.infoSoftBg, borderWidth: 1, borderColor: colors.brand }}>
+                                <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>{guardando ? 'Actualizando…' : '🔄 Actualizar monto'}</Text>
+                              </TouchableOpacity>
+                              {existenteCalc ? (
+                                <TouchableOpacity onPress={() => { setAlimOpen(false); abrirDescuentoModal(existenteCalc); }} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: radius.md, backgroundColor: '#F3E8FF', borderWidth: 1, borderColor: '#C084FC' }}>
+                                  <Text style={{ color: '#6B21A8', fontWeight: '800', fontSize: 11.5 }}>🏷️ Descuento / Modificar</Text>
+                                </TouchableOpacity>
+                              ) : null}
+                              {existenteCalc && existenteRaw.estado !== 'pagada' && existenteRaw.estado !== 'anulada' ? (
+                                <TouchableOpacity onPress={() => marcarPagada(existenteCalc)} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: radius.md, backgroundColor: colors.successSoftBg, borderWidth: 1, borderColor: colors.successSoftBorder }}>
+                                  <Text style={{ color: colors.successSoftText, fontWeight: '800', fontSize: 11.5 }}>✅ Marcar pagada</Text>
+                                </TouchableOpacity>
+                              ) : null}
+                              {existenteCalc && (existenteRaw.estado === 'pagada' || existenteRaw.estado === 'anulada') ? (
+                                <TouchableOpacity onPress={() => reabrir(existenteCalc)} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: radius.md, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }}>
+                                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 11.5 }}>↩️ Marcar NO pagada</Text>
+                                </TouchableOpacity>
+                              ) : null}
+                            </View>
+                          </View>
+                        ) : f.monto > 0 ? (
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: spacing.xs }}>
+                            <TouchableOpacity disabled={guardando} onPress={() => cargarEnPorCobrarDesdeAlimentacion(f, false)} style={{ flexGrow: 1, paddingHorizontal: 10, paddingVertical: 8, borderRadius: radius.md, backgroundColor: colors.accent, alignItems: 'center' }}>
+                              <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 12 }}>{guardando ? 'Guardando…' : '➕ Cargar a Por Cobrar'}</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity disabled={guardando} onPress={() => { setAlimOpen(false); cargarEnPorCobrarDesdeAlimentacion(f, true); }} style={{ flexGrow: 1, paddingHorizontal: 10, paddingVertical: 8, borderRadius: radius.md, backgroundColor: '#F3E8FF', borderWidth: 1, borderColor: '#C084FC', alignItems: 'center' }}>
+                              <Text style={{ color: '#6B21A8', fontWeight: '800', fontSize: 12 }}>🏷️ Cargar con Descuento</Text>
+                            </TouchableOpacity>
+                          </View>
+                        ) : (
+                          <TouchableOpacity
+                            onPress={() => {
+                              setAlimTab('cuentas');
+                              setAlimManualOpen(true);
+                              if (f.companyId) {
+                                setAlimManTipo('empresa');
+                                setAlimManEmpresaId(f.companyId);
+                                setAlimManLibre('');
+                              } else {
+                                setAlimManTipo('persona');
+                                setAlimManEmpresaId(null);
+                                setAlimManLibre(f.nombre);
+                              }
+                              setAlimManComidas(String(f.comidas || ''));
+                              setAlimManMonto(f.montoInterno > 0 ? String(f.montoInterno) : '');
+                            }}
+                            style={{ marginTop: spacing.xs, paddingHorizontal: 10, paddingVertical: 7, borderRadius: radius.md, backgroundColor: colors.infoSoftBg, borderWidth: 1, borderColor: colors.brand, alignItems: 'center' }}
+                          >
+                            <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>
+                              ➕ Cobrar desde Por Cobrar (manual{f.montoInterno > 0 ? ` · ref. ${usd(f.montoInterno)}` : ''})
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                      </Card>
+                    );
+                  })}
+                </>
+              );
+            })()}
+              </>
+            ) : null}
+          </ScrollView>
+        </Screen>
+      </Modal>
+
+      {/* ── Modal: Aplicar / Modificar Descuento en Por Cobrar ── */}
+      <Modal visible={Boolean(descCuenta)} animationType="slide" onRequestClose={() => setDescCuenta(null)}>
+        <Screen>
+          <ScrollView>
+            <SectionTitle>🏷️ Descuento y ajuste en Por Cobrar</SectionTitle>
+            {descCuenta ? (
+              <Card>
+                <Text style={{ color: colors.text, fontWeight: '900', fontSize: 15 }}>{descCuenta.contraparte}</Text>
+                <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>{descCuenta.concepto}</Text>
+
+                <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.md, marginBottom: 4 }}>Monto bruto antes de descuento (USD):</Text>
+                <TextInput
+                  value={descBrutoEdit}
+                  onChangeText={setDescBrutoEdit}
+                  keyboardType="numeric"
+                  placeholder="0.00"
+                  placeholderTextColor={colors.muted}
+                  style={inputStyle}
+                />
+
+                <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, marginBottom: 4 }}>Tipo de descuento:</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.sm }}>
+                  {([
+                    ['usd', '💵 Monto fijo ($)'],
+                    ['pct', '％ Porcentaje (%)'],
+                  ] as const).map(([dt, dl]) => {
+                    const on = descTipo === dt;
+                    return (
+                      <TouchableOpacity
+                        key={`dm-${dt}`}
+                        onPress={() => setDescTipo(dt)}
+                        style={{ paddingHorizontal: 12, paddingVertical: 6, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? '#7C3AED' : colors.border, backgroundColor: on ? '#7C3AED' : colors.surface }}
+                      >
+                        <Text style={{ color: on ? '#fff' : colors.text, fontWeight: '800', fontSize: 12 }}>{dl}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>
+                  {descTipo === 'pct' ? 'Porcentaje a descontar (0 a 100%):' : 'Monto a descontar (USD):'}
+                </Text>
+                <TextInput
+                  value={descValor}
+                  onChangeText={setDescValor}
+                  keyboardType="numeric"
+                  placeholder={descTipo === 'pct' ? 'Ej: 15' : 'Ej: 20.00'}
+                  placeholderTextColor={colors.muted}
+                  style={inputStyle}
+                />
+
+                <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, marginBottom: 4 }}>Motivo / observación del descuento (opcional):</Text>
+                <TextInput
+                  value={descMotivo}
+                  onChangeText={setDescMotivo}
+                  placeholder="Ej: Descuento aliado comercial / Cortesía"
+                  placeholderTextColor={colors.muted}
+                  style={inputStyle}
+                />
+
+                {(() => {
+                  const b = parseNum(descBrutoEdit);
+                  const v = parseNum(descValor);
+                  const cD = calcularDescuentoCxc(b, descTipo, v);
+                  return (
+                    <View style={{ marginTop: spacing.md, padding: spacing.sm, borderRadius: radius.md, backgroundColor: '#FAF5FF', borderWidth: 1, borderColor: '#C084FC', gap: 4 }}>
+                      <Text style={{ color: '#6B21A8', fontWeight: '800', fontSize: 12.5 }}>Bruto: {usd(cD.bruto)}</Text>
+                      <Text style={{ color: '#6B21A8', fontWeight: '800', fontSize: 12.5 }}>Descuento: -{usd(cD.descuentoUsd)} ({cD.porcentajeReal}%)</Text>
+                      <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 15 }}>Neto a cobrar: {usd(cD.neto)}</Text>
+                    </View>
+                  );
+                })()}
+
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.md }}>
+                  <TouchableOpacity disabled={descGuardando} onPress={() => guardarDescuentoModal(false)} style={{ flexGrow: 1, backgroundColor: '#7C3AED', borderRadius: radius.md, paddingVertical: 12, alignItems: 'center' }}>
+                    <Text style={{ color: '#fff', fontWeight: '900', fontSize: 13 }}>{descGuardando ? 'Guardando…' : '💾 Guardar descuento'}</Text>
+                  </TouchableOpacity>
+                  {extraerDescuentoDeNota(descCuenta.nota) ? (
+                    <TouchableOpacity disabled={descGuardando} onPress={() => guardarDescuentoModal(true)} style={{ flexGrow: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.danger, borderRadius: radius.md, paddingVertical: 12, alignItems: 'center' }}>
+                      <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 13 }}>🗑 Quitar descuento</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  <TouchableOpacity disabled={descGuardando} onPress={() => setDescCuenta(null)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: 12, alignItems: 'center' }}>
+                    <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>Cancelar</Text>
+                  </TouchableOpacity>
+                </View>
+              </Card>
+            ) : null}
+          </ScrollView>
+        </Screen>
+      </Modal>
+
       {/* Al final: en web gana el último modal montado. */}
       {planDe ? (
         <PlanPagoModal

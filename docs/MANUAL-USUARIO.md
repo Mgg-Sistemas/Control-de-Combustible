@@ -8077,6 +8077,8 @@ además de por empresa y por listero.
   ubicación"**. Ahora cada grupo sale con **el nombre de su obra**; "Sin ubicación" queda solo para los
   viajes que de verdad no tienen obra. Ningún viaje ni total cambió.
 
+> **⚡ Reportes y búsquedas de viajes más rápidos y completos** *(03/12/2026)*. Los viajes de un rango largo llegan a la pantalla pidiendo **varias páginas a la vez** y, si una se corta por la señal, **se reintenta sola**; si no se logra, **no sale un reporte a medias**: lo dice. Los PDF salen **igual que antes** (mismas columnas, totales, jornada de 7 am a 7 am y nombre de archivo). Dos cambios que se notan: (1) un viaje nuevo de cualquier listero **ya no vuelve a bajar todo el catálogo de máquinas** y la lista de un rango largo **ya no se reinicia** con cada viaje que llega, así que termina de cargar; (2) al tocar **«Compartir / exportar reporte»** el sistema compara los viajes de la pantalla con los de la base y, si no cuadran (llegó, se borró o se corrigió un viaje), avisa **«espera unos segundos y toca de nuevo»** en vez de emitir un papel con más o menos viajes de los que hay.
+
 #### ⚖️ Pago por peso de los viajes de camiones (03/10/2026)
 
 > **🏷️ La columna «Tarifa» (05/10/2026).** En el cuadro camión por camión, si un camión cruzó a las dos zonas con precios distintos, la columna muestra **los dos precios** de menor a mayor: «$2,00 / $3,00 / Ton» (antes decía «varias»). El monto es exacto igual: cada viaje se cobra con la tarifa de su zona.

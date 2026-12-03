@@ -264,7 +264,7 @@ ok('el nombre se valida antes de guardar', /validarNombre\(/.test(comp));
 ok('la tarjeta avisa si falta correr el SQL', compCrudo.includes('Falta correr el SQL de obras'));
 ok('...y dice que no se pierde ningún viaje', compCrudo.includes('No se pierde ningún viaje'));
 const lib = sinComentarios(leer('src/lib/camionViajes.ts'));
-ok('la lectura de viajes se reintenta sin las columnas nuevas', /const data = await selectAllRows\('camion_viajes', SELECT_COLS, filtro\)/.test(lib));
+ok('la lectura de viajes se reintenta sin las columnas nuevas', /const data = await selectAllViajes\(SELECT_COLS, filtro\)/.test(lib));
 // El REINTENTO, no cualquier insert: sin él, el listero no podría registrar ni
 // un viaje entre el despliegue y el momento en que se corra el SQL.
 //

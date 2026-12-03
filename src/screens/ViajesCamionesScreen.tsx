@@ -126,6 +126,7 @@ import {
   cambiarMiCdtListero,
   sentidoViajeValido,
   etiquetaSentidoViaje,
+  contarViajesRango,
   type SentidoViaje,
   type MaterialViaje,
   type ListeroConRol,
@@ -3095,23 +3096,53 @@ export default function ViajesCamionesScreen() {
   /** Contador de peticiones: si dos rangos se piden seguidos y el PRIMERO
    *  responde de último, su respuesta se descarta. Manda siempre la última. */
   const pedidoRef = useRef(0);
+  /** ⭐ Carga del rango EN CURSO (03-dic-2026). Antes, cada evento en vivo lanzaba
+   *  otra carga y DESCARTABA la anterior (`nro !== pedidoRef.current`): en un rango
+   *  largo, que tarda varios segundos, los eventos seguidos reiniciaban la carga una
+   *  y otra vez y podía no terminar nunca. Ahora, si ya se está cargando ESTE mismo
+   *  rango, no se reinicia: se deja terminar y se repite UNA vez al final para
+   *  traer lo que llegó mientras tanto. Un rango DISTINTO sí reemplaza al anterior. */
+  const cargandoClaveRef = useRef<string | null>(null);
+  const repetirCargaRef = useRef(false);
+  const loadRangeRowsRef = useRef<() => Promise<void>>(async () => {});
   const loadRangeRows = async () => {
     // Un rango al revés no se le pregunta a la base: no hay respuesta correcta
     // que dar. Sin días marcados, tampoco: el rango caería a HOY por defecto y
     // se consultaría algo que el usuario no pidió.
     if (!canVerPanel || rangoInvalido || sinDiasMarcados) return;
     const key = rangeKey;
+    if (cargandoClaveRef.current === key) { repetirCargaRef.current = true; return; }
+    cargandoClaveRef.current = key;
+    repetirCargaRef.current = false;
     const nro = ++pedidoRef.current;
     setRangeLoading((prev) => prev || rangeRows.length === 0 || rangeRowsKey !== key);
-    const { rows, missing, error } = await listTodosLosViajes({ desdeISO, hastaExclusivoISO });
-    if (nro !== pedidoRef.current) return;   // llegó tarde: ya hay otra petición
-    setRangeLoading(false);
-    setRangeMissing(missing);
-    setRangeError(error ?? null);
-    // ⚠️ Ante un error se conserva lo anterior: si no, la lista queda vacía Y
-    //    ESE VACÍO ES EL QUE SE EXPORTA AL PDF, con "Total: 0 viajes".
-    if (!error) { setRangeRows(rows); setRangeRowsKey(key); }
+    try {
+      const { rows, missing, error } = await listTodosLosViajes({ desdeISO, hastaExclusivoISO });
+      if (nro !== pedidoRef.current) return;   // llegó tarde: ya hay otro rango pedido
+      setRangeLoading(false);
+      setRangeMissing(missing);
+      setRangeError(error ?? null);
+      // ⚠️ Ante un error se conserva lo anterior: si no, la lista queda vacía Y
+      //    ESE VACÍO ES EL QUE SE EXPORTA AL PDF, con "Total: 0 viajes".
+      if (!error) { setRangeRows(rows); setRangeRowsKey(key); }
+    } finally {
+      if (nro === pedidoRef.current) {
+        cargandoClaveRef.current = null;
+        if (repetirCargaRef.current) {
+          repetirCargaRef.current = false;
+          setTimeout(() => { loadRangeRowsRef.current(); }, 50);
+        }
+      }
+    }
   };
+  loadRangeRowsRef.current = loadRangeRows;
+  /** ¿El rango llega hasta la jornada de hoy? Si no, es historia cerrada y su
+   *  refresco en vivo puede ir más despacio (ver el useRealtimeRefresh de abajo). */
+  const rangoIncluyeHoy = (() => {
+    const fin = Date.parse(hastaExclusivoISO);
+    const iniHoy = Date.parse(jornadaWindowISO(caracasBusinessToday()).desdeISO);
+    return !Number.isFinite(fin) || !Number.isFinite(iniHoy) || fin > iniHoy;
+  })();
 
   useEffect(() => {
     if (canVerPanel) loadRangeRows();
@@ -3932,6 +3963,17 @@ export default function ViajesCamionesScreen() {
     }
     setShareBusy(true);
     try {
+      // ⭐ ÚLTIMA COMPROBACIÓN (03-dic-2026): ¿lo que hay en pantalla es TODO lo que
+      //    hay en la base para este rango? Un solo conteo, sin bajar filas. Si no
+      //    cuadra (llegaron, se borraron o se corrigieron viajes), el reporte
+      //    saldría con menos o más viajes de los que hay: mejor no emitirlo y
+      //    refrescar. Si no se puede contar (sin red), no se bloquea nada.
+      const enBase = await contarViajesRango(desdeISO, hastaExclusivoISO);
+      if (enBase != null && enBase !== rangeRows.length) {
+        toast.error(`Hay ${enBase} viajes en ese rango y en pantalla ${rangeRows.length}: se está actualizando la lista. Espera unos segundos y toca de nuevo «Compartir / exportar».`);
+        loadRangeRows();
+        return;
+      }
       const esc = (t: any) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       // Un camión fuera de catálogo no tiene ficha: se imprime la seña que anotó
       // el listero (placa dicha, empresa, "el rojo de Pérez") y se marca como tal,
@@ -4380,7 +4422,22 @@ export default function ViajesCamionesScreen() {
     if (canVerPanel) loadAlerta();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canVerPanel, alertaHoras]);
-  useRealtimeRefresh(['camion_viajes', 'machine_operators', 'machinery', 'viaje_frente_asignaciones', 'maquinaria_frente_asignaciones', 'viaje_frentes', 'maquinaria_frentes'], () => {
+  useRealtimeRefresh(['camion_viajes'], () => {
+    // ⚡ Un viaje nuevo de CUALQUIER listero ya NO vuelve a bajar el catálogo de
+    //    máquinas ni sus consultas (03-dic-2026): eso no cambia con un viaje.
+    setFrentesRecarga((n) => n + 1);
+    if (canWrite) loadMisViajes();
+    if (canVerPanel) { loadResumen(); loadAlerta(); }
+  });
+  // El rango del reporte: con hoy dentro se refresca como siempre; si es historia
+  // cerrada (días ya pasados) se refresca más despacio —sigue al día, por si alguien
+  // corrige un viaje viejo desde otro aparato— sin competir con el reporte.
+  useRealtimeRefresh(
+    ['camion_viajes'],
+    () => { if (canVerPanel) loadRangeRowsRef.current(); },
+    rangoIncluyeHoy ? undefined : { debounceMs: 10000, maxWaitMs: 40000 },
+  );
+  useRealtimeRefresh(['machine_operators', 'machinery', 'viaje_frente_asignaciones', 'maquinaria_frente_asignaciones', 'viaje_frentes', 'maquinaria_frentes'], () => {
     loadTrucks();
     setFrentesRecarga((n) => n + 1);
     if (canWrite) loadMisViajes();

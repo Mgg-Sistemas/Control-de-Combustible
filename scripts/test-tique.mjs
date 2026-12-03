@@ -185,7 +185,7 @@ ok('hay interruptor propio para la ticketera', /let hayColumnasDeTique: boolean 
 // interruptor unico esa base perderia tambien las obras, que si estan.
 ok('...separado del de las obras', /let hayColumnasDeObra: boolean \| null = null;/.test(lib));
 ok('la lectura baja un escalon antes de rendirse',
-  /selectAllRows\('camion_viajes', `\$\{SELECT_COLS\}, \$\{COLS_OBRA\}`, filtro\)/.test(lib));
+  /selectAllViajes\(`\$\{SELECT_COLS\}, \$\{COLS_OBRA\}`, filtro\)/.test(lib));
 ok('la pantalla puede avisar que falta el SQL del ticket', /export function faltaCorrerSqlDeTique/.test(lib));
 
 // Los DOS caminos por los que entra un viaje congelan la placa y la empresa. Si
