@@ -50,6 +50,7 @@ const SECTIONS: Sec[] = [
       { t: 'bullets', items: ['En el teléfono (aplicación).', 'En la computadora, abriendo la página web.'] },
       { t: 'note', text: '📱 VISTAS ADAPTADAS A TELÉFONO EN TODO EL SISTEMA (06/11/2026): todas las pantallas, pestañas, filtros de empresa/estado/fecha, tarjetas KPI y formularios del sistema se acomodan automáticamente en varias filas en pantallas de teléfono (~360px) para que ningún botón, pestaña, título de producto/máquina ni selector quede cortado a la derecha ni aplastado.' },
       { t: 'note', text: '🧹 SUPRESIÓN DE MÓDULOS SIN USO (02/12/2026): se retiraron de la aplicación los módulos «Geodesta» y «Obras Públicas» (pantallas, menú Más, permisos y botón de asignación en Catálogo) sin tocar ningún dato histórico ni el catálogo de ubicaciones ni los registros existentes.' },
+      { t: 'note', text: '🍽️ GESTIÓN COMPLETA DE ALIMENTACIÓN Y DESCUENTOS EN POR COBRAR (03/12/2026): en Compras → 💰 Por cobrar ahora puedes abrir directamente «🍽️ Alimentación» para calcular las comidas entregadas por empresa, aliado, persona/contacto o nómina en el rango de fechas que elijas (sin esperar que envíen facturas desde Cocina), cargarlas a Por cobrar, aplicarles descuentos ($ fijo o %) con motivo a cualquier empresa, aliado o persona, modificar montos y marcar si ya se pagaron o revertirlas a pendiente.' },
     ],
   },
   {

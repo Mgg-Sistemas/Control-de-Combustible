@@ -378,6 +378,8 @@ export function limpiarNotaCuentasVisual(nota?: string | null): string {
     .replace(/\[COMPROBANTE_ABONO:[^\]]+\]/gi, '')
     .replace(/\[EMPRESA:[^\]]+\]/gi, '')
     .replace(/\[CONDICIONES_PAGO:[^\]]*\]/gi, '')
+    .replace(/\[DESCUENTO_CXC:[^\]]*\]/gi, '')
+    .replace(/\[ALIMENTACION_CXC:[^\]]*\]/gi, '')
     .replace(/Generada automáticamente desde Requerimiento REQ-\d+\. El monto se sincroniza con los ítems aprobados\.?/gi, '')
     .trim();
 }
