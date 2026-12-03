@@ -2842,20 +2842,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       const incluirNota = optsRec?.nota ?? true;
       const incluirCond = optsRec?.condiciones ?? true;
 
-      const lineasMenu = incluirDesglose
-        ? formatearDesgloseMenuTexto(notaFuente, { incluirPrecio })
-        : [];
+      const metaAlimRec = incluirDesglose ? extraerAlimentacionDeNota(notaFuente) : null;
       const descCxc = incluirDescuento ? extraerDescuentoDeNota(notaFuente) : null;
-      const partesNota: string[] = [];
-      if (incluirNota && c.notaLimpia) partesNota.push(c.notaLimpia);
-      if (lineasMenu.length > 0) {
-        partesNota.push(`DESGLOSE DEL MENÚ:\n${lineasMenu.map((l) => `• ${l}`).join('\n')}`);
-      }
-      if (descCxc) {
-        partesNota.push(
-          `DESCUENTO APLICADO: -${usd(descCxc.descuentoUsd)} (${descCxc.tipo === 'pct' ? `${descCxc.valor}%` : 'fijo'}) sobre ${usd(descCxc.bruto)}${descCxc.motivo ? ` · Motivo: ${descCxc.motivo}` : ''}`,
-        );
-      }
       const abs = abonos
         .filter((a) => a.cuenta_id === c.id)
         .map((a) => ({ fecha: fmtFecha(a.fecha), monto: Number(a.monto) || 0, metodo: a.metodo, referencia: a.referencia }));
@@ -2875,8 +2863,19 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           fechaEmision: c.fecha_emision ? fmtFecha(c.fecha_emision) : null,
           fechaVencimiento: c.fecha_vencimiento ? fmtFecha(c.fecha_vencimiento) : null,
           condicionesPago: incluirCond ? (c.condicionesPago || null) : null,
-          nota: partesNota.join('\n\n') || null,
+          nota: incluirNota ? (c.notaLimpia || null) : null,
           abonos: abs,
+          desgloseMenu: metaAlimRec?.items ?? [],
+          incluirPrecioMenu: incluirPrecio,
+          descuento: descCxc
+            ? {
+                bruto: descCxc.bruto,
+                descuentoUsd: descCxc.descuentoUsd,
+                tipo: descCxc.tipo,
+                valor: descCxc.valor,
+                motivo: descCxc.motivo,
+              }
+            : null,
         }),
         `${tipo === 'por_cobrar' ? 'Recibo de cobro' : 'Recibo de pago'} ${c.contraparte} ${fmtFecha(hoy)}`,
       );

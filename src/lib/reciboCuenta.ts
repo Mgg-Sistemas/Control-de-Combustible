@@ -5,6 +5,13 @@
 import { pdfDocument } from './pdf';
 
 export type ReciboAbono = { fecha: string; monto: number; metodo?: string | null; referencia?: string | null };
+export type ReciboMenuItem = {
+  label: string;
+  cant: number;
+  precio: number | null;
+  monto: number;
+  seCobra: boolean;
+};
 export type ReciboCuentaData = {
   tipo: 'por_pagar' | 'por_cobrar';
   numero: string;              // Nº de recibo (documento de la cuenta o su id corto)
@@ -22,6 +29,9 @@ export type ReciboCuentaData = {
   condicionesPago?: string | null;
   nota?: string | null;
   abonos: ReciboAbono[];
+  desgloseMenu?: ReciboMenuItem[];
+  incluirPrecioMenu?: boolean;
+  descuento?: { bruto: number; descuentoUsd: number; tipo: 'usd' | 'pct'; valor: number; motivo?: string | null } | null;
 };
 
 const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -118,7 +128,21 @@ export function reciboCuentaHtml(d: ReciboCuentaData): string {
     <table class="rc">
       <thead><tr><th>Detalle</th><th style="text-align:right;width:140px">Monto (${esc(d.moneda)})</th></tr></thead>
       <tbody>
-        <tr><td>Monto original</td><td class="r">${s}${money(d.monto)}</td></tr>
+        ${d.desgloseMenu && d.desgloseMenu.length > 0
+          ? d.desgloseMenu.map((it) => {
+              const conPrecio = d.incluirPrecioMenu !== false;
+              const det = conPrecio
+                ? `${esc(it.label)} (${it.cant} × ${it.precio !== null ? `${s}${money(it.precio)}` : 'Sin precio'}${it.seCobra ? '' : ' · interno'})`
+                : `${esc(it.label)} (${it.cant} und${it.seCobra ? '' : ' · interno'})`;
+              const mCol = conPrecio && it.precio !== null ? `${s}${money(it.monto)}` : '—';
+              return `<tr><td>🍽️ ${det}</td><td class="r">${mCol}</td></tr>`;
+            }).join('')
+          : ''}
+        ${d.descuento && d.descuento.descuentoUsd > 0
+          ? `<tr><td>Subtotal bruto</td><td class="r">${s}${money(d.descuento.bruto)}</td></tr>
+             <tr><td style="color:#6B21A8">🏷️ Descuento (${d.descuento.tipo === 'pct' ? `${d.descuento.valor}%` : 'fijo'}${d.descuento.motivo ? ` · ${esc(d.descuento.motivo)}` : ''})</td><td class="r" style="color:#6B21A8">-${s}${money(d.descuento.descuentoUsd)}</td></tr>`
+          : ''}
+        <tr><td>${d.descuento && d.descuento.descuentoUsd > 0 ? 'Monto neto' : 'Monto original'}</td><td class="r">${s}${money(d.monto)}</td></tr>
         <tr><td>Abonado</td><td class="r">${s}${money(d.abonado)}</td></tr>
         <tr class="saldo"><td>${d.saldo > 0 ? (esCobro ? 'SALDO POR COBRAR' : 'SALDO POR PAGAR') : (esCobro ? 'TOTAL COBRADO' : 'TOTAL PAGADO')}</td><td class="r">${s}${money(montoClave)}</td></tr>
       </tbody>
