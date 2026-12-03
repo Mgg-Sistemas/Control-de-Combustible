@@ -59,6 +59,7 @@ function cuadroGrupos(
   cat: CatalogoComidas,
   quien: 'empresa' | 'persona',
   cedulas?: Map<string, string>,
+  encargados?: Map<string, string>,
 ): string {
   if (!grupos.length) return '';
   // ⚠️ Una comida que NO está en el catálogo (una entrega por carnet sin comida
@@ -89,6 +90,7 @@ function cuadroGrupos(
       if (c === 'n') celdas.push({ txt: String(i + 1) });
       else if (c === 'empresa' || c === 'persona') celdas.push({ txt: escapar(g.nombre) });
       else if (c === 'cedula') celdas.push({ txt: escapar(cedulas?.get(g.clave) || '—') });
+      else if (c === 'encargado') celdas.push({ txt: escapar(encargados?.get(g.clave) || '—') });
       else if (c === 'total') celdas.push({ txt: `<b>${g.total}</b>` });
       else if (c === 'monto') celdas.push({ txt: usd(g.monto) + (g.sinPrecio > 0 ? ` <span class="warn">(${g.sinPrecio} sin precio)</span>` : '') });
       else if (c === 'dias') celdas.push({ txt: String(g.dias) });
@@ -107,6 +109,7 @@ function cuadroGrupos(
     if (c === 'n') pie.push({ txt: '' });
     else if (c === 'empresa' || c === 'persona') pie.push({ txt: '<b>TOTAL</b>' });
     else if (c === 'cedula') pie.push({ txt: '' });
+    else if (c === 'encargado') pie.push({ txt: '' });
     else if (c === 'total') pie.push({ txt: `<b>${grupos.reduce((a, g) => a + g.total, 0)}</b>` });
     else if (c === 'monto') pie.push({ txt: `<b>${usd(grupos.reduce((a, g) => a + g.monto, 0))}</b>` });
     else if (c === 'dias') pie.push({ txt: '' });
@@ -236,6 +239,7 @@ export type DatosReporteComida = {
   gruposEmpresas: GrupoComida[];
   gruposPersonas: GrupoComida[];
   cedulas?: Map<string, string>;
+  encargados?: Map<string, string>;
   lineas: LineaDetalle[];
   totales: TotalesComida;
   nombres?: Parameters<typeof alcanceEnPalabras>[1];
@@ -261,7 +265,9 @@ export function cuerpoReporteComida(d: DatosReporteComida): string {
   const { opciones: o, totales: t } = d;
   const partes: string[] = [];
 
-  if (d.cuentaContacto) partes.push(cuadroCuentaContacto(d.cuentaContacto));
+  if (d.cuentaContacto) {
+    partes.push(cuadroCuentaContacto(o.sinEncargado ? { ...d.cuentaContacto, encargado: null } : d.cuentaContacto));
+  }
 
   partes.push(`<div class="kpis">
     Comidas entregadas: <b>${t.total}</b> ·
@@ -271,7 +277,7 @@ export function cuerpoReporteComida(d: DatosReporteComida): string {
 
   if (!o.sinComidas) partes.push(cuadroPorComida(t, d.comidas, d.lineas));
   if (!o.sinEmpresas) partes.push(cuadroGrupos(d.gruposEmpresas, o, d.comidas, 'empresa'));
-  if (!o.sinPersonas) partes.push(cuadroGrupos(d.gruposPersonas, o, d.comidas, 'persona', d.cedulas));
+  if (!o.sinPersonas) partes.push(cuadroGrupos(d.gruposPersonas, o, d.comidas, 'persona', d.cedulas, d.encargados));
   if (!o.sinDetalle) partes.push(cuadroDetalle(d.lineas, o, d.comidas));
   if (!o.sinAlcance) partes.push(cuadroAlcance(d.filtro, o, t, d.nombres ?? {}));
 

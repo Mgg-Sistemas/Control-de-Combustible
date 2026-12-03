@@ -37,6 +37,8 @@ export type OpcionesComida = {
   sinDias: boolean;
   /** Sin la cédula de cada persona. */
   sinCedula: boolean;
+  /** Sin la columna/dato de encargado en contactos de cocina. */
+  sinEncargado: boolean;
   /** Sin quién registró cada entrega. */
   sinQuien: boolean;
   /** Sin la hora de cada entrega. */
@@ -56,6 +58,7 @@ export const OPCIONES_COMIDA_COMPLETO: OpcionesComida = {
   sinDetalle: false,
   sinDias: false,
   sinCedula: false,
+  sinEncargado: false,
   sinQuien: false,
   sinHora: false,
   sinNotas: false,
@@ -89,6 +92,7 @@ export const PASTILLAS_COMIDA: { key: keyof OpcionesComida; chip: string; largo:
   { key: 'sinDias', chip: '🚫 Días', largo: 'columna de días con entrega', archivo: 'sin dias' },
   // En el nombre del archivo sin barra: "/" no se puede usar en un nombre de archivo.
   { key: 'sinCedula', chip: '🚫 Cédula', largo: 'cédula de cada persona', archivo: 'sin cedula' },
+  { key: 'sinEncargado', chip: '🚫 Encargado', largo: 'encargado de cada contacto', archivo: 'sin encargado' },
   { key: 'sinQuien', chip: '🚫 Quién registró', largo: 'quién registró cada entrega', archivo: 'sin quien' },
   { key: 'sinHora', chip: '🚫 Hora', largo: 'hora de cada entrega', archivo: 'sin hora' },
   { key: 'sinNotas', chip: '🚫 Notas', largo: 'notas escritas al registrar', archivo: 'sin notas' },
@@ -148,11 +152,12 @@ export function columnasEmpresa(o: OpcionesComida): ColumnaEmpresa[] {
 }
 
 /** Columnas del cuadro por PERSONA. */
-export type ColumnaPersona = 'n' | 'persona' | 'cedula' | 'comidas' | 'total' | 'monto' | 'dias';
+export type ColumnaPersona = 'n' | 'persona' | 'cedula' | 'encargado' | 'comidas' | 'total' | 'monto' | 'dias';
 
 export function columnasPersona(o: OpcionesComida): ColumnaPersona[] {
   const cols: ColumnaPersona[] = ['n', 'persona'];
   if (!o.sinCedula) cols.push('cedula');
+  if (!o.sinEncargado) cols.push('encargado');
   cols.push('comidas', 'total');
   if (!o.sinMontos) cols.push('monto');
   if (!o.sinDias) cols.push('dias');
@@ -185,6 +190,7 @@ export const TITULO_PERSONA: Record<ColumnaPersona, string> = {
   n: '#',
   persona: 'Persona',
   cedula: 'Cédula',
+  encargado: 'Encargado',
   comidas: 'Comidas',
   total: 'Total',
   monto: 'Valor ($)',
@@ -207,7 +213,7 @@ export const NUMERICA_EMPRESA: Record<ColumnaEmpresa, boolean> = {
   n: true, empresa: false, comidas: true, total: true, monto: true, dias: true,
 };
 export const NUMERICA_PERSONA: Record<ColumnaPersona, boolean> = {
-  n: true, persona: false, cedula: false, comidas: true, total: true, monto: true, dias: true,
+  n: true, persona: false, cedula: false, encargado: false, comidas: true, total: true, monto: true, dias: true,
 };
 export const NUMERICA_DETALLE: Record<ColumnaDetalle, boolean> = {
   fecha: false, hora: false, quienRecibe: false, comida: false, cantidad: true, monto: true, quien: false, nota: false,

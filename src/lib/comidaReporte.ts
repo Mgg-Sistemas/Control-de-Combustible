@@ -87,10 +87,14 @@ export type FiltroComida = {
    *    completo, en vez de perder a los contactos sin enterarse.
    */
   conContactos?: boolean;
+  /** Claves de encargado de contacto de cocina (`comida_encargados.id` o `SIN_ENCARGADO_FILTRO`). Vacío = todos. */
+  encargados?: string[];
 };
 
+export const SIN_ENCARGADO_FILTRO = '__sin_encargado__';
+
 export const FILTRO_COMIDA_TODO: FiltroComida = {
-  desde: '', hasta: '', empresas: [], personas: [], comidas: [], conEmpresas: true, conPersonas: true, conContactos: true,
+  desde: '', hasta: '', empresas: [], personas: [], comidas: [], conEmpresas: true, conPersonas: true, conContactos: true, encargados: [],
 };
 
 /** ¿Esta entrega es de un contacto de cocina (y no de un carnet de nómina)? */
@@ -173,7 +177,9 @@ export function acotarFiltro(
 export function filtrarComidas(
   entregas: { empresas?: EntregaEmpresa[] | null; personas?: EntregaPersona[] | null },
   f: FiltroComida,
+  encargadoPorContacto?: Map<string, string | null> | null,
 ): { empresas: EntregaEmpresa[]; personas: EntregaPersona[] } {
+  const filtroEnc = (f.encargados ?? []).filter(Boolean);
   const empresas = !f.conEmpresas ? [] : (entregas.empresas ?? []).filter(
     (r) => entreFechas(dia(r.meal_date), f.desde, f.hasta)
       && pasa(f.empresas, claveEmpresa(r))
@@ -185,7 +191,8 @@ export function filtrarComidas(
     (r) => (esDeContacto(r) ? entranContactos(f) : f.conPersonas)
       && entreFechas(dia(r.distribution_date), f.desde, f.hasta)
       && pasa(f.personas, clavePersona(r))
-      && pasa(f.comidas, limpio(r.meal_type)),
+      && pasa(f.comidas, limpio(r.meal_type))
+      && (filtroEnc.length === 0 || (esDeContacto(r) && filtroEnc.includes(limpio(encargadoPorContacto?.get(limpio(r.contacto_id))) || SIN_ENCARGADO_FILTRO))),
   );
   return { empresas, personas };
 }
@@ -397,7 +404,7 @@ export function lineasDetalle(
  */
 export function alcanceEnPalabras(
   f: FiltroComida,
-  nombres: { empresas?: Map<string, string>; personas?: Map<string, string>; comidas?: Map<string, string> } = {},
+  nombres: { empresas?: Map<string, string>; personas?: Map<string, string>; comidas?: Map<string, string>; encargados?: Map<string, string> } = {},
 ): string[] {
   const l: string[] = [];
   const nombrar = (claves: string[], m: Map<string, string> | undefined) =>
@@ -417,6 +424,11 @@ export function alcanceEnPalabras(
 
   l.push(f.empresas.length ? `Empresas: solo ${nombrar(f.empresas, nombres.empresas)}.` : 'Empresas: todas.');
   l.push(f.personas.length ? `Personas: solo ${nombrar(f.personas, nombres.personas)}.` : 'Personas: todas.');
+  if (f.encargados?.length) {
+    const mapaEnc = new Map(nombres.encargados ?? []);
+    if (!mapaEnc.has(SIN_ENCARGADO_FILTRO)) mapaEnc.set(SIN_ENCARGADO_FILTRO, 'Sin encargado');
+    l.push(`Encargados (contactos): solo ${nombrar(f.encargados, mapaEnc)}.`);
+  }
   l.push(f.comidas.length ? `Comidas: solo ${nombrar(f.comidas, nombres.comidas)}.` : 'Comidas: todas.');
   return l;
 }

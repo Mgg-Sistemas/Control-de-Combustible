@@ -20,12 +20,15 @@
 //    Si se vieran iguales, nadie sabría cuál de las dos le quitó comidas al
 //    papel. Por eso el cuadro de alcance del PDF escribe siempre los filtros.
 import React, { useMemo, useState } from 'react';
-import { Modal, Pressable, ScrollView, Text, TouchableOpacity, View } from 'react-native';
+import { Modal, Pressable, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { DateField } from './DateField';
+import { EncargadoCocinaSelector } from './EncargadoCocinaSelector';
 import { useTheme } from '../theme/ThemeContext';
 import { spacing, radius } from '../theme';
 import { exportPdf, pdfDocument } from '../lib/pdf';
 import { supabase } from '../lib/supabase';
+import { EncargadoCocina, filtrarEncargadosCocina, normalizarTextoEncargado, resolverEncargadoSeleccion } from '../lib/comidaEncargados';
+import { cargarEncargadosCocina } from '../lib/comidaEncargadosDb';
 import { COMPANY_MEALS } from '../lib/foodCompanyMeals';
 import { FoodCompanyMeal, FoodDistribution } from '../types/database';
 import { PrecioComida } from '../lib/cobroComidas';
@@ -35,7 +38,7 @@ import {
   ocultosComidaEnPalabras, sufijoArchivoComida, OpcionesComida,
 } from '../lib/comidaReporteOpciones';
 import {
-  FiltroComida, acotarFiltro, agruparEmpresas, agruparPersonas, alcanceEnPalabras, cedulasPorClave,
+  FiltroComida, SIN_ENCARGADO_FILTRO, acotarFiltro, agruparEmpresas, agruparPersonas, alcanceEnPalabras, cedulasPorClave,
   comidasDeContactosACobrarA, cuentaDeContacto, esDeContacto,
   claveEmpresa, clavePersona, filtrarComidas, filtroSinEntregas, lineasDetalle, totalesDeGrupos,
 } from '../lib/comidaReporte';
@@ -83,6 +86,13 @@ export function ComidaReporteModal({
   const [ocupado, setOcupado] = useState(false);
   const [aviso, setAviso] = useState<string | null>(null);
   const [notaCarnet, setNotaCarnet] = useState(false);
+  const [encargados, setEncargados] = useState<EncargadoCocina[]>([]);
+  const [encargadoPorContacto, setEncargadoPorContacto] = useState<Map<string, string | null>>(new Map());
+  const [encargadosSel, setEncargadosSel] = useState<Set<string>>(new Set());
+  const [busqEncargado, setBusqEncargado] = useState('');
+  const [busqPersona, setBusqPersona] = useState('');
+  const [editContactoId, setEditContactoId] = useState<string | null>(null);
+  const [guardandoEnc, setGuardandoEnc] = useState(false);
 
   // Al ABRIR, el modal arranca con lo que muestra la pantalla: el mismo rango y,
   // si arriba hay una empresa elegida, esa empresa sola y SIN lo de carnet.
@@ -102,6 +112,10 @@ export function ComidaReporteModal({
     setNotaCarnet(false);
     setPersonasSel(new Set());
     setComidasSel(new Set());
+    setEncargadosSel(new Set());
+    setBusqEncargado('');
+    setBusqPersona('');
+    setEditContactoId(null);
     const unaEmpresa = empresaInicial && empresaInicial !== 'all';
     setEmpresasSel(unaEmpresa ? new Set([empresaInicial]) : new Set());
     setConEmpresas(true);
@@ -110,6 +124,15 @@ export function ComidaReporteModal({
     // carnet: van en el cuadro de personas, con nombre y cédula, y esa hoja se le
     // entrega a la empresa. Lo que sus contactos le cargan a ella se avisa aparte.
     setConContactos(!unaEmpresa);
+    Promise.all([
+      cargarEncargadosCocina().catch(() => [] as EncargadoCocina[]),
+      supabase.from('comida_contactos').select('id, encargado_id'),
+    ]).then(([encs, cRes]) => {
+      setEncargados(encs);
+      const m = new Map<string, string | null>();
+      ((cRes.data as any[] | null) ?? []).forEach((r) => m.set(String(r.id), r.encargado_id ? String(r.encargado_id) : null));
+      setEncargadoPorContacto(m);
+    }).catch(() => {});
   }, [visible, desdeInicial, hastaInicial, empresaInicial]);
 
   // Sin permiso de cobro no hay montos posibles: la pastilla queda encendida y
@@ -139,6 +162,62 @@ export function ComidaReporteModal({
     return Array.from(m, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, 'es'));
   }, [entregasPersona, conPersonas, conContactos]);
 
+  const contactoIds = useMemo(() => {
+    const s = new Set<string>();
+    entregasPersona.forEach((r) => { if (esDeContacto(r)) s.add(clavePersona(r)); });
+    return s;
+  }, [entregasPersona]);
+
+  const nombreEncargadoPorId = useMemo(
+    () => new Map(encargados.map((e) => [e.id, e.name])),
+    [encargados],
+  );
+
+  const encargadoNombrePorClave = useMemo(() => {
+    const m = new Map<string, string>();
+    contactoIds.forEach((cid) => {
+      const eid = encargadoPorContacto.get(cid);
+      if (eid) {
+        const nom = nombreEncargadoPorId.get(eid);
+        if (nom) m.set(cid, nom);
+      }
+    });
+    return m;
+  }, [contactoIds, encargadoPorContacto, nombreEncargadoPorId]);
+
+  const encargadosFiltrados = useMemo(
+    () => filtrarEncargadosCocina(encargados, busqEncargado),
+    [encargados, busqEncargado],
+  );
+
+  const personasFiltradas = useMemo(() => {
+    const q = normalizarTextoEncargado(busqPersona);
+    if (!q) return personasDisponibles;
+    return personasDisponibles.filter((p) => {
+      const enc = encargadoNombrePorClave.get(p.id) ?? '';
+      return normalizarTextoEncargado(p.name).includes(q) || normalizarTextoEncargado(enc).includes(q);
+    });
+  }, [personasDisponibles, busqPersona, encargadoNombrePorClave]);
+
+  const asignarEncargadoAContacto = async (contactoId: string, encId: string | null, sinEnc: boolean) => {
+    const finalId = resolverEncargadoSeleccion(sinEnc, encId);
+    setGuardandoEnc(true);
+    setAviso(null);
+    const { data, error } = await supabase
+      .from('comida_contactos')
+      .update({ encargado_id: finalId })
+      .eq('id', contactoId)
+      .select('id');
+    setGuardandoEnc(false);
+    if (error) { setAviso(`❌ No se pudo guardar el encargado: ${error.message}`); return; }
+    if (!data?.length) { setAviso('❌ No se guardó: hace falta permiso de escritura en Distribución de comida.'); return; }
+    setEncargadoPorContacto((prev) => {
+      const next = new Map(prev);
+      next.set(contactoId, finalId);
+      return next;
+    });
+  };
+
   // ⚠️ El filtro se ACOTA a lo cargado ANTES de usarse (`acotarFiltro`): en la PC
   //    la fecha se puede escribir fuera del calendario, y el papel no puede
   //    decir «del 1 al 18» con un solo día adentro.
@@ -148,6 +227,7 @@ export function ComidaReporteModal({
       empresas: Array.from(empresasSel),
       personas: Array.from(personasSel),
       comidas: Array.from(comidasSel),
+      encargados: conContactos ? Array.from(encargadosSel) : [],
       conEmpresas, conPersonas, conContactos,
     },
     {
@@ -156,7 +236,7 @@ export function ComidaReporteModal({
       empresas: empresasDisponibles.map((e) => e.id),
       personas: personasDisponibles.map((p) => p.id),
     },
-  ), [desde, hasta, empresasSel, personasSel, comidasSel, conEmpresas, conPersonas, conContactos, desdeInicial, hastaInicial, hoy, empresasDisponibles, personasDisponibles]);
+  ), [desde, hasta, empresasSel, personasSel, comidasSel, encargadosSel, conEmpresas, conPersonas, conContactos, desdeInicial, hastaInicial, hoy, empresasDisponibles, personasDisponibles]);
 
   // Elegir una EMPRESA apaga lo de carnet la primera vez: las entregas por
   // carnet no dicen de qué empresa son, y dejarlas encendidas metería en el papel
@@ -177,12 +257,13 @@ export function ComidaReporteModal({
     empresas: new Map(empresasDisponibles.map((e) => [e.id, e.name])),
     personas: new Map(personasDisponibles.map((p) => [p.id, p.name])),
     comidas: new Map(CATALOGO_COMIDAS.map((c) => [c.key, c.label])),
-  }), [empresasDisponibles, personasDisponibles]);
+    encargados: nombreEncargadoPorId,
+  }), [empresasDisponibles, personasDisponibles, nombreEncargadoPorId]);
 
   // Se calcula en vivo para poder decir CUÁNTO va a salir antes de generar: un
   // botón que produce una hoja vacía se toca dos veces y se pierde la confianza.
   const previo = useMemo(() => {
-    const e = filtrarComidas({ empresas: entregasEmpresa, personas: entregasPersona }, filtro);
+    const e = filtrarComidas({ empresas: entregasEmpresa, personas: entregasPersona }, filtro, encargadoPorContacto);
     const gE = agruparEmpresas(e.empresas, precios, platoAPrecio);
     const gP = agruparPersonas(e.personas, precios, platoAPrecio);
     return {
@@ -193,7 +274,7 @@ export function ComidaReporteModal({
       // papel NO trae: la tarjeta de cobro sí se las suma, y hay que decirlo.
       deContactosFuera: conContactos ? 0 : comidasDeContactosACobrarA(entregasPersona, filtro),
     };
-  }, [entregasEmpresa, entregasPersona, filtro, precios, platoAPrecio, conContactos]);
+  }, [entregasEmpresa, entregasPersona, filtro, precios, platoAPrecio, conContactos, encargadoPorContacto]);
 
   const alternarEn = (set: Set<string>, poner: (s: Set<string>) => void, clave: string) => {
     const n = new Set(set);
@@ -231,6 +312,7 @@ export function ComidaReporteModal({
         gruposEmpresas: gE,
         gruposPersonas: gP,
         cedulas: cedulasPorClave(e.personas),
+        encargados: encargadoNombrePorClave,
         // Solo se arma si va a salir: con miles de entregas es lo más pesado.
         lineas: opcionesReales.sinDetalle ? [] : lineasDetalle(e, precios, platoAPrecio),
         totales: previo.totales,
@@ -335,14 +417,95 @@ export function ComidaReporteModal({
               </>
             ) : null}
 
+            {conContactos && contactoIds.size > 0 ? (
+              <>
+                {rotulo('👤 Encargado de contactos (vacío = todos)')}
+                <TextInput
+                  value={busqEncargado}
+                  onChangeText={setBusqEncargado}
+                  placeholder="🔎 Buscar encargado (solo Cocina)…"
+                  placeholderTextColor={colors.muted}
+                  style={{
+                    borderWidth: 1, borderColor: colors.border, borderRadius: radius.md,
+                    paddingHorizontal: spacing.sm, paddingVertical: spacing.xs,
+                    color: colors.text, backgroundColor: colors.surface, fontSize: 13, marginBottom: spacing.xs,
+                  }}
+                />
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                  {casilla('enc-sin', 'Sin encargado', encargadosSel.has(SIN_ENCARGADO_FILTRO), () => alternarEn(encargadosSel, setEncargadosSel, SIN_ENCARGADO_FILTRO))}
+                  {encargadosFiltrados.map((enc) =>
+                    casilla('enc-' + enc.id, enc.name, encargadosSel.has(enc.id), () => alternarEn(encargadosSel, setEncargadosSel, enc.id)),
+                  )}
+                </View>
+              </>
+            ) : null}
+
             {(conPersonas || conContactos) && personasDisponibles.length > 0 ? (
               <>
                 {rotulo(`👤 Personas (vacío = todas · ${personasDisponibles.length})`)}
+                {personasDisponibles.length > 6 ? (
+                  <TextInput
+                    value={busqPersona}
+                    onChangeText={setBusqPersona}
+                    placeholder="🔎 Buscar persona, contacto o encargado…"
+                    placeholderTextColor={colors.muted}
+                    style={{
+                      borderWidth: 1, borderColor: colors.border, borderRadius: radius.md,
+                      paddingHorizontal: spacing.sm, paddingVertical: spacing.xs,
+                      color: colors.text, backgroundColor: colors.surface, fontSize: 13, marginBottom: spacing.xs,
+                    }}
+                  />
+                ) : null}
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
-                  {personasDisponibles.map((p) =>
-                    casilla('p' + p.id, p.name, personasSel.has(p.id), () => alternarEn(personasSel, setPersonasSel, p.id)),
-                  )}
+                  {personasFiltradas.map((p) => {
+                    const esContacto = contactoIds.has(p.id);
+                    const encNom = esContacto ? encargadoNombrePorClave.get(p.id) : undefined;
+                    const etiqueta = encNom ? `${p.name} · 👤 ${encNom}` : p.name;
+                    if (!esContacto) {
+                      return casilla('p' + p.id, etiqueta, personasSel.has(p.id), () => alternarEn(personasSel, setPersonasSel, p.id));
+                    }
+                    const editandoEste = editContactoId === p.id;
+                    return (
+                      <View key={'p' + p.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                        {casilla('p' + p.id, etiqueta, personasSel.has(p.id), () => alternarEn(personasSel, setPersonasSel, p.id))}
+                        <TouchableOpacity
+                          onPress={() => setEditContactoId(editandoEste ? null : p.id)}
+                          style={{
+                            borderRadius: radius.pill, borderWidth: 1,
+                            borderColor: editandoEste ? colors.brand : colors.border,
+                            backgroundColor: editandoEste ? colors.brand : colors.surface,
+                            paddingHorizontal: spacing.sm, paddingVertical: 6,
+                          }}
+                        >
+                          <Text style={{ fontSize: 12, color: editandoEste ? colors.brandContrast : colors.text, fontWeight: '700' }}>
+                            ✏️
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    );
+                  })}
                 </View>
+                {editContactoId ? (
+                  <View style={{ marginTop: spacing.xs, padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.brand, backgroundColor: colors.surface }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                      <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>
+                        👤 Encargado de {personasDisponibles.find((x) => x.id === editContactoId)?.name ?? 'contacto'}
+                      </Text>
+                      <TouchableOpacity onPress={() => setEditContactoId(null)}>
+                        <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>Cerrar</Text>
+                      </TouchableOpacity>
+                    </View>
+                    <EncargadoCocinaSelector
+                      encargados={encargados}
+                      selectedId={encargadoPorContacto.get(editContactoId) ?? null}
+                      sinEncargado={!encargadoPorContacto.get(editContactoId)}
+                      canEdit={true}
+                      disabled={guardandoEnc}
+                      onSelect={(id, sin) => asignarEncargadoAContacto(editContactoId, id, sin)}
+                      onCatalogoChanged={setEncargados}
+                    />
+                  </View>
+                ) : null}
               </>
             ) : null}
 

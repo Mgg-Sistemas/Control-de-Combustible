@@ -9,14 +9,25 @@ const require = createRequire(path.join(ROOT, 'package.json'));
 const ts = require('typescript');
 const Module = require('module');
 
+const cache = new Map();
 function loadTs(rel) {
-  const abs = path.join(ROOT, rel);
+  const abs = path.isAbsolute(rel) ? rel : path.join(ROOT, rel);
+  if (cache.has(abs)) return cache.get(abs);
   const out = ts.transpileModule(fs.readFileSync(abs, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019, esModuleInterop: true },
   }).outputText;
   const m = new Module(abs);
   m.filename = abs;
   m.paths = Module._nodeModulePaths(path.dirname(abs));
+  cache.set(abs, m.exports);
+  const orig = m.require.bind(m);
+  m.require = (id) => {
+    if (id.startsWith('.')) {
+      const cand = path.resolve(path.dirname(abs), `${id}.ts`);
+      if (fs.existsSync(cand)) return loadTs(cand);
+    }
+    return orig(id);
+  };
   m._compile(out, abs);
   return m.exports;
 }
@@ -71,6 +82,66 @@ ok('sin check y sin id devuelve null', resolverEncargadoSeleccion(false, '') ===
 
 const dbSrc = fs.readFileSync(path.join(ROOT, 'src/lib/comidaEncargadosDb.ts'), 'utf8');
 ok('comidaEncargadosDb usa tabla exclusiva comida_encargados', dbSrc.includes("'comida_encargados'") && !dbSrc.includes("'encargados'"));
+
+// Pruebas de filtro por encargado y columna Encargado en reporte PDF
+const reporte = loadTs('src/lib/comidaReporte.ts');
+const opciones = loadTs('src/lib/comidaReporteOpciones.ts');
+const html = loadTs('src/lib/comidaReporteHtml.ts');
+
+const entregas = {
+  empresas: [],
+  personas: [
+    { contacto_id: 'c1', employee_name: 'Contacto Uno', meal_type: 'almuerzo', distribution_date: '2026-12-03', meals: 2 },
+    { contacto_id: 'c2', employee_name: 'Contacto Dos', meal_type: 'almuerzo', distribution_date: '2026-12-03', meals: 3 },
+  ],
+};
+const encPorContacto = new Map([['c1', 'e1'], ['c2', null]]);
+
+const fSoloEnc1 = reporte.filtrarComidas(
+  entregas,
+  { ...reporte.FILTRO_COMIDA_TODO, desde: '2026-12-01', hasta: '2026-12-05', encargados: ['e1'] },
+  encPorContacto,
+);
+ok('filtro por encargado deja solo contactos de ese encargado', fSoloEnc1.personas.length === 1 && fSoloEnc1.personas[0].contacto_id === 'c1');
+
+const fSinEnc = reporte.filtrarComidas(
+  entregas,
+  { ...reporte.FILTRO_COMIDA_TODO, desde: '2026-12-01', hasta: '2026-12-05', encargados: [reporte.SIN_ENCARGADO_FILTRO] },
+  encPorContacto,
+);
+ok('filtro Sin encargado deja solo contactos sin encargado', fSinEnc.personas.length === 1 && fSinEnc.personas[0].contacto_id === 'c2');
+
+const alc = reporte.alcanceEnPalabras(
+  { ...reporte.FILTRO_COMIDA_TODO, encargados: ['e1', reporte.SIN_ENCARGADO_FILTRO] },
+  { encargados: new Map([['e1', 'Carlos Nuñez']]) },
+);
+ok('alcanceEnPalabras incluye Encargados (contactos)', alc.some((x) => x.includes('Carlos Nuñez') && x.includes('Sin encargado')));
+
+const gP = reporte.agruparPersonas(entregas.personas, [], new Map());
+const t = reporte.totalesDeGrupos([], gP);
+const docConEnc = html.cuerpoReporteComida({
+  filtro: reporte.FILTRO_COMIDA_TODO,
+  opciones: opciones.OPCIONES_COMIDA_COMPLETO,
+  comidas: [{ key: 'almuerzo', label: 'Almuerzo' }],
+  gruposEmpresas: [],
+  gruposPersonas: gP,
+  encargados: new Map([['c1', 'Carlos Nuñez']]),
+  lineas: [],
+  totales: t,
+});
+ok('PDF incluye columna Encargado cuando no está oculta', docConEnc.includes('>Encargado</th>') && docConEnc.includes('Carlos Nuñez'));
+
+const docSinEnc = html.cuerpoReporteComida({
+  filtro: reporte.FILTRO_COMIDA_TODO,
+  opciones: { ...opciones.OPCIONES_COMIDA_COMPLETO, sinEncargado: true },
+  comidas: [{ key: 'almuerzo', label: 'Almuerzo' }],
+  gruposEmpresas: [],
+  gruposPersonas: gP,
+  encargados: new Map([['c1', 'Carlos Nuñez']]),
+  lineas: [],
+  totales: t,
+});
+ok('pastilla 🚫 Encargado oculta columna Encargado en el PDF', !docSinEnc.includes('>Encargado</th>'));
 
 console.log(`\nResultado: ${okCount} OK · ${failCount} FALLO(S)`);
 if (failCount > 0) process.exit(1);
