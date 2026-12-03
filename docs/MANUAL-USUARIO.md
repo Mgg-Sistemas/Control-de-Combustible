@@ -8803,6 +8803,44 @@ historial de abonos. Ahí abajo están los botones:
 > un proveedor ni una empresa que tenga cuentas registradas** (la base lo impide a propósito, para
 > no perder el rastro de una deuda); primero hay que anular o eliminar sus cuentas.
 
+### Proveedores: plantilla y carga masiva por Excel 📊 *(03/12/2026)*
+
+En *Compras → 🏭 **Proveedores*** hay tres botones nuevos:
+
+- **📥 Plantilla vacía** — descarga un Excel con la hoja **Proveedores** (solo los encabezados),
+  una hoja **Instrucciones** y otra **Ejemplos**. Las filas de ejemplo **no** están en la hoja de
+  carga: así nadie crea proveedores falsos sin querer.
+- **⬇️ Descargar base actual** — baja **todos** los proveedores en ese mismo formato. Se puede
+  corregir en Excel y volver a subir.
+- **📤 Carga masiva** — lee el archivo y muestra una **vista previa** con cada fila, si es nueva o
+  si actualiza, y los errores. **Nada se guarda hasta confirmar.**
+
+**Las columnas** son: `rif`, `nombre`, `nombre_comercial`, `contacto`, `telefono`, `correo`,
+`direccion`, `condicion_pago`, `moneda_preferida`, `notas` y, al final, `id`.
+
+- **`rif` y `nombre` son obligatorios.** El RIF se puede escribir con o sin guiones y puntos
+  (`J-50129999-3` y `J501299993` son el mismo).
+- **`condicion_pago`:** `CONTADO`, `CREDITO_15`, `CREDITO_30`, `CREDITO_60` o `CONTRA_ENTREGA`.
+  Vacío al crear es **CONTADO**; al corregir, vacío deja la condición que ya tenía.
+- **`moneda_preferida`:** `USD`, `VES`, `EUR` o el código de tres letras que uses. Vacío al crear
+  es **USD**; al corregir, vacío deja la moneda que ya tenía.
+- **`id`:** lo pone el sistema al descargar la base. **No se cambia.** Sirve para distinguir
+  proveedores que comparten RIF (hoy hay varios en la base real). Sin `id`, la fila se busca por
+  RIF; si hay **más de un proveedor con ese RIF**, se marca con error y no se puede adivinar cuál
+  es. Para actualizarlo, descarga la base y usa su `id`.
+
+**Al corregir, una columna opcional vacía NO borra el dato anterior.** Por ejemplo, dejar
+`telefono` vacío conserva el teléfono que ya tenía; para borrarlo se hace en su ficha.
+
+**Es todo o nada:** si **una sola fila** queda mal (sin nombre, con una condición o moneda que no
+se entiende, con un `id` que ya no existe o con un RIF repetido sin `id`), **no entra ninguna**. La
+vista previa dice la fila y el motivo; se corrige el archivo y se vuelve a subir. La base también
+lo valida por su cuenta, así que no se puede saltar esa regla.
+
+Los mismos datos nuevos están en el **formulario del proveedor**: nombre comercial, persona de
+contacto, condición de pago, moneda preferida y notas. Se ven también en la lista y el buscador
+encuentra por nombre comercial o contacto.
+
 ---
 
 ## 4.33. Servicio de Fletes 🚚

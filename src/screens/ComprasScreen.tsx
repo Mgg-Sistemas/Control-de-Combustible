@@ -31,6 +31,17 @@ import {
   inyectarCondicionesPagoEnNota,
 } from '../lib/cuentasPago';
 import { pickAndUploadDocFile, takePhotoAndUpload, pickPhotoFromGalleryAndUpload, optimizarAssetParaSubir } from '../lib/photo';
+import {
+  CONDICIONES_PAGO,
+  MONEDAS_PREFERIDAS,
+  descargarPlantillaProveedores,
+  descargarBaseProveedores,
+  elegirExcelProveedores,
+  leerExcelProveedores,
+  validarFilasProveedores,
+  etiquetaCondicionPago,
+  type FilaProveedorValidada,
+} from '../lib/proveedoresExcel';
 import * as ImagePicker from 'expo-image-picker';
 import { extraerCapturaPago, limpiarNotasUsuario, empaquetarNotasConCaptura, CapturaPagoInfo } from '../lib/proveedorPago';
 import { extraerFotoProducto, empaquetarNotaConFotoProducto, limpiarNotaFotoProducto, FotoProductoData } from '../lib/comprasDirectas';
@@ -420,7 +431,9 @@ function ProveedoresTab({ canWrite }: { canWrite: boolean }) {
     if (tagFiltro && !(p.tags ?? []).includes(tagFiltro)) return false;
     if (q.trim()) {
       const n = norm(q);
-      const hay = norm(p.name).includes(n) || norm(p.rif ?? '').includes(n) || (p.tags ?? []).some((t) => norm(t).includes(n));
+      const hay = norm(p.name).includes(n) || norm(p.rif ?? '').includes(n)
+        || norm(p.nombre_comercial ?? '').includes(n) || norm(p.contacto ?? '').includes(n)
+        || (p.tags ?? []).some((t) => norm(t).includes(n));
       if (!hay) return false;
     }
     return true;
@@ -431,9 +444,14 @@ function ProveedoresTab({ canWrite }: { canWrite: boolean }) {
   const [editing, setEditing] = useState<Supplier | null>(null);
   const [name, setName] = useState('');
   const [rif, setRif] = useState('');
+  const [nombreComercial, setNombreComercial] = useState('');
+  const [contacto, setContacto] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [address, setAddress] = useState('');
+  const [condicionPago, setCondicionPago] = useState('CONTADO');
+  const [monedaPreferida, setMonedaPreferida] = useState('USD');
+  const [notasProveedor, setNotasProveedor] = useState('');
   const [tags, setTags] = useState<string[]>([]);
   const [tagInput, setTagInput] = useState('');
   // 💳 Datos Financieros
@@ -457,10 +475,18 @@ function ProveedoresTab({ canWrite }: { canWrite: boolean }) {
   // completa (web), así el usuario no veía por qué "no deja registrar". Ver la
   // memoria confirm-dentro-de-modal-web / el mismo arreglo en RequerimientoTab.
   const [formErr, setFormErr] = useState<string | null>(null);
+  // 📊 Carga masiva por Excel: primero se revisa, nada se guarda hasta confirmar.
+  const [excelBusy, setExcelBusy] = useState(false);
+  const [cargaExcel, setCargaExcel] = useState<FilaProveedorValidada[] | null>(null);
+  const [guardandoExcel, setGuardandoExcel] = useState(false);
 
   const abrir = (s: Supplier | null) => {
     setEditing(s); setFormErr(null);
-    setName(s?.name ?? ''); setRif(s?.rif ?? ''); setPhone(s?.phone ?? ''); setEmail(s?.email ?? ''); setAddress(s?.address ?? '');
+    setName(s?.name ?? ''); setRif(s?.rif ?? '');
+    setNombreComercial(s?.nombre_comercial ?? ''); setContacto(s?.contacto ?? '');
+    setPhone(s?.phone ?? ''); setEmail(s?.email ?? ''); setAddress(s?.address ?? '');
+    setCondicionPago(s?.condicion_pago ?? 'CONTADO'); setMonedaPreferida(s?.moneda_preferida ?? 'USD');
+    setNotasProveedor(s?.notas ?? '');
     setTags(s?.tags ?? []); setTagInput('');
     setBankName(s?.bank_name ?? '');
     setAccountNumber(s?.account_number ?? '');
@@ -577,6 +603,11 @@ function ProveedoresTab({ canWrite }: { canWrite: boolean }) {
     const payload = {
       name: name.trim(), rif: rif.trim() || null, phone: phone.trim() || null,
       email: email.trim() || null, address: address.trim() || null, tags: tags.length ? tags : null,
+      nombre_comercial: nombreComercial.trim() || null,
+      contacto: contacto.trim() || null,
+      condicion_pago: condicionPago,
+      moneda_preferida: monedaPreferida,
+      notas: notasProveedor.trim() || null,
       bank_name: bankName.trim() || null,
       account_number: accountNumber.trim() || null,
       account_type: accountType.trim() || null,
@@ -604,6 +635,57 @@ function ProveedoresTab({ canWrite }: { canWrite: boolean }) {
     setOpen(false); refetch();
   };
 
+  // ── Excel: plantilla, base actual y carga masiva ────────────────────────────
+  const bajarPlantillaProveedores = () => {
+    if (!descargarPlantillaProveedores()) toast.info('La plantilla se descarga desde la PC (navegador).');
+  };
+
+  const bajarBaseActual = () => {
+    if (!suppliers.length) { toast.warn('Todavía no hay proveedores para descargar.'); return; }
+    if (!descargarBaseProveedores(suppliers)) toast.info('La base se descarga desde la PC (navegador).');
+  };
+
+  // Lee y VALIDA el archivo; nada se guarda hasta confirmar en la vista previa.
+  const subirExcelProveedores = async () => {
+    const data = await elegirExcelProveedores();
+    if (!data) return;
+    setExcelBusy(true);
+    try {
+      const leido = leerExcelProveedores(data);
+      if (leido.error) { toast.error(leido.error); return; }
+      setCargaExcel(validarFilasProveedores(leido.filas, suppliers));
+    } catch (err: any) {
+      toast.error(err?.message || String(err));
+    } finally {
+      setExcelBusy(false);
+    }
+  };
+
+  // TODO O NADA: si una fila tiene error, no se manda ninguna. La base lo vuelve a validar.
+  const guardarCargaExcel = async () => {
+    if (!cargaExcel || guardandoExcel) return;
+    const conError = cargaExcel.filter((f) => f.estado === 'error' || !f.guardar);
+    if (conError.length) {
+      toast.error(`Hay ${conError.length} fila(s) con error. Corrige el archivo y vuelve a subirlo; no se cargó nada.`);
+      return;
+    }
+    setGuardandoExcel(true);
+    try {
+      const { data, error } = await supabase.rpc('suppliers_upsert_bulk', {
+        p_filas: cargaExcel.map((f) => f.guardar),
+      });
+      if (error) throw new Error(error.message);
+      const res = (data ?? {}) as { creados?: number; actualizados?: number };
+      toast.success(`Proveedores cargados: ${res.creados ?? 0} nuevo(s) y ${res.actualizados ?? 0} actualizado(s).`);
+      setCargaExcel(null);
+      await refetch();
+    } catch (err: any) {
+      toast.error(`No se cargó nada. ${err?.message || String(err)}`);
+    } finally {
+      setGuardandoExcel(false);
+    }
+  };
+
   const input = { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, color: colors.text, fontSize: 14 } as const;
 
   return (
@@ -616,6 +698,27 @@ function ProveedoresTab({ canWrite }: { canWrite: boolean }) {
           </TouchableOpacity>
         ) : null}
       </View>
+
+      {/* 📊 Excel: bajar la plantilla o la base actual, y subir cambios en bloque. */}
+      {canWrite ? (
+        <Card>
+          <Text style={{ color: colors.text, fontWeight: '900', fontSize: 14 }}>📊 Proveedores por Excel</Text>
+          <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>
+            Descarga la base, corrígela en Excel y vuelve a subirla. Si una fila queda mal, no entra ninguna.
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm }}>
+            <TouchableOpacity onPress={bajarPlantillaProveedores} style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
+              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>📥 Plantilla vacía</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={bajarBaseActual} style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
+              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>⬇️ Descargar base actual</Text>
+            </TouchableOpacity>
+            <TouchableOpacity disabled={excelBusy} onPress={subirExcelProveedores} style={{ backgroundColor: colors.brand, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, opacity: excelBusy ? 0.6 : 1 }}>
+              <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12 }}>{excelBusy ? 'Leyendo…' : '📤 Carga masiva'}</Text>
+            </TouchableOpacity>
+          </View>
+        </Card>
+      ) : null}
 
       {/* Filtro: búsqueda + etiquetas de rubro */}
       <Card>
@@ -643,8 +746,15 @@ function ProveedoresTab({ canWrite }: { canWrite: boolean }) {
         <TouchableOpacity key={s.id} activeOpacity={canWrite ? 0.7 : 1} onPress={() => canWrite && abrir(s)}>
           <Card>
             <Text style={{ color: colors.text, fontWeight: '800', fontSize: 16 }}>{s.name}</Text>
+            {s.nombre_comercial ? <Text style={{ color: colors.text, fontSize: 13 }}>{s.nombre_comercial}</Text> : null}
             {s.rif ? <Text style={{ color: colors.muted, fontSize: 13 }}>RIF {s.rif}</Text> : null}
+            {s.contacto ? <Text style={{ color: colors.muted, fontSize: 13 }}>👤 {s.contacto}</Text> : null}
             {s.phone ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.phone}</Text> : null}
+            {s.condicion_pago || s.moneda_preferida ? (
+              <Text style={{ color: colors.muted, fontSize: 12 }}>
+                💳 {etiquetaCondicionPago(s.condicion_pago ?? 'CONTADO')} · {s.moneda_preferida ?? 'USD'}
+              </Text>
+            ) : null}
 
             {/* Pastillas de métodos de pago registrados */}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5, marginTop: 4 }}>
@@ -697,6 +807,56 @@ function ProveedoresTab({ canWrite }: { canWrite: boolean }) {
       ))}
       <View style={{ height: spacing.xl }} />
 
+      {/* 📤 VISTA PREVIA DE LA CARGA POR EXCEL: nada se guarda hasta confirmar. */}
+      {cargaExcel ? (() => {
+        const errores = cargaExcel.filter((f) => f.estado === 'error').length;
+        const nuevos = cargaExcel.filter((f) => f.estado === 'nuevo').length;
+        const actualiza = cargaExcel.filter((f) => f.estado === 'actualiza').length;
+        return (
+          <Modal visible transparent animationType="fade" onRequestClose={() => !guardandoExcel && setCargaExcel(null)}>
+            <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', padding: spacing.md, zIndex: 9999 }}>
+              <View style={{ backgroundColor: colors.background, borderRadius: radius.md, padding: spacing.md, maxWidth: 900, width: '100%', maxHeight: '92%', alignSelf: 'center', gap: spacing.sm }}>
+                <Text style={{ color: colors.text, fontWeight: '900', fontSize: 17 }}>📤 Revisar antes de cargar</Text>
+                <Text style={{ color: colors.muted, fontSize: 12 }}>
+                  Nada se ha guardado todavía. {errores ? 'Hay filas con error: corrige el archivo y vuelve a subirlo; no se cargará ninguna.' : 'Si confirmas, se guardan todas las filas juntas.'}
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                  <Text style={{ color: '#15803D', fontWeight: '900' }}>✅ {nuevos} nuevo(s)</Text>
+                  <Text style={{ color: colors.brandText, fontWeight: '900' }}>   ✏️ {actualiza} actualiza(n)</Text>
+                  <Text style={{ color: errores ? colors.danger : colors.muted, fontWeight: '900' }}>   ❌ {errores} con error</Text>
+                </View>
+                <ScrollView style={{ flexGrow: 0, flexShrink: 1 }} contentContainerStyle={{ gap: 6 }}>
+                  {cargaExcel.map((f) => {
+                    const esError = f.estado === 'error';
+                    const color = esError ? colors.danger : f.estado === 'nuevo' ? '#15803D' : colors.brand;
+                    return (
+                      <View key={f.n} style={{ padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderLeftWidth: 5, borderColor: colors.border, borderLeftColor: color, backgroundColor: colors.surface }}>
+                        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>
+                          {esError ? '❌' : f.estado === 'nuevo' ? '➕' : '✏️'} Fila {f.n} · {f.ver.nombre || '(sin nombre)'}{f.ver.rif ? ` · ${f.ver.rif}` : ''}
+                        </Text>
+                        <Text style={{ color: colors.muted, fontSize: 11.5 }}>
+                          {[f.ver.contacto, f.ver.condicion, f.ver.moneda, f.ver.id ? `id ${f.ver.id.slice(0, 8)}…` : ''].filter(Boolean).join(' · ')}
+                        </Text>
+                        {f.errores.map((e, i) => <Text key={`e${i}`} style={{ color: colors.danger, fontSize: 11.5 }}>• {e}</Text>)}
+                        {f.avisos.map((a, i) => <Text key={`a${i}`} style={{ color: colors.warning, fontSize: 11.5 }}>• {a}</Text>)}
+                      </View>
+                    );
+                  })}
+                </ScrollView>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, justifyContent: 'flex-end' }}>
+                  <TouchableOpacity disabled={guardandoExcel} onPress={() => setCargaExcel(null)} style={{ paddingVertical: spacing.sm, paddingHorizontal: spacing.md, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border }}>
+                    <Text style={{ color: colors.text, fontWeight: '800' }}>Cancelar (no cargar nada)</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity disabled={guardandoExcel || errores > 0 || cargaExcel.length === 0} onPress={guardarCargaExcel} style={{ paddingVertical: spacing.sm, paddingHorizontal: spacing.md, borderRadius: radius.md, backgroundColor: '#15803D', opacity: guardandoExcel || errores > 0 || cargaExcel.length === 0 ? 0.5 : 1 }}>
+                    <Text style={{ color: '#fff', fontWeight: '900' }}>{guardandoExcel ? 'Guardando…' : `💾 Cargar ${cargaExcel.length} fila(s)`}</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          </Modal>
+        );
+      })() : null}
+
       {/* Modal alta/edición */}
       <Modal visible={open} transparent animationType="slide" onRequestClose={() => setOpen(false)}>
         <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
@@ -706,6 +866,12 @@ function ProveedoresTab({ canWrite }: { canWrite: boolean }) {
               
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 2 }}>Nombre o Razón Social *</Text>
               <TextInput value={name} onChangeText={setName} autoCapitalize="words" placeholder="Nombre o razón social" placeholderTextColor={colors.muted} style={input} />
+
+              <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, marginBottom: 2 }}>Nombre comercial</Text>
+              <TextInput value={nombreComercial} onChangeText={setNombreComercial} autoCapitalize="words" placeholder="Cómo se le conoce (si es distinto)" placeholderTextColor={colors.muted} style={input} />
+
+              <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, marginBottom: 2 }}>Persona de contacto</Text>
+              <TextInput value={contacto} onChangeText={setContacto} autoCapitalize="words" placeholder="Con quién se habla ahí" placeholderTextColor={colors.muted} style={input} />
               
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.sm }}>
                 <View style={{ flex: 1, minWidth: 130 }}>
@@ -723,6 +889,33 @@ function ProveedoresTab({ canWrite }: { canWrite: boolean }) {
               
               <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, marginBottom: 2 }}>Dirección fiscal / física</Text>
               <TextInput value={address} onChangeText={setAddress} autoCapitalize="sentences" placeholder="Dirección" placeholderTextColor={colors.muted} style={input} />
+
+              <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, marginBottom: 4 }}>Condición de pago</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                {CONDICIONES_PAGO.map((c) => {
+                  const on = condicionPago === c;
+                  return (
+                    <TouchableOpacity key={c} onPress={() => setCondicionPago(c)} style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.sm, paddingVertical: 5 }}>
+                      <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 11.5 }}>{etiquetaCondicionPago(c)}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, marginBottom: 4 }}>Moneda preferida</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                {MONEDAS_PREFERIDAS.map((m) => {
+                  const on = monedaPreferida === m;
+                  return (
+                    <TouchableOpacity key={m} onPress={() => setMonedaPreferida(m)} style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: 5 }}>
+                      <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 11.5 }}>{m}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, marginBottom: 2 }}>Notas del proveedor</Text>
+              <TextInput value={notasProveedor} onChangeText={setNotasProveedor} autoCapitalize="sentences" placeholder="Lo que convenga recordar de él" placeholderTextColor={colors.muted} style={[input, { minHeight: 44 }]} multiline />
 
               {/* 💳 SECCIÓN DE DATOS FINANCIEROS Y MÉTODOS DE PAGO */}
               <View style={{ marginTop: spacing.md, padding: spacing.sm, backgroundColor: colors.surfaceAlt, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border }}>

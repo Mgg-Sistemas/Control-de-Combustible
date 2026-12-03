@@ -695,6 +695,12 @@ export interface Supplier {
   tags: string[] | null; // etiquetas de rubro (VÍVERES, REPUESTOS…) — para filtrar
   active: boolean;
   created_at: string;
+  // 📊 Datos de la plantilla Excel de proveedores (03-dic-2026)
+  nombre_comercial?: string | null;
+  contacto?: string | null;
+  condicion_pago?: string | null;
+  moneda_preferida?: string | null;
+  notas?: string | null;
   // 💳 Datos Financieros y Métodos de Pago:
   bank_name?: string | null;
   account_number?: string | null;
