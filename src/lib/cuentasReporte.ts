@@ -28,7 +28,61 @@ import type {
   BancoMinParaResolver,
 } from './cuentaPagoResuelto';
 import type { PlanPago } from './planPago';
-import { formatearDesgloseMenuTexto, extraerDescuentoDeNota } from './porCobrarAlimentacion';
+
+function extraerLineasMenuInterna(nota: string | null | undefined, incluirPrecio: boolean): string[] {
+  if (!nota) return [];
+  const re = /\[ALIMENTACION_CXC:\s*([^\]]+)\]/gi;
+  let last: RegExpExecArray | null = null;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(nota)) !== null) last = m;
+  if (!last) return [];
+  let itemsRaw = '';
+  for (const p of last[1].split('|')) {
+    const idx = p.indexOf(':');
+    if (idx <= 0) continue;
+    if (p.slice(0, idx).trim().toLowerCase() === 'items') itemsRaw = p.slice(idx + 1).trim();
+  }
+  if (!itemsRaw) return [];
+  const out: string[] = [];
+  for (const rawIt of itemsRaw.split(';')) {
+    const cols = rawIt.split('~');
+    if (cols.length < 4) continue;
+    const label = cols[0].trim();
+    if (!label) continue;
+    const cant = Math.max(0, Math.round(Number(cols[1]) || 0));
+    const precio = cols[2] === '-' || cols[2] === '' ? null : Number(cols[2]) || 0;
+    const monto = Number(cols[3]) || 0;
+    const seCobra = cols[4] !== '0';
+    if (!incluirPrecio) {
+      out.push(`${label}: ${cant} und${seCobra ? '' : ' (interno)'}`);
+    } else {
+      const pTxt = precio === null ? 'Sin precio' : `$${precio.toFixed(2)}`;
+      const mTxt = precio === null ? '—' : `$${monto.toFixed(2)}`;
+      out.push(`${label}: ${cant} × ${pTxt} = ${mTxt}${seCobra ? '' : ' (interno)'}`);
+    }
+  }
+  return out;
+}
+
+function extraerDescuentoInterna(nota: string | null | undefined): { bruto: number; descuentoUsd: number; motivo: string | null } | null {
+  if (!nota) return null;
+  const re = /\[DESCUENTO_CXC:\s*([^\]]+)\]/gi;
+  let last: RegExpExecArray | null = null;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(nota)) !== null) last = m;
+  if (!last) return null;
+  const map: Record<string, string> = {};
+  for (const p of last[1].split('|')) {
+    const idx = p.indexOf(':');
+    if (idx <= 0) continue;
+    map[p.slice(0, idx).trim().toLowerCase()] = p.slice(idx + 1).trim();
+  }
+  const descuentoUsd = Number(map.descuento) || 0;
+  const bruto = Number(map.bruto) || 0;
+  if (descuentoUsd <= 0) return null;
+  const motivo = map.motivo && map.motivo !== '—' ? map.motivo : null;
+  return { bruto, descuentoUsd, motivo };
+}
 
 function extraerCondicionesDeNotaInterna(nota?: string | null): string {
   if (!nota) return '';
@@ -140,6 +194,12 @@ export type OpcionesReporteCuentas = {
   incluirPlanResumen?: boolean;
   /** 🏦 En modo resumen: incluir datos bancarios y desglose multi-proveedor. */
   incluirBancoResumen?: boolean;
+  /** 🍽️ Incluir desglose de platos/menú de Alimentación en el PDF. */
+  incluirDesgloseMenu?: boolean;
+  /** 💲 Incluir precio unitario estipulado y subtotal por plato en el PDF. */
+  incluirPrecioMenu?: boolean;
+  /** 🏷️ Incluir descuento aplicado y monto bruto en el PDF. */
+  incluirDescuentoMenu?: boolean;
 };
 
 export const COLUMNAS_POR_DEFECTO: Record<ColumnaCuenta, boolean> = {
@@ -155,6 +215,9 @@ export const OPCIONES_CUENTAS_POR_DEFECTO: OpcionesReporteCuentas = {
   titulo: '',
   verMarcaTexto: false,
   verFechaEmision: true,
+  incluirDesgloseMenu: true,
+  incluirPrecioMenu: true,
+  incluirDescuentoMenu: true,
 };
 
 /** Columnas de dinero: van juntas al final de la tabla, para que las filas de
@@ -1085,7 +1148,22 @@ export function armarReporteCuentas(args: {
         return `<td>${esc(limpio(c.contraparte) || '—')}</td>`;
       }
       case 'empresa': return `<td>${esc(limpio(c.empresaNombre) || '—')}</td>`;
-      case 'concepto': return `<td>${esc(limpio(c.concepto) || '—')}</td>`;
+      case 'concepto': {
+        const concTxt = esc(limpio(c.concepto) || '—');
+        const lineasM =
+          op.incluirDesgloseMenu !== false
+            ? extraerLineasMenuInterna(c.nota, op.incluirPrecioMenu !== false)
+            : [];
+        const descM = op.incluirDescuentoMenu !== false ? extraerDescuentoInterna(c.nota) : null;
+        const menuHtml =
+          lineasM.length > 0
+            ? `<div style="margin-top:3px;font-size:8.5px;color:#1E3A5F">${lineasM.map((l) => `🍽️ ${esc(l)}`).join('<br/>')}</div>`
+            : '';
+        const descHtml = descM
+          ? `<div style="margin-top:2px;font-size:8.5px;color:#6B21A8">🏷️ Descuento: -${esc(usdTexto(descM.descuentoUsd))} (Bruto ${esc(usdTexto(descM.bruto))})${descM.motivo ? ` · ${esc(descM.motivo)}` : ''}</div>`
+          : '';
+        return `<td>${concTxt}${menuHtml}${descHtml}</td>`;
+      }
       case 'documento': return `<td>${esc(limpio(c.documento) || '—')}</td>`;
       case 'condiciones': {
         const val = limpio(c.condicionesPago) || limpio(extraerCondicionesDeNotaInterna(c.nota));
@@ -1193,6 +1271,12 @@ export type OpcionesWhatsappReporte = {
   respetarAgrupacion?: boolean;
   /** Añadir al final el resumen «💳 Por preparar (según método de pago)» */
   incluirPorPreparar?: boolean;
+  /** Incluir desglose de platos/menú de Alimentación en WhatsApp */
+  incluirDesgloseMenu?: boolean;
+  /** Incluir precio unitario estipulado y subtotal por plato en WhatsApp */
+  incluirPrecioMenu?: boolean;
+  /** Incluir descuento aplicado y monto bruto en WhatsApp */
+  incluirDescuentoMenu?: boolean;
   /** Fecha desde (AAAA-MM-DD) opcional para el encabezado */
   desde?: string | null;
   /** Fecha hasta (AAAA-MM-DD) opcional para el encabezado */
@@ -1209,6 +1293,9 @@ export const OPCIONES_WHATSAPP_REPORTE_DEFECTO: Required<Omit<OpcionesWhatsappRe
   incluirBs: false,
   respetarAgrupacion: true,
   incluirPorPreparar: false,
+  incluirDesgloseMenu: true,
+  incluirPrecioMenu: true,
+  incluirDescuentoMenu: true,
 };
 
 function clasificarMetodoCuenta(c: CuentaParaReporte): { clave: string; etiqueta: string; icono: string } {
@@ -1330,11 +1417,13 @@ export function textoWhatsappReporteCuentas(args: {
       `${idx}. ${iconoFila} ${prefijoCodigo}${contraparte} — *USD ${miles(mUsd)}*${sufijoPrioridad}${sufijoPagada}`,
     ];
 
-    const lineasMenu = formatearDesgloseMenuTexto(c.nota);
-    if (lineasMenu.length > 0 && wop.incluirConcepto) {
+    const lineasMenu = wop.incluirDesgloseMenu
+      ? extraerLineasMenuInterna(c.nota, wop.incluirPrecioMenu !== false)
+      : [];
+    if (lineasMenu.length > 0) {
       lineasMenu.forEach((lm) => lineas.push(`   🍽️ ${lm}`));
     }
-    const descCxc = extraerDescuentoDeNota(c.nota);
+    const descCxc = wop.incluirDescuentoMenu ? extraerDescuentoInterna(c.nota) : null;
     if (descCxc) {
       lineas.push(`   🏷️ Descuento: -USD ${miles(descCxc.descuentoUsd)} (Bruto USD ${miles(descCxc.bruto)})${descCxc.motivo ? ` · ${descCxc.motivo}` : ''}`);
     }

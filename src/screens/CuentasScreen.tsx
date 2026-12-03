@@ -1129,6 +1129,16 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const [descBrutoEdit, setDescBrutoEdit] = useState('');
   const [descGuardando, setDescGuardando] = useState(false);
 
+  // Modal de opciones con checks para el Recibo de Cobro (desglose por plato, precios, descuento, nota)
+  const [reciboOpcionesDe, setReciboOpcionesDe] = useState<CuentaCalc | null>(null);
+  const [recOptDesglose, setRecOptDesglose] = useState(true);
+  const [recOptPrecio, setRecOptPrecio] = useState(true);
+  const [recOptDescuento, setRecOptDescuento] = useState(true);
+  const [recOptNota, setRecOptNota] = useState(true);
+  const [recOptCondiciones, setRecOptCondiciones] = useState(true);
+  const [recCargandoMenu, setRecCargandoMenu] = useState(false);
+  const [recNotaConMenu, setRecNotaConMenu] = useState<string | null>(null);
+
   // Selector de contraparte extendido en Por Cobrar (Empresa / Aliado / Persona) y Descuento en form
   const [contraparteTipoCxc, setContraparteTipoCxc] = useState<'empresa' | 'aliado' | 'persona'>('empresa');
   const [contraparteLibreCxc, setContraparteLibreCxc] = useState('');
@@ -2813,22 +2823,32 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   // Genera el RECIBO (PDF) de la cuenta: por_cobrar → "Recibo de cobro", por_pagar →
   // "Recibo de pago". Es solo lectura (no cambia la cuenta), por eso está disponible
   // aunque el usuario no tenga permiso de escritura.
-  const generarRecibo = async (c: CuentaCalc) => {
+  const ejecutarGenerarRecibo = async (
+    c: CuentaCalc,
+    optsRec?: {
+      notaBase?: string | null;
+      desglose?: boolean;
+      precio?: boolean;
+      descuento?: boolean;
+      nota?: boolean;
+      condiciones?: boolean;
+    },
+  ) => {
     try {
-      const lineasMenu = formatearDesgloseMenuTexto(c.nota);
-      const descCxc = extraerDescuentoDeNota(c.nota);
-      let incluirDesglose = false;
-      if (lineasMenu.length > 0) {
-        incluirDesglose = await confirm({
-          title: 'Desglose del menú en el recibo',
-          message: 'Esta cuenta tiene detalle por plato y precio unitario. ¿Deseas incluir el desglose del menú en el Recibo de Cobro?',
-          confirmText: 'Sí, incluir desglose',
-          cancelText: 'No, solo resumen',
-        });
-      }
+      const notaFuente = optsRec?.notaBase ?? c.nota;
+      const incluirDesglose = optsRec?.desglose ?? true;
+      const incluirPrecio = optsRec?.precio ?? true;
+      const incluirDescuento = optsRec?.descuento ?? true;
+      const incluirNota = optsRec?.nota ?? true;
+      const incluirCond = optsRec?.condiciones ?? true;
+
+      const lineasMenu = incluirDesglose
+        ? formatearDesgloseMenuTexto(notaFuente, { incluirPrecio })
+        : [];
+      const descCxc = incluirDescuento ? extraerDescuentoDeNota(notaFuente) : null;
       const partesNota: string[] = [];
-      if (c.notaLimpia) partesNota.push(c.notaLimpia);
-      if (incluirDesglose && lineasMenu.length > 0) {
+      if (incluirNota && c.notaLimpia) partesNota.push(c.notaLimpia);
+      if (lineasMenu.length > 0) {
         partesNota.push(`DESGLOSE DEL MENÚ:\n${lineasMenu.map((l) => `• ${l}`).join('\n')}`);
       }
       if (descCxc) {
@@ -2854,7 +2874,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           situacionLabel: SIT_INFO[c.situacion].label,
           fechaEmision: c.fecha_emision ? fmtFecha(c.fecha_emision) : null,
           fechaVencimiento: c.fecha_vencimiento ? fmtFecha(c.fecha_vencimiento) : null,
-          condicionesPago: c.condicionesPago || null,
+          condicionesPago: incluirCond ? (c.condicionesPago || null) : null,
           nota: partesNota.join('\n\n') || null,
           abonos: abs,
         }),
@@ -2862,6 +2882,62 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       );
     } catch (e: any) {
       toast.error('No se pudo generar el recibo: ' + (e?.message ?? e));
+    }
+  };
+
+  const generarRecibo = async (c: CuentaCalc) => {
+    if (tipo !== 'por_cobrar') {
+      return ejecutarGenerarRecibo(c);
+    }
+    setReciboOpcionesDe(c);
+    setRecNotaConMenu(c.nota ?? null);
+    setRecOptDesglose(true);
+    setRecOptPrecio(true);
+    setRecOptDescuento(true);
+    setRecOptNota(true);
+    setRecOptCondiciones(true);
+
+    const meta = extraerAlimentacionDeNota(c.nota);
+    if (meta && (!meta.items || meta.items.length === 0) && meta.desde && meta.hasta) {
+      setRecCargandoMenu(true);
+      try {
+        const res = await cargarAlimentacionPorCobrar(meta.desde, meta.hasta);
+        const match = res.filas.find(
+          (f) => f.clave === meta.clave || norm(f.nombre) === norm(meta.nombre) || norm(f.nombre) === norm(c.contraparte),
+        );
+        if (match && match.items && match.items.length > 0) {
+          const metaEnr: AlimentacionCxcInfo = {
+            ...meta,
+            items: match.items.map((it) => ({
+              label: it.plato
+                ? it.plato
+                : it.categoria === 'desayuno'
+                  ? 'Desayuno'
+                  : it.categoria === 'almuerzo'
+                    ? 'Almuerzo'
+                    : it.categoria === 'lunch'
+                      ? 'Lunch'
+                      : it.categoria === 'cena'
+                        ? 'Cena'
+                        : it.categoria,
+              cant: it.cantidad,
+              precio: it.precio,
+              monto: it.monto,
+              seCobra: it.seCobra,
+            })),
+          };
+          const notaActualizada = inyectarAlimentacionEnNota(c.nota, metaEnr);
+          setRecNotaConMenu(notaActualizada);
+          if (notaActualizada) {
+            await supabase.from('cuentas').update({ nota: notaActualizada, updated_at: nowISO() }).eq('id', c.id);
+            refetch();
+          }
+        }
+      } catch {
+        // Si falla la consulta auxiliar, igual permite generar el recibo sin bloquear.
+      } finally {
+        setRecCargandoMenu(false);
+      }
     }
   };
 
@@ -9229,6 +9305,109 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                     </TouchableOpacity>
                   ) : null}
                   <TouchableOpacity disabled={descGuardando} onPress={() => setDescCuenta(null)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: 12, alignItems: 'center' }}>
+                    <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>Cancelar</Text>
+                  </TouchableOpacity>
+                </View>
+              </Card>
+            ) : null}
+          </ScrollView>
+        </Screen>
+      </Modal>
+
+      {/* ── Modal: Opciones con checks para el Recibo de Cobro ── */}
+      <Modal visible={Boolean(reciboOpcionesDe)} animationType="slide" onRequestClose={() => setReciboOpcionesDe(null)}>
+        <Screen>
+          <ScrollView>
+            <SectionTitle>🧾 Opciones del Recibo de Cobro</SectionTitle>
+            {reciboOpcionesDe ? (
+              <Card>
+                <Text style={{ color: colors.text, fontWeight: '900', fontSize: 15 }}>{reciboOpcionesDe.contraparte}</Text>
+                <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>{reciboOpcionesDe.concepto}</Text>
+                <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 14, marginTop: 4 }}>
+                  Monto: {usd(Number(reciboOpcionesDe.monto) || 0)} · Saldo: {usd(reciboOpcionesDe.saldo)}
+                </Text>
+
+                {recCargandoMenu ? (
+                  <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '700', marginTop: spacing.sm }}>
+                    ⏳ Buscando el desglose de platos y precios de este período…
+                  </Text>
+                ) : null}
+
+                <Text style={{ color: colors.muted, fontSize: 11.5, fontWeight: '800', marginTop: spacing.md, marginBottom: 6 }}>
+                  Marca o desmarca lo que quieres que aparezca en el Recibo de Cobro:
+                </Text>
+
+                <View style={{ gap: 8 }}>
+                  {([
+                    [recOptDesglose, () => setRecOptDesglose((v) => !v), '🍽️ Mostrar desglose por plato / menú (cantidades)'],
+                    [recOptPrecio, () => setRecOptPrecio((v) => !v), '💲 Mostrar precio estipulado por menú y subtotal'],
+                    [recOptDescuento, () => setRecOptDescuento((v) => !v), '🏷️ Mostrar descuento aplicado y monto bruto'],
+                    [recOptNota, () => setRecOptNota((v) => !v), '📌 Mostrar nota / observaciones'],
+                    [recOptCondiciones, () => setRecOptCondiciones((v) => !v), '🤝 Mostrar condiciones de pago'],
+                  ] as const).map(([activo, toggleFn, label], idxChk) => (
+                    <TouchableOpacity
+                      key={`ropt-${idxChk}`}
+                      onPress={toggleFn}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 10,
+                        padding: 10,
+                        borderRadius: radius.md,
+                        borderWidth: 1,
+                        borderColor: activo ? colors.brand : colors.border,
+                        backgroundColor: activo ? colors.infoSoftBg : colors.surfaceAlt,
+                      }}
+                    >
+                      <Text style={{ fontSize: 16 }}>{activo ? '☑️' : '☐'}</Text>
+                      <Text style={{ color: activo ? colors.brandText : colors.text, fontWeight: '800', fontSize: 12.5, flex: 1 }}>
+                        {label}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                {(() => {
+                  const previewLineas = recOptDesglose
+                    ? formatearDesgloseMenuTexto(recNotaConMenu ?? reciboOpcionesDe.nota, { incluirPrecio: recOptPrecio })
+                    : [];
+                  if (previewLineas.length === 0) return null;
+                  return (
+                    <View style={{ marginTop: spacing.md, padding: spacing.sm, borderRadius: radius.md, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, gap: 2 }}>
+                      <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>Vista previa del menú en el recibo:</Text>
+                      {previewLineas.map((l, i) => (
+                        <Text key={`prev-m-${i}`} style={{ color: colors.text, fontSize: 11.5 }}>• {l}</Text>
+                      ))}
+                    </View>
+                  );
+                })()}
+
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.md }}>
+                  <TouchableOpacity
+                    disabled={recCargandoMenu}
+                    onPress={async () => {
+                      const target = reciboOpcionesDe;
+                      const notaUsar = recNotaConMenu ?? target.nota;
+                      setReciboOpcionesDe(null);
+                      await ejecutarGenerarRecibo(target, {
+                        notaBase: notaUsar,
+                        desglose: recOptDesglose,
+                        precio: recOptPrecio,
+                        descuento: recOptDescuento,
+                        nota: recOptNota,
+                        condiciones: recOptCondiciones,
+                      });
+                    }}
+                    style={{ flexGrow: 1, backgroundColor: colors.brand, borderRadius: radius.md, paddingVertical: 12, alignItems: 'center' }}
+                  >
+                    <Text style={{ color: colors.brandContrast, fontWeight: '900', fontSize: 13 }}>
+                      🧾 Generar Recibo de Cobro
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => setReciboOpcionesDe(null)}
+                    style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: 12, alignItems: 'center' }}
+                  >
                     <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>Cancelar</Text>
                   </TouchableOpacity>
                 </View>

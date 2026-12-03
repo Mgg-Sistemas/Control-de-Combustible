@@ -217,11 +217,18 @@ export function inyectarAlimentacionEnNota(
   return base ? `${base}\n${tag}` : tag;
 }
 
-/** Devuelve líneas legibles del desglose de menú con precio para recibos, PDF y WhatsApp. */
-export function formatearDesgloseMenuTexto(nota: string | null | undefined): string[] {
+/** Devuelve líneas legibles del desglose de menú con o sin precio para recibos, PDF y WhatsApp. */
+export function formatearDesgloseMenuTexto(
+  nota: string | null | undefined,
+  opts?: { incluirPrecio?: boolean },
+): string[] {
   const meta = extraerAlimentacionDeNota(nota);
   if (!meta?.items || meta.items.length === 0) return [];
+  const conPrecio = opts?.incluirPrecio !== false;
   return meta.items.map((it) => {
+    if (!conPrecio) {
+      return `${it.label}: ${it.cant} und${it.seCobra ? '' : ' (interno)'}`;
+    }
     const pTxt = it.precio === null ? 'Sin precio' : `$${it.precio.toFixed(2)}`;
     const mTxt = it.precio === null ? '—' : `$${it.monto.toFixed(2)}`;
     return `${it.label}: ${it.cant} × ${pTxt} = ${mTxt}${it.seCobra ? '' : ' (interno)'}`;

@@ -37,6 +37,7 @@ const {
   limpiarTagsCxcVisual,
   esCuentaAlimentacion,
   claveAlimentacionPeriodo,
+  formatearDesgloseMenuTexto,
 } = loadTsModule('src/lib/porCobrarAlimentacion.ts');
 
 // 1. Cálculo de descuentos ($ fijo y %)
@@ -100,6 +101,10 @@ const {
     hasta: '2026-12-03',
     comidas: 42,
     bruto: 210.5,
+    items: [
+      { label: 'Desayuno', cant: 20, precio: 5, monto: 100, seCobra: true },
+      { label: 'Almuerzo', cant: 22, precio: 5.02, monto: 110.5, seCobra: true },
+    ],
   });
   const extA = extraerAlimentacionDeNota(notaA);
   assert.ok(extA);
@@ -108,6 +113,15 @@ const {
   assert.equal(extA.clase, 'empresa');
   assert.equal(extA.comidas, 42);
   assert.equal(extA.bruto, 210.5);
+  assert.equal(extA.items?.length, 2);
+  assert.deepEqual(formatearDesgloseMenuTexto(notaA, { incluirPrecio: true }), [
+    'Desayuno: 20 × $5.00 = $100.00',
+    'Almuerzo: 22 × $5.02 = $110.50',
+  ]);
+  assert.deepEqual(formatearDesgloseMenuTexto(notaA, { incluirPrecio: false }), [
+    'Desayuno: 20 und',
+    'Almuerzo: 22 und',
+  ]);
   assert.equal(esCuentaAlimentacion(notaA, 'Cobro varios'), true);
   assert.equal(esCuentaAlimentacion('', 'Alimentación del 01/12 al 03/12'), true);
   assert.equal(esCuentaAlimentacion('', 'Venta de mangueras'), false);
@@ -133,6 +147,12 @@ const {
   assert.ok(cuentasSrc.includes('cargarTodoLoCobrableDeCocina'), 'Falta carga en lote de lo cobrable');
   assert.ok(cuentasSrc.includes("setAlimTab('cuentas')"), 'Falta separación en 2 pestañas (Cuentas / Cocina)');
   assert.ok(cuentasSrc.includes('formatearDesgloseMenuTexto'), 'Falta desglose de menú en Recibo de Cobro');
+  assert.ok(cuentasSrc.includes('reciboOpcionesDe'), 'Falta modal con checks de opciones para Recibo de Cobro');
+
+  const repModalSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ReporteCuentasModal.tsx'), 'utf8');
+  assert.ok(repModalSrc.includes('incluirDesgloseMenu'), 'Falta check de desglose del menú en ReporteCuentasModal');
+  assert.ok(repModalSrc.includes('incluirPrecioMenu'), 'Falta check de precio del menú en ReporteCuentasModal');
+  assert.ok(repModalSrc.includes('incluirDescuentoMenu'), 'Falta check de descuento en ReporteCuentasModal');
 
   const pagoSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/cuentasPago.ts'), 'utf8');
   assert.ok(pagoSrc.includes('DESCUENTO_CXC'), 'limpiarNotaCuentasVisual debe limpiar DESCUENTO_CXC');

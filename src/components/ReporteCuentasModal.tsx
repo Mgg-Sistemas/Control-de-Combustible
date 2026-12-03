@@ -455,6 +455,27 @@ export function ReporteCuentasModal({
             </View>
           )}
 
+          {tipo === 'por_cobrar' ? (
+            <View style={caja}>
+              <Text style={tituloCaja}>🍽️ ALIMENTACIÓN, MENÚ Y DESCUENTOS EN EL PDF</Text>
+              <Toggle
+                on={op.incluirDesgloseMenu !== false}
+                label="🍽️ Incluir desglose por plato (cantidades: Desayuno, Almuerzo, Hielo…)"
+                onPress={() => setOp('incluirDesgloseMenu', op.incluirDesgloseMenu === false)}
+              />
+              <Toggle
+                on={op.incluirPrecioMenu !== false}
+                label="💲 Incluir precio unitario estipulado y subtotal por plato"
+                onPress={() => setOp('incluirPrecioMenu', op.incluirPrecioMenu === false)}
+              />
+              <Toggle
+                on={op.incluirDescuentoMenu !== false}
+                label="🏷️ Incluir descuento aplicado y monto bruto"
+                onPress={() => setOp('incluirDescuentoMenu', op.incluirDescuentoMenu === false)}
+              />
+            </View>
+          ) : null}
+
           {/* ── 4. TÍTULO Y MEMBRETE ── */}
           <View style={caja}>
             <Text style={tituloCaja}>TÍTULO Y MEMBRETE</Text>
@@ -498,6 +519,25 @@ export function ReporteCuentasModal({
               label="📝 Incluir concepto / detalle debajo de cada cuenta"
               onPress={() => setWop('incluirConcepto', !wop.incluirConcepto)}
             />
+            {tipo === 'por_cobrar' ? (
+              <>
+                <Toggle
+                  on={wop.incluirDesgloseMenu !== false}
+                  label="🍽️ Incluir desglose por plato / menú (ej. Desayuno, Hielo…)"
+                  onPress={() => setWop('incluirDesgloseMenu', wop.incluirDesgloseMenu === false)}
+                />
+                <Toggle
+                  on={wop.incluirPrecioMenu !== false}
+                  label="💲 Incluir precio estipulado por menú y subtotal"
+                  onPress={() => setWop('incluirPrecioMenu', wop.incluirPrecioMenu === false)}
+                />
+                <Toggle
+                  on={wop.incluirDescuentoMenu !== false}
+                  label="🏷️ Incluir descuento aplicado y monto bruto"
+                  onPress={() => setWop('incluirDescuentoMenu', wop.incluirDescuentoMenu === false)}
+                />
+              </>
+            ) : null}
             <Toggle
               on={wop.incluirCondiciones}
               label="🤝 Incluir condiciones / método de pago"
