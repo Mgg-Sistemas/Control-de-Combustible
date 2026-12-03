@@ -10,6 +10,7 @@ import { exportPdf, pdfDocument } from '../lib/pdf';
 import { supabase, selectAllRows } from '../lib/supabase';
 import { norm, onlyDecimal, cmpText } from '../lib/text';
 import { sectorOf, sectorLabel } from '../lib/mapZones';
+import { exportarHorometrosMantenimientoExcel, type FilaHorometroExcel } from '../lib/mantenimientoMaquinariaExcel';
 import { horometroAlertaDe, horasAcumuladas, HOROMETRO_UMBRAL_ALTA, NIVEL_RANK, HorometroAlerta } from '../lib/horometroAlertas';
 import { etiquetaMaquinaConPlaca, generarMensajeWhatsAppMantenimiento, type ServicioPreventivoRow } from '../lib/mantenimientoPreventivo';
 import { cargarUltimosServiciosPorMaquina, cargarTodosServiciosPreventivos } from '../lib/mantenimientoPreventivoDb';
@@ -2016,9 +2017,39 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
                     </Text>
                   </TouchableOpacity>
                 ) : null}
+                <TouchableOpacity
+                  onPress={() => {
+                    const filas: FilaHorometroExcel[] = shown.map(({ m, acum, alerta, restante, venc, horo }) => ({
+                      code: m.code,
+                      serial: m.serial,
+                      plate: m.plate,
+                      company: m.company,
+                      encargado: m.encargado,
+                      tipo: m.tipo,
+                      clasificacion: m.clasificacion,
+                      referencia: m.referencia,
+                      acum,
+                      restante,
+                      alerta: alerta?.label ?? null,
+                      vencido: venc,
+                      horometroActual: m.last_horometro,
+                    }));
+                    if (!exportarHorometrosMantenimientoExcel(filas)) toast.info('La exportación se descarga desde la PC (navegador).');
+                  }}
+                  style={{
+                    borderRadius: radius.pill,
+                    borderWidth: 1.5,
+                    borderColor: colors.success,
+                    backgroundColor: colors.success,
+                    paddingHorizontal: spacing.md,
+                    paddingVertical: 7,
+                  }}
+                >
+                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
+                    📊 Exportar Excel ({shown.length})
+                  </Text>
+                </TouchableOpacity>
               </View>
-
-              {horoLoading ? <View style={{ paddingVertical: spacing.md }}><Loading /></View> : null}
               {shown.length === 0 ? <EmptyState title="Sin resultados" subtitle={horoFilter === 'all' ? 'No hay máquinas para esta búsqueda.' : 'Ninguna máquina en este filtro.'} /> : null}
 
               {shown.map(({ m, acum, alerta, restante, venc, horo }) => {
