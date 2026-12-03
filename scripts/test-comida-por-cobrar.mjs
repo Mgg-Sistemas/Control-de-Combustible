@@ -101,6 +101,48 @@ const tipos = leer('src/types/database.ts');
 ok('Cuenta declara comida_factura_id', /comida_factura_id\?: string \| null/.test(tipos));
 ok('CuentaAbono declara comida_pago_id', /comida_pago_id\?: string \| null/.test(tipos));
 
+// ── 6) El comprobante viaja en los dos sentidos ─────────────────────────────
+// comidaFacturas.ts también es PURA (sin imports) → se transpila y evalúa.
+const srcFacturas = leer('src/lib/comidaFacturas.ts');
+const jsFacturas = ts.transpileModule(srcFacturas, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 },
+}).outputText;
+const modFacturas = { exports: {} };
+new Function('exports', 'module', jsFacturas)(modFacturas.exports, modFacturas);
+const {
+  comprobanteDePago, notaPagoVisible, urlComprobanteSegura, urlSoporteAbonoSegura,
+} = modFacturas.exports;
+
+const URL_PAGO = 'https://abcd.supabase.co/storage/v1/object/public/machinery/comida-pagos/pago.jpg';
+const URL_ABONO = 'https://abcd.supabase.co/storage/v1/object/public/machinery/abonos_comprobantes/abono.jpg';
+const tagAbono = (u) => `[COMPROBANTE_ABONO: Url: ${u} | Tipo: image | Nombre: Soporte abono]`;
+
+ok('URL de Comidas se acepta como comprobante', urlComprobanteSegura(URL_PAGO) === URL_PAGO);
+ok('Comidas NO acepta el soporte de Por Cobrar como comprobante propio', urlComprobanteSegura(URL_ABONO) === null);
+ok('el soporte de Por Cobrar sí se acepta como soporte de abono', urlSoporteAbonoSegura(URL_ABONO) === URL_ABONO);
+ok('el soporte también acepta la carpeta de Comidas', urlSoporteAbonoSegura(URL_PAGO) === URL_PAGO);
+ok('soporte rechaza javascript:', urlSoporteAbonoSegura('javascript:alert(1)') === null);
+ok('soporte rechaza otro dominio', urlSoporteAbonoSegura('https://evil.example.com/storage/v1/object/public/machinery/abonos_comprobantes/x.jpg') === null);
+
+ok('pago de Comidas: usa su columna comprobante_url',
+  comprobanteDePago({ comprobante_url: URL_PAGO, nota: null }) === URL_PAGO);
+ok('pago espejo de Por Cobrar: saca el enlace del tag en la nota',
+  comprobanteDePago({ comprobante_url: null, nota: `nota humana\n${tagAbono(URL_ABONO)}` }) === URL_ABONO);
+ok('pago sin comprobante no inventa uno',
+  comprobanteDePago({ comprobante_url: null, nota: 'solo una nota' }) === null);
+ok('tag con javascript: se ignora',
+  comprobanteDePago({ comprobante_url: null, nota: tagAbono('javascript:alert(1)') }) === null);
+
+ok('la nota visible quita el tag interno',
+  notaPagoVisible({ nota: `nota humana\n${tagAbono(URL_ABONO)}` }) === 'nota humana');
+ok('la nota visible queda vacía si solo había tag',
+  notaPagoVisible({ nota: tagAbono(URL_ABONO) }) === null);
+
+ok('el panel de facturas usa el comprobante puenteado',
+  /comprobanteDePago\(p\)/.test(panel) && /notaPagoVisible\(p\)/.test(panel));
+ok('el PDF de la factura usa el comprobante puenteado',
+  /comprobanteDePago\(p\)/.test(leer('src/lib/comidaFacturaHtml.ts')));
+
 // ── Resumen ──────────────────────────────────────────────────────────────────
 console.log(`\n${pass} pasaron, ${fail} fallaron`);
 if (fail) {

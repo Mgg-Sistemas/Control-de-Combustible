@@ -11,8 +11,8 @@ import { spacing, radius } from '../theme';
 import { useRealtimeRefresh } from '../hooks/useRealtime';
 import { exportPdf, pdfDocument } from '../lib/pdf';
 import {
-  ESTADO_FACTURA, FacturaComida, FiltroFacturas, PagoComida, dmy, estadoFactura, filtrarFacturas, numeroFactura,
-  pagosDe, periodoTexto, resumenFacturas, textoPago, urlComprobanteSegura, usd,
+  ESTADO_FACTURA, FacturaComida, FiltroFacturas, PagoComida, comprobanteDePago, dmy, estadoFactura, filtrarFacturas,
+  notaPagoVisible, numeroFactura, pagosDe, periodoTexto, resumenFacturas, textoPago, usd,
 } from '../lib/comidaFacturas';
 import { anularFacturaComida, anularPagoComida, cargarFacturasEnPorCobrar, cargarFacturasYPagos, MSG_SIN_TABLA } from '../lib/comidaFacturasDb';
 import { CSS_FACTURA_COMIDA, cuerpoFacturaComida, tituloFacturaComida } from '../lib/comidaFacturaHtml';
@@ -164,11 +164,11 @@ export function FacturasComidaPanel({ visible, onClose, modo, hoy }: {
                     {todos.map((p) => (
                       <View key={p.id} style={{ borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 6 }}>
                         <Text style={{ color: p.anulado_at ? colors.muted : colors.text, fontWeight: '800', textDecorationLine: p.anulado_at ? 'line-through' : 'none' }}>{p.anulado_at ? '🚫' : '💵'} {textoPago(p)}</Text>
-                        <Text style={{ color: colors.muted, fontSize: 12 }}>Lo registró {p.created_by_nombre || '—'}{p.nota ? ` · ${p.nota}` : ''}</Text>
+                        <Text style={{ color: colors.muted, fontSize: 12 }}>Lo registró {p.created_by_nombre || '—'}{notaPagoVisible(p) ? ` · ${notaPagoVisible(p)}` : ''}</Text>
                         {p.anulado_at ? <Text style={{ color: colors.muted, fontSize: 12 }}>Anulado por {p.anulado_por_nombre || '—'}: {p.anulado_motivo}</Text> : null}
                         <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: 2 }}>
-                          {urlComprobanteSegura(p.comprobante_url) ? (
-                            <TouchableOpacity onPress={() => Linking.openURL(urlComprobanteSegura(p.comprobante_url)!)}><Text style={{ color: colors.brandText, fontWeight: '800' }}>📎 Ver comprobante</Text></TouchableOpacity>
+                          {comprobanteDePago(p) ? (
+                            <TouchableOpacity onPress={() => Linking.openURL(comprobanteDePago(p)!)}><Text style={{ color: colors.brandText, fontWeight: '800' }}>📎 Ver comprobante</Text></TouchableOpacity>
                           ) : null}
                           {modo === 'control' && !p.anulado_at ? (
                             <TouchableOpacity onPress={() => { setAnulando({ tipo: 'pago', id: p.id, texto: textoPago(p) }); setMotivo(''); setAviso(null); }}><Text style={{ color: colors.danger, fontWeight: '800' }}>🚫 Anular pago</Text></TouchableOpacity>

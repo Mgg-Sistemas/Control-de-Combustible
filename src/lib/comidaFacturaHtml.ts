@@ -3,7 +3,7 @@
 // cuánto, cómo, cuándo y quién lo registró. Lo anulado sale tachado, no se esconde.
 // PURA: devuelve HTML; el que llama lo pasa por pdfDocument/exportPdf.
 import {
-  ESTADO_FACTURA, FacturaComida, PagoComida, dmy, estadoFactura, numeroFactura, pagosDe, periodoTexto, textoPago, urlComprobanteSegura, usd,
+  ESTADO_FACTURA, FacturaComida, PagoComida, comprobanteDePago, dmy, estadoFactura, numeroFactura, pagosDe, periodoTexto, textoPago, usd,
 } from './comidaFacturas';
 
 const esc = (v: unknown) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -40,7 +40,7 @@ export function cuerpoFacturaComida(f: FacturaComida, todosLosPagos: readonly Pa
   const det = (f.detalle ?? []).map((d) =>
     `<tr><td>${esc(d.etiqueta || d.plato || d.categoria)}</td><td class="r">${d.cantidad}</td><td class="r">${d.precio == null ? '—' : usd(d.precio)}</td><td class="r b">${usd(d.monto)}</td></tr>`).join('');
   const pagos = conAnulados.map((p) =>
-    `<tr${p.anulado_at ? ' class="anulado"' : ''}><td>${dmy(p.fecha_pago)}</td><td>${esc(textoPago(p))}</td><td>${esc(p.created_by_nombre || '—')}</td><td>${urlComprobanteSegura(p.comprobante_url) ? `<a href="${esc(urlComprobanteSegura(p.comprobante_url))}">ver foto</a>` : '—'}</td></tr>`
+    `<tr${p.anulado_at ? ' class="anulado"' : ''}><td>${dmy(p.fecha_pago)}</td><td>${esc(textoPago(p))}</td><td>${esc(p.created_by_nombre || '—')}</td><td>${comprobanteDePago(p) ? `<a href="${esc(comprobanteDePago(p))}">ver foto</a>` : '—'}</td></tr>`
     + (p.anulado_at ? `<tr><td colspan="4"><p class="n">🚫 Pago anulado por ${esc(p.anulado_por_nombre || '—')}: ${esc(p.anulado_motivo || '')}</p></td></tr>` : '')).join('');
   return `
     <div class="sello" style="color:${ui.color};border-color:${ui.color}">${esc(sello)}</div>

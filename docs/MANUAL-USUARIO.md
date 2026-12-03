@@ -3213,6 +3213,9 @@ Al **«📤 Enviar a Por Cobrar»** una cuenta del cobro de comidas se crea la f
   se borra).
 - En **«🧾 Facturas y pagos»** cada factura ya enviada avisa **«🍽️ En Por Cobrar»**.
 - Si la factura se anula, su cuenta de Por Cobrar **no se borra**: queda anulada a la vista.
+- **El comprobante se ve en los dos lados (03/12/2026):** si el pago se registra en Comidas con su foto, en Por Cobrar
+  el abono muestra **«📎 Soporte»**; y si el soporte se sube al abonar en Por Cobrar, la factura de Comidas muestra
+  **«📎 Ver comprobante»** tanto en pantalla como en su **PDF**.
 
 > Las cuentas de comida no mueven **Caja** por ahora. Los abonos se guardan en la cuenta por cobrar y en el pago de
 > comida; la conciliación con Caja se hará cuando se resuelva su inconsistencia pendiente.

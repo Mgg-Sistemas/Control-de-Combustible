@@ -215,19 +215,47 @@ export function filaNuevoPago(facturaId: string, d: DatosPago & { nota?: string 
 
 /**
  * La foto del comprobante solo se abre o se enlaza si es una foto NUESTRA (https, del
- * almacenamiento de Supabase, carpeta comida-pagos). Cualquier otra cosa escrita a mano
- * por fuera de la app (p. ej. `javascript:`) se ignora.
+ * almacenamiento de Supabase, dentro de una carpeta permitida). Cualquier otra cosa
+ * escrita a mano por fuera de la app (p. ej. `javascript:`) se ignora.
  */
-export function urlComprobanteSegura(u: unknown): string | null {
+function urlMachinerySegura(u: unknown, carpetas: readonly string[]): string | null {
   const s = String(u ?? '').trim();
   if (!s) return null;
   try {
     const url = new URL(s);
     if (url.protocol !== 'https:') return null;
     if (!/\.supabase\.co$/i.test(url.hostname)) return null;
-    if (!url.pathname.startsWith('/storage/v1/object/public/machinery/comida-pagos/')) return null;
+    const prefijo = '/storage/v1/object/public/machinery/';
+    if (!url.pathname.startsWith(prefijo)) return null;
+    const resto = url.pathname.slice(prefijo.length);
+    if (!carpetas.some((c) => resto.startsWith(`${c}/`))) return null;
     return url.toString();
   } catch { return null; }
+}
+
+/** Comprobante subido desde Comidas (carpeta `comida-pagos`). */
+export const urlComprobanteSegura = (u: unknown): string | null =>
+  urlMachinerySegura(u, ['comida-pagos']);
+
+/** Soporte subido desde Por Cobrar (carpeta `abonos_comprobantes`) o desde Comidas. */
+export const urlSoporteAbonoSegura = (u: unknown): string | null =>
+  urlMachinerySegura(u, ['comida-pagos', 'abonos_comprobantes']);
+
+/**
+ * El soporte de un pago: primero su columna propia (pago hecho en Comidas) y, si no,
+ * el enlace que dejó Por Cobrar dentro de la nota del abono espejo.
+ */
+export function comprobanteDePago(p: PagoComida): string | null {
+  const propio = urlComprobanteSegura(p.comprobante_url);
+  if (propio) return propio;
+  const m = String(p.nota ?? '').match(/\[COMPROBANTE_ABONO:\s*Url:\s*([^|]*)\|/i);
+  return m ? urlSoporteAbonoSegura(m[1].trim()) : null;
+}
+
+/** La nota del pago sin el tag interno que guarda el enlace del soporte. */
+export function notaPagoVisible(p: PagoComida): string | null {
+  const s = String(p.nota ?? '').replace(/\[COMPROBANTE_ABONO:[^\]]*\]/gi, '').trim();
+  return s || null;
 }
 
 /** Un pago en una línea que cualquiera entiende. */
