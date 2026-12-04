@@ -54,6 +54,7 @@ import type { ReporteGeneralGuardado, Sitio } from '../../lib/centroOperaciones'
 import { secuenciaDePedidos } from '../../lib/centroOperacionesCarga';
 import { cargarReportesGenerales } from '../../lib/centroOperacionesDb';
 import { BloqueReporteGeneral } from './BloqueReporteGeneral';
+import { resumenEntradaSalidaReporte } from '../../lib/centroOperacionesReporteGeneral';
 import { BloquePatios } from './BloquePatios';
 import { BloqueInternos } from './BloqueInternos';
 import { SalidasAgregados, SalidasAcero, SalidasAluminioPlastico, useDatosSalidas } from './BloqueSalidas';
@@ -196,11 +197,14 @@ export function ParteDiarioTab({ sitio, nivel, fecha, alCambiarFecha, alSinGuard
   // ⭐ B7: nunca una jornada futura (ni con el calendario ni con un Reporte General mal fechado).
   const elegirFecha = (f: string) => { if (fechaValida(f)) alCambiarFecha(f > hoy ? hoy : f); };
 
+  const resRgHeader = reporteDelDia ? resumenEntradaSalidaReporte(reporteDelDia) : null;
   const resumenReporte = errorRg
     ? '⚠️ No se pudo cargar'
     : reporteDelDia
       ? [
-        textoViajesRg(reporteDelDia.viajesTotal),
+        resRgHeader?.tieneProductos
+          ? `📥 ${resRgHeader.escombros.viajes} v · 📤 ${resRgHeader.procesado.viajes} v`
+          : textoViajesRg(reporteDelDia.viajesTotal),
         textoToneladasRg(reporteDelDia.toneladasTotal),
         reporteDelDia.horaCorte ? `corte ${reporteDelDia.horaCorte}` : '',
         reporteDelDia.avisos.length ? `⚠️ ${reporteDelDia.avisos.length} aviso(s)` : '',

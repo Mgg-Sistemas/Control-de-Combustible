@@ -173,8 +173,23 @@ export type ItemLista = {
   diasDisponible: number | null;
 };
 
+/** Tipo de producto/movimiento detectado en el Reporte General del CDT. */
+export type ProductoCdt = 'escombros' | 'procesado' | 'ferroso';
+export type CifraProductoCdt = { viajes: number; toneladas: number };
+export type DesgloseProductosCdt = {
+  escombros?: CifraProductoCdt;
+  procesado?: CifraProductoCdt;
+  ferroso?: CifraProductoCdt;
+};
+
 /** Una fila del Reporte General guardado: una empresa o un frente con sus viajes y toneladas. */
-export type FilaReporteDia = { nombre: string; viajes: number; toneladas: number };
+export type FilaReporteDia = {
+  nombre: string;
+  viajes: number;
+  toneladas: number;
+  producto?: ProductoCdt | 'mixto' | null;
+  productos?: DesgloseProductosCdt;
+};
 
 /**
  * El Reporte General de UNA jornada del sitio tal como quedó guardado

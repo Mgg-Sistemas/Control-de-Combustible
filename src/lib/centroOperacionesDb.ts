@@ -725,7 +725,27 @@ function filasReporte(v: unknown): FilaReporteDia[] {
     if (!x || typeof x !== 'object') continue;
     const nombre = limpio((x as any).nombre);
     if (!nombre) continue;
-    filas.push({ nombre, viajes: aNumero((x as any).viajes) ?? 0, toneladas: aNumero((x as any).toneladas) ?? 0 });
+    const fila: FilaReporteDia = {
+      nombre,
+      viajes: aNumero((x as any).viajes) ?? 0,
+      toneladas: aNumero((x as any).toneladas) ?? 0,
+    };
+    const prod = (x as any).producto;
+    if (prod === 'escombros' || prod === 'procesado' || prod === 'ferroso' || prod === 'mixto') {
+      fila.producto = prod;
+    }
+    const prods = (x as any).productos;
+    if (prods && typeof prods === 'object') {
+      const limpioProds: Record<string, { viajes: number; toneladas: number }> = {};
+      for (const k of ['escombros', 'procesado', 'ferroso'] as const) {
+        const c = (prods as any)[k];
+        if (c && typeof c === 'object') {
+          limpioProds[k] = { viajes: aNumero(c.viajes) ?? 0, toneladas: aNumero(c.toneladas) ?? 0 };
+        }
+      }
+      if (Object.keys(limpioProds).length > 0) fila.productos = limpioProds;
+    }
+    filas.push(fila);
   }
   return filas;
 }

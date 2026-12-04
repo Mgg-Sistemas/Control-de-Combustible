@@ -54,7 +54,21 @@
 import { leerNumero } from './numeros';
 import { norm } from './text';
 
-export type FilaReporteGeneral = { nombre: string; viajes: number; toneladas: number };
+export type ProductoCdt = 'escombros' | 'procesado' | 'ferroso';
+export type CifraProductoCdt = { viajes: number; toneladas: number };
+export type DesgloseProductosCdt = {
+  escombros?: CifraProductoCdt;
+  procesado?: CifraProductoCdt;
+  ferroso?: CifraProductoCdt;
+};
+
+export type FilaReporteGeneral = {
+  nombre: string;
+  viajes: number;
+  toneladas: number;
+  producto?: ProductoCdt | 'mixto' | null;
+  productos?: DesgloseProductosCdt;
+};
 export type ReporteGeneral = {
   titulo: string | null;        // la primera línea con sentido
   sitioTexto: string | null;    // lo que va después de «TONELAJE -» en el título
@@ -63,6 +77,9 @@ export type ReporteGeneral = {
   jornada: string | null;       // día operativo 7am–7am: corte a las 07:00 o antes → fecha − 1 día (R28)
   viajesTotal: number | null;
   toneladasTotal: number | null;
+  productos?: DesgloseProductosCdt;
+  resumenEntradas?: CifraProductoCdt;
+  resumenSalidas?: CifraProductoCdt;
   empresas: FilaReporteGeneral[];
   frentes: FilaReporteGeneral[];
   avisos: string[];             // en español llano, para la persona
@@ -81,7 +98,7 @@ const AVISO_NADA = 'Esto no parece un Reporte General: no se encontró la fecha 
 const AVISO_ERROR = 'No se pudo leer el texto por un error inesperado; revísalo o cárgalo a mano.';
 
 type Miles = '.' | ',' | null;
-type SeccionConocida = 'empresas' | 'frentes';
+type SeccionConocida = 'empresas' | 'frentes' | 'productos';
 
 // ============================================================================
 // Limpieza de una línea: lo que agrega WhatsApp y no es parte del dato.
@@ -175,6 +192,7 @@ function textoEncabezado(n: string): string {
 const PREFIJO_ENC = '^(?:(?:resumen|detalle|desglose|totales?|viajes|tonelaje)\\s+)?(?:por\\s+)?';
 const RE_ENC_EMPRESAS = new RegExp(PREFIJO_ENC + '(?:empresas?|transportistas?|contratistas?|proveedor(?:es)?|compañias?|companias?)(?:\\s+de\\s+[a-zñ]+)?$');
 const RE_ENC_FRENTES = new RegExp(PREFIJO_ENC + '(?:frentes?|obras?|procedencias?|origen(?:es)?)(?:\\s+de\\s+[a-zñ]+)?$');
+const RE_ENC_PRODUCTOS = new RegExp(PREFIJO_ENC + '(?:productos?|rubros?|tipos?)(?:\\s+de\\s+[a-zñ]+)?$');
 
 function encabezadoConocido(n: string): SeccionConocida | null {
   const h = textoEncabezado(n);
@@ -184,8 +202,96 @@ function encabezadoConocido(n: string): SeccionConocida | null {
   for (const t of candidatos) {
     if (RE_ENC_EMPRESAS.test(t)) return 'empresas';
     if (RE_ENC_FRENTES.test(t)) return 'frentes';
+    if (RE_ENC_PRODUCTOS.test(t)) return 'productos';
   }
   return null;
+}
+
+function clasificarProducto(nombre: string): ProductoCdt | null {
+  const n = clave(nombre);
+  if (/\bescombros?\b|\bentrada\b/.test(n)) return 'escombros';
+  if (/\bprocesados?\b|\btriturados?\b|\bsalida\b|\bdespacho\b/.test(n)) return 'procesado';
+  if (/\bferrosos?\b|\bhierro\b|\bchatarra\b/.test(n)) return 'ferroso';
+  return null;
+}
+
+function combinarDesglose(a?: DesgloseProductosCdt, b?: DesgloseProductosCdt): DesgloseProductosCdt | undefined {
+  if (!a && !b) return undefined;
+  const out: DesgloseProductosCdt = {};
+  for (const k of ['escombros', 'procesado', 'ferroso'] as ProductoCdt[]) {
+    const ca = a?.[k];
+    const cb = b?.[k];
+    if (ca || cb) {
+      out[k] = {
+        viajes: (ca?.viajes ?? 0) + (cb?.viajes ?? 0),
+        toneladas: r3((ca?.toneladas ?? 0) + (cb?.toneladas ?? 0)),
+      };
+    }
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function productoDominante(d?: DesgloseProductosCdt): ProductoCdt | 'mixto' | null {
+  if (!d) return null;
+  const activos = (['escombros', 'procesado', 'ferroso'] as ProductoCdt[]).filter(
+    (k) => (d[k]?.viajes ?? 0) > 0 || (d[k]?.toneladas ?? 0) > 0,
+  );
+  if (activos.length === 1) return activos[0];
+  if (activos.length > 1) return 'mixto';
+  return null;
+}
+
+/** Separa «PRINCIPAL (Escombros: ... | Procesado: ...)» solo si el paréntesis final trae desglose de producto. */
+function separarParentesisProducto(c: string): { principal: string; desgloseParen: string | null } {
+  const m = /^(.*?)\s*\(([^()]*)\)\s*$/.exec(c);
+  if (!m) return { principal: c, desgloseParen: null };
+  const dentro = m[2].trim();
+  if (!/\b(?:escombros?|procesados?|triturados?|ferrosos?|hierro|chatarra)\b/i.test(dentro)) {
+    return { principal: c, desgloseParen: null };
+  }
+  return { principal: m[1].trim(), desgloseParen: dentro };
+}
+
+function leerDesgloseParentesis(
+  dentro: string,
+  miles: Miles,
+  viajesFilaPrincipal: number,
+): DesgloseProductosCdt | undefined {
+  const partes = dentro.split(/[|;]+/).map((p) => p.trim()).filter(Boolean);
+  if (partes.length === 0) return undefined;
+  const out: DesgloseProductosCdt = {};
+  const soloTonPartes: ProductoCdt[] = [];
+
+  for (const parte of partes) {
+    const idx = parte.indexOf(':');
+    const etiqueta = idx > 0 ? parte.slice(0, idx).trim() : parte;
+    const prod = clasificarProducto(etiqueta);
+    if (!prod) continue;
+    const cuerpo = idx > 0 ? parte.slice(idx + 1).trim() : parte;
+
+    // Caso A: trae viajes y toneladas («172 viajes / 4,248.80 TNS»)
+    const filaComp = leerFila(`${prod}: ${cuerpo}`, miles);
+    if (filaComp) {
+      out[prod] = { viajes: filaComp.viajes, toneladas: filaComp.toneladas };
+      continue;
+    }
+
+    // Caso B: trae solo toneladas («2,439.78 TNS») — típico de Por Frente
+    const mTon = new RegExp(`^${NUM}\\s*(?:${UNI_T})?$`, 'i').exec(cuerpo);
+    if (mTon) {
+      out[prod] = { viajes: 0, toneladas: leerCifra(mTon[1], miles) };
+      soloTonPartes.push(prod);
+    }
+  }
+
+  // Si el paréntesis solo trajo toneladas para un único producto (ej. Frente: «(Escombros: 2,439.78 TNS)»),
+  // los viajes de la fila principal pertenecen 100% a ese producto.
+  if (soloTonPartes.length === 1 && Object.keys(out).length === 1) {
+    const k = soloTonPartes[0];
+    if (out[k]) out[k]!.viajes = viajesFilaPrincipal;
+  }
+
+  return Object.keys(out).length ? out : undefined;
 }
 
 // ============================================================================
@@ -335,7 +441,7 @@ function sumar(filas: FilaReporteGeneral[]): { viajes: number; toneladas: number
   return { viajes, toneladas: r3(toneladas) };
 }
 
-const NOMBRE_SECCION: Record<SeccionConocida, { titulo: string; en: string; quien: string; de: string }> = {
+const NOMBRE_SECCION: Record<'empresas' | 'frentes', { titulo: string; en: string; quien: string; de: string }> = {
   empresas: { titulo: '«Por Empresa»', en: 'en las empresas', quien: 'Las empresas', de: 'de las empresas' },
   frentes: { titulo: '«Por Frente»', en: 'en los frentes', quien: 'Los frentes', de: 'de los frentes' },
 };
@@ -360,10 +466,11 @@ function leerSinRed(texto: unknown): ReporteGeneral {
   const lineas = crudas.length > MAX_LINEAS ? crudas.slice(0, MAX_LINEAS) : crudas;
 
   let seccion: SeccionConocida | 'desconocida' | null = null;
-  const vio = { empresas: false, frentes: false };
-  const filas: Record<SeccionConocida, Map<string, { fila: FilaReporteGeneral; veces: number }>> = {
+  const vio = { empresas: false, frentes: false, productos: false };
+  const filas: Record<'empresas' | 'frentes', Map<string, { fila: FilaReporteGeneral; veces: number }>> = {
     empresas: new Map(), frentes: new Map(),
   };
+  const productosSeccion: DesgloseProductosCdt = {};
   // De dónde salió la fecha (y la hora): 0 = de ningún lado · 1 = del título o de
   // una línea suelta · 2 = de una línea «Fecha / Corte / Hora». La de más rango manda.
   let prioFecha = 0, prioHora = 0, algunaLinea = false;
@@ -429,7 +536,15 @@ function leerSinRed(texto: unknown): ReporteGeneral {
     if (enc) { seccion = enc; vio[enc] = true; continue; }
 
     const total = leerTotal(n);
-    const fila = total ? null : leerFila(c, miles);
+    const { principal, desgloseParen } = separarParentesisProducto(c);
+    let fila = total ? null : leerFila(principal, miles);
+    if (fila && desgloseParen) {
+      const desp = leerDesgloseParentesis(desgloseParen, miles, fila.viajes);
+      if (desp) {
+        fila.productos = desp;
+        fila.producto = productoDominante(desp);
+      }
+    }
     const h = textoEncabezado(n);
     const porDesconocido = !/\d/.test(h) && /^por\s+[a-zñ]/.test(h) && h.split(' ').length <= 6;
 
@@ -460,6 +575,19 @@ function leerSinRed(texto: unknown): ReporteGeneral {
         asignarTotal('toneladas', fila.toneladas);
         continue;
       }
+      if (seccion === 'productos') {
+        const prod = clasificarProducto(fila.nombre);
+        if (prod) {
+          const prevP = productosSeccion[prod];
+          productosSeccion[prod] = {
+            viajes: (prevP?.viajes ?? 0) + fila.viajes,
+            toneladas: r3((prevP?.toneladas ?? 0) + fila.toneladas),
+          };
+          continue;
+        }
+        noLeida(cruda);
+        continue;
+      }
       if (seccion === 'empresas' || seccion === 'frentes') {
         const mapa = filas[seccion];
         const k = clave(fila.nombre);
@@ -467,6 +595,11 @@ function leerSinRed(texto: unknown): ReporteGeneral {
         if (previa) {
           previa.fila.viajes += fila.viajes;
           previa.fila.toneladas = r3(previa.fila.toneladas + fila.toneladas);
+          const comb = combinarDesglose(previa.fila.productos, fila.productos);
+          if (comb) {
+            previa.fila.productos = comb;
+            previa.fila.producto = productoDominante(comb);
+          }
           previa.veces++;
         } else mapa.set(k, { fila, veces: 1 });
         continue;
@@ -497,6 +630,13 @@ function leerSinRed(texto: unknown): ReporteGeneral {
   r.empresas = [...filas.empresas.values()].map((x) => x.fila);
   r.frentes = [...filas.frentes.values()].map((x) => x.fila);
 
+  const resumenCalc = resumenEntradaSalidaReporte(r, productosSeccion);
+  if (resumenCalc.tieneProductos) {
+    r.productos = resumenCalc.productos;
+    r.resumenEntradas = resumenCalc.escombros;
+    r.resumenSalidas = resumenCalc.procesado;
+  }
+
   // ——— Jornada (7 am a 7 am) ———
   // R28: el corte de las 07:00 en punto cierra la jornada anterior (por eso «<=»).
   r.jornada = r.fecha ? (r.horaCorte !== null && r.horaCorte <= '07:00' ? diaAnterior(r.fecha) : r.fecha) : null;
@@ -524,7 +664,7 @@ function leerSinRed(texto: unknown): ReporteGeneral {
 
   // ——— Totales que faltan: se toman de las filas ———
   const avisosTotales: string[] = [];
-  const base: SeccionConocida | null = r.empresas.length ? 'empresas' : r.frentes.length ? 'frentes' : null;
+  const base: 'empresas' | 'frentes' | null = r.empresas.length ? 'empresas' : r.frentes.length ? 'frentes' : null;
   const sumaBase = base ? sumar(r[base]) : null;
   if (r.viajesTotal === null) {
     if (base && sumaBase) {
@@ -543,7 +683,7 @@ function leerSinRed(texto: unknown): ReporteGeneral {
   const avisosSecciones: string[] = [];
   if (!vio.empresas && !vio.frentes) avisosSecciones.push('No se encontraron las secciones «Por Empresa» ni «Por Frente».');
   else {
-    for (const s of ['empresas', 'frentes'] as SeccionConocida[]) {
+    for (const s of ['empresas', 'frentes'] as const) {
       if (!vio[s]) avisosSecciones.push(`No se encontró la sección ${NOMBRE_SECCION[s].titulo}.`);
       else if (!r[s].length) avisosSecciones.push(`La sección ${NOMBRE_SECCION[s].titulo} no trae ninguna línea.`);
     }
@@ -551,7 +691,7 @@ function leerSinRed(texto: unknown): ReporteGeneral {
 
   // ——— ¿Cada sección suma el total? ———
   const avisosSumas: string[] = [];
-  for (const s of ['empresas', 'frentes'] as SeccionConocida[]) {
+  for (const s of ['empresas', 'frentes'] as const) {
     if (!r[s].length) continue;
     const suma = sumar(r[s]);
     const quien = NOMBRE_SECCION[s].quien;
@@ -565,7 +705,7 @@ function leerSinRed(texto: unknown): ReporteGeneral {
 
   // ——— Nombres repetidos ———
   const avisosRepetidos: string[] = [];
-  for (const s of ['empresas', 'frentes'] as SeccionConocida[]) {
+  for (const s of ['empresas', 'frentes'] as const) {
     for (const { fila, veces } of filas[s].values()) {
       if (veces > 1) avisosRepetidos.push(`«${fila.nombre}» aparece ${veces} veces ${NOMBRE_SECCION[s].en}; se sumaron sus viajes y toneladas.`);
     }
@@ -602,4 +742,92 @@ export function reporteCuadra(r: ReporteGeneral): boolean {
   } catch {
     return false;
   }
+}
+
+export type ResumenSeparadoReporte = {
+  tieneProductos: boolean;
+  productos: DesgloseProductosCdt;
+  escombros: CifraProductoCdt;
+  procesado: CifraProductoCdt;
+  ferroso: CifraProductoCdt;
+  empresasEntrada: FilaReporteGeneral[];
+  empresasSalida: FilaReporteGeneral[];
+  empresasFerroso: FilaReporteGeneral[];
+  frentesEntrada: FilaReporteGeneral[];
+  frentesSalida: FilaReporteGeneral[];
+  frentesFerroso: FilaReporteGeneral[];
+};
+
+/**
+ * Separa automáticamente un Reporte General (leído o guardado) en Entradas (Escombros),
+ * Salidas (Procesado) y Ferroso, tanto para el resumen como para Empresas y Frentes.
+ */
+export function resumenEntradaSalidaReporte(
+  r: Pick<ReporteGeneral, 'empresas' | 'frentes' | 'productos'>,
+  productosSeccion?: DesgloseProductosCdt,
+): ResumenSeparadoReporte {
+  const separarLista = (lista: FilaReporteGeneral[], prod: ProductoCdt): FilaReporteGeneral[] => {
+    const out: FilaReporteGeneral[] = [];
+    for (const f of lista ?? []) {
+      const p = f.productos?.[prod];
+      if (p && (p.viajes > 0 || p.toneladas > 0)) {
+        out.push({ nombre: f.nombre, viajes: p.viajes, toneladas: p.toneladas, producto: prod });
+      } else if (!f.productos && f.producto === prod && (f.viajes > 0 || f.toneladas > 0)) {
+        out.push({ nombre: f.nombre, viajes: f.viajes, toneladas: f.toneladas, producto: prod });
+      }
+    }
+    return out;
+  };
+
+  const empresasEntrada = separarLista(r.empresas, 'escombros');
+  const empresasSalida = separarLista(r.empresas, 'procesado');
+  const empresasFerroso = separarLista(r.empresas, 'ferroso');
+
+  const frentesEntrada = separarLista(r.frentes, 'escombros');
+  const frentesSalida = separarLista(r.frentes, 'procesado');
+  const frentesFerroso = separarLista(r.frentes, 'ferroso');
+
+  const sumarLista = (l: FilaReporteGeneral[]): CifraProductoCdt => {
+    const s = sumar(l);
+    return { viajes: s.viajes, toneladas: s.toneladas };
+  };
+
+  const baseProd = productosSeccion ?? r.productos ?? {};
+  const calcProd = (prod: ProductoCdt, emp: FilaReporteGeneral[], fr: FilaReporteGeneral[]): CifraProductoCdt => {
+    const explícito = baseProd[prod];
+    if (explícito && (explícito.viajes > 0 || explícito.toneladas > 0)) return explícito;
+    if (emp.length > 0) return sumarLista(emp);
+    if (fr.length > 0) return sumarLista(fr);
+    return explícito ?? { viajes: 0, toneladas: 0 };
+  };
+
+  const escombros = calcProd('escombros', empresasEntrada, frentesEntrada);
+  const procesado = calcProd('procesado', empresasSalida, frentesSalida);
+  const ferroso = calcProd('ferroso', empresasFerroso, frentesFerroso);
+
+  const tieneProductos =
+    Boolean(productosSeccion && Object.keys(productosSeccion).length > 0) ||
+    Boolean(r.productos && Object.keys(r.productos).length > 0) ||
+    empresasEntrada.length > 0 ||
+    empresasSalida.length > 0 ||
+    frentesEntrada.length > 0 ||
+    frentesSalida.length > 0;
+
+  return {
+    tieneProductos,
+    productos: {
+      ...(escombros.viajes > 0 || escombros.toneladas > 0 || baseProd.escombros ? { escombros } : {}),
+      ...(procesado.viajes > 0 || procesado.toneladas > 0 || baseProd.procesado ? { procesado } : {}),
+      ...(ferroso.viajes > 0 || ferroso.toneladas > 0 || baseProd.ferroso ? { ferroso } : {}),
+    },
+    escombros,
+    procesado,
+    ferroso,
+    empresasEntrada,
+    empresasSalida,
+    empresasFerroso,
+    frentesEntrada,
+    frentesSalida,
+    frentesFerroso,
+  };
 }

@@ -40,6 +40,7 @@ import { spacing, radius } from '../../theme';
 import { levelMeets, PermLevel } from '../../lib/permissions';
 import type { ItemLista, Movimiento, PatioDelDia, ReporteGeneralGuardado, Sitio } from '../../lib/centroOperaciones';
 import { dmy, secuenciaDePedidos, viajesDeCampo } from '../../lib/centroOperacionesCarga';
+import { resumenEntradaSalidaReporte } from '../../lib/centroOperacionesReporteGeneral';
 import { NO_SE_GUARDO, cargarListas, cargarMovimientos, guardarPatiosDelDia } from '../../lib/centroOperacionesDb';
 import { patiosDeLista, patiosGuardados, sumaPatios, textoCargaLibrePatio, textoPatiosVsReporte } from './parteDiario';
 import { jornadasConPatiosEscritos, pideloAQuienAdministra } from './pantallaParteDiario';
@@ -192,11 +193,15 @@ export function BloquePatios({ sitio, nivel, fecha, reporte, cargandoReporte, er
   // ⭐ Sin el Reporte General a la vista: si su carga FALLÓ se dice (lote 5 B14); si no, se
   //    espera. Con el último bueno de ese mismo día, se compara contra él.
   const sinReporteVisible = !reporte;
+  const resRg = reporte ? resumenEntradaSalidaReporte(reporte) : null;
+  const viajesEntradaRg = reporte
+    ? (resRg?.tieneProductos ? resRg.escombros.viajes : (reporte.viajesTotal ?? null))
+    : null;
   const comparacion = errorReporte && sinReporteVisible
     ? `Patios ${fmtEntero(suma)} · no se pudo cargar el Reporte General`
     : cargandoReporte && sinReporteVisible
       ? `Patios ${fmtEntero(suma)} · cargando el Reporte General…`
-      : textoPatiosVsReporte(suma, reporte?.viajesTotal ?? null, !!reporte);
+      : textoPatiosVsReporte(suma, viajesEntradaRg, !!reporte);
   const botonReintentar = {
     alignSelf: 'flex-start' as const, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm,
     paddingHorizontal: spacing.sm, paddingVertical: 4, backgroundColor: colors.surface,

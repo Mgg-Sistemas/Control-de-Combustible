@@ -33,8 +33,8 @@ import { useTheme } from '../../theme/ThemeContext';
 import { spacing, radius } from '../../theme';
 import { levelMeets, PermLevel } from '../../lib/permissions';
 import { caracasBusinessToday } from '../../lib/caracasDay';
-import type { FilaReporteDia, ReporteGeneralGuardado, Sitio } from '../../lib/centroOperaciones';
-import { leerReporteGeneral, reporteCuadra } from '../../lib/centroOperacionesReporteGeneral';
+import type { DesgloseProductosCdt, FilaReporteDia, ReporteGeneralGuardado, Sitio } from '../../lib/centroOperaciones';
+import { leerReporteGeneral, reporteCuadra, resumenEntradaSalidaReporte } from '../../lib/centroOperacionesReporteGeneral';
 import type { ReporteGeneral } from '../../lib/centroOperacionesReporteGeneral';
 import { dmy } from '../../lib/centroOperacionesCarga';
 import {
@@ -127,27 +127,66 @@ type DatosVista = {
   horaCorte: string | null;
   viajesTotal: number | null;
   toneladasTotal: number | null;
+  productos?: DesgloseProductosCdt;
   empresas: FilaReporteDia[];
   frentes: FilaReporteDia[];
 };
 
-/** La cabecera con la jornada, el corte y los totales, más las dos tablas. */
+/** La cabecera con la jornada, el corte y los totales, más las tablas (separando Entradas/Escombros y Salidas/Procesado cuando aplica). */
 function VistaReporte({ d, cuadra }: { d: DatosVista; cuadra: boolean }) {
   const { colors } = useTheme();
   const corte = [d.fechaCorte ? dmy(d.fechaCorte) : '', d.horaCorte ?? ''].filter(Boolean).join(' · ');
+  const sep = resumenEntradaSalidaReporte({ empresas: d.empresas, frentes: d.frentes, productos: d.productos });
   return (
     <View>
       <Text style={{ color: colors.text, fontSize: 14, fontWeight: '900' }}>
         📅 Jornada {d.jornada ? dmy(d.jornada) : 'sin fecha'}{corte ? ` · corte ${corte}` : ''}
       </Text>
-      <Text style={{ color: colors.brandText, fontSize: 15, fontWeight: '900', marginTop: 2 }}>
-        {textoViajesRg(d.viajesTotal)} · {textoToneladasRg(d.toneladasTotal)}
+      {sep.tieneProductos ? (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs }}>
+          <View style={{ flex: 1, minWidth: 150, padding: spacing.xs, borderRadius: radius.sm, backgroundColor: colors.infoSoftBg, borderWidth: 1, borderColor: colors.infoSoftBorder }}>
+            <Text style={{ color: colors.infoSoftText, fontSize: 10.5, fontWeight: '800' }}>📥 ENTRADAS (ESCOMBROS)</Text>
+            <Text style={{ color: colors.infoSoftText, fontSize: 14, fontWeight: '900' }}>
+              {fmtEntero(sep.escombros.viajes)} viajes · {fmtTon(sep.escombros.toneladas)} t
+            </Text>
+          </View>
+          <View style={{ flex: 1, minWidth: 150, padding: spacing.xs, borderRadius: radius.sm, backgroundColor: colors.warningSoftBg, borderWidth: 1, borderColor: colors.warningSoftBorder }}>
+            <Text style={{ color: colors.warningSoftText, fontSize: 10.5, fontWeight: '800' }}>📤 SALIDAS (PROCESADO)</Text>
+            <Text style={{ color: colors.warningSoftText, fontSize: 14, fontWeight: '900' }}>
+              {fmtEntero(sep.procesado.viajes)} viajes · {fmtTon(sep.procesado.toneladas)} t
+            </Text>
+          </View>
+          {sep.ferroso.viajes > 0 || sep.ferroso.toneladas > 0 ? (
+            <View style={{ flex: 1, minWidth: 130, padding: spacing.xs, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}>
+              <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800' }}>🔩 FERROSO</Text>
+              <Text style={{ color: colors.text, fontSize: 14, fontWeight: '900' }}>
+                {fmtEntero(sep.ferroso.viajes)} viajes · {fmtTon(sep.ferroso.toneladas)} t
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+      <Text style={{ color: sep.tieneProductos ? colors.muted : colors.brandText, fontSize: sep.tieneProductos ? 12 : 15, fontWeight: '900', marginTop: 4 }}>
+        {sep.tieneProductos ? 'Total combinado: ' : ''}{textoViajesRg(d.viajesTotal)} · {textoToneladasRg(d.toneladasTotal)}
       </Text>
       <Text style={{ fontSize: 12, fontWeight: '700', marginTop: 2, color: cuadra ? colors.success : colors.warning }}>
         {cuadra ? '✅ Empresas y frentes suman el total.' : '⚠️ Las sumas no cuadran con el total (mira los avisos).'}
       </Text>
-      <TablaReporte titulo="Por empresa" filas={d.empresas} />
-      <TablaReporte titulo="Por frente" filas={d.frentes} />
+      {sep.tieneProductos ? (
+        <>
+          <TablaReporte titulo="📥 Por empresa — Entradas (Escombros)" filas={sep.empresasEntrada} />
+          <TablaReporte titulo="📤 Por empresa — Salidas (Procesado)" filas={sep.empresasSalida} />
+          {sep.empresasFerroso.length > 0 ? <TablaReporte titulo="🔩 Por empresa — Ferroso" filas={sep.empresasFerroso} /> : null}
+          <TablaReporte titulo="📥 Por frente — Entradas (Escombros)" filas={sep.frentesEntrada} />
+          <TablaReporte titulo="📤 Por frente — Salidas (Procesado)" filas={sep.frentesSalida} />
+          {sep.frentesFerroso.length > 0 ? <TablaReporte titulo="🔩 Por frente — Ferroso" filas={sep.frentesFerroso} /> : null}
+        </>
+      ) : (
+        <>
+          <TablaReporte titulo="Por empresa" filas={d.empresas} />
+          <TablaReporte titulo="Por frente" filas={d.frentes} />
+        </>
+      )}
     </View>
   );
 }
