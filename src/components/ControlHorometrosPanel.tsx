@@ -27,6 +27,7 @@ import { useTheme } from '../theme/ThemeContext';
 import { spacing, radius } from '../theme';
 import { caracasBusinessToday } from '../lib/caracasDay';
 import { exportPdf, pdfDocument } from '../lib/pdf';
+import { exportControlMaquinariaExcel } from '../lib/controlMaquinariaExcel';
 import { LecturaTrabajo } from '../lib/horometroTrabajo';
 import { cargarLecturasHorometro } from '../lib/horometroTrabajoDb';
 import {
@@ -126,6 +127,7 @@ export function ControlHorometrosPanel({ visible, onClose, canEdit, puedeCorregi
   const [opciones, setOpciones] = useState<OpcionesPagoHorometro>({ ...OPCIONES_PAGO_HOROMETRO });
   const [logos, setLogos] = useState<Logos>({ bcv: true, sos: true, golden: false, renace: false, jhenzaen: false });
   const [pdfBusy, setPdfBusy] = useState(false);
+  const [excelBusy, setExcelBusy] = useState(false);
 
   const rangoInvalido = hasta < desde;
 
@@ -317,6 +319,44 @@ export function ControlHorometrosPanel({ visible, onClose, canEdit, puedeCorregi
       toast.error(`No se pudo generar el PDF: ${String(e?.message ?? e)}`);
     } finally {
       setPdfBusy(false);
+    }
+  };
+
+  const descargarExcel = async () => {
+    if (excelBusy || !filas.length) return;
+    setExcelBusy(true);
+    try {
+      const fechas = Array.from(new Set(filas.flatMap((f) => (f.dias || []).map((d: any) => String(d.fecha).slice(0, 10))))).sort();
+      const rows = filas.map((f, idx) => ({
+        identificador: (f.maquina as any).identificador ?? '',
+        numero: idx + 1,
+        status: '',
+        equipo: f.maquina.code || '',
+        modelo: [f.maquina.marca, f.maquina.modelo].filter(Boolean).join(' ') || '',
+        serialPlaca: f.maquina.placa || f.maquina.serial || '',
+        clasificacion: f.maquina.clasificacion || '',
+        empresa: f.maquina.empresa || '',
+        encargado: f.maquina.encargado || '',
+        ubicacion: '',
+        fechaLlegada: '',
+        precioHora: f.precioVigente ?? null,
+        precioJornada: f.precioVigente != null ? Math.round(Number(f.precioVigente) * 12 * 100) / 100 : null,
+        dias: (f.dias || []).map((d: any) => ({ fecha: String(d.fecha).slice(0, 10), dia: Number(d.horas) || 0, noche: 0 })),
+      }));
+      const nombre = `Control Horometros ${dmy(desde)} a ${dmy(hasta)}${filtrado ? ' (filtrado)' : ''}`.replace(/\//g, '-');
+      const ok = await exportControlMaquinariaExcel({
+        titulo: 'Control de Horómetros / Jornada',
+        rangoLabel: `${dmy(desde)} al ${dmy(hasta)}`,
+        corteLabel: `CORTE ${dmy(desde)} al ${dmy(hasta)}`,
+        filas: rows,
+        fechas,
+        nombreArchivo: nombre,
+      });
+      if (!ok) toast.error('La exportación a Excel está disponible en la versión web.');
+    } catch (e: any) {
+      toast.error(`No se pudo generar el Excel: ${String(e?.message ?? e)}`);
+    } finally {
+      setExcelBusy(false);
     }
   };
 
@@ -547,6 +587,10 @@ export function ControlHorometrosPanel({ visible, onClose, canEdit, puedeCorregi
             <TouchableOpacity onPress={descargarPdf} disabled={pdfBusy || !filas.length}
               style={{ marginTop: spacing.sm, backgroundColor: colors.brand, borderRadius: radius.md, padding: spacing.md, alignItems: 'center', opacity: pdfBusy || !filas.length ? 0.5 : 1 }}>
               <Text style={{ color: colors.brandContrast, fontWeight: '800' }}>{pdfBusy ? 'Generando…' : '📄 PDF del pago por horómetro'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={descargarExcel} disabled={excelBusy || !filas.length}
+              style={{ marginTop: spacing.sm, backgroundColor: '#217346', borderRadius: radius.md, padding: spacing.md, alignItems: 'center', opacity: excelBusy || !filas.length ? 0.5 : 1 }}>
+              <Text style={{ color: '#fff', fontWeight: '800' }}>{excelBusy ? 'Generando Excel…' : '📥 Exportar Excel (formato oficial)'}</Text>
             </TouchableOpacity>
           </Plegable>
 

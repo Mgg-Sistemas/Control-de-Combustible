@@ -6,6 +6,7 @@ import { ConfigBanner } from '../components/ConfigBanner';
 import { supabase, selectAllRows } from '../lib/supabase';
 import { nextRtInstanceId } from '../hooks/useRealtime';
 import { exportPdf, pdfDocument, dateRangeLabel } from '../lib/pdf';
+import { exportControlMaquinariaExcel } from '../lib/controlMaquinariaExcel';
 import { elapsedSince } from '../lib/time';
 import { turnoH, workedFromShifts, horasTurnoDelDia } from '../lib/hours';
 import { norm, onlyDecimal, onlyDigits, cmpText } from '../lib/text';
@@ -226,6 +227,7 @@ export default function ControlMaquinariaScreen({ navigation, route }: any) {
   const [summaryOpen, setSummaryOpen] = useState(false); // panel de chips del reporte resumen
   const [sumFrom, setSumFrom] = useState(PERIODO_INICIO); // rango editable del reporte resumen
   const [sumTo, setSumTo] = useState(PERIODO_CORTE);
+  const [sumMachineQ, setSumMachineQ] = useState('');
   const [priceFor, setPriceFor] = useState<Machinery | null>(null); // máquina cuyo precio/hora se edita
   const [priceInput, setPriceInput] = useState('');
   const [priceFrom, setPriceFrom] = useState(''); // rango de fechas al que aplica el precio
@@ -1137,6 +1139,78 @@ export default function ControlMaquinariaScreen({ navigation, route }: any) {
     await exportPdf(html, sumFile);
   };
 
+  const exportarExcelJornada = async (scope: string, fromArg: string = sumFrom, toArg: string = sumTo, machineId?: string | null) => {
+    const from = fromArg <= toArg ? fromArg : toArg;
+    const to = fromArg <= toArg ? toArg : fromArg;
+    const allRounds = await selectAllRows('machine_rounds', 'machinery_id, round_date, day_hours, night_hours, hours_stopped, overtime_hours, frozen_price, jornada_start_at, jornada_shift', (q) => q.gte('round_date', from).lte('round_date', to));
+    const byMD = new Map<string, any>();
+    (allRounds ?? []).forEach((b: any) => { byMD.set(`${b.machinery_id}|${b.round_date}`, b); });
+
+    const inScope = machines.filter((m) => {
+      if (machineId) return m.id === machineId;
+      const okScope = scope === '__all__' ? true : scope === '__none__' ? !m.company_id : m.company_id === scope;
+      return okScope && inEncargado(m);
+    });
+
+    // dates list
+    const dates: string[] = [];
+    const d0 = new Date(`${from}T00:00:00`);
+    const d1 = new Date(`${to}T00:00:00`);
+    for (let d = new Date(d0); d <= d1 && dates.length <= 62; d.setDate(d.getDate() + 1)) {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const da = String(d.getDate()).padStart(2, '0');
+      dates.push(`${y}-${m}-${da}`);
+    }
+
+    const rows = inScope.map((m, idx) => {
+      const dias = dates.map((fecha) => {
+        const b = byMD.get(`${m.id}|${fecha}`);
+        const turno = b ? horasTurnoDelDia(b, fecha) : { dia: 0, noche: 0, trabajadas: 0 };
+        return { fecha, dia: Number(turno.dia) || 0, noche: Number(turno.noche) || 0 };
+      });
+      const worked = dias.reduce((s, x) => s + (Number(x.dia) || 0) + (Number(x.noche) || 0), 0);
+      const precioJornada = m.price_per_hour != null ? Number(m.price_per_hour) : 0;
+      const precioHora = precioJornada ? precioJornada / 12 : null;
+      return {
+        identificador: (m as any).identifier ?? (m as any).identificador ?? '',
+        numero: idx + 1,
+        status: (m as any).status ?? (m as any).estado ?? '',
+        equipo: m.code || '',
+        modelo: (m as any).tipo || (m as any).modelo || '',
+        serialPlaca: m.serial || (m as any).plate || '',
+        clasificacion: (m as any).clasificacion || '',
+        empresa: m.company_id ? (companies[m.company_id] ?? '') : '',
+        encargado: (m as any).encargado || '',
+        ubicacion: (m as any).ubicacion || '',
+        fechaLlegada: (m as any).fecha_llegada || '',
+        precioHora,
+        precioJornada: precioJornada || null,
+        dias,
+        _worked: worked,
+      };
+    })
+    // keep machines with activity or when filtering a specific machine; otherwise skip empty to reduce noise
+    .filter((r) => machineId ? true : r._worked > 0)
+    .map(({ _worked, ...r }) => r);
+
+    const empresaNombre = machineId
+      ? (machines.find((x) => x.id === machineId)?.code || 'Maquina')
+      : (scope !== '__all__' && scope !== '__none__' ? (companies[scope] ?? 'Empresa') : 'General');
+    const rng = dateRangeLabel(from, to);
+    const ok = await exportControlMaquinariaExcel({
+      titulo: 'Detalles de jornada y Maquinaria',
+      rangoLabel: rng,
+      corteLabel: `CORTE ${rng}`,
+      filas: rows,
+      fechas: dates,
+      nombreArchivo: `Control Jornada ${empresaNombre} ${rng}`,
+    });
+    if (!ok) {
+      setNotice('La exportación a Excel está disponible en la versión web.');
+    }
+  };
+
   // Reporte tipo CALENDARIO: días como columnas, empresas como filas. Cada celda = nº de
   // equipos de esa empresa que trabajaron ese día. Última columna = total de equipos de la
   // empresa que trabajaron en el rango. scope: '__all__' | '__none__' | company_id.
@@ -1872,12 +1946,22 @@ export default function ControlMaquinariaScreen({ navigation, route }: any) {
                 { label: '− 1 día', fn: () => setSumTo((t) => addDaysISO(t, -1)) },
                 { label: '+ 1 día', fn: () => setSumTo((t) => addDaysISO(t, 1)) },
                 { label: '+ 1 semana', fn: () => setSumTo((t) => addDaysISO(t, 7)) },
+                { label: 'Día específico', fn: () => setSumTo(sumFrom) },
               ].map((b) => (
                 <TouchableOpacity key={b.label} onPress={b.fn} style={{ paddingVertical: spacing.xs, paddingHorizontal: spacing.sm, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceAlt }}>
                   <Text style={{ color: colors.text, fontSize: 12 }}>{b.label}</Text>
                 </TouchableOpacity>
               ))}
             </View>
+            <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>Maquinaria específica (opcional, código/placa/serial)</Text>
+            <TextInput
+              value={sumMachineQ}
+              onChangeText={setSumMachineQ}
+              placeholder="Ej: 320, CAT0320..., A25BE0M"
+              placeholderTextColor={colors.muted}
+              style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, color: colors.text, marginBottom: spacing.sm }}
+            />
+            <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 6, fontWeight: '700' }}>PDF (resumen)</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
               {([{ label: '📊 General', value: '__all__' }, ...companyOptions
                 .filter((o) => o.value !== '__all__' && o.count > 0)
@@ -1891,6 +1975,28 @@ export default function ControlMaquinariaScreen({ navigation, route }: any) {
                   <Text style={{ color: chip.value === '__all__' ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 13 }}>{chip.label}</Text>
                 </TouchableOpacity>
               ))}
+            </View>
+
+            <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, marginBottom: 6, fontWeight: '700' }}>Excel (formato oficial jornada/horómetro)</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
+              <TouchableOpacity
+                onPress={() => {
+                  const q = sumMachineQ.trim().toLowerCase();
+                  const mId = q ? (machines.find((m) => [m.code, m.serial, (m as any).plate, (m as any).modelo, (m as any).tipo, (m as any).identifier].filter(Boolean).some((v) => String(v).toLowerCase().includes(q)))?.id ?? null) : null;
+                  exportarExcelJornada(mId ? '__all__' : (companyFilter || '__all__'), sumFrom, sumTo, mId);
+                }}
+                activeOpacity={0.7}
+                style={{ paddingVertical: spacing.sm, paddingHorizontal: spacing.md, borderRadius: radius.pill, borderWidth: 1, borderColor: '#217346', backgroundColor: '#217346' }}
+              >
+                <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>📥 Excel {sumMachineQ.trim() ? '(maquinaria filtrada)' : '(empresa/rango)'}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => exportarExcelJornada('__all__', sumFrom, sumTo, null)}
+                activeOpacity={0.7}
+                style={{ paddingVertical: spacing.sm, paddingHorizontal: spacing.md, borderRadius: radius.pill, borderWidth: 1, borderColor: '#217346', backgroundColor: colors.surfaceAlt }}
+              >
+                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>📥 Excel general</Text>
+              </TouchableOpacity>
             </View>
 
             {/* Reporte tipo CALENDARIO: empresas que trabajaron y nº de equipos por día. */}
