@@ -194,14 +194,13 @@ export function BloquePatios({ sitio, nivel, fecha, reporte, cargandoReporte, er
   //    espera. Con el último bueno de ese mismo día, se compara contra él.
   const sinReporteVisible = !reporte;
   const resRg = reporte ? resumenEntradaSalidaReporte(reporte) : null;
-  const viajesEntradaRg = reporte
-    ? (resRg?.tieneProductos ? resRg.escombros.viajes : (reporte.viajesTotal ?? null))
-    : null;
   const comparacion = errorReporte && sinReporteVisible
     ? `Patios ${fmtEntero(suma)} · no se pudo cargar el Reporte General`
     : cargandoReporte && sinReporteVisible
       ? `Patios ${fmtEntero(suma)} · cargando el Reporte General…`
-      : textoPatiosVsReporte(suma, viajesEntradaRg, !!reporte);
+      : resRg?.tieneProductos
+        ? textoPatiosVsReporte(suma, resRg.escombros.viajes, !!reporte)
+        : textoPatiosVsReporte(suma, reporte?.viajesTotal ?? null, !!reporte);
   const botonReintentar = {
     alignSelf: 'flex-start' as const, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm,
     paddingHorizontal: spacing.sm, paddingVertical: 4, backgroundColor: colors.surface,
