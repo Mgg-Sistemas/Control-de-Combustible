@@ -491,7 +491,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     [allReqs]
   );
   // Filtro por estatus del requerimiento (enfocado en la gestión de la analista de Compras + seguimiento de Por Pagar / Almacén).
-  const [filterStatus, setFilterStatus] = useState<'todos' | 'sin_proveedor' | 'sin_precio' | 'aclaratoria_solicitada' | 'listo_por_pagar' | 'pendiente' | 'esperando_aprobacion_gg' | 'aprobado' | 'esperando_recepcion' | 'rechazado' | 'recibido' | 'despachado' | 'entrega_directa' | 'sin_factura'>('todos');
+  const [filterStatus, setFilterStatus] = useState<'todos' | 'sin_proveedor' | 'sin_precio' | 'aclaratoria_solicitada' | 'listo_por_pagar' | 'pendiente' | 'esperando_aprobacion_gg' | 'aprobado' | 'esperando_recepcion' | 'rechazado' | 'recibido' | 'despachado' | 'entrega_directa' | 'sin_factura' | 'con_factura'>('todos');
   // Filtro por nivel de prioridad (alta, media, baja)
   const [filterPrioridad, setFilterPrioridad] = useState<'todas' | PrioridadCompra>('todas');
   const faltaPrecioDe = (r: InventoryRequirement) => r.items.some((it) => !(Number(it.est_price) > 0));
@@ -4557,6 +4557,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
           { k: 'rechazado', label: '❌ Rechazados', color: '#DC2626' },
           { k: 'despachado', label: '📤 Despachados', color: '#0284C7' },
           { k: 'sin_factura', label: '🧾 Sin Factura', color: '#B45309' },
+          { k: 'con_factura', label: '✅ Con Factura', color: '#15803D' },
         ] as const).map((f) => {
           const on = filterStatus === f.k;
           const n = f.k === 'todos'
@@ -4594,11 +4595,13 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                           ? reqsPorEmpresa.filter((r) => r.status === 'recibido' && !esRequerimientoDespachado(r) && !esEntregaDirecta(r)).length
                           : f.k === 'entrega_directa'
                             ? reqsPorEmpresa.filter((r) => r.status === 'recibido' && esEntregaDirecta(r)).length
-                            : f.k === 'despachado'
-                              ? reqsPorEmpresa.filter((r) => esRequerimientoDespachado(r)).length
-                              : f.k === 'sin_factura'
-                                ? reqsPorEmpresa.filter((r) => extraerFactura(r) === null).length
-                                : reqsPorEmpresa.filter((r) => r.status === f.k).length;
+                               : f.k === 'despachado'
+                                 ? reqsPorEmpresa.filter((r) => esRequerimientoDespachado(r)).length
+                                 : f.k === 'sin_factura'
+                                   ? reqsPorEmpresa.filter((r) => extraerFactura(r) === null).length
+                                   : f.k === 'con_factura'
+                                     ? reqsPorEmpresa.filter((r) => extraerFactura(r) !== null).length
+                                     : reqsPorEmpresa.filter((r) => r.status === f.k).length;
           return (
             <TouchableOpacity key={f.k} onPress={() => setFilterStatus(f.k)} style={{ borderWidth: 1.5, borderColor: f.color, backgroundColor: on ? f.color : 'transparent', borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 5 }}>
               <Text style={{ color: on ? '#fff' : f.color, fontWeight: '800', fontSize: 12 }}>{f.label} ({n})</Text>
@@ -4695,6 +4698,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
             if (filterStatus === 'entrega_directa') return r.status === 'recibido' && esEntregaDirecta(r);
             if (filterStatus === 'despachado') return esRequerimientoDespachado(r);
             if (filterStatus === 'sin_factura') return extraerFactura(r) === null;
+            if (filterStatus === 'con_factura') return extraerFactura(r) !== null;
             return r.status === filterStatus;
           })
           .filter((r) => !reqDateFrom || r.created_at.slice(0, 10) >= reqDateFrom)
@@ -4892,8 +4896,8 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                   ) : (
                                     <Pill label={estDinamico.label} color={estDinamico.color} />
                                   )}
-                                  {faltaPrecio && estDinamico.codigo !== 'esperando_cotizacion' ? <Pill label="💲 Falta Precio" color={colors.danger} /> : null}
-                                  {!extraerFactura(r) ? <Pill label="🧾 Sin Factura" color="#B45309" /> : null}
+                                    {faltaPrecio && estDinamico.codigo !== 'esperando_cotizacion' ? <Pill label="💲 Falta Precio" color={colors.danger} /> : null}
+                                    {!extraerFactura(r) ? <Pill label="🧾 Sin Factura" color="#B45309" /> : <Pill label="✅ Con Factura" color="#15803D" />}
                                   {esPrioridadCompra(r.prioridad) ? <Pill label={`Prioridad ${PRIORIDAD_COMPRA_INFO[r.prioridad].label}`} color={colorPrioridad(colors, r.prioridad).text} /> : null}
                                   {r.status === 'pendiente' && estDinamico.codigo === 'esperando_pago' && (canWrite || puedeAprobarRequerimientos || isAdmin) ? (
                                     <TouchableOpacity
