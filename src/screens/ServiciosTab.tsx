@@ -65,6 +65,8 @@ import {
   type FiltroFacturaServicio,
 } from '../lib/serviciosFacturas';
 import { ComprasViewToggle, useComprasVista } from '../components/compras/ComprasViewToggle';
+import { PlanPagoModal } from '../components/PlanPagoModal';
+import { PLAN_PAGO_ACTIVO, PlanPago, normalizarPlan, lineaParte } from '../lib/planPago';
 import { ComprasListaTable } from '../components/compras/ComprasListaTable';
 import { ComprasDetalleModal } from '../components/compras/ComprasDetalleModal';
 import { OrdenVistaItem, construirFilasLista } from '../lib/comprasVista';
@@ -229,6 +231,8 @@ export function ServiciosTab({
   const [enviarPorPagar, setEnviarPorPagar] = useState(true);
   const [vencePorPagar, setVencePorPagar] = useState('');
   const [note, setNote] = useState('');
+  const [planPago, setPlanPago] = useState<PlanPago | null>(null);
+  const [planModalOpen, setPlanModalOpen] = useState(false);
   const [items, setItems] = useState<ServicioItem[]>([{ ...BLANK }]);
   const [factura, setFactura] = useState<{ url: string; kind: 'image' | 'pdf'; name: string } | null>(null);
   const [subiendo, setSubiendo] = useState(false);
@@ -320,6 +324,7 @@ export function ServiciosTab({
     setEnviarPorPagar(true);
     setVencePorPagar('');
     setNote('');
+    setPlanPago(null);
     setItems([{ ...BLANK }]);
     setCrudo({});
     setFactura(null);
@@ -348,6 +353,7 @@ export function ServiciosTab({
     setEnviarPorPagar(ctaVinc ? ctaVinc.estado !== 'anulada' : Boolean(s.supplier_id));
     setVencePorPagar(ctaVinc?.fecha_vencimiento ?? '');
     setNote(limpiarTagsInternosNotaSrv(s.note));
+    setPlanPago(normalizarPlan((ctaVinc as any)?.plan_pago ?? null));
     setItems(
       (s.items && s.items.length ? s.items : [{ ...BLANK }]).map((it) => ({
         ...BLANK,
@@ -515,8 +521,11 @@ export function ServiciosTab({
       factura_url: string | null;
       note: string | null;
     },
-    vencimientoOpt?: string | null,
+    opts?: string | null | { vencimiento?: string | null; planPago?: PlanPago | null; planPagoTouched?: boolean },
   ): Promise<{ ok: boolean; error?: string; pagada?: boolean }> => {
+    const vencimientoOpt = typeof opts === 'string' || opts == null ? (opts ?? null) : (opts.vencimiento ?? null);
+    const planPagoOpt = typeof opts === 'object' && opts !== null ? (opts as any).planPago : undefined;
+    const planPagoTouched = typeof opts === 'object' && opts !== null ? Boolean((opts as any).planPagoTouched) : false;
     const montoTotal = Math.round((Number(srv.total) || 0) * 100) / 100;
     if (!(montoTotal > 0)) return { ok: false, error: 'El monto total debe ser mayor a $0 para enviar a Por Pagar.' };
     if (!srv.supplier_id) return { ok: false, error: 'Debes elegir un proveedor o mecánico para enviar a Por Pagar.' };
@@ -591,6 +600,7 @@ export function ServiciosTab({
 
     const venceFinal =
       vencimientoOpt !== undefined ? vencimientoOpt || null : cuentaExistente?.fecha_vencimiento || null;
+    const planPagoPatch = planPagoTouched ? { plan_pago: planPagoOpt ?? null } : {};
 
     if (cuentaExistente) {
       if (cuentaExistente.estado === 'pagada') {
@@ -631,6 +641,7 @@ export function ServiciosTab({
           estado: cuentaExistente.estado === 'anulada' ? 'pendiente' : cuentaExistente.estado,
           nota: notaCxp || null,
           updated_at: new Date().toISOString(),
+          ...planPagoPatch,
         })
         .eq('id', cuentaExistente.id)
         .select('id');
@@ -659,6 +670,7 @@ export function ServiciosTab({
         estado: 'pendiente',
         nota: notaCxp || null,
         created_by: session?.user?.id ?? null,
+        ...planPagoPatch,
       })
       .select('id');
     if (error) return { ok: false, error: error.message };
@@ -784,7 +796,7 @@ export function ServiciosTab({
           code: filaGuardada.code || editingCode || 'SRV',
           ...payload,
         },
-        vencePorPagar.trim() || null,
+        { vencimiento: vencePorPagar.trim() || null, planPago, planPagoTouched: true },
       );
       if (!syncRes.ok) errorCxp = syncRes.error;
     }
@@ -1486,7 +1498,10 @@ export function ServiciosTab({
                       </TouchableOpacity>
                     ) : null}
                   </View>
-                  {condSrv || notaSrv ? (
+                  {(() => {
+                    const planCta = normalizarPlan((cta as any)?.plan_pago ?? null);
+                    if (!condSrv && !notaSrv && !planCta) return null;
+                    return (
                     <View style={{ marginTop: 5, paddingHorizontal: 8, paddingVertical: 4, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt, borderLeftWidth: 3, borderLeftColor: condSrv ? colors.accent : colors.brand, gap: 2 }}>
                       {condSrv ? (
                         <Text style={{ color: colors.text, fontSize: 11.5 }}>
@@ -1500,8 +1515,17 @@ export function ServiciosTab({
                           {notaSrv}
                         </Text>
                       ) : null}
+                      {planCta?.partes?.length ? (
+                        <View style={{ marginTop: 2, gap: 1 }}>
+                          <Text style={{ color: colors.brandText, fontSize: 11.5, fontWeight: '800' }}>📋 Plan de pago:</Text>
+                          {planCta.partes.map((p, i) => (
+                            <Text key={p.id || i} style={{ color: colors.text, fontSize: 11.5 }}>{i + 1}) {lineaParte(p, Number(s.alicuota_iva) || null)}</Text>
+                          ))}
+                        </View>
+                      ) : null}
                     </View>
-                  ) : null}
+                    );
+                  })()}
                 </View>
               }
               detail={
@@ -2212,6 +2236,24 @@ export function ServiciosTab({
                   {input(vencePorPagar, setVencePorPagar, 'Sin fecha = no vence')}
                 </View>
               ) : null}
+
+              {PLAN_PAGO_ACTIVO ? (
+                <View style={{ marginTop: spacing.sm, padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceAlt, gap: 4 }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                    <Text style={{ color: colors.text, fontWeight: '900', fontSize: 12 }}>📋 Plan de pago</Text>
+                    <TouchableOpacity onPress={() => setPlanModalOpen(true)}>
+                      <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>{planPago ? '✏️ Editar' : '+ Definir cómo se paga'}</Text>
+                    </TouchableOpacity>
+                  </View>
+                  {planPago?.partes?.length ? planPago.partes.map((p, i) => (
+                    <Text key={p.id || i} style={{ color: colors.text, fontSize: 12 }}>
+                      {i + 1}) {lineaParte(p, Number(alicuotaIva) > 0 ? Number(alicuotaIva) : null)}
+                    </Text>
+                  )) : (
+                    <Text style={{ color: colors.muted, fontSize: 11 }}>Sin plan: se paga todo junto. Defínelo si una parte va en Bs y otra en $, USDT o Zelle.</Text>
+                  )}
+                </View>
+              ) : null}
             </Card>
 
             <Card>
@@ -2798,6 +2840,19 @@ export function ServiciosTab({
           </View>
         </View>
       </Modal>
+
+      {planModalOpen ? (
+        <PlanPagoModal
+          visible
+          titulo={editingCode || 'Servicio'}
+          totalUsd={Number(totalConIvaForm) || 0}
+          alicuotaIva={Number(alicuotaIva) > 0 ? Number(alicuotaIva) : null}
+          planInicial={planPago}
+          tasaBcv={null}
+          onGuardar={async (plan) => { setPlanPago(plan); return true; }}
+          onClose={() => setPlanModalOpen(false)}
+        />
+      ) : null}
     </Screen>
   );
 }

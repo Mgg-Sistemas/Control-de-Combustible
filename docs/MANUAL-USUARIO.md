@@ -2406,6 +2406,8 @@ trabajando. Cada inspector entra con su usuario (**rol inspector**) y su pantall
 > va el abono y la cuenta muestra ✅ en las partes pagadas. El mensaje y el PDF de pago muestran **«💳 Forma de pago»**
 > con cada parte y solo los datos bancarios de los métodos que se usan. Una cuenta ya pagada no cambia de plan.
 >
+> **📋 Plan de pago también en Servicios y Aires Acondicionados** *(04/12/2026)*. En **Compras → 🧰 Servicios y Mano de Obra** y en **❄️ Aires Acondicionados y Servicios** ahora puedes definir/editar el plan de pago desde el mismo formulario (el mismo selector de Por Pagar). Al guardar/sincronizar con Cuentas por Pagar, el plan se guarda en la cuenta y queda sincronizado: lo que definas en el servicio/aire se ve en Por Pagar, y lo que ya exista en la cuenta se carga al editar.
+>
 > **💱 La «Forma de pago» siempre usa la tasa del día** *(26/11/2026)*. Antes el WhatsApp y el PDF podían salir con la
 > tasa guardada el día anterior aunque la pantalla dijera «actualizado a hoy». Ahora, al abrir **«📲 Mensaje / PDF
 > de pago»**, las partes que se pagan en Bs con tasa **BCV** se recalculan solas con la tasa de hoy, y lo mismo se ve

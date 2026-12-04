@@ -70,6 +70,8 @@ import {
   cuentaEsDelServicioAc,
   urlAdjuntoAcSegura,
 } from '../lib/airesAcondicionados';
+import { PlanPagoModal } from '../components/PlanPagoModal';
+import { PLAN_PAGO_ACTIVO, PlanPago, normalizarPlan, lineaParte } from '../lib/planPago';
 
 // 31-oct-2026: host del Storage del proyecto; solo se abren adjuntos de ahí.
 const SUPABASE_URL_AC = process.env.EXPO_PUBLIC_SUPABASE_URL ?? '';
@@ -643,6 +645,8 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
   const [maintEnviarCxp, setMaintEnviarCxp] = useState(true);
   const [maintVenceCxp, setMaintVenceCxp] = useState('');
   const [maintPresupuestos, setMaintPresupuestos] = useState<FormatoAdjunto[]>([]);
+  const [maintPlanPago, setMaintPlanPago] = useState<PlanPago | null>(null);
+  const [planModalOpen, setPlanModalOpen] = useState(false);
   const [subiendoFactura, setSubiendoFactura] = useState(false);
   const [subiendoHistId, setSubiendoHistId] = useState<string | null>(null);
   const [previewDoc, setPreviewDoc] = useState<{ url: string; kind: 'image' | 'pdf'; name: string } | null>(null);
@@ -720,7 +724,7 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
       factura_name?: string | null;
       note: string | null;
     },
-    opts?: { vencimiento?: string | null; presupuestos?: FormatoAdjunto[]; alicuotaIva?: number | null },
+    opts?: { vencimiento?: string | null; presupuestos?: FormatoAdjunto[]; alicuotaIva?: number | null; planPago?: PlanPago | null; planPagoTouched?: boolean },
   ): Promise<{ ok: boolean; error?: string; estadoCuenta?: string }> => {
     const montoTotal = Math.round((Number(srv.total) || 0) * 100) / 100;
     if (!(montoTotal > 0)) return { ok: true };
@@ -813,6 +817,9 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
       opts?.vencimiento !== undefined
         ? opts.vencimiento || null
         : cuentaExistente?.fecha_vencimiento || null;
+    const planPagoPatch = opts?.planPagoTouched
+      ? { plan_pago: opts?.planPago ?? null }
+      : {};
 
     if (cuentaExistente) {
       if (cuentaExistente.estado === 'pagada') {
@@ -843,6 +850,7 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
           fecha_emision: srv.service_date || hoy,
           fecha_vencimiento: venceFinal,
           nota: notaCxp || null,
+          ...planPagoPatch,
         })
         .eq('id', cuentaExistente.id)
         .select('id');
@@ -864,6 +872,7 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
       estado: 'pendiente',
       nota: notaCxp || null,
       created_by: session?.user?.id ?? null,
+      ...planPagoPatch,
     }).select('id');
     if (error) return { ok: false, error: error.message };
     if (!filasIns || filasIns.length === 0) return { ok: false, error: SIN_PERMISO_CXP };
@@ -979,6 +988,7 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
     setMaintEnviarCxp(true);
     setMaintVenceCxp('');
     setMaintPresupuestos([]);
+    setMaintPlanPago(null);
     setMaintOpen(true);
   };
 
@@ -1064,6 +1074,7 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
     setMaintEnviarCxp(true);
     setMaintVenceCxp(cuentaVinc?.fecha_vencimiento ? cuentaVinc.fecha_vencimiento.slice(0, 10) : '');
     setMaintPresupuestos(presupuestosCargados);
+    setMaintPlanPago(normalizarPlan((cuentaVinc as any)?.plan_pago ?? null));
     setMaintOpen(true);
   };
 
@@ -1354,6 +1365,8 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
             vencimiento: maintVenceCxp.trim() || null,
             presupuestos: maintPresupuestos,
             alicuotaIva: alicuotaIvaMaint,
+            planPago: maintPlanPago,
+            planPagoTouched: true,
           },
         );
         if (!syncRes.ok) {
@@ -1416,6 +1429,8 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
           vencimiento: maintVenceCxp.trim() || null,
           presupuestos: maintPresupuestos,
           alicuotaIva: alicuotaIvaMaint,
+          planPago: maintPlanPago,
+          planPagoTouched: true,
         },
       );
       if (!syncRes.ok) {
@@ -1860,6 +1875,19 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
                                 📝 Nota: {h.notaServicio}
                               </Text>
                             ) : null}
+
+                            {(() => {
+                              const planCta = normalizarPlan((cuentaVinc as any)?.plan_pago ?? null);
+                              if (!planCta?.partes?.length) return null;
+                              return (
+                                <View style={{ marginTop: 2, gap: 1 }}>
+                                  <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '800' }}>📋 Plan de pago:</Text>
+                                  {planCta.partes.map((p, i) => (
+                                    <Text key={p.id || i} style={{ color: colors.text, fontSize: 11 }}>{i + 1}) {lineaParte(p, Number(h.alicuotaIva) || null)}</Text>
+                                  ))}
+                                </View>
+                              );
+                            })()}
 
                             {/* Presupuestos / Cotizaciones / Facturas adjuntas y botones de edición */}
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 4 }}>
@@ -2865,6 +2893,24 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
                 style={inputStyle}
               />
 
+              {PLAN_PAGO_ACTIVO ? (
+                <View style={{ marginTop: spacing.sm, padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceAlt, gap: 4 }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                    <Text style={{ color: colors.text, fontWeight: '900', fontSize: 12 }}>📋 Plan de pago</Text>
+                    <TouchableOpacity onPress={() => setPlanModalOpen(true)}>
+                      <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>{maintPlanPago ? '✏️ Editar' : '+ Definir cómo se paga'}</Text>
+                    </TouchableOpacity>
+                  </View>
+                  {maintPlanPago?.partes?.length ? maintPlanPago.partes.map((p, i) => (
+                    <Text key={p.id || i} style={{ color: colors.text, fontSize: 12 }}>
+                      {i + 1}) {lineaParte(p, alicuotaIvaMaint)}
+                    </Text>
+                  )) : (
+                    <Text style={{ color: colors.muted, fontSize: 11 }}>Sin plan: se paga todo junto. Defínelo si una parte va en Bs y otra en $, USDT o Zelle.</Text>
+                  )}
+                </View>
+              ) : null}
+
               <TouchableOpacity
                 onPress={() => setMaintEnviarCxp((v) => !v)}
                 style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: spacing.sm, paddingTop: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border }}
@@ -3032,6 +3078,19 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
           ) : null}
         </Screen>
       </Modal>
+
+      {planModalOpen ? (
+        <PlanPagoModal
+          visible
+          titulo={editingMaintCode || 'Mantenimiento A/C'}
+          totalUsd={Number(totalMaintCalc) || 0}
+          alicuotaIva={alicuotaIvaMaint}
+          planInicial={maintPlanPago}
+          tasaBcv={Number(tasaBcvActiva) > 0 ? Number(tasaBcvActiva) : null}
+          onGuardar={async (plan) => { setMaintPlanPago(plan); return true; }}
+          onClose={() => setPlanModalOpen(false)}
+        />
+      ) : null}
     </Screen>
   );
 }
