@@ -1994,3 +1994,47 @@ export function nombreArchivoConsolidado(desde: string, hasta: string, op: Opcio
     : op.sinPagos ? 'Reporte de horas trabajadas' : 'Reporte consolidado de pagos';
   return `${base} ${dmy(desde).replace(/\//g, '-')} a ${dmy(hasta).replace(/\//g, '-')}${sufijoArchivoConsolidado(op)}`;
 }
+
+
+/**
+ * Resuelve las horas DIA/NOCHE de un día para exportación consolidada.
+ * Respeta la regla del consolidado: prioridad horómetro y, si se activa,
+ * relleno con jornada solo en los turnos/días sin horómetro.
+ *
+ * Nota: cuando ambos turnos están cubiertos por horómetro y no hay desglose
+ * día/noche disponible, el total de horómetro se coloca en DIA para no inventar
+ * una división falsa.
+ */
+export function resolverHorasConsolidadoDia(input: {
+  horoDiaCubierto: boolean;
+  horoNocheCubierto: boolean;
+  horoHorasTotal: number;
+  jornadaSoloDiaHoras: number;
+  jornadaSoloNocheHoras: number;
+  rellenoAutomaticoDia: boolean;
+}): { dia: number; noche: number } {
+  const totalH = Math.max(0, Number(input.horoHorasTotal) || 0);
+  let horoDia = 0;
+  let horoNoche = 0;
+  if (input.horoDiaCubierto && input.horoNocheCubierto) {
+    horoDia = totalH;
+    horoNoche = 0;
+  } else if (input.horoDiaCubierto) {
+    horoDia = totalH;
+  } else if (input.horoNocheCubierto) {
+    horoNoche = totalH;
+  }
+
+  const jDia = Math.max(0, Number(input.jornadaSoloDiaHoras) || 0);
+  const jNoche = Math.max(0, Number(input.jornadaSoloNocheHoras) || 0);
+
+  if (input.rellenoAutomaticoDia) {
+    if (input.horoDiaCubierto && !input.horoNocheCubierto) return { dia: r2(horoDia), noche: r2(jNoche) };
+    if (!input.horoDiaCubierto && input.horoNocheCubierto) return { dia: r2(jDia), noche: r2(horoNoche) };
+    if (!input.horoDiaCubierto && !input.horoNocheCubierto) return { dia: r2(jDia), noche: r2(jNoche) };
+    return { dia: r2(horoDia), noche: r2(horoNoche) };
+  }
+
+  // Sin relleno: se mantiene horómetro (prioridad). Jornadas solas no rellenan.
+  return { dia: r2(horoDia), noche: r2(horoNoche) };
+}

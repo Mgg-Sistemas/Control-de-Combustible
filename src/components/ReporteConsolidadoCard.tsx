@@ -12,7 +12,7 @@
 //
 // QUIÉN LO VE: solo con el módulo «control_pagos» (nace cerrado): son montos de
 // facturación. Reportes está abierto a casi todos los roles y no sirve de candado.
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { esCamionDeViajes } from '../lib/equipos';
 import { View, Text, TouchableOpacity, TextInput, ScrollView } from 'react-native';
 import { useTheme } from '../theme/ThemeContext';
@@ -22,7 +22,8 @@ import { useAuth } from '../context/AuthContext';
 import { levelMeets } from '../lib/permissions';
 import { Toggle } from './CubicajeTab';
 import { DateField } from './DateField';
-import { pdfDocument, exportPdf } from '../lib/pdf';
+import { pdfDocument, exportPdf, dateRangeLabel } from '../lib/pdf';
+import { exportControlMaquinariaExcel } from '../lib/controlMaquinariaExcel';
 import { LOGOS_POR_DEFECTO, type LogosReporte } from '../lib/cubicaje';
 import { supabase, selectAllRows } from '../lib/supabase';
 // ⛏️ El frente VIGENTE de maquinaria (pegajoso desde el 19-oct): para agrupar
@@ -47,6 +48,7 @@ import {
   usd, cantTexto, categoriaDe, frenteDe, encargadoDe, type FilaConsolidada, type OpcionesConsolidado, type FuenteKey, type ModoFuente,
   type ViajeToneladas, type DiaCrudoConsolidado, MAX_DIAS_GRAFICO_CONSOLIDADO,
   indiceFrentesConsolidado, camionesConPeso, filasElegidas, esFilaCamionAcarreo,
+  resolverHorasConsolidadoDia,
 } from '../lib/reporteConsolidado';
 import { EDICION_RESUMEN_VACIA, edicionAlCambiarDeDia, type EdicionResumen, type TarjetaPropia } from '../lib/frentesReporte';
 import { caracasBusinessToday } from '../lib/caracasDay';
@@ -93,6 +95,9 @@ export function ReporteConsolidadoCard() {
   const [avisos, setAvisos] = useState<string[]>([]);
   const [cargando, setCargando] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
+  const [excelBusy, setExcelBusy] = useState(false);
+  const coberturaHoroRef = useRef<Map<string, any>>(new Map());
+  const desgloseJornadaRef = useRef<Map<string, any>>(new Map());
   const [buscaMaq, setBuscaMaq] = useState('');
   const [verMaquinas, setVerMaquinas] = useState(false);
   const [propiaTitulo, setPropiaTitulo] = useState('');
@@ -448,8 +453,12 @@ export function ReporteConsolidadoCard() {
         if (!(dias <= MAX_DIAS_GRAFICO_CONSOLIDADO)) {
           nuevosAvisos.push(`📈 El gráfico de barras diario sale hasta ${MAX_DIAS_GRAFICO_CONSOLIDADO} días por rango (la tabla diaria y la detección por turno siguen activas).`);
         }
+        coberturaHoroRef.current = coberturaHoro;
+        desgloseJornadaRef.current = desgloseJornada;
       } else {
         nuevosAvisos.push(`📅 El desglose diario y relleno por día/turno sale hasta ${MAX_DIAS_DESGLOSE_DIARIO} días por rango.`);
+        coberturaHoroRef.current = new Map();
+        desgloseJornadaRef.current = new Map();
       }
       setPorDia(porDiaNuevo);
       setCatalogoFrentes(Array.from(new Set([
@@ -466,6 +475,123 @@ export function ReporteConsolidadoCard() {
       setPorDia([]);
     } finally {
       setCargando(false);
+    }
+  };
+
+  const exportarExcel = async () => {
+    if (!filas || !rangoCalculado || excelBusy) return;
+    if (!porDia.length) {
+      toast.error('Primero calcula un rango de hasta 92 días. El Excel por día necesita ese cálculo.');
+      return;
+    }
+    const d1 = rangoCalculado.desde <= rangoCalculado.hasta ? rangoCalculado.desde : rangoCalculado.hasta;
+    const d2 = rangoCalculado.desde <= rangoCalculado.hasta ? rangoCalculado.hasta : rangoCalculado.desde;
+    const fechas: string[] = [];
+    const d0 = new Date(`${d1}T00:00:00`);
+    const dEnd = new Date(`${d2}T00:00:00`);
+    for (let d = new Date(d0); d <= dEnd; d.setDate(d.getDate() + 1)) {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const da = String(d.getDate()).padStart(2, '0');
+      fechas.push(`${y}-${m}-${da}`);
+    }
+    if (fechas.length === 0) { toast.error('Rango de fechas inválido.'); return; }
+    if (fechas.length > 62) {
+      toast.error('El rango es muy largo para este Excel (máximo 62 días). Elige un rango más corto, por ejemplo una semana o un mes.');
+      return;
+    }
+    setExcelBusy(true);
+    try {
+      // mapa por día/máquina con lo que el consolidado calculó
+      const porDiaMap = new Map<string, { cantHoro: number; cantJornada: number; turnos: any }>();
+      for (const dia of porDia) {
+        for (const f of (dia.filas ?? [])) {
+          porDiaMap.set(`${f.id}|${dia.jornada}`, {
+            cantHoro: Number((f.cant as any)?.horometros ?? 0) || 0,
+            cantJornada: Number((f.cant as any)?.jornadas ?? 0) || 0,
+            turnos: (f as any).turnos ?? null,
+          });
+        }
+      }
+
+      const base = filasElegidas(filas, opFull, porDia);
+      const rows = base.map((f, idx) => {
+        const diasRow = fechas.map((fecha) => {
+          const key = `${f.id}|${fecha}`;
+          const info = porDiaMap.get(key);
+          const cob = coberturaHoroRef.current.get(key);
+          const des = desgloseJornadaRef.current.get(key);
+          const turnos = info?.turnos;
+          const horoDiaCubierto = !!(turnos?.horoDiaCubierto ?? cob?.diaCubierto);
+          const horoNocheCubierto = !!(turnos?.horoNocheCubierto ?? cob?.nocheCubierto);
+          const horoHorasTotal = Number(info?.cantHoro ?? 0) || 0;
+          // horas de jornada disponibles por turno (si el día no tiene horómetro)
+          const jornadaSoloDiaHoras = Number(turnos?.jornadaSoloDiaHoras ?? des?.soloDiaHoras ?? 0) || 0;
+          const jornadaSoloNocheHoras = Number(turnos?.jornadaSoloNocheHoras ?? des?.soloNocheHoras ?? 0) || 0;
+          // caso día completo sin cobertura horómetro: usar jornada completa del día si existe
+          let jd = jornadaSoloDiaHoras;
+          let jn = jornadaSoloNocheHoras;
+          if (!horoDiaCubierto && !horoNocheCubierto) {
+            const cantJ = Number(info?.cantJornada ?? 0) || 0;
+            if (cantJ > 0 && jd + jn === 0) {
+              // no hay desglose por turno; poner total en día para no perder horas
+              jd = cantJ;
+              jn = 0;
+            } else if (cantJ > 0 && Math.abs((jd + jn) - cantJ) > 0.01) {
+              // mantener proporción conocida; si solo uno tiene valor, completar
+              if (jd > 0 && jn === 0) { jd = cantJ; }
+              else if (jn > 0 && jd === 0) { jn = cantJ; }
+            }
+          }
+          const r = resolverHorasConsolidadoDia({
+            horoDiaCubierto,
+            horoNocheCubierto,
+            horoHorasTotal,
+            jornadaSoloDiaHoras: jd,
+            jornadaSoloNocheHoras: jn,
+            rellenoAutomaticoDia: !!op.rellenoAutomaticoDia,
+          });
+          return { fecha, dia: r.dia, noche: r.noche };
+        });
+        const totalHoras = diasRow.reduce((s, x) => s + (Number(x.dia) || 0) + (Number(x.noche) || 0), 0);
+        return {
+          identificador: '',
+          numero: idx + 1,
+          status: '',
+          equipo: f.code || '',
+          modelo: [f.marca, f.modelo].filter(Boolean).join(' ') || '',
+          serialPlaca: f.placa || '',
+          clasificacion: f.categoria || '',
+          empresa: f.empresa || '',
+          encargado: (f as any).encargado || '',
+          ubicacion: (f as any).frente || '',
+          fechaLlegada: '',
+          precioHora: null as number | null,
+          precioJornada: null as number | null,
+          dias: diasRow,
+          _totalHoras: totalHoras,
+        };
+      }).filter((r) => r._totalHoras > 0).map(({ _totalHoras, ...r }, i) => ({ ...r, numero: i + 1 }));
+
+      if (!rows.length) {
+        toast.error('No hay horas para exportar en ese rango con los filtros/relleno seleccionados.');
+        return;
+      }
+
+      const rng = dateRangeLabel(d1, d2);
+      const ok = await exportControlMaquinariaExcel({
+        titulo: 'Consolidado de maquinaria (horómetro + jornada)',
+        rangoLabel: rng,
+        corteLabel: `CONSOLIDADO ${rng}${op.rellenoAutomaticoDia ? ' (con relleno jornada)' : ''}`,
+        filas: rows,
+        fechas,
+        nombreArchivo: `Consolidado Maquinaria ${rng}${op.rellenoAutomaticoDia ? ' con relleno jornada' : ''}`,
+      });
+      if (!ok) toast.error('La exportación a Excel está disponible en la versión web.');
+    } catch (e: any) {
+      toast.error(`No se pudo generar el Excel: ${String(e?.message ?? e)}`);
+    } finally {
+      setExcelBusy(false);
     }
   };
 
@@ -1002,6 +1128,13 @@ export function ReporteConsolidadoCard() {
         style={{ backgroundColor: colors.primary, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center', opacity: !filas || pdfBusy ? 0.5 : 1, marginTop: spacing.xs }}>
         <Text style={{ color: colors.primaryContrast, fontWeight: '800', fontSize: 13 }}>{pdfBusy ? 'Generando…' : '🖨️ Generar PDF del consolidado'}</Text>
       </TouchableOpacity>
+      <TouchableOpacity disabled={!filas || excelBusy} onPress={exportarExcel}
+        style={{ backgroundColor: '#217346', borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center', opacity: !filas || excelBusy ? 0.5 : 1, marginTop: spacing.xs }}>
+        <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>{excelBusy ? 'Generando Excel…' : `📥 Exportar Excel (formato oficial)${op.rellenoAutomaticoDia ? ' · con relleno jornada' : ''}`}</Text>
+      </TouchableOpacity>
+      <Text style={{ color: colors.muted, fontSize: 10, marginTop: 2 }}>
+        El Excel usa el rango calculado y respeta el check de relleno automático con jornada. Máximo 62 días.
+      </Text>
       <Text style={{ color: colors.muted, fontSize: 10 }}>
         Solo lee: no cambia precios, cierres ni viajes. Lo oculto no deja rastro en el papel; el nombre del archivo sí dice lo cambiado.
       </Text>
