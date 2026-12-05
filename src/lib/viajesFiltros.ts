@@ -361,3 +361,32 @@ export function coincideTique(folio: unknown, buscado: string | null): boolean {
   if (/^[0-9]+$/.test(buscado)) return !!dF && !!dB && Number(dF) === Number(dB);
   return f.includes(buscado) || (!!dF && !!dB && Number(dF) === Number(dB));
 }
+
+/** Valida que una cadena sea una fecha ISO real (AAAA-MM-DD). */
+export function esFechaISODia(iso: unknown): boolean {
+  const s = String(iso ?? '').trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(y, mo - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d;
+}
+
+/**
+ * Agrega un día específico al conjunto sin permitir vacíos ni fechas corruptas.
+ * Usado por «🎯 Días específicos» para evitar que el selector nativo web cierre
+ * el calendario al cambiar de mes o inserte "" al tocar «Borrar».
+ */
+export function agregarDiaEspecifico(
+  actual: ReadonlySet<string>,
+  iso: unknown,
+): { dias: Set<string>; estado: 'agregado' | 'duplicado' | 'invalido' } {
+  const limpia = String(iso ?? '').trim();
+  const next = new Set(actual);
+  if (!esFechaISODia(limpia)) return { dias: next, estado: 'invalido' };
+  if (next.has(limpia)) return { dias: next, estado: 'duplicado' };
+  next.add(limpia);
+  return { dias: next, estado: 'agregado' };
+}

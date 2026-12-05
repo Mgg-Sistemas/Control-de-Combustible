@@ -56,7 +56,7 @@ import {
 } from '../lib/ubicacionesObra';
 import { ViajesMaterialesBox } from '../components/ViajesMaterialesBox';
 import { datosDelCamion, folioDeTique, placaDeTique, empresaDeTique, tieneTique, SIN_DATO as SIN_DATO_TIQUE } from '../lib/tique';
-import { pasaFiltros, opcionesDeEje, conCatalogoOpciones, filtrarOpciones, marcadosFueraDelRango, etiquetaRangoViajes, tiqueBuscado, coincideTique, normalizaHora, pasaRangoHoras, textoRangoHoras, type ClavesViaje, type SeleccionFiltros, type EjeFiltro } from '../lib/viajesFiltros';
+import { pasaFiltros, opcionesDeEje, conCatalogoOpciones, filtrarOpciones, marcadosFueraDelRango, etiquetaRangoViajes, tiqueBuscado, coincideTique, normalizaHora, pasaRangoHoras, textoRangoHoras, agregarDiaEspecifico, type ClavesViaje, type SeleccionFiltros, type EjeFiltro } from '../lib/viajesFiltros';
 import { useTable } from '../hooks/useTable';
 import { ObrasListeros } from '../components/ObrasListeros';
 import { FrentesTrabajo, type CamionParaFrente, type DatosDelDiaFrente } from '../components/FrentesTrabajo';
@@ -2852,6 +2852,7 @@ export default function ViajesCamionesScreen() {
   const [rangeTo, setRangeTo] = useState(caracasBusinessToday());
   const [diasSel, setDiasSel] = useState<Set<string>>(new Set([caracasBusinessToday()]));
   const [diasPickOpen, setDiasPickOpen] = useState(false);
+  const [diaBorrador, setDiaBorrador] = useState(caracasBusinessToday());
   // ⏱️ RANGO DE HORAS Y MINUTOS (28-sep-2026, pedido): recorta los viajes de los
   // días elegidos a una franja horaria — de 08:00 a 10:15, o solo desde, o solo
   // hasta. Se aplica en `dateScopedRows` a propósito: chips, lista, resumen y
@@ -6984,15 +6985,34 @@ export default function ViajesCamionesScreen() {
                     </TouchableOpacity>
                   ))}
                   <TouchableOpacity
-                    onPress={() => setDiasPickOpen((o) => !o)}
+                    onPress={() => { setDiaBorrador((prev) => prev || todayISO); setDiasPickOpen((o) => !o); }}
                     style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, paddingHorizontal: spacing.sm, paddingVertical: 5 }}
                   >
-                    <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>+ agregar día</Text>
+                    <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>{diasPickOpen ? 'Cerrar calendario' : '+ agregar día'}</Text>
                   </TouchableOpacity>
                 </View>
                 {diasPickOpen ? (
-                  <View style={{ marginTop: spacing.xs }}>
-                    <DateField value={todayISO} onChange={(iso) => { setDiasSel((prev) => new Set(prev).add(iso)); setDiasPickOpen(false); }} />
+                  <View style={{ marginTop: spacing.xs, flexDirection: 'row', alignItems: 'center', gap: spacing.xs, flexWrap: 'wrap' }}>
+                    <View style={{ flex: 1, minWidth: 180 }}>
+                      <DateField value={diaBorrador} onChange={(iso) => setDiaBorrador(iso)} />
+                    </View>
+                    <TouchableOpacity
+                      onPress={() => {
+                        const res = agregarDiaEspecifico(diasSel, diaBorrador);
+                        if (res.estado === 'invalido') { toast.error('Elige una fecha válida antes de agregar.'); return; }
+                        if (res.estado === 'duplicado') { toast.info('Ese día ya está agregado.'); return; }
+                        setDiasSel(res.dias);
+                      }}
+                      style={{ borderRadius: radius.md, backgroundColor: colors.brand, paddingHorizontal: spacing.md, paddingVertical: 10 }}
+                    >
+                      <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 13 }}>✓ Agregar</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => setDiasPickOpen(false)}
+                      style={{ borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, paddingHorizontal: spacing.md, paddingVertical: 10 }}
+                    >
+                      <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>Listo</Text>
+                    </TouchableOpacity>
                   </View>
                 ) : null}
               </View>

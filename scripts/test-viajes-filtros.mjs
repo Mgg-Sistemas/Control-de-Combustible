@@ -28,7 +28,7 @@ const m = new Module(srcPath);
 m.filename = srcPath;
 m.paths = Module._nodeModulePaths(path.dirname(srcPath));
 m._compile(out, m.filename);
-const { pasaFiltros, opcionesDeEje, conCatalogoOpciones, marcadosFueraDelRango, etiquetaRangoViajes, tiqueBuscado, coincideTique, normalizaHora, pasaRangoHoras, textoRangoHoras, TODOS_LOS_EJES_FILTRO } = m.exports;
+const { pasaFiltros, opcionesDeEje, conCatalogoOpciones, marcadosFueraDelRango, etiquetaRangoViajes, tiqueBuscado, coincideTique, normalizaHora, pasaRangoHoras, textoRangoHoras, esFechaISODia, agregarDiaEspecifico, TODOS_LOS_EJES_FILTRO } = m.exports;
 
 let pass = 0, fail = 0;
 const failures = [];
@@ -396,6 +396,22 @@ eq('el manual .md explica el filtro por uno o varios frentes, formatos y listero
   /Filtrar por uno o varios frentes, formatos y listeros en la Lista completa de viajes \(13\/11\/2026\)/.test(md), true);
 eq('el manual en pantalla también lo explica',
   /FILTRAR POR UNO O VARIOS FRENTES, FORMATOS Y LISTEROS EN LA LISTA COMPLETA \(13\/11\/2026\)/.test(fs.readFileSync(path.join(ROOT, 'src/screens/ManualScreen.tsx'), 'utf8')), true);
+
+// ── 🎯 DÍAS ESPECÍFICOS: NO SE CIERRA AL CAMBIAR DE MES NI METE VACÍOS (05-dic-2026) ──
+eq('esFechaISODia acepta fecha real', esFechaISODia('2026-12-05'), true);
+eq('esFechaISODia rechaza vacío (botón Borrar)', esFechaISODia(''), false);
+eq('esFechaISODia rechaza fecha inexistente (31 feb)', esFechaISODia('2026-02-31'), false);
+{
+  const base = new Set(['2026-12-01']);
+  const rOk = agregarDiaEspecifico(base, '2026-12-05');
+  eq('agregarDiaEspecifico agrega fecha válida sin mutar el Set original', [rOk.estado, rOk.dias.has('2026-12-05'), base.has('2026-12-05')], ['agregado', true, false]);
+  const rDup = agregarDiaEspecifico(rOk.dias, '2026-12-05');
+  eq('agregarDiaEspecifico detecta duplicado', rDup.estado, 'duplicado');
+  const rInv = agregarDiaEspecifico(rOk.dias, '');
+  eq('agregarDiaEspecifico rechaza vacío y no corrompe diasSel', [rInv.estado, rInv.dias.has('')], ['invalido', false]);
+}
+eq('⭐ DateField en Días específicos solo actualiza diaBorrador y NO cierra en onChange',
+  /<DateField value=\{diaBorrador\} onChange=\{\(iso\) => setDiaBorrador\(iso\)\} \/>/.test(scr), true);
 
 console.log(`\n${fail === 0 ? '✅' : '❌'} test-viajes-filtros · ${pass} ok · ${fail} fallando`);
 if (fail) { console.log('\n' + failures.join('\n')); process.exit(1); }
