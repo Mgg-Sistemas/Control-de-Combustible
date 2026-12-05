@@ -736,8 +736,6 @@ export default function ComidaScreen() {
         hastaInicial={to}
         hoy={caracasToday()}
         empresaInicial={companyFilter}
-        usuarioId={session?.user?.id ?? null}
-        onPreciosChanged={cargarPrecios}
       />
     </Screen>
   );

@@ -404,6 +404,40 @@ export function precioUnitarioPorComidaDe(
   return res;
 }
 
+export type AjustePrecioReporte = {
+  categoria: string;
+  precio: number;
+  motivo: string;
+};
+
+/**
+ * Aplica ajustes de precio temporales SOLO para este reporte y dentro de su rango [desde, hasta].
+ * No toca `comida_precios` en la base de datos.
+ */
+export function aplicarPreciosDeReporte(
+  precios: PrecioComida[] | null | undefined,
+  ajustes: readonly AjustePrecioReporte[] | null | undefined,
+  desde: string,
+  hasta: string,
+): PrecioComida[] {
+  const base = [...(precios ?? [])];
+  if (!ajustes?.length) return base;
+  const d = dia(desde) || '1900-01-01';
+  const h = dia(hasta) || '9999-12-31';
+  const extras: PrecioComida[] = ajustes
+    .filter((a) => a && a.categoria && Number.isFinite(a.precio) && a.precio > 0)
+    .map((a) => ({
+      id: `rep-${a.categoria}`,
+      categoria: a.categoria,
+      precio: redondear(a.precio),
+      desde: d,
+      hasta: h,
+      nota: a.motivo,
+      created_at: '9999-12-31T23:59:59.999Z',
+    }));
+  return [...base, ...extras];
+}
+
 // ── EL LISTADO ENTREGA POR ENTREGA ──────────────────────────────────────────
 
 export type LineaDetalle = {
@@ -468,7 +502,7 @@ export function lineasDetalle(
  */
 export function alcanceEnPalabras(
   f: FiltroComida,
-  nombres: { empresas?: Map<string, string>; personas?: Map<string, string>; comidas?: Map<string, string>; encargados?: Map<string, string> } = {},
+  nombres: { empresas?: Map<string, string>; personas?: Map<string, string>; comidas?: Map<string, string>; encargados?: Map<string, string>; ajustesPrecio?: string[] } = {},
 ): string[] {
   const l: string[] = [];
   const nombrar = (claves: string[], m: Map<string, string> | undefined) =>
@@ -494,6 +528,9 @@ export function alcanceEnPalabras(
     l.push(`Encargados (contactos): solo ${nombrar(f.encargados, mapaEnc)}.`);
   }
   l.push(f.comidas.length ? `Comidas: solo ${nombrar(f.comidas, nombres.comidas)}.` : 'Comidas: todas.');
+  if (nombres.ajustesPrecio?.length) {
+    l.push(`Precios ajustados solo en este reporte: ${nombres.ajustesPrecio.join(' · ')}.`);
+  }
   return l;
 }
 

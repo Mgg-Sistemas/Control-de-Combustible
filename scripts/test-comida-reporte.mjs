@@ -625,6 +625,12 @@ const todas = { empresas: entregasEmpresa, personas: entregasPersona };
     totales: t,
   });
   ok('sin check activo, el cuadro Cantidad por comida no agrega Valor ($)', !htmlSin.includes('<h2>🍽️ Cantidad por comida</h2><table><thead><tr><th class="l">Comida</th><th class="r">Cantidad</th><th class="r">Valor ($)</th>'));
+
+  // Ajuste temporal de precio solo para el reporte (no toca PH original)
+  const phAjustado = REP.aplicarPreciosDeReporte(PH, [{ categoria: 'almuerzo', precio: 7.5, motivo: 'Tarifa especial' }], '2026-09-20', '2026-09-25');
+  eq('aplicarPreciosDeReporte cambia el almuerzo solo en el reporte sin mutar PH', [REP.montoPorComidaDe(e, phAjustado).almuerzo, PH[1].precio], [15, 6]);
+  const alcAjuste = REP.alcanceEnPalabras(REP.FILTRO_COMIDA_TODO, { ajustesPrecio: ['Almuerzo a $7.50 (Tarifa especial)'] });
+  ok('alcanceEnPalabras deja constancia del precio ajustado solo en este reporte', alcAjuste.some((x) => x.includes('Precios ajustados solo en este reporte') && x.includes('Tarifa especial')));
 }
 
 console.log(`\n${fail === 0 ? '✅' : '❌'} test-comida-reporte · ${pass} ok · ${fail} fallando`);
