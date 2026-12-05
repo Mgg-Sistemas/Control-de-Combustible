@@ -40,7 +40,7 @@ import {
 import {
   FiltroComida, SIN_ENCARGADO_FILTRO, acotarFiltro, agruparEmpresas, agruparPersonas, alcanceEnPalabras, cedulasPorClave,
   comidasDeContactosACobrarA, cuentaDeContacto, esDeContacto,
-  claveEmpresa, clavePersona, filtrarComidas, filtroSinEntregas, lineasDetalle, totalesDeGrupos,
+  claveEmpresa, clavePersona, filtrarComidas, filtroSinEntregas, lineasDetalle, montoPorComidaDe, totalesDeGrupos,
 } from '../lib/comidaReporte';
 import { CSS_REPORTE_COMIDA, cuerpoReporteComida, nombreArchivoComida, tituloReporteComida, subtituloReporteComida } from '../lib/comidaReporteHtml';
 
@@ -93,6 +93,7 @@ export function ComidaReporteModal({
   const [busqPersona, setBusqPersona] = useState('');
   const [editContactoId, setEditContactoId] = useState<string | null>(null);
   const [guardandoEnc, setGuardandoEnc] = useState(false);
+  const [conMontoPorComida, setConMontoPorComida] = useState(false);
 
   // Al ABRIR, el modal arranca con lo que muestra la pantalla: el mismo rango y,
   // si arriba hay una empresa elegida, esa empresa sola y SIN lo de carnet.
@@ -116,6 +117,7 @@ export function ComidaReporteModal({
     setBusqEncargado('');
     setBusqPersona('');
     setEditContactoId(null);
+    setConMontoPorComida(false);
     const unaEmpresa = empresaInicial && empresaInicial !== 'all';
     setEmpresasSel(unaEmpresa ? new Set([empresaInicial]) : new Set());
     setConEmpresas(true);
@@ -305,6 +307,7 @@ export function ComidaReporteModal({
           if (eRow?.name) cuentaContacto = { ...cuentaContacto, encargado: eRow.name };
         }
       }
+      const mostrarMontoComida = conMontoPorComida && !opcionesReales.sinMontos;
       const cuerpo = cuerpoReporteComida({
         filtro,
         opciones: opcionesReales,
@@ -313,6 +316,8 @@ export function ComidaReporteModal({
         gruposPersonas: gP,
         cedulas: cedulasPorClave(e.personas),
         encargados: encargadoNombrePorClave,
+        montoPorComida: mostrarMontoComida ? montoPorComidaDe(e, precios, platoAPrecio) : undefined,
+        conMontoPorComida: mostrarMontoComida,
         // Solo se arma si va a salir: con miles de entregas es lo más pesado.
         lineas: opcionesReales.sinDetalle ? [] : lineasDetalle(e, precios, platoAPrecio),
         totales: previo.totales,
@@ -325,7 +330,8 @@ export function ComidaReporteModal({
         body: cuerpo,
         extraCss: CSS_REPORTE_COMIDA,
       });
-      await exportPdf(html, nombreArchivoComida(filtro, sufijoArchivoComida(opcionesReales), previo.cuenta));
+      const sufijo = `${sufijoArchivoComida(opcionesReales)}${mostrarMontoComida ? ' con monto por comida' : ''}`;
+      await exportPdf(html, nombreArchivoComida(filtro, sufijo, previo.cuenta));
     } catch (err: any) {
       setAviso('❌ No se pudo armar el reporte: ' + (err?.message ?? 'revisa la conexión'));
     } finally {
@@ -531,6 +537,23 @@ export function ComidaReporteModal({
               {ocultosComidaEnPalabras(opcionesReales)}
               {puedeVerMontos ? '' : ' Los montos no salen porque no tienes permiso completo de Comida.'}
             </Text>
+
+            {puedeVerMontos ? (
+              <View style={{ marginTop: spacing.sm, gap: 4 }}>
+                {casilla(
+                  'monto-comida',
+                  '💵 Mostrar monto ($) por comida',
+                  conMontoPorComida && !opcionesReales.sinMontos,
+                  () => {
+                    if (opcionesReales.sinMontos) {
+                      setAviso('ℹ️ Apaga «🚫 Montos ($)» para mostrar el monto cobrado por cada comida.');
+                      return;
+                    }
+                    setConMontoPorComida((v) => !v);
+                  },
+                )}
+              </View>
+            ) : null}
 
             {/* Lo que va a salir, ANTES de generar. */}
             <View style={{ marginTop: spacing.md, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, backgroundColor: colors.surface }}>

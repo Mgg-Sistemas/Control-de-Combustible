@@ -132,29 +132,46 @@ const OTROS_SIN_NOMBRE = 'Otros (sin nombre)';
  *    (`lineas` viene vacío). Un cuadro desglosado que no cuadra con su propio
  *    total es peor que uno menos detallado: el que lo revisa deja de creerle.
  */
-function porOpcionDeOtros(lineas: LineaDetalle[], totalOtros: number): { nombre: string; cantidad: number }[] {
-  const m = new Map<string, number>();
+function porOpcionDeOtros(lineas: LineaDetalle[], totalOtros: number): { nombre: string; cantidad: number; monto: number }[] {
+  const m = new Map<string, { cantidad: number; monto: number }>();
   let suma = 0;
   for (const l of lineas) {
     if (String(l.comida ?? '').trim().toLowerCase() !== COMIDA_OTROS) continue;
     const n = nombreDeOpcion(l.comida, l.plato) ?? OTROS_SIN_NOMBRE;
-    m.set(n, (m.get(n) || 0) + l.cantidad);
+    const prev = m.get(n) ?? { cantidad: 0, monto: 0 };
+    prev.cantidad += l.cantidad;
+    if (l.conPrecio) prev.monto = Math.round((prev.monto + l.monto) * 100) / 100;
+    m.set(n, prev);
     suma += l.cantidad;
   }
   if (!m.size || suma !== totalOtros) return [];
-  return Array.from(m, ([nombre, cantidad]) => ({ nombre, cantidad }))
+  return Array.from(m, ([nombre, v]) => ({ nombre, cantidad: v.cantidad, monto: v.monto }))
     .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
 }
 
-function cuadroPorComida(t: TotalesComida, cat: CatalogoComidas, lineas: LineaDetalle[]): string {
+function cuadroPorComida(
+  t: TotalesComida,
+  cat: CatalogoComidas,
+  lineas: LineaDetalle[],
+  montoPorComida?: Record<string, number>,
+  conMonto?: boolean,
+): string {
   const opciones = porOpcionDeOtros(lineas, t.porComida[COMIDA_OTROS] || 0);
-  const filas = cat
+  const filas: Celda[][] = cat
     .flatMap((m) => (
       // «Otros» no es una comida: es hielo, agua y lo que el cliente haya agregado.
       // Se abre en una fila por opción, que es lo que después se le cobra.
       m.key === COMIDA_OTROS && opciones.length
-        ? opciones.map((o) => [{ txt: escapar(o.nombre) }, { txt: String(o.cantidad) }])
-        : [[{ txt: escapar(m.label) }, { txt: String(t.porComida[m.key] || 0) }]]
+        ? opciones.map((o) => {
+          const row: Celda[] = [{ txt: escapar(o.nombre) }, { txt: String(o.cantidad) }];
+          if (conMonto) row.push({ txt: usd(o.monto) });
+          return row;
+        })
+        : [(() => {
+          const row: Celda[] = [{ txt: escapar(m.label) }, { txt: String(t.porComida[m.key] || 0) }];
+          if (conMonto) row.push({ txt: usd(montoPorComida?.[m.key] || 0) });
+          return row;
+        })()]
     ))
     .concat(
       // Lo que llegó con una comida que no está en el catálogo no se esconde:
@@ -162,10 +179,17 @@ function cuadroPorComida(t: TotalesComida, cat: CatalogoComidas, lineas: LineaDe
       Object.keys(t.porComida)
         .filter((k) => !cat.some((m) => m.key === k))
         .sort()
-        .map((k) => [{ txt: escapar(k === 'sin_comida' ? 'Sin comida marcada' : k) }, { txt: String(t.porComida[k]) }]),
+        .map((k) => {
+          const row: Celda[] = [{ txt: escapar(k === 'sin_comida' ? 'Sin comida marcada' : k) }, { txt: String(t.porComida[k]) }];
+          if (conMonto) row.push({ txt: usd(montoPorComida?.[k] || 0) });
+          return row;
+        }),
     );
   const pie: Celda[] = [{ txt: '<b>TOTAL</b>' }, { txt: `<b>${t.total}</b>` }];
-  return `<h2>🍽️ Cantidad por comida</h2>${tabla(['Comida', 'Cantidad'], [false, true], filas, pie)}`;
+  if (conMonto) pie.push({ txt: `<b>${usd(t.monto)}</b>` });
+  const cols = conMonto ? ['Comida', 'Cantidad', 'Valor ($)'] : ['Comida', 'Cantidad'];
+  const nums = conMonto ? [false, true, true] : [false, true];
+  return `<h2>🍽️ Cantidad por comida</h2>${tabla(cols, nums, filas, pie)}`;
 }
 
 /**
@@ -240,6 +264,8 @@ export type DatosReporteComida = {
   gruposPersonas: GrupoComida[];
   cedulas?: Map<string, string>;
   encargados?: Map<string, string>;
+  montoPorComida?: Record<string, number>;
+  conMontoPorComida?: boolean;
   lineas: LineaDetalle[];
   totales: TotalesComida;
   nombres?: Parameters<typeof alcanceEnPalabras>[1];
@@ -275,7 +301,7 @@ export function cuerpoReporteComida(d: DatosReporteComida): string {
     Personas: <b>${t.personas}</b>${o.sinMontos ? '' : ` · Valor: <b>${usd(t.monto)}</b>`}
   </div>`);
 
-  if (!o.sinComidas) partes.push(cuadroPorComida(t, d.comidas, d.lineas));
+  if (!o.sinComidas) partes.push(cuadroPorComida(t, d.comidas, d.lineas, d.montoPorComida, !!d.conMontoPorComida && !o.sinMontos));
   if (!o.sinEmpresas) partes.push(cuadroGrupos(d.gruposEmpresas, o, d.comidas, 'empresa'));
   if (!o.sinPersonas) partes.push(cuadroGrupos(d.gruposPersonas, o, d.comidas, 'persona', d.cedulas, d.encargados));
   if (!o.sinDetalle) partes.push(cuadroDetalle(d.lineas, o, d.comidas));

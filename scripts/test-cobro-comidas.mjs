@@ -406,5 +406,14 @@ ok('manual (app) también', /CUENTAS: SE COBRA Y ENCARGADO \(15\/09\/2026\)/.tes
   ok('⭐ la rama del contacto manda el plato', /via: 'contacto' as const, plato: r\.item_label \}/.test(sinComentarios(leer('src/lib/cobroComidas.ts'))));
 }
 
+// ── EDICIÓN DE PRECIO CON MOTIVO OBLIGATORIO (05-dic-2026) ───────────────────
+{
+  const validas = ['desayuno', 'almuerzo', 'lunch', 'cena'];
+  ok('editar precio rechaza motivo vacío', L.validarEdicionPrecioComida({ categoria: 'almuerzo', precio: '6', desde: '2026-12-05', motivo: '' }, validas) !== null);
+  ok('editar precio rechaza motivo muy corto', L.validarEdicionPrecioComida({ categoria: 'almuerzo', precio: '6', desde: '2026-12-05', motivo: 'ab' }, validas) !== null);
+  ok('editar precio rechaza precio inválido aunque tenga motivo', L.validarEdicionPrecioComida({ categoria: 'almuerzo', precio: '0', desde: '2026-12-05', motivo: 'Ajuste de tarifa' }, validas) !== null);
+  ok('editar precio acepta coma decimal y motivo válido', L.validarEdicionPrecioComida({ categoria: 'almuerzo', precio: '6,50', desde: '2026-12-05', motivo: 'Ajuste acordado' }, validas) === null);
+}
+
 console.log(`\nCobro de comidas: ${pass} ok, ${fail} fallas`);
 if (fail) { console.log(failures.join('\n')); process.exit(1); }

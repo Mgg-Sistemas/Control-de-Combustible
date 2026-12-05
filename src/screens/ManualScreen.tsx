@@ -693,7 +693,7 @@ const SECTIONS: Sec[] = [
           'Una cuenta por empresa: lo que se le entregó por QR más lo que comió su gente por carnet (la empresa sale de la ficha de nómina de cada persona).',
           'Nómina propia (por carnet): las personas cuya ficha no tiene empresa. "Por carnet · sin ficha de nómina": entregas de personas cuya ficha ya no existe; quedan aparte, a la vista.',
           'Toca una cuenta para ver cuántas comidas de cada tipo, a qué precio y el monto. "📄 PDF del cobro" descarga el total por cuenta y el detalle.',
-          '"💲 Precios": el precio de cada comida (desayuno, almuerzo, lunch, cena). Un precio general desde una fecha, o uno 🔒 blindado a un rango que manda solo en esas fechas. No se borran: se anulan con motivo, y los días anteriores conservan su precio.',
+          '"💲 Precios": el precio de cada comida (desayuno, almuerzo, lunch, cena). Un precio general desde una fecha, o uno 🔒 blindado a un rango que manda solo en esas fechas. No se borran: se anulan con motivo o se editan con "✏️ Editar" exigiendo motivo obligatorio (05/12/2026), y los días anteriores conservan su precio. Además, en "📄 Reporte" puedes marcar "💵 Mostrar monto ($) por comida" para ver el monto ($) por cada comida en el cuadro del PDF (05/12/2026).',
         ]
       },
       { t: 'note', text: 'Una comida sin precio para su fecha no suma al total, pero se cuenta como "sin precio" con aviso amarillo. El cobro solo lee lo entregado: no cambia cómo registra la cocina ni los conteos de la pantalla.' },

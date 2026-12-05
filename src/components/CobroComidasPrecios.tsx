@@ -18,8 +18,8 @@ import { useTheme } from '../theme/ThemeContext';
 import { spacing, radius } from '../theme';
 import { onlyDecimal } from '../lib/text';
 import { MEALS } from '../lib/foodCompanyMeals';
-import { precioComidaEn, validarPrecioComida, PrecioComida } from '../lib/cobroComidas';
-import { anularPrecioComida, cargarPreciosComida, crearPrecioComida } from '../lib/cobroComidasDb';
+import { precioComidaEn, validarEdicionPrecioComida, validarPrecioComida, PrecioComida } from '../lib/cobroComidas';
+import { anularPrecioComida, cargarPreciosComida, crearPrecioComida, editarPrecioComida } from '../lib/cobroComidasDb';
 import { PlatoCatalogo, categoriaDePlato, esCategoriaDePlato, nombreDeCategoria, ordenarPlatos, platoActivo } from '../lib/comidaPlatos';
 import { cargarPlatos } from '../lib/comidaPlatosDb';
 import { ContactoCocina } from '../lib/comidaContactos';
@@ -81,6 +81,13 @@ export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usua
   const [anulando, setAnulando] = useState<string | null>(null);
   const [motivoAnular, setMotivoAnular] = useState('');
   const [verAnulados, setVerAnulados] = useState(false);
+  const [editandoId, setEditandoId] = useState<string | null>(null);
+  const [editPrecio, setEditPrecio] = useState('');
+  const [editDesde, setEditDesde] = useState(hoy);
+  const [editConHasta, setEditConHasta] = useState(false);
+  const [editHasta, setEditHasta] = useState(hoy);
+  const [editMotivo, setEditMotivo] = useState('');
+  const [guardandoEdit, setGuardandoEdit] = useState(false);
 
   const cargar = useCallback(async () => {
     setCargando(true);
@@ -149,6 +156,44 @@ export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usua
     if (err) { setAviso(`❌ ${err}`); return; }
     setAnulando(null); setMotivoAnular('');
     setAviso('✅ Precio anulado. Los días que cubría vuelven a tomar el precio que corresponda.');
+    await cargar();
+    onChanged();
+  };
+
+  const abrirEditar = (p: PrecioComida) => {
+    setAnulando(null);
+    setEditandoId(p.id);
+    setEditPrecio(String(p.precio ?? ''));
+    setEditDesde(String(p.desde ?? hoy).slice(0, 10));
+    setEditConHasta(!!p.hasta);
+    setEditHasta(String(p.hasta ?? p.desde ?? hoy).slice(0, 10));
+    setEditMotivo('');
+    setAviso(null);
+  };
+
+  const confirmarEditar = async (p: PrecioComida) => {
+    setAviso(null);
+    const validas = [...MEALS.map((m) => m.key as string), ...platos.map((pl) => categoriaDePlato(pl.id)).filter(Boolean)];
+    const errVal = validarEdicionPrecioComida(
+      { categoria: p.categoria, precio: editPrecio, desde: editDesde, hasta: editConHasta ? editHasta : null, motivo: editMotivo },
+      validas,
+    );
+    if (errVal) { setAviso(`❌ ${errVal}`); return; }
+    setGuardandoEdit(true);
+    const { error: err } = await editarPrecioComida({
+      idAnterior: p.id,
+      categoria: p.categoria,
+      precio: Number(editPrecio.replace(',', '.')),
+      desde: editDesde,
+      hasta: editConHasta ? editHasta : null,
+      motivo: editMotivo,
+      usuarioId,
+    });
+    setGuardandoEdit(false);
+    if (err) { setAviso(`❌ ${err}`); return; }
+    setEditandoId(null);
+    setEditMotivo('');
+    setAviso(`✅ ${etiqueta(p.categoria)} actualizado a ${usd(editPrecio.replace(',', '.'))} (motivo registrado).`);
     await cargar();
     onChanged();
   };
@@ -323,7 +368,35 @@ export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usua
               {p.anulada_at ? (
                 <Text style={{ color: colors.danger, fontSize: 11 }}>Anulado{p.anulada_motivo ? `: ${p.anulada_motivo}` : ''}</Text>
               ) : canEdit ? (
-                anulando === p.id ? (
+                editandoId === p.id ? (
+                  <View style={{ marginTop: spacing.xs, padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.brand, backgroundColor: colors.surfaceAlt, gap: spacing.xs }}>
+                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>✏️ Editar precio ({etiqueta(p.categoria)})</Text>
+                    <Text style={{ color: colors.muted, fontSize: 12 }}>Nuevo precio ($)</Text>
+                    <TextInput value={editPrecio} onChangeText={(v) => setEditPrecio(onlyDecimal(v))} keyboardType="numeric" inputMode="decimal" placeholder="0,00" placeholderTextColor={colors.muted} style={input} />
+                    <Text style={{ color: colors.muted, fontSize: 12 }}>Desde</Text>
+                    <DateField value={editDesde} onChange={setEditDesde} />
+                    <TouchableOpacity onPress={() => setEditConHasta((v) => !v)} style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
+                      <Text style={{ fontSize: 15 }}>{editConHasta ? '☑️' : '⬜'}</Text>
+                      <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>🔒 Blindar a un rango de fechas</Text>
+                    </TouchableOpacity>
+                    {editConHasta ? (
+                      <View>
+                        <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 2 }}>Hasta</Text>
+                        <DateField value={editHasta} onChange={setEditHasta} />
+                      </View>
+                    ) : null}
+                    <Text style={{ color: colors.muted, fontSize: 12 }}>Motivo del cambio (obligatorio)</Text>
+                    <TextInput value={editMotivo} onChangeText={setEditMotivo} placeholder="Explica por qué se modifica este precio…" placeholderTextColor={colors.muted} style={input} />
+                    <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: 2 }}>
+                      <TouchableOpacity disabled={guardandoEdit} onPress={() => { setEditandoId(null); setEditMotivo(''); }} style={{ flex: 1, padding: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surface }}>
+                        <Text style={{ color: colors.text, fontWeight: '700' }}>Cancelar</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity disabled={guardandoEdit} onPress={() => confirmarEditar(p)} style={{ flex: 1, padding: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.brand, opacity: guardandoEdit ? 0.6 : 1 }}>
+                        <Text style={{ color: colors.brandContrast, fontWeight: '800' }}>{guardandoEdit ? 'Guardando…' : '💾 Guardar cambio'}</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ) : anulando === p.id ? (
                   <View style={{ marginTop: spacing.xs }}>
                     <TextInput value={motivoAnular} onChangeText={setMotivoAnular} placeholder="Motivo de la anulación" placeholderTextColor={colors.muted} style={input} />
                     <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: spacing.xs }}>
@@ -336,9 +409,14 @@ export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usua
                     </View>
                   </View>
                 ) : (
-                  <TouchableOpacity onPress={() => { setAnulando(p.id); setMotivoAnular(''); }} style={{ alignSelf: 'flex-start', marginTop: 4 }}>
-                    <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 12 }}>🚫 Anular</Text>
-                  </TouchableOpacity>
+                  <View style={{ flexDirection: 'row', gap: spacing.md, marginTop: 4 }}>
+                    <TouchableOpacity onPress={() => abrirEditar(p)}>
+                      <Text style={{ color: colors.brandText, fontWeight: '700', fontSize: 12 }}>✏️ Editar</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity onPress={() => { setEditandoId(null); setAnulando(p.id); setMotivoAnular(''); }}>
+                      <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 12 }}>🚫 Anular</Text>
+                    </TouchableOpacity>
+                  </View>
                 )
               ) : null}
             </Card>

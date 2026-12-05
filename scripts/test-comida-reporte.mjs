@@ -581,5 +581,48 @@ const todas = { empresas: entregasEmpresa, personas: entregasPersona };
   ok('⭐ el modal le pasa el catálogo a las personas, no solo a las empresas', /agruparPersonas\(e\.personas, precios, platoAPrecio\)/.test(modal));
 }
 
+// ── 22) MONTO ($) POR COMIDA EN EL CUADRO DEL PDF (05-dic-2026) ───────────────
+{
+  const PH = [
+    { id: 'd', categoria: 'desayuno', precio: 5, desde: '2026-09-01', hasta: null },
+    { id: 'a', categoria: 'almuerzo', precio: 6, desde: '2026-09-01', hasta: null },
+  ];
+  const e = {
+    empresas: [
+      { id: '1', company_id: 'E1', company_name: 'Emp 1', meal_type: 'desayuno', meal_date: '2026-09-22', delivered: 3 },
+      { id: '2', company_id: 'E1', company_name: 'Emp 1', meal_type: 'almuerzo', meal_date: '2026-09-22', delivered: 2 },
+    ],
+    personas: [],
+  };
+  const mpc = REP.montoPorComidaDe(e, PH);
+  eq('montoPorComidaDe calcula desayuno y almuerzo exactos', mpc, { desayuno: 15, almuerzo: 12 });
+  const gE = REP.agruparEmpresas(e.empresas, PH);
+  const t = REP.totalesDeGrupos(gE, []);
+  const htmlCon = HTML.cuerpoReporteComida({
+    filtro: REP.FILTRO_COMIDA_TODO,
+    opciones: OPC.OPCIONES_COMIDA_COMPLETO,
+    comidas: [{ key: 'desayuno', label: 'Desayuno' }, { key: 'almuerzo', label: 'Almuerzo' }],
+    gruposEmpresas: gE,
+    gruposPersonas: [],
+    montoPorComida: mpc,
+    conMontoPorComida: true,
+    lineas: [],
+    totales: t,
+  });
+  ok('con check activo, el cuadro Cantidad por comida incluye Valor ($)', htmlCon.includes('>Valor ($)</th>') && htmlCon.includes('$15.00') && htmlCon.includes('$12.00') && htmlCon.includes('$27.00'));
+  const htmlSin = HTML.cuerpoReporteComida({
+    filtro: REP.FILTRO_COMIDA_TODO,
+    opciones: OPC.OPCIONES_COMIDA_COMPLETO,
+    comidas: [{ key: 'desayuno', label: 'Desayuno' }, { key: 'almuerzo', label: 'Almuerzo' }],
+    gruposEmpresas: gE,
+    gruposPersonas: [],
+    montoPorComida: mpc,
+    conMontoPorComida: false,
+    lineas: [],
+    totales: t,
+  });
+  ok('sin check activo, el cuadro Cantidad por comida no agrega Valor ($)', !htmlSin.includes('<h2>🍽️ Cantidad por comida</h2><table><thead><tr><th class="l">Comida</th><th class="r">Cantidad</th><th class="r">Valor ($)</th>'));
+}
+
 console.log(`\n${fail === 0 ? '✅' : '❌'} test-comida-reporte · ${pass} ok · ${fail} fallando`);
 if (fail) { console.log('\n' + failures.join('\n')); process.exit(1); }

@@ -112,3 +112,28 @@ export async function anularPrecioComida(id: string, motivo: string, usuarioId: 
   if (!data?.length) return { error: `${SIN_PERMISO_COMIDA} (o ese precio ya estaba anulado)` };
   return {};
 }
+
+/**
+ * Edita un precio sin perder historial: anula el anterior dejando constancia del motivo
+ * y crea el nuevo precio con el motivo en su nota.
+ */
+export async function editarPrecioComida(p: {
+  idAnterior: string;
+  categoria: string;
+  precio: number;
+  desde: string;
+  hasta?: string | null;
+  motivo: string;
+  usuarioId: string | null;
+}): Promise<{ error?: string }> {
+  const motivo = `Editado: ${p.motivo.trim()}`;
+  const an = await anularPrecioComida(p.idAnterior, motivo, p.usuarioId);
+  if (an.error) return an;
+  return crearPrecioComida({
+    categoria: p.categoria,
+    precio: p.precio,
+    desde: p.desde,
+    hasta: p.hasta || null,
+    nota: motivo,
+  });
+}

@@ -340,6 +340,26 @@ export function totalesDeGrupos(empresas: GrupoComida[], personas: GrupoComida[]
   return t;
 }
 
+/** Monto total ($) agrupado por tipo de comida usando la misma regla de precios por fecha. */
+export function montoPorComidaDe(
+  entregas: { empresas: EntregaEmpresa[]; personas: EntregaPersona[] },
+  precios: PrecioComida[] | null | undefined,
+  platoAPrecio?: PlatoAPrecio,
+): Record<string, number> {
+  const res: Record<string, number> = {};
+  (entregas.empresas ?? []).forEach((r) => {
+    const k = limpio(r.meal_type) || 'sin_comida';
+    const m = montoDeEmpresa(r, precios, platoAPrecio);
+    if (m.conPrecio) res[k] = redondear((res[k] || 0) + m.monto);
+  });
+  (entregas.personas ?? []).forEach((r) => {
+    const k = limpio(r.meal_type) || 'sin_comida';
+    const m = montoDePersona(r, precios, platoAPrecio);
+    if (m.conPrecio) res[k] = redondear((res[k] || 0) + m.monto);
+  });
+  return res;
+}
+
 // ── EL LISTADO ENTREGA POR ENTREGA ──────────────────────────────────────────
 
 export type LineaDetalle = {

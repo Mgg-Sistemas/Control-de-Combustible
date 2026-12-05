@@ -239,6 +239,19 @@ export function validarPrecioComida(
   return null;
 }
 
+/** Revisa la edición de un precio: además de precio/fechas válidos, exige motivo obligatorio. */
+export function validarEdicionPrecioComida(
+  p: { categoria: unknown; precio: unknown; desde: unknown; hasta?: unknown; motivo?: unknown },
+  categoriasValidas: string[],
+): string | null {
+  const errBase = validarPrecioComida(p, categoriasValidas);
+  if (errBase) return errBase;
+  const motivo = limpio(p.motivo);
+  if (!motivo) return 'Escribe el motivo del cambio de precio (obligatorio).';
+  if (motivo.length < 3) return 'El motivo del cambio es muy corto.';
+  return null;
+}
+
 /** Historial de configuración por cuenta, del más viejo al más nuevo. */
 export type IndiceConfig = Map<string, ConfigCuenta[]>;
 
