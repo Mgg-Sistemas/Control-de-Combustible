@@ -360,6 +360,50 @@ export function montoPorComidaDe(
   return res;
 }
 
+const fmtUsd = (n: number) => `$${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/** Precio unitario (o rango si varió en las fechas) por cada comida. */
+export function precioUnitarioPorComidaDe(
+  entregas: { empresas: EntregaEmpresa[]; personas: EntregaPersona[] },
+  precios: PrecioComida[] | null | undefined,
+  platoAPrecio?: PlatoAPrecio,
+  fechaReferencia?: string,
+): Record<string, string> {
+  const units = new Map<string, Set<number>>();
+  const add = (k: string, u: number | null) => {
+    if (u == null || !(u > 0)) return;
+    const set = units.get(k) ?? new Set<number>();
+    set.add(redondear(u));
+    units.set(k, set);
+  };
+  (entregas.empresas ?? []).forEach((r) => {
+    const k = limpio(r.meal_type) || 'sin_comida';
+    const m = montoDeEmpresa(r, precios, platoAPrecio);
+    if (m.conPrecio) add(k, m.precioUnitario);
+  });
+  (entregas.personas ?? []).forEach((r) => {
+    const k = limpio(r.meal_type) || 'sin_comida';
+    const m = montoDePersona(r, precios, platoAPrecio);
+    if (m.conPrecio) add(k, m.precioUnitario);
+  });
+
+  const res: Record<string, string> = {};
+  units.forEach((set, k) => {
+    const arr = Array.from(set).sort((a, b) => a - b);
+    if (arr.length === 1) res[k] = fmtUsd(arr[0]);
+    else if (arr.length > 1) res[k] = `${fmtUsd(arr[0])} – ${fmtUsd(arr[arr.length - 1])}`;
+  });
+  if (fechaReferencia && precios?.length) {
+    for (const k of ['desayuno', 'almuerzo', 'lunch', 'cena']) {
+      if (!res[k]) {
+        const p = precioDeEntrega(precios, k, fechaReferencia);
+        if (p && p.precio > 0) res[k] = fmtUsd(redondear(p.precio));
+      }
+    }
+  }
+  return res;
+}
+
 // ── EL LISTADO ENTREGA POR ENTREGA ──────────────────────────────────────────
 
 export type LineaDetalle = {

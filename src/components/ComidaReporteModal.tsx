@@ -29,10 +29,12 @@ import { exportPdf, pdfDocument } from '../lib/pdf';
 import { supabase } from '../lib/supabase';
 import { EncargadoCocina, filtrarEncargadosCocina, normalizarTextoEncargado, resolverEncargadoSeleccion } from '../lib/comidaEncargados';
 import { cargarEncargadosCocina } from '../lib/comidaEncargadosDb';
-import { COMPANY_MEALS } from '../lib/foodCompanyMeals';
+import { COMPANY_MEALS, MEALS } from '../lib/foodCompanyMeals';
 import { FoodCompanyMeal, FoodDistribution } from '../types/database';
-import { PrecioComida } from '../lib/cobroComidas';
-import { PlatoCatalogo, resolverPlatos } from '../lib/comidaPlatos';
+import { PrecioComida, precioComidaEn, validarEdicionPrecioComida } from '../lib/cobroComidas';
+import { cargarPreciosComida, crearPrecioComida, editarPrecioComida } from '../lib/cobroComidasDb';
+import { PlatoCatalogo, categoriaDePlato, ordenarPlatos, platoActivo, resolverPlatos } from '../lib/comidaPlatos';
+import { onlyDecimal } from '../lib/text';
 import {
   OPCIONES_COMIDA_COMO_ANTES, PASTILLAS_COMIDA, alternarComida, comidaSinContenido,
   ocultosComidaEnPalabras, sufijoArchivoComida, OpcionesComida,
@@ -40,7 +42,7 @@ import {
 import {
   FiltroComida, SIN_ENCARGADO_FILTRO, acotarFiltro, agruparEmpresas, agruparPersonas, alcanceEnPalabras, cedulasPorClave,
   comidasDeContactosACobrarA, cuentaDeContacto, esDeContacto,
-  claveEmpresa, clavePersona, filtrarComidas, filtroSinEntregas, lineasDetalle, montoPorComidaDe, totalesDeGrupos,
+  claveEmpresa, clavePersona, filtrarComidas, filtroSinEntregas, lineasDetalle, montoPorComidaDe, precioUnitarioPorComidaDe, totalesDeGrupos,
 } from '../lib/comidaReporte';
 import { CSS_REPORTE_COMIDA, cuerpoReporteComida, nombreArchivoComida, tituloReporteComida, subtituloReporteComida } from '../lib/comidaReporteHtml';
 
@@ -61,12 +63,14 @@ type Props = {
   hoy: string;
   /** El filtro de empresa de la pantalla: 'all' o la clave de una empresa. */
   empresaInicial: string;
+  usuarioId?: string | null;
+  onPreciosChanged?: () => void;
 };
 
 const CATALOGO_COMIDAS = COMPANY_MEALS.map((m) => ({ key: String(m.key), label: m.label }));
 
 export function ComidaReporteModal({
-  visible, onClose, entregasEmpresa, entregasPersona, precios, platos, puedeVerMontos, desdeInicial, hastaInicial, hoy, empresaInicial,
+  visible, onClose, entregasEmpresa, entregasPersona, precios: preciosProp, platos, puedeVerMontos, desdeInicial, hastaInicial, hoy, empresaInicial, usuarioId = null, onPreciosChanged,
 }: Props) {
   const { colors } = useTheme();
   // El mismo «nombre del plato → su precio» que usa la tarjeta de cobro.
@@ -94,6 +98,17 @@ export function ComidaReporteModal({
   const [editContactoId, setEditContactoId] = useState<string | null>(null);
   const [guardandoEnc, setGuardandoEnc] = useState(false);
   const [conMontoPorComida, setConMontoPorComida] = useState(false);
+  const [precios, setPrecios] = useState<PrecioComida[] | null>(preciosProp);
+  const [editPreciosOpen, setEditPreciosOpen] = useState(false);
+  const [editCat, setEditCat] = useState<string>(MEALS[0].key);
+  const [editPrecio, setEditPrecio] = useState('');
+  const [editDesde, setEditDesde] = useState(hoy);
+  const [editConHasta, setEditConHasta] = useState(false);
+  const [editHasta, setEditHasta] = useState(hoy);
+  const [editMotivo, setEditMotivo] = useState('');
+  const [guardandoPrecio, setGuardandoPrecio] = useState(false);
+
+  React.useEffect(() => { setPrecios(preciosProp); }, [preciosProp]);
 
   // Al ABRIR, el modal arranca con lo que muestra la pantalla: el mismo rango y,
   // si arriba hay una empresa elegida, esa empresa sola y SIN lo de carnet.
@@ -118,6 +133,9 @@ export function ComidaReporteModal({
     setBusqPersona('');
     setEditContactoId(null);
     setConMontoPorComida(false);
+    setEditPreciosOpen(false);
+    setEditMotivo('');
+    setPrecios(preciosProp);
     const unaEmpresa = empresaInicial && empresaInicial !== 'all';
     setEmpresasSel(unaEmpresa ? new Set([empresaInicial]) : new Set());
     setConEmpresas(true);
@@ -278,6 +296,60 @@ export function ComidaReporteModal({
     };
   }, [entregasEmpresa, entregasPersona, filtro, precios, platoAPrecio, conContactos, encargadoPorContacto]);
 
+  const platosActivos = useMemo(() => ordenarPlatos(platos ?? []).filter(platoActivo), [platos]);
+
+  const abrirEditorPrecio = (cat?: string) => {
+    const k = cat ?? editCat;
+    setEditCat(k);
+    const vig = precioComidaEn(precios, k, hoy);
+    setEditPrecio(vig ? String(vig.precio) : '');
+    setEditDesde(vig ? String(vig.desde).slice(0, 10) : hoy);
+    setEditConHasta(!!vig?.hasta);
+    setEditHasta(vig?.hasta ? String(vig.hasta).slice(0, 10) : hoy);
+    setEditMotivo('');
+    setEditPreciosOpen(true);
+  };
+
+  const guardarEdicionPrecio = async () => {
+    setAviso(null);
+    const validas = [...MEALS.map((m) => m.key as string), ...(platos ?? []).map((pl) => categoriaDePlato(pl.id)).filter(Boolean)];
+    const errVal = validarEdicionPrecioComida(
+      { categoria: editCat, precio: editPrecio, desde: editDesde, hasta: editConHasta ? editHasta : null, motivo: editMotivo },
+      validas,
+    );
+    if (errVal) { setAviso(`❌ ${errVal}`); return; }
+    setGuardandoPrecio(true);
+    const vig = precioComidaEn(precios, editCat, editDesde);
+    const valNum = Number(editPrecio.replace(',', '.'));
+    const res = vig
+      ? await editarPrecioComida({
+          idAnterior: vig.id,
+          categoria: editCat,
+          precio: valNum,
+          desde: editDesde,
+          hasta: editConHasta ? editHasta : null,
+          motivo: editMotivo,
+          usuarioId,
+        })
+      : await crearPrecioComida({
+          categoria: editCat,
+          precio: valNum,
+          desde: editDesde,
+          hasta: editConHasta ? editHasta : null,
+          nota: `Editado: ${editMotivo.trim()}`,
+        });
+    setGuardandoPrecio(false);
+    if (res.error) { setAviso(`❌ ${res.error}`); return; }
+    try {
+      const nuevos = await cargarPreciosComida();
+      setPrecios(nuevos);
+    } catch {}
+    onPreciosChanged?.();
+    setEditPreciosOpen(false);
+    setEditMotivo('');
+    setAviso('✅ Precio actualizado con motivo registrado.');
+  };
+
   const alternarEn = (set: Set<string>, poner: (s: Set<string>) => void, clave: string) => {
     const n = new Set(set);
     if (n.has(clave)) n.delete(clave); else n.add(clave);
@@ -317,6 +389,7 @@ export function ComidaReporteModal({
         cedulas: cedulasPorClave(e.personas),
         encargados: encargadoNombrePorClave,
         montoPorComida: mostrarMontoComida ? montoPorComidaDe(e, precios, platoAPrecio) : undefined,
+        precioUnitPorComida: mostrarMontoComida ? precioUnitarioPorComidaDe(e, precios, platoAPrecio, filtro.hasta) : undefined,
         conMontoPorComida: mostrarMontoComida,
         // Solo se arma si va a salir: con miles de entregas es lo más pesado.
         lineas: opcionesReales.sinDetalle ? [] : lineasDetalle(e, precios, platoAPrecio),
@@ -405,12 +478,114 @@ export function ComidaReporteModal({
               </Text>
             ) : null}
 
-            {rotulo('🍳 Comidas (vacío = todas)')}
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: spacing.md, marginBottom: spacing.xs, gap: spacing.xs, flexWrap: 'wrap' }}>
+              <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800', letterSpacing: 0.4 }}>🍳 COMIDAS (VACÍO = TODAS)</Text>
+              {puedeVerMontos ? (
+                <TouchableOpacity
+                  onPress={() => (editPreciosOpen ? setEditPreciosOpen(false) : abrirEditorPrecio())}
+                  style={{
+                    borderRadius: radius.pill,
+                    borderWidth: 1,
+                    borderColor: editPreciosOpen ? colors.brand : colors.border,
+                    backgroundColor: editPreciosOpen ? colors.brand : colors.surface,
+                    paddingHorizontal: spacing.sm,
+                    paddingVertical: 4,
+                  }}
+                >
+                  <Text style={{ color: editPreciosOpen ? colors.brandContrast : colors.brandText, fontSize: 11, fontWeight: '800' }}>
+                    {editPreciosOpen ? 'Cerrar editor' : '✏️ Editar precio de comidas'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
               {CATALOGO_COMIDAS.map((c) =>
                 casilla('c' + c.key, c.label, comidasSel.has(c.key), () => alternarEn(comidasSel, setComidasSel, c.key)),
               )}
             </View>
+            {editPreciosOpen && puedeVerMontos ? (
+              <View style={{ marginTop: spacing.xs, padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.brand, backgroundColor: colors.surface, gap: spacing.xs }}>
+                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>💲 Editar precio de comida (motivo obligatorio)</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                  {MEALS.map((m) => (
+                    <TouchableOpacity
+                      key={m.key}
+                      onPress={() => abrirEditorPrecio(m.key)}
+                      style={{
+                        paddingHorizontal: spacing.sm, paddingVertical: 5, borderRadius: radius.pill,
+                        borderWidth: 1, borderColor: editCat === m.key ? colors.brand : colors.border,
+                        backgroundColor: editCat === m.key ? colors.brand : colors.surfaceAlt,
+                      }}
+                    >
+                      <Text style={{ color: editCat === m.key ? colors.brandContrast : colors.text, fontSize: 11, fontWeight: '700' }}>
+                        {m.icon} {m.label}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                  {platosActivos.map((pl) => {
+                    const cat = categoriaDePlato(pl.id);
+                    return (
+                      <TouchableOpacity
+                        key={pl.id}
+                        onPress={() => abrirEditorPrecio(cat)}
+                        style={{
+                          paddingHorizontal: spacing.sm, paddingVertical: 5, borderRadius: radius.pill,
+                          borderWidth: 1, borderColor: editCat === cat ? colors.brand : colors.border,
+                          backgroundColor: editCat === cat ? colors.brand : colors.surfaceAlt,
+                        }}
+                      >
+                        <Text style={{ color: editCat === cat ? colors.brandContrast : colors.text, fontSize: 11, fontWeight: '700' }}>
+                          🧾 {pl.name}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+                <Text style={{ color: colors.muted, fontSize: 11 }}>
+                  Vigente hoy: {(() => { const p = precioComidaEn(precios, editCat, hoy); return p ? `$${Number(p.precio).toFixed(2)}` : 'sin precio'; })()}
+                </Text>
+                <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700' }}>Nuevo precio ($)</Text>
+                <TextInput
+                  value={editPrecio}
+                  onChangeText={(v) => setEditPrecio(onlyDecimal(v))}
+                  keyboardType="numeric"
+                  inputMode="decimal"
+                  placeholder="0,00"
+                  placeholderTextColor={colors.muted}
+                  style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, color: colors.text, backgroundColor: colors.surfaceAlt, fontSize: 13 }}
+                />
+                <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700' }}>Desde</Text>
+                <DateField value={editDesde} onChange={setEditDesde} />
+                <TouchableOpacity onPress={() => setEditConHasta((v) => !v)} style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
+                  <Text style={{ fontSize: 14 }}>{editConHasta ? '☑️' : '⬜'}</Text>
+                  <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>🔒 Blindar a un rango de fechas</Text>
+                </TouchableOpacity>
+                {editConHasta ? (
+                  <View>
+                    <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700', marginBottom: 2 }}>Hasta</Text>
+                    <DateField value={editHasta} onChange={setEditHasta} />
+                  </View>
+                ) : null}
+                <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700' }}>Motivo del cambio (obligatorio)</Text>
+                <TextInput
+                  value={editMotivo}
+                  onChangeText={setEditMotivo}
+                  placeholder="Explica por qué se modifica este precio…"
+                  placeholderTextColor={colors.muted}
+                  style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, color: colors.text, backgroundColor: colors.surfaceAlt, fontSize: 13 }}
+                />
+                <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: 2 }}>
+                  <TouchableOpacity disabled={guardandoPrecio} onPress={() => setEditPreciosOpen(false)} style={{ flex: 1, padding: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surfaceAlt }}>
+                    <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>Cancelar</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity disabled={guardandoPrecio} onPress={guardarEdicionPrecio} style={{ flex: 1, padding: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.brand, opacity: guardandoPrecio ? 0.6 : 1 }}>
+                    <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12 }}>
+                      {guardandoPrecio ? 'Guardando…' : '💾 Guardar cambio'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ) : null}
 
             {conEmpresas && empresasDisponibles.length > 0 ? (
               <>

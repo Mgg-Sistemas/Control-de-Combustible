@@ -595,7 +595,9 @@ const todas = { empresas: entregasEmpresa, personas: entregasPersona };
     personas: [],
   };
   const mpc = REP.montoPorComidaDe(e, PH);
+  const upc = REP.precioUnitarioPorComidaDe(e, PH);
   eq('montoPorComidaDe calcula desayuno y almuerzo exactos', mpc, { desayuno: 15, almuerzo: 12 });
+  eq('precioUnitarioPorComidaDe devuelve el unitario de cada comida', upc, { desayuno: '$5.00', almuerzo: '$6.00' });
   const gE = REP.agruparEmpresas(e.empresas, PH);
   const t = REP.totalesDeGrupos(gE, []);
   const htmlCon = HTML.cuerpoReporteComida({
@@ -605,11 +607,12 @@ const todas = { empresas: entregasEmpresa, personas: entregasPersona };
     gruposEmpresas: gE,
     gruposPersonas: [],
     montoPorComida: mpc,
+    precioUnitPorComida: upc,
     conMontoPorComida: true,
     lineas: [],
     totales: t,
   });
-  ok('con check activo, el cuadro Cantidad por comida incluye Valor ($)', htmlCon.includes('>Valor ($)</th>') && htmlCon.includes('$15.00') && htmlCon.includes('$12.00') && htmlCon.includes('$27.00'));
+  ok('con check activo, el cuadro Cantidad por comida incluye Precio unit. ($) y Valor ($)', htmlCon.includes('>Precio unit. ($)</th>') && htmlCon.includes('>Valor ($)</th>') && htmlCon.includes('$5.00') && htmlCon.includes('$6.00') && htmlCon.includes('$15.00') && htmlCon.includes('$12.00') && htmlCon.includes('$27.00'));
   const htmlSin = HTML.cuerpoReporteComida({
     filtro: REP.FILTRO_COMIDA_TODO,
     opciones: OPC.OPCIONES_COMIDA_COMPLETO,
