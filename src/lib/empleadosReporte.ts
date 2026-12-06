@@ -494,6 +494,8 @@ export function pasaFiltroFechaIngreso(
 
 export const REPORTE_EMPLEADOS_CSS = `
   table{width:100%;border-collapse:collapse;font-size:10.5px;margin-top:6px;margin-bottom:14px}
+  thead{display:table-header-group}
+  tr{page-break-inside:avoid;break-inside:avoid}
   th{background:#1E3A5F;color:#fff;padding:6px 8px;text-align:left;font-size:10px;font-weight:800;border:1px solid #1E3A5F;letter-spacing:.3px}
   td{border:1px solid #CBD5E1;padding:5px 8px;vertical-align:middle;color:#1F2937}
   tbody tr:nth-child(even) td{background:#F8FAFC}
@@ -502,14 +504,15 @@ export const REPORTE_EMPLEADOS_CSS = `
   .r{text-align:right;font-variant-numeric:tabular-nums}
   .nw{white-space:nowrap}
   .tiles{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0 12px}
-  .tile{border:1px solid #CBD5E1;border-top:3px solid #1E3A5F;border-radius:6px;padding:8px 14px;background:#F8FAFC;min-width:125px}
+  .tile{flex:1 1 130px;min-width:120px;border:1px solid #CBD5E1;border-top:3px solid #1E3A5F;border-radius:6px;padding:8px 14px;background:#F8FAFC}
   .tile .t{font-size:18px;font-weight:800;color:#1E3A5F;line-height:1.15;font-variant-numeric:tabular-nums}
   .tile .s{font-size:9.5px;font-weight:700;color:#4B5563;margin-top:2px}
   .meta{margin:6px 0 12px;padding:8px 12px;background:#F3F6FA;border:1px solid #CBD5E1;border-left:4px solid #1E3A5F;border-radius:6px;font-size:10.5px;color:#374151;line-height:1.5}
   .meta b{color:#1E3A5F}
-  .sec-grid{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start;margin-bottom:8px}
-  .sec-box{flex:1;min-width:260px}
-  h3.sec{margin:12px 0 6px;padding:5px 10px;background:#EEF2F7;border:1px solid #CBD5E1;border-left:4px solid #1E3A5F;border-radius:4px;font-size:11px;font-weight:800;color:#1E3A5F;text-transform:uppercase;letter-spacing:.5px}
+  /* Apilado vertical al 100% del ancho: evita tablas lado a lado con media hoja en blanco (06-dic-2026). */
+  .sec-grid{display:block;margin-bottom:6px}
+  .sec-box{width:100%;margin-bottom:12px}
+  h3.sec{margin:12px 0 6px;padding:5px 10px;background:#EEF2F7;border:1px solid #CBD5E1;border-left:4px solid #1E3A5F;border-radius:4px;font-size:11px;font-weight:800;color:#1E3A5F;text-transform:uppercase;letter-spacing:.5px;page-break-after:avoid;break-after:avoid}
   table.sum{width:100%;margin-top:4px;margin-bottom:10px}
   .hab-chip{display:inline-block;background:#EEF2F7;border:1px solid #CBD5E1;border-radius:4px;padding:1px 6px;margin:1px 3px 1px 0;font-size:8.5pt;font-weight:700;color:#1E3A5F}
   .firmas-wrap{margin-top:34px;page-break-inside:avoid;break-inside:avoid}
@@ -963,7 +966,9 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
       </div>`);
     }
   }
-  const resumenHtml = cajasResumen.length > 0 ? `<div class="sec-grid">${cajasResumen.join('')}</div>` : '';
+  // Orden de lectura ejecutiva (06-dic-2026): primero Resumen por departamento (macro) y debajo Resumen por cargo (detalle).
+  const cajasOrdenadas = cajasResumen.length === 2 ? [cajasResumen[1], cajasResumen[0]] : cajasResumen;
+  const resumenHtml = cajasOrdenadas.length > 0 ? `<div class="sec-grid">${cajasOrdenadas.join('')}</div>` : '';
 
   // 3) Tabla principal de empleados
   let listadoHtml = '';
