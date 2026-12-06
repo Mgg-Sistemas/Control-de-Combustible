@@ -596,12 +596,12 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
   // Agrupación para el resumen por cargo y tabulador por cargo
   const porCargoMap = new Map<string, number>();
   const porCargoDeptosMap = new Map<string, Set<string>>();
-  const porCargoSalariosListaMap = new Map<string, SalariosEmpleadoReporte[]>();
+  const porCargoSalariosListaMap = new Map<string, (SalariosEmpleadoReporte & { mensualNocturno: number | null })[]>();
   // Agrupación para el resumen por departamento (SOLO department, nunca grupo/dirección)
   const porDeptoMap = new Map<string, number>();
   const porDeptoSalariosMap = new Map<
     string,
-    { diario: number; nocturno: number; semanal: number; quincenal: number; mensual: number }
+    { diario: number; nocturno: number; semanal: number; quincenal: number; mensual: number; mensualNocturno: number }
   >();
   const empresasSet = new Set<string>();
   let totalSalarioDiario = 0;
@@ -609,6 +609,7 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
   let totalSalarioSemanal = 0;
   let totalSalarioQuincenal = 0;
   let totalSalarioMensual = 0;
+  let totalSalarioMensualNocturno = 0;
 
   for (const e of lista) {
     const c = String(e.cargo ?? '').trim() || 'Sin cargo';
@@ -630,16 +631,18 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
     if (emp && emp !== 'Sin empresa de filtro') empresasSet.add(emp);
 
     const sals = calcularSalariosEmpleadoReporte(e, { preferirNocturno });
+    const mesNoche =
+      sals.nocturno !== null ? calcularSalariosEmpleadoReporte(e, { preferirNocturno: true }).mensual : null;
     let arrSals = porCargoSalariosListaMap.get(c);
     if (!arrSals) {
       arrSals = [];
       porCargoSalariosListaMap.set(c, arrSals);
     }
-    arrSals.push(sals);
+    arrSals.push({ ...sals, mensualNocturno: mesNoche });
 
     let depSals = porDeptoSalariosMap.get(d);
     if (!depSals) {
-      depSals = { diario: 0, nocturno: 0, semanal: 0, quincenal: 0, mensual: 0 };
+      depSals = { diario: 0, nocturno: 0, semanal: 0, quincenal: 0, mensual: 0, mensualNocturno: 0 };
       porDeptoSalariosMap.set(d, depSals);
     }
 
@@ -663,12 +666,24 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
       totalSalarioMensual += sals.mensual;
       depSals.mensual += sals.mensual;
     }
+    if (mesNoche !== null) {
+      totalSalarioMensualNocturno += mesNoche;
+      depSals.mensualNocturno += mesNoche;
+    }
   }
   totalSalarioDiario = Math.round(totalSalarioDiario * 100) / 100;
   totalSalarioNocturno = Math.round(totalSalarioNocturno * 100) / 100;
   totalSalarioSemanal = Math.round(totalSalarioSemanal * 100) / 100;
   totalSalarioQuincenal = Math.round(totalSalarioQuincenal * 100) / 100;
   totalSalarioMensual = Math.round(totalSalarioMensual * 100) / 100;
+  totalSalarioMensualNocturno = Math.round(totalSalarioMensualNocturno * 100) / 100;
+
+  const mostrarMensualNocturno = Boolean(
+    op.salarioMensual &&
+      !preferirNocturno &&
+      totalSalarioMensualNocturno > 0 &&
+      Math.abs(totalSalarioMensualNocturno - totalSalarioMensual) > 0.005
+  );
 
   for (const depSals of porDeptoSalariosMap.values()) {
     depSals.diario = Math.round(depSals.diario * 100) / 100;
@@ -676,6 +691,7 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
     depSals.semanal = Math.round(depSals.semanal * 100) / 100;
     depSals.quincenal = Math.round(depSals.quincenal * 100) / 100;
     depSals.mensual = Math.round(depSals.mensual * 100) / 100;
+    depSals.mensualNocturno = Math.round(depSals.mensualNocturno * 100) / 100;
   }
 
   const totalSalarioDiarioTxt = formatearMontoSalarioReporte(totalSalarioDiario);
@@ -683,6 +699,7 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
   const totalSalarioSemanalTxt = formatearMontoSalarioReporte(totalSalarioSemanal);
   const totalSalarioQuincenalTxt = formatearMontoSalarioReporte(totalSalarioQuincenal);
   const totalSalarioMensualTxt = formatearMontoSalarioReporte(totalSalarioMensual);
+  const totalSalarioMensualNocturnoTxt = formatearMontoSalarioReporte(totalSalarioMensualNocturno);
 
   // Obtiene la tarifa representativa (moda de los valores > 0) de cada cargo para el modo Tabulador
   const modaMonto = (vals: (number | null)[]): number | null => {
@@ -750,6 +767,10 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
       const subMensual = deptoFiltrado ? `Total Mensual (${esc(input.departamentoTxt!)})` : 'Total Mensual';
       tiles.push(`<div class="tile"><div class="t">${esc(totalSalarioMensualTxt)}</div><div class="s">${subMensual}</div></div>`);
     }
+    if (mostrarMensualNocturno) {
+      const subMensualNoche = deptoFiltrado ? `Total Mensual Nocturno (${esc(input.departamentoTxt!)})` : 'Total Mensual Nocturno';
+      tiles.push(`<div class="tile"><div class="t">${esc(totalSalarioMensualNocturnoTxt)}</div><div class="s">${subMensualNoche}</div></div>`);
+    }
     if (op.cargaFamiliar || (input.cargaFamiliarTxt && input.cargaFamiliarTxt.trim())) {
       const resFam = contarResumenCargaFamiliar(lista, (e) => limpiarCargaFamiliar(e.carga_familiar));
       tiles.push(`<div class="tile"><div class="t">${resFam.conHijos}</div><div class="s">Con hijos (${resFam.totalHijos} hijos)</div></div>`);
@@ -802,12 +823,14 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
       if (op.salarioSemanal) thsCargo.push('<th class="r nw">Por Semana</th>');
       if (op.salarioQuincenal) thsCargo.push('<th class="r nw">Quincenal</th>');
       if (op.salarioMensual) thsCargo.push('<th class="r nw">Mensual</th>');
+      if (mostrarMensualNocturno) thsCargo.push('<th class="r nw">Mensual (Noche)</th>');
 
       let sumCargoDia = 0;
       let sumCargoNoche = 0;
       let sumCargoSem = 0;
       let sumCargoQuin = 0;
       let sumCargoMes = 0;
+      let sumCargoMesNoche = 0;
 
       const resumenRows = resumen
         .map(([c, n], idx) => {
@@ -817,12 +840,14 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
           const salSem = modaMonto(listaSals.map((s) => s.semanal));
           const salQuin = modaMonto(listaSals.map((s) => s.quincenal));
           const salMes = modaMonto(listaSals.map((s) => s.mensual));
+          const salMesNoche = modaMonto(listaSals.map((s) => s.mensualNocturno));
 
           if (salDia !== null) sumCargoDia += salDia;
           if (salNoche !== null) sumCargoNoche += salNoche;
           if (salSem !== null) sumCargoSem += salSem;
           if (salQuin !== null) sumCargoQuin += salQuin;
           if (salMes !== null) sumCargoMes += salMes;
+          if (salMesNoche !== null) sumCargoMesNoche += salMesNoche;
 
           const deptosCargo = Array.from(porCargoDeptosMap.get(c) ?? []);
           const deptoTxt = deptosCargo.length > 0 ? deptosCargo.join(' / ') : '—';
@@ -847,6 +872,9 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
           if (op.salarioMensual) {
             tds.push(`<td class="r nw">${salMes !== null ? `<b>${esc(formatearMontoSalarioReporte(salMes))}</b>` : '—'}</td>`);
           }
+          if (mostrarMensualNocturno) {
+            tds.push(`<td class="r nw">${salMesNoche !== null ? `<b>${esc(formatearMontoSalarioReporte(salMesNoche))}</b>` : '—'}</td>`);
+          }
           return `<tr>${tds.join('')}</tr>`;
         })
         .join('');
@@ -867,6 +895,9 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
       }
       if (op.salarioMensual) {
         tfootCells.push(`<td class="r nw">${sumCargoMes > 0 ? esc(formatearMontoSalarioReporte(r2(sumCargoMes))) : '—'}</td>`);
+      }
+      if (mostrarMensualNocturno) {
+        tfootCells.push(`<td class="r nw">${sumCargoMesNoche > 0 ? esc(formatearMontoSalarioReporte(r2(sumCargoMesNoche))) : '—'}</td>`);
       }
 
       cajasResumen.push(`
@@ -902,18 +933,25 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
     if (mostrarSalarioDepto) {
       const thsDepto: string[] = ['<th>Departamento</th>', '<th class="r nw" style="width:90px">Personas</th>'];
       if (op.salarioDiario) thsDepto.push('<th class="r nw" style="width:110px">Total Por Día</th>');
+      if (op.salarioNocturno) thsDepto.push('<th class="r nw" style="width:110px">Total Por Noche</th>');
       if (op.salarioSemanal) thsDepto.push('<th class="r nw" style="width:110px">Total Por Semana</th>');
       if (op.salarioQuincenal) thsDepto.push('<th class="r nw" style="width:110px">Total Quincenal</th>');
-      if (op.salarioMensual || (!op.salarioDiario && !op.salarioSemanal && !op.salarioQuincenal)) {
+      if (op.salarioMensual || (!op.salarioDiario && !op.salarioNocturno && !op.salarioSemanal && !op.salarioQuincenal)) {
         thsDepto.push('<th class="r nw" style="width:120px">Total Mensual</th>');
+      }
+      if (mostrarMensualNocturno) {
+        thsDepto.push('<th class="r nw" style="width:130px">Total Mensual (Noche)</th>');
       }
 
       const deptoRows = resumenDepto
         .map(([d, n]) => {
-          const ds = porDeptoSalariosMap.get(d) ?? { diario: 0, nocturno: 0, semanal: 0, quincenal: 0, mensual: 0 };
+          const ds = porDeptoSalariosMap.get(d) ?? { diario: 0, nocturno: 0, semanal: 0, quincenal: 0, mensual: 0, mensualNocturno: 0 };
           const tds: string[] = [`<td><b>${esc(d)}</b></td>`, `<td class="r nw"><b>${n}</b></td>`];
           if (op.salarioDiario) {
             tds.push(`<td class="r nw">${ds.diario > 0 ? esc(formatearMontoSalarioReporte(ds.diario)) : '—'}</td>`);
+          }
+          if (op.salarioNocturno) {
+            tds.push(`<td class="r nw">${ds.nocturno > 0 ? esc(formatearMontoSalarioReporte(ds.nocturno)) : '—'}</td>`);
           }
           if (op.salarioSemanal) {
             tds.push(`<td class="r nw">${ds.semanal > 0 ? esc(formatearMontoSalarioReporte(ds.semanal)) : '—'}</td>`);
@@ -921,8 +959,11 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
           if (op.salarioQuincenal) {
             tds.push(`<td class="r nw">${ds.quincenal > 0 ? esc(formatearMontoSalarioReporte(ds.quincenal)) : '—'}</td>`);
           }
-          if (op.salarioMensual || (!op.salarioDiario && !op.salarioSemanal && !op.salarioQuincenal)) {
+          if (op.salarioMensual || (!op.salarioDiario && !op.salarioNocturno && !op.salarioSemanal && !op.salarioQuincenal)) {
             tds.push(`<td class="r nw"><b>${ds.mensual > 0 ? esc(formatearMontoSalarioReporte(ds.mensual)) : '—'}</b></td>`);
+          }
+          if (mostrarMensualNocturno) {
+            tds.push(`<td class="r nw"><b>${ds.mensualNocturno > 0 ? esc(formatearMontoSalarioReporte(ds.mensualNocturno)) : '—'}</b></td>`);
           }
           return `<tr>${tds.join('')}</tr>`;
         })
@@ -932,14 +973,20 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
       if (op.salarioDiario) {
         tfootCells.push(`<td class="r nw"><b>${totalSalarioDiario > 0 ? esc(formatearMontoSalarioReporte(totalSalarioDiario)) : '—'}</b></td>`);
       }
+      if (op.salarioNocturno) {
+        tfootCells.push(`<td class="r nw"><b>${totalSalarioNocturno > 0 ? esc(formatearMontoSalarioReporte(totalSalarioNocturno)) : '—'}</b></td>`);
+      }
       if (op.salarioSemanal) {
         tfootCells.push(`<td class="r nw"><b>${totalSalarioSemanal > 0 ? esc(formatearMontoSalarioReporte(totalSalarioSemanal)) : '—'}</b></td>`);
       }
       if (op.salarioQuincenal) {
         tfootCells.push(`<td class="r nw"><b>${totalSalarioQuincenal > 0 ? esc(formatearMontoSalarioReporte(totalSalarioQuincenal)) : '—'}</b></td>`);
       }
-      if (op.salarioMensual || (!op.salarioDiario && !op.salarioSemanal && !op.salarioQuincenal)) {
+      if (op.salarioMensual || (!op.salarioDiario && !op.salarioNocturno && !op.salarioSemanal && !op.salarioQuincenal)) {
         tfootCells.push(`<td class="r nw"><b>${totalSalarioMensual > 0 ? esc(formatearMontoSalarioReporte(totalSalarioMensual)) : '—'}</b></td>`);
+      }
+      if (mostrarMensualNocturno) {
+        tfootCells.push(`<td class="r nw"><b>${totalSalarioMensualNocturno > 0 ? esc(formatearMontoSalarioReporte(totalSalarioMensualNocturno)) : '—'}</b></td>`);
       }
 
       cajasResumen.push(`
@@ -995,6 +1042,7 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
     if (op.salarioSemanal) ths.push('<th class="r nw">Por Semana</th>');
     if (op.salarioQuincenal) ths.push('<th class="r nw">Quincenal</th>');
     if (op.salarioMensual) ths.push('<th class="r nw">Mensual</th>');
+    if (mostrarMensualNocturno) ths.push('<th class="r nw">Mensual (Noche)</th>');
     if (op.datosBancarios) ths.push('<th>Datos bancarios</th>');
 
     if (ths.length === 0) {
@@ -1023,6 +1071,11 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
         const salSemTxt = formatearMontoSalarioReporte(sals.semanal);
         const salQuinTxt = formatearMontoSalarioReporte(sals.quincenal);
         const salMesTxt = formatearMontoSalarioReporte(sals.mensual);
+        const salMesNocheVal =
+          mostrarMensualNocturno && sals.nocturno !== null
+            ? calcularSalariosEmpleadoReporte(e, { preferirNocturno: true }).mensual
+            : null;
+        const salMesNocheTxt = formatearMontoSalarioReporte(salMesNocheVal);
         const estBco = estadoCartaBancoTercero(e);
         const bancoPartes = [
           e.bank_name,
@@ -1057,6 +1110,7 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
         if (op.salarioSemanal) tds.push(`<td class="r nw">${sals.semanal !== null ? `<b>${esc(salSemTxt)}</b>` : '—'}</td>`);
         if (op.salarioQuincenal) tds.push(`<td class="r nw">${sals.quincenal !== null ? `<b>${esc(salQuinTxt)}</b>` : '—'}</td>`);
         if (op.salarioMensual) tds.push(`<td class="r nw">${sals.mensual !== null ? `<b>${esc(salMesTxt)}</b>` : '—'}</td>`);
+        if (mostrarMensualNocturno) tds.push(`<td class="r nw">${salMesNocheVal !== null ? `<b>${esc(salMesNocheTxt)}</b>` : '—'}</td>`);
         if (op.datosBancarios) tds.push(`<td>${esc(bancoTxt)}</td>`);
 
         return `<tr>${tds.join('')}</tr>`;
@@ -1078,6 +1132,9 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
     }
     if (op.salarioMensual && totalSalarioMensual > 0) {
       partesTfoot.push(`MENSUAL TOTAL: ${esc(totalSalarioMensualTxt)}`);
+    }
+    if (mostrarMensualNocturno) {
+      partesTfoot.push(`MENSUAL NOCTURNO TOTAL: ${esc(totalSalarioMensualNocturnoTxt)}`);
     }
     const tfootTxt = partesTfoot.join(' &nbsp;·&nbsp; ');
     const tbody = rows || `<tr><td colspan="${numCols}" class="c">Sin empleados</td></tr>`;

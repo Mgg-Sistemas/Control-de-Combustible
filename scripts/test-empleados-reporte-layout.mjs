@@ -94,5 +94,27 @@ const rLandscape = cuerpoReporteEmpleados({
 });
 ok('con 9+ columnas activa orientación landscape conservando layout vertical', rLandscape.extraCss.includes('size: landscape') && rLandscape.extraCss.includes('.sec-grid{display:block;'));
 
+// 5) Operadores con tarifa diurna y nocturna: Total Por Noche en Resumen por departamento y Mensual Nocturno
+const operadores = [
+  { id: 'op1', first_name: 'Operador', last_name: 'Uno', cedula: 'V-00000011', cargo: 'OPERADORES DE MAQUINARIA', department: 'OPERACIONES DE MAQUINARIA', active: true, precio_dia: 67.5, precio_noche: 75, precio_semana: 0 },
+  { id: 'op2', first_name: 'Operador', last_name: 'Dos', cedula: 'V-00000012', cargo: 'OPERADORES DE MAQUINARIA', department: 'OPERACIONES DE MAQUINARIA', active: true, precio_dia: 67.5, precio_noche: 75, precio_semana: 0 },
+];
+const rOpDiaNoche = cuerpoReporteEmpleados({
+  empleados: operadores,
+  opciones: { ...OPCIONES_REPORTE_EMPLEADOS_DEFECTO, resumenDepartamento: true, resumenCargo: true, salarioDiario: true, salarioNocturno: true },
+});
+ok('Resumen por departamento incluye Total Por Día y Total Por Noche',
+  rOpDiaNoche.body.includes('>Total Por Día</th>') && rOpDiaNoche.body.includes('>Total Por Noche</th>') && rOpDiaNoche.body.includes('$135,00') && rOpDiaNoche.body.includes('$150,00'));
+
+const rOpMensual = cuerpoReporteEmpleados({
+  empleados: operadores,
+  opciones: { ...OPCIONES_REPORTE_EMPLEADOS_DEFECTO, resumenDepartamento: true, resumenCargo: true, salarioMensual: true },
+});
+ok('al filtrar a Mensual en operadores, muestra también Total Mensual Nocturno y Total Mensual (Noche)',
+  rOpMensual.body.includes('Total Mensual Nocturno') && rOpMensual.body.includes('>Total Mensual (Noche)</th>') && rOpMensual.body.includes('$3.780,00') && rOpMensual.body.includes('$4.200,00'));
+
+ok('en personal sin tarifa nocturna NO agrega columnas nocturnas',
+  !rAmbos.body.includes('Total Mensual Nocturno') && !rAmbos.body.includes('Total Mensual (Noche)'));
+
 console.log(`\nResultado: ${okCount} OK · ${failCount} FALLO(S)`);
 if (failCount > 0) process.exit(1);
