@@ -259,6 +259,15 @@ check(gpsScreen.includes("flexDirection: 'row', flexWrap: 'wrap'") && gpsScreen.
 check(gpsScreen.includes('v.equipo.plate'), 'Selector de equipo en GpsScreen muestra la placa');
 check(gpsScreen.includes('toggleEquipoFiltro') && gpsScreen.includes('filtroEquiposIds'), 'GpsScreen permite seleccionar uno o varios equipos');
 check(gpsScreen.includes('Sitios recorridos (hora)'), 'GpsScreen muestra la columna de sitios recorridos por día');
+check(
+  gpsScreen.includes('Ya enlazados') && gpsScreen.includes('Por enlazar') && gpsScreen.includes('Sin GPS en catálogo'),
+  'GpsScreen organiza la gestión GPS en pestañas Ya enlazados / Por enlazar / Sin GPS en catálogo',
+);
+check(
+  gpsScreen.includes('buscaGestion') && gpsScreen.includes('empresaGestion') && gpsScreen.includes('vincularSugeridos'),
+  'GpsScreen incluye buscador, filtro por empresa y vinculación en lote de sugeridos',
+);
+check(gpsScreen.includes('Ver reporte') && gpsScreen.includes('gestionAbierta'), 'GpsScreen permite colapsar la gestión y saltar directo al reporte de una máquina');
 
 console.log(`test-gps-reporte: ${ok} checks ok${fallas.length ? `, ${fallas.length} fallas` : ''}`);
 if (fallas.length) {

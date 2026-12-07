@@ -67,6 +67,12 @@ export default function GpsScreen() {
   const [catalogo, setCatalogo] = useState<EquipoCatalogo[] | null>(null);
   const [cuenta, setCuenta] = useState<{ placa: string; alias: string }[] | null>(null);
   const [buscandoCuenta, setBuscandoCuenta] = useState(false);
+  const [vinculandoLote, setVinculandoLote] = useState(false);
+  const [gestionAbierta, setGestionAbierta] = useState(true);
+  const [tabGestion, setTabGestion] = useState<'vinculados' | 'pendientes' | 'sin_gps'>('vinculados');
+  const [buscaGestion, setBuscaGestion] = useState('');
+  const [empresaGestion, setEmpresaGestion] = useState<string>('todas');
+  const [verTodosVinculados, setVerTodosVinculados] = useState(false);
   const [eligiendo, setEligiendo] = useState<string | null>(null);
   const [buscaEquipo, setBuscaEquipo] = useState('');
   const hoy = caracasBusinessToday();
@@ -118,7 +124,12 @@ export default function GpsScreen() {
     if (r.error) { toast.error(r.error); return; }
     const vs = vehiculosDeLaCuenta(r.filas);
     setCuenta(vs);
+    setGestionAbierta(true);
+    const pendientes = vs.filter((c) => !vinculadoDe(c.placa) && !vinculadoDe(c.alias));
+    if (pendientes.length > 0) setTabGestion('pendientes');
     if (!vs.length) toast.info('Detektor no devolvió vehículos de ayer ni de hoy para esta cuenta.');
+    else if (pendientes.length > 0) toast.info(`${vs.length} vehículos en Detektor · ${pendientes.length} por enlazar.`);
+    else toast.success(`Los ${vs.length} vehículos de Detektor ya están vinculados.`);
   };
 
   const vincular = async (placaAlias: string, machineryId: string) => {
@@ -126,6 +137,25 @@ export default function GpsScreen() {
     if (r.error) { toast.error(r.error); return; }
     toast.success(`GPS ${placaAlias} vinculado.`);
     setRecarga((n) => n + 1);
+  };
+
+  const vincularSugeridos = async () => {
+    if (!sugeridosPendientes.length) return;
+    setVinculandoLote(true);
+    let okCount = 0;
+    let errCount = 0;
+    for (const item of sugeridosPendientes) {
+      const r = await vincularVehiculoGps(item.placaAlias, item.sug.id, uid);
+      if (r.error) errCount += 1;
+      else okCount += 1;
+    }
+    setVinculandoLote(false);
+    if (okCount > 0) {
+      toast.success(`${okCount} GPS vinculados automáticamente.${errCount ? ` (${errCount} con error)` : ''}`);
+      setRecarga((n) => n + 1);
+    } else if (errCount > 0) {
+      toast.error('No se pudieron vincular los vehículos sugeridos.');
+    }
   };
 
   const quitar = async (v: VehiculoGps) => {
@@ -173,10 +203,9 @@ export default function GpsScreen() {
     return verTodosEqFiltro || q ? list : list.slice(0, 12);
   }, [vehiculos, buscaFiltroEq, verTodosEqFiltro]);
 
-  const consultarActividad = async () => {
-    if (!vehiculos.length) { toast.info('Primero vincula al menos un GPS.'); return; }
+  const consultarActividadPara = async (objetivos: VehiculoGps[]) => {
+    if (!objetivos.length) { toast.info('Primero vincula al menos un GPS.'); return; }
     if (hasta < desde) { toast.warn('La fecha «hasta» es anterior a «desde».'); return; }
-    const objetivos = vehiculosSeleccionados.length > 0 ? vehiculosSeleccionados : vehiculos;
     const placas = objetivos.map((v) => v.placaAlias);
     const { desdeDet, hastaDet, recortado } = rangoDetenciones7Dias(desde, hasta);
     const consultarDets = objetivos.length <= 12;
@@ -230,6 +259,11 @@ export default function GpsScreen() {
       setDesdeDetUsado(null);
       setDetencionesRecortadas(false);
     }
+  };
+
+  const consultarActividad = async () => {
+    const objetivos = vehiculosSeleccionados.length > 0 ? vehiculosSeleccionados : vehiculos;
+    await consultarActividadPara(objetivos);
   };
 
   const nombreDePlaca = (placa: string, alias: string) => {
@@ -304,6 +338,82 @@ export default function GpsScreen() {
     return !q || [c.code, c.plate, c.marca, c.modelo, c.clasificacion, c.empresa].some((v) => String(v ?? '').toLowerCase().includes(q));
   }).slice(0, 60), [catalogo, buscaEquipo]);
 
+  const porEnlazarCuenta = useMemo(() => {
+    if (!cuenta) return [];
+    return cuenta.filter((c) => !vinculadoDe(c.placa) && !vinculadoDe(c.alias));
+  }, [cuenta, vehiculos]);
+
+  const sugeridosPendientes = useMemo(() => {
+    if (!catalogo || !porEnlazarCuenta.length) return [];
+    const out: { placaAlias: string; sug: EquipoCatalogo }[] = [];
+    for (const c of porEnlazarCuenta) {
+      const sug = sugerirEquipo(c, catalogo);
+      if (sug) out.push({ placaAlias: c.placa || c.alias, sug });
+    }
+    return out;
+  }, [porEnlazarCuenta, catalogo]);
+
+  const sinGpsCatalogo = useMemo(() => {
+    if (!catalogo) return [];
+    const idsVinculados = new Set(vehiculos.map((v) => v.machineryId).filter(Boolean));
+    const placasVinculadas = new Set(vehiculos.map((v) => normalizarPlaca(v.placaAlias)).filter(Boolean));
+    return catalogo.filter((c) => {
+      if (idsVinculados.has(c.id)) return false;
+      const p = normalizarPlaca(c.plate ?? '');
+      if (p && placasVinculadas.has(p)) return false;
+      return true;
+    });
+  }, [catalogo, vehiculos]);
+
+  const empresasGestion = useMemo(() => {
+    const set = new Set<string>();
+    if (tabGestion === 'vinculados') {
+      for (const v of vehiculos) if (v.equipo?.empresa) set.add(v.equipo.empresa);
+    } else if (tabGestion === 'sin_gps') {
+      for (const c of sinGpsCatalogo) if (c.empresa) set.add(c.empresa);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b, 'es'));
+  }, [tabGestion, vehiculos, sinGpsCatalogo]);
+
+  const vinculadosFiltrados = useMemo(() => {
+    const q = buscaGestion.trim().toLowerCase();
+    const list = vehiculos.filter((v) => {
+      if (empresaGestion !== 'todas' && (v.equipo?.empresa ?? '') !== empresaGestion) return false;
+      if (!q) return true;
+      return [v.placaAlias, v.equipo?.code, v.equipo?.plate, v.equipo?.serial, v.equipo?.empresa, v.equipo?.clasificacion, v.equipo?.tipo]
+        .some((val) => String(val ?? '').toLowerCase().includes(q));
+    });
+    return verTodosVinculados || q || empresaGestion !== 'todas' ? list : list.slice(0, 8);
+  }, [vehiculos, buscaGestion, empresaGestion, verTodosVinculados]);
+
+  const pendientesFiltrados = useMemo(() => {
+    const q = buscaGestion.trim().toLowerCase();
+    return porEnlazarCuenta.filter((c) => {
+      if (!q) return true;
+      const sug = catalogo ? sugerirEquipo(c, catalogo) : null;
+      return [c.placa, c.alias, sug?.code, sug?.plate, sug?.empresa].some((val) => String(val ?? '').toLowerCase().includes(q));
+    });
+  }, [porEnlazarCuenta, buscaGestion, catalogo]);
+
+  const sinGpsFiltrados = useMemo(() => {
+    const q = buscaGestion.trim().toLowerCase();
+    return sinGpsCatalogo.filter((c) => {
+      if (empresaGestion !== 'todas' && (c.empresa ?? '') !== empresaGestion) return false;
+      if (!q) return true;
+      return [c.code, c.plate, c.marca, c.modelo, c.clasificacion, c.empresa].some((val) => String(val ?? '').toLowerCase().includes(q));
+    }).slice(0, 60);
+  }, [sinGpsCatalogo, buscaGestion, empresaGestion]);
+
+  const placasEnCuenta = useMemo(() => {
+    if (!cuenta) return null;
+    const set = new Set<string>();
+    for (const c of cuenta) {
+      if (c.placa) set.add(normalizarPlaca(c.placa));
+      if (c.alias) set.add(normalizarPlaca(c.alias));
+    }
+    return set;
+  }, [cuenta]);
+
   if (!puedeVer) {
     return <Screen><Card><Text style={{ color: colors.text, fontWeight: '800' }}>📡 GPS de los vehículos</Text><Text style={{ color: colors.muted, marginTop: 4 }}>No tienes el permiso «GPS». Pídeselo a un administrador en 👥 Usuarios.</Text></Card></Screen>;
   }
@@ -318,53 +428,280 @@ export default function GpsScreen() {
       {faltaSql ? <Card><Text style={{ color: colors.warning, fontWeight: '800' }}>⚠️ Falta crear la tabla del GPS en la base (gps_vehiculos).</Text></Card> : null}
       {error ? <Text style={{ color: colors.danger, fontWeight: '700' }}>⚠️ {error}</Text> : null}
 
-      {puedeEditar && !faltaSql ? (
-        <Card>
-          <Text style={{ color: colors.text, fontWeight: '900' }}>🔍 Vehículos de la cuenta Detektor</Text>
-          <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.xs }}>Trae las placas que Detektor tiene en la cuenta (las que reportaron ayer u hoy) y propone su máquina del Catálogo por la placa.</Text>
-          <TouchableOpacity disabled={buscandoCuenta} onPress={buscarCuenta} style={[pill(true), { alignSelf: 'flex-start' }]}>
-            <Text style={{ color: colors.primaryContrast, fontWeight: '900' }}>{buscandoCuenta ? 'Preguntando a Detektor…' : '🔍 Buscar vehículos en Detektor'}</Text>
+      <Card>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+          <View style={{ flexShrink: 1 }}>
+            <Text style={{ color: colors.text, fontWeight: '900' }}>
+              🔗 Gestión de vehículos y vínculos GPS ({vehiculos.length} vinculados{cuenta ? ` · ${porEnlazarCuenta.length} por enlazar` : ''})
+            </Text>
+            <Text style={{ color: colors.muted, fontSize: 12 }}>
+              Filtra, busca por código/placa/empresa, vincula pendientes de Detektor o revisa qué máquinas faltan por GPS.
+            </Text>
+          </View>
+          <TouchableOpacity onPress={() => setGestionAbierta((x) => !x)} style={[pill(false), { paddingVertical: 6, paddingHorizontal: spacing.sm }]}>
+            <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 12 }}>{gestionAbierta ? '▾ Ocultar lista' : '▸ Ver gestión'}</Text>
           </TouchableOpacity>
-          {cuenta ? cuenta.map((c) => {
-            const ya = vinculadoDe(c.placa) ?? vinculadoDe(c.alias);
-            const sug = !ya && catalogo ? sugerirEquipo(c, catalogo) : null;
-            const placaAlias = c.placa || c.alias;
-            return (
-              <View key={placaAlias} style={{ paddingVertical: 6, borderTopWidth: 1, borderTopColor: colors.border, marginTop: 4 }}>
-                <Text style={{ color: colors.text, fontWeight: '800' }}>🛰️ {c.placa}{c.alias && c.alias !== c.placa ? ` · ${c.alias}` : ''}</Text>
-                {ya ? <Text style={{ color: '#15803D', fontSize: 12 }}>✅ Vinculado a {nombreVehiculo(ya)}</Text> : (
-                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: 4 }}>
-                    {sug ? (
-                      <TouchableOpacity onPress={() => vincular(placaAlias, sug.id)} style={pill(true, '#15803D')}>
-                        <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>🔗 Vincular a {sug.code}{sug.plate ? ` · ${sug.plate}` : ''}</Text>
-                      </TouchableOpacity>
-                    ) : <Text style={{ color: colors.muted, fontSize: 12 }}>No hay una máquina con esa placa en el Catálogo.</Text>}
-                    <TouchableOpacity onPress={() => { setEligiendo(placaAlias); void cargarCatalogo(); }} style={pill(false)}>
-                      <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>🚛 Elegir otra máquina…</Text>
+        </View>
+
+        {gestionAbierta ? (
+          <View style={{ marginTop: spacing.xs, gap: spacing.xs }}>
+            {puedeEditar && !faltaSql ? (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                <TouchableOpacity disabled={buscandoCuenta} onPress={buscarCuenta} style={pill(true)}>
+                  <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 12 }}>
+                    {buscandoCuenta ? 'Preguntando a Detektor…' : '🔍 Buscar vehículos en Detektor'}
+                  </Text>
+                </TouchableOpacity>
+                {sugeridosPendientes.length > 0 ? (
+                  <TouchableOpacity disabled={vinculandoLote} onPress={vincularSugeridos} style={pill(true, '#15803D')}>
+                    <Text style={{ color: '#fff', fontWeight: '900', fontSize: 12 }}>
+                      {vinculandoLote ? 'Vinculando…' : `⚡ Vincular ${sugeridosPendientes.length} sugerido(s) por placa`}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            ) : null}
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              <TouchableOpacity
+                onPress={() => { setTabGestion('vinculados'); setEmpresaGestion('todas'); }}
+                style={[pill(tabGestion === 'vinculados'), { paddingVertical: 6, paddingHorizontal: spacing.sm }]}
+              >
+                <Text style={{ color: tabGestion === 'vinculados' ? colors.primaryContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
+                  ✅ Ya enlazados ({vehiculos.length})
+                </Text>
+              </TouchableOpacity>
+              {puedeEditar && !faltaSql ? (
+                <TouchableOpacity
+                  onPress={() => { setTabGestion('pendientes'); setEmpresaGestion('todas'); }}
+                  style={[pill(tabGestion === 'pendientes', porEnlazarCuenta.length > 0 ? colors.warning : undefined), { paddingVertical: 6, paddingHorizontal: spacing.sm }]}
+                >
+                  <Text style={{ color: tabGestion === 'pendientes' ? '#fff' : colors.text, fontWeight: '800', fontSize: 12 }}>
+                    ⏳ Por enlazar{cuenta ? ` (${porEnlazarCuenta.length})` : ''}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+              <TouchableOpacity
+                onPress={() => { setTabGestion('sin_gps'); setEmpresaGestion('todas'); void cargarCatalogo(); }}
+                style={[pill(tabGestion === 'sin_gps'), { paddingVertical: 6, paddingHorizontal: spacing.sm }]}
+              >
+                <Text style={{ color: tabGestion === 'sin_gps' ? colors.primaryContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
+                  🚜 Sin GPS en catálogo{catalogo ? ` (${sinGpsCatalogo.length})` : ''}
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <TextInput
+                value={buscaGestion}
+                onChangeText={setBuscaGestion}
+                placeholder="🔎 Buscar máquina por código, placa, serial, alias o empresa…"
+                placeholderTextColor={colors.muted}
+                style={[input, { flex: 1, fontSize: 13, paddingVertical: 6 }]}
+                autoCorrect={false}
+              />
+              {buscaGestion ? (
+                <TouchableOpacity onPress={() => setBuscaGestion('')} style={[pill(false), { paddingVertical: 6, paddingHorizontal: spacing.sm }]}>
+                  <Text style={{ color: colors.muted, fontWeight: '800', fontSize: 12 }}>✕</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+
+            {empresasGestion.length > 1 ? (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                <TouchableOpacity
+                  onPress={() => setEmpresaGestion('todas')}
+                  style={[pill(empresaGestion === 'todas'), { paddingVertical: 4, paddingHorizontal: spacing.sm }]}
+                >
+                  <Text style={{ color: empresaGestion === 'todas' ? colors.primaryContrast : colors.text, fontWeight: '800', fontSize: 11 }}>
+                    🏢 Todas las empresas
+                  </Text>
+                </TouchableOpacity>
+                {empresasGestion.map((emp) => {
+                  const on = empresaGestion === emp;
+                  return (
+                    <TouchableOpacity
+                      key={emp}
+                      onPress={() => setEmpresaGestion(emp)}
+                      style={[pill(on), { paddingVertical: 4, paddingHorizontal: spacing.sm }]}
+                    >
+                      <Text style={{ color: on ? colors.primaryContrast : colors.text, fontWeight: '800', fontSize: 11 }}>
+                        {emp}
+                      </Text>
                     </TouchableOpacity>
-                  </View>
+                  );
+                })}
+              </View>
+            ) : null}
+
+            {tabGestion === 'vinculados' ? (
+              <View style={{ gap: 4 }}>
+                {!vehiculos.length && !faltaSql ? (
+                  <Text style={{ color: colors.muted, fontSize: 12 }}>
+                    Todavía no hay ninguno. {puedeEditar ? 'Usa «🔍 Buscar vehículos en Detektor».' : ''}
+                  </Text>
+                ) : vinculadosFiltrados.length === 0 ? (
+                  <Text style={{ color: colors.muted, fontSize: 12 }}>Ningún vehículo vinculado coincide con ese filtro.</Text>
+                ) : (
+                  <>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                      {vinculadosFiltrados.map((v) => {
+                        const enDet = placasEnCuenta ? placasEnCuenta.has(normalizarPlaca(v.placaAlias)) : null;
+                        return (
+                          <View
+                            key={v.id}
+                            style={{
+                              flexGrow: 1,
+                              flexBasis: 310,
+                              padding: spacing.sm,
+                              borderRadius: radius.md,
+                              borderWidth: 1,
+                              borderColor: colors.border,
+                              backgroundColor: colors.background,
+                              gap: 4,
+                            }}
+                          >
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                              <Text style={{ color: colors.text, fontWeight: '900', fontSize: 13 }}>{nombreVehiculo(v)}</Text>
+                              {enDet === true ? (
+                                <Text style={{ color: '#15803D', fontSize: 11, fontWeight: '800' }}>🟢 En Detektor</Text>
+                              ) : enDet === false ? (
+                                <Text style={{ color: colors.warning, fontSize: 11, fontWeight: '800' }}>⚠️ Sin señal reciente</Text>
+                              ) : null}
+                            </View>
+                            <Text style={{ color: colors.muted, fontSize: 11 }}>
+                              {[`GPS ${v.placaAlias}`, v.equipo?.empresa, v.equipo?.clasificacion].filter(Boolean).join(' · ')}
+                            </Text>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md, marginTop: 2 }}>
+                              <TouchableOpacity
+                                onPress={() => {
+                                  setFiltroEquiposIds([v.id]);
+                                  toast.info(`Consultando reporte de ${nombreVehiculo(v)}…`);
+                                  void consultarActividadPara([v]);
+                                }}
+                              >
+                                <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '800' }}>📊 Ver reporte</Text>
+                              </TouchableOpacity>
+                              {puedeEditar ? (
+                                <>
+                                  <TouchableOpacity onPress={() => { setEligiendo(v.placaAlias); void cargarCatalogo(); }}>
+                                    <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '700' }}>🚛 Cambiar máquina</Text>
+                                  </TouchableOpacity>
+                                  <TouchableOpacity onPress={() => quitar(v)}>
+                                    <Text style={{ color: colors.danger, fontSize: 12, fontWeight: '700' }}>🗑️ Quitar</Text>
+                                  </TouchableOpacity>
+                                </>
+                              ) : null}
+                            </View>
+                          </View>
+                        );
+                      })}
+                    </View>
+                    {vehiculos.length > 8 && !buscaGestion.trim() && empresaGestion === 'todas' ? (
+                      <TouchableOpacity
+                        onPress={() => setVerTodosVinculados((x) => !x)}
+                        style={[pill(false), { alignSelf: 'flex-start', paddingVertical: 5, paddingHorizontal: spacing.sm, marginTop: 4 }]}
+                      >
+                        <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 12 }}>
+                          {verTodosVinculados ? 'Mostrar menos' : `Ver todos los vinculados (${vehiculos.length})`}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </>
                 )}
               </View>
-            );
-          }) : null}
-        </Card>
-      ) : null}
+            ) : null}
 
-      <Card>
-        <Text style={{ color: colors.text, fontWeight: '900' }}>🔗 GPS vinculados ({vehiculos.length})</Text>
-        {!vehiculos.length && !faltaSql ? <Text style={{ color: colors.muted, fontSize: 12 }}>Todavía no hay ninguno. {puedeEditar ? 'Usa «🔍 Buscar vehículos en Detektor».' : ''}</Text> : null}
-        {vehiculos.map((v) => (
-          <View key={v.id} style={{ paddingVertical: 6, borderTopWidth: 1, borderTopColor: colors.border, marginTop: 4 }}>
-            <Text style={{ color: colors.text, fontWeight: '800' }}>{nombreVehiculo(v)}</Text>
-            <Text style={{ color: colors.muted, fontSize: 12 }}>{[`GPS ${v.placaAlias}`, v.equipo?.empresa, v.equipo?.clasificacion].filter(Boolean).join(' · ')}</Text>
-            {puedeEditar ? (
-              <View style={{ flexDirection: 'row', gap: spacing.md, marginTop: 2 }}>
-                <TouchableOpacity onPress={() => { setEligiendo(v.placaAlias); void cargarCatalogo(); }}><Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '700' }}>🚛 Cambiar máquina</Text></TouchableOpacity>
-                <TouchableOpacity onPress={() => quitar(v)}><Text style={{ color: colors.danger, fontSize: 12, fontWeight: '700' }}>🗑️ Quitar</Text></TouchableOpacity>
+            {tabGestion === 'pendientes' ? (
+              <View style={{ gap: 4 }}>
+                {!cuenta ? (
+                  <Text style={{ color: colors.muted, fontSize: 12 }}>
+                    Toca «🔍 Buscar vehículos en Detektor» para traer las placas activas de ayer y hoy y ver cuáles faltan por enlazar.
+                  </Text>
+                ) : porEnlazarCuenta.length === 0 ? (
+                  <Text style={{ color: '#15803D', fontWeight: '800', fontSize: 12 }}>
+                    🎉 ¡Todos los vehículos que reportaron en Detektor ya están vinculados!
+                  </Text>
+                ) : pendientesFiltrados.length === 0 ? (
+                  <Text style={{ color: colors.muted, fontSize: 12 }}>Ningún pendiente coincide con «{buscaGestion}».</Text>
+                ) : (
+                  pendientesFiltrados.map((c) => {
+                    const sug = catalogo ? sugerirEquipo(c, catalogo) : null;
+                    const placaAlias = c.placa || c.alias;
+                    return (
+                      <View key={placaAlias} style={{ paddingVertical: 6, borderTopWidth: 1, borderTopColor: colors.border, marginTop: 2 }}>
+                        <Text style={{ color: colors.text, fontWeight: '800' }}>
+                          🛰️ {c.placa}{c.alias && c.alias !== c.placa ? ` · ${c.alias}` : ''}
+                        </Text>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: 4 }}>
+                          {sug ? (
+                            <TouchableOpacity onPress={() => vincular(placaAlias, sug.id)} style={pill(true, '#15803D')}>
+                              <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
+                                🔗 Vincular a {sug.code}{sug.plate ? ` · ${sug.plate}` : ''}
+                              </Text>
+                            </TouchableOpacity>
+                          ) : (
+                            <Text style={{ color: colors.muted, fontSize: 12, alignSelf: 'center' }}>
+                              No hay una máquina con esa placa en el Catálogo.
+                            </Text>
+                          )}
+                          <TouchableOpacity onPress={() => { setEligiendo(placaAlias); void cargarCatalogo(); }} style={pill(false)}>
+                            <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>🚛 Elegir otra máquina…</Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    );
+                  })
+                )}
+              </View>
+            ) : null}
+
+            {tabGestion === 'sin_gps' ? (
+              <View style={{ gap: 4 }}>
+                {catalogo === null ? (
+                  <Loading />
+                ) : sinGpsFiltrados.length === 0 ? (
+                  <Text style={{ color: colors.muted, fontSize: 12 }}>
+                    {sinGpsCatalogo.length === 0
+                      ? 'Todas las máquinas activas del catálogo tienen un GPS vinculado.'
+                      : 'Ninguna máquina sin GPS coincide con ese filtro.'}
+                  </Text>
+                ) : (
+                  <>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                      {sinGpsFiltrados.map((c) => (
+                        <View
+                          key={c.id}
+                          style={{
+                            flexGrow: 1,
+                            flexBasis: 280,
+                            padding: spacing.sm,
+                            borderRadius: radius.md,
+                            borderWidth: 1,
+                            borderColor: colors.border,
+                            backgroundColor: colors.background,
+                          }}
+                        >
+                          <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>
+                            🚜 {c.code ?? '—'}{c.plate ? ` · ${c.plate}` : ''}
+                          </Text>
+                          <Text style={{ color: colors.muted, fontSize: 11 }}>
+                            {[c.empresa, c.clasificacion, c.marca, c.modelo].filter(Boolean).join(' · ') || 'Sin detalles adicionales'}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                    {sinGpsCatalogo.length > 60 ? (
+                      <Text style={{ color: colors.muted, fontSize: 11 }}>
+                        Mostrando las primeras 60 máquinas sin GPS. Usa el buscador o el filtro de empresa para ubicar una específica.
+                      </Text>
+                    ) : null}
+                  </>
+                )}
               </View>
             ) : null}
           </View>
-        ))}
+        ) : null}
       </Card>
 
       <Card>
