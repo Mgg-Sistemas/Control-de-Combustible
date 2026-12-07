@@ -133,7 +133,7 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
   const [q, setQ] = useState('');
   const [nuevoSrv, setNuevoSrv] = useState('');
   // 🚜 A qué MAQUINA se le hizo el servicio / entrega
-  const [pickMaq, setPickMaq] = useState<number | null>(null);
+  const [pickMaq, setPickMaq] = useState<number | 'libre' | null>(null);
 
   // 📝 Renglón Libre (no inventariado, no catalogado como servicio)
   const [pickLibre, setPickLibre] = useState(false);
@@ -142,6 +142,7 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
   const [libreQty, setLibreQty] = useState('1');
   const [librePrice, setLibrePrice] = useState('0');
   const [libreMachinery, setLibreMachinery] = useState<Machinery | null>(null);
+  const [libreMaqItem, setLibreMaqItem] = useState<Partial<VentaItem> | null>(null);
   const [searchLibreMaq, setSearchLibreMaq] = useState('');
 
   // Resolución de cliente: busca en contactos o en empresas del catálogo (incluye Golden Touch garantizado)
@@ -157,15 +158,17 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
     const emp = allEmpresas.find((e) => e.id === cleanId || e.id === clientId)
       || (/golden/i.test(clientId) ? { id: clientId, name: 'GOLDEN TOUCH 1127 C.A.', rif: 'J-50129993-5' } : null);
     if (emp) {
+      const esEmpUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanId);
       return {
         id: emp.id,
         name: emp.name,
+        company_id: esEmpUuid ? cleanId : null,
         doc_letter: 'J' as const,
         doc_number: (emp.rif || '50129993-5').replace(/^[JGVEPjgvep]-?/, ''),
         phone: null,
         email: null,
         address: null,
-      } as SalesClient;
+      } as any;
     }
     return null;
   }, [clientId, clientes, empresas]);
@@ -295,10 +298,10 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
         unit: libreUnit.trim().toUpperCase() || 'UND',
         qty: qNum,
         price: pNum,
-        maquina_id: libreMachinery?.id || null,
-        maquina: libreMachinery ? `${libreMachinery.code}${libreMachinery.tipo ? ` · ${libreMachinery.tipo}` : ''}` : null,
-        maquina_serial: libreMachinery?.serial || null,
-        maquina_placa: libreMachinery?.plate || null,
+        maquina_id: libreMaqItem?.maquina_id ?? libreMachinery?.id ?? null,
+        maquina: libreMaqItem?.maquina ?? (libreMachinery ? `${libreMachinery.code}${libreMachinery.tipo ? ` · ${libreMachinery.tipo}` : ''}` : null),
+        maquina_serial: libreMaqItem?.maquina_serial ?? libreMachinery?.serial ?? null,
+        maquina_placa: libreMaqItem?.maquina_placa ?? libreMachinery?.plate ?? null,
       },
     ]);
 
@@ -308,8 +311,28 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
     setLibreQty('1');
     setLibrePrice('0');
     setLibreMachinery(null);
+    setLibreMaqItem(null);
     setSearchLibreMaq('');
     toast.success('Renglón libre agregado (sin afectar inventario).');
+  };
+
+  // Abre el selector de máquina para cualquier renglón (+ Material, + Servicio o + Renglón libre).
+  // Si el cliente proviene del catálogo de empresas (`empresa_<id>`), garantiza su UUID de contacto.
+  const abrirSelectorMaquina = async (target: number | 'libre') => {
+    if (!clientId) {
+      toast.error('Elige primero el cliente o proveedor: las máquinas son suyas.');
+      return;
+    }
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clientId);
+    if (!isUuid || !(clientes || []).some((c) => c.id === clientId)) {
+      const resolvedId = await resolverClienteUuid();
+      if (!resolvedId) {
+        toast.error('No se pudo preparar la ficha del cliente para asignarle máquinas.');
+        return;
+      }
+      setClientId(resolvedId);
+    }
+    setPickMaq(target);
   };
 
   // Un servicio nuevo se guarda en el catálogo la PRIMERA vez y luego se elige.
@@ -988,7 +1011,7 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
                     {(v.items ?? []).map((it, i) => (
                       <Text key={i} style={{ color: colors.muted, fontSize: 12 }}>
                         {it.kind === 'servicio' ? '🧰' : '📦'} {it.name}
-                        {it.maquina ? ` (🚜 ${it.maquina})` : ''} · {it.qty} {it.unit ?? ''} × {fmtUsd(it.price)} = {fmtUsd(lineaTotal(it))}
+                        {it.maquina ? ` (🚜 ${it.maquina}${it.maquina_placa ? ` · Placa ${it.maquina_placa}` : ''}${it.maquina_serial ? ` · Serial ${it.maquina_serial}` : ''})` : ''} · {it.qty} {it.unit ?? ''} × {fmtUsd(it.price)} = {fmtUsd(lineaTotal(it))}
                       </Text>
                     ))}
                     <Text style={{ color: colors.text, fontSize: 12, marginTop: 4 }}>
@@ -1127,34 +1150,28 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
                     </View>
                   </View>
 
-                  {/* 🚜 A QUÉ MÁQUINA se le hizo el servicio (23-sep-2026). Solo en
-                      los SERVICIOS: un saco de cemento no se le hace a una máquina.
-                      El nombre queda CONGELADO en el renglón y sale en el papel. */}
-                  {it.kind === 'servicio' ? (
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginTop: 4 }}>
-                      <TouchableOpacity
-                        onPress={() => {
-                          if (!clientId) return toast.error('Elige primero el cliente o proveedor: las máquinas son suyas.');
-                          setPickMaq(i);
-                        }}
-                        style={{ flex: 1, paddingVertical: 6, paddingHorizontal: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderStyle: it.maquina ? 'solid' : 'dashed', borderColor: colors.border, backgroundColor: colors.surfaceAlt }}
-                      >
-                        <Text style={{ color: it.maquina ? colors.text : colors.brandText, fontSize: 12, fontWeight: '700' }}>
-                          {it.maquina ? `🚜 ${it.maquina}` : '🚜 ¿A cuál máquina? (opcional)'}
+                  {/* 🚜 A QUÉ MÁQUINA se asignó este renglón (+ Material, + Servicio o + Renglón libre).
+                      El nombre, serial y placa quedan CONGELADOS en el renglón y salen en el papel. */}
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginTop: 4 }}>
+                    <TouchableOpacity
+                      onPress={() => abrirSelectorMaquina(i)}
+                      style={{ flex: 1, paddingVertical: 6, paddingHorizontal: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderStyle: it.maquina ? 'solid' : 'dashed', borderColor: colors.border, backgroundColor: colors.surfaceAlt }}
+                    >
+                      <Text style={{ color: it.maquina ? colors.text : colors.brandText, fontSize: 12, fontWeight: '700' }}>
+                        {it.maquina ? `🚜 ${it.maquina}` : '🚜 ¿A cuál máquina? (opcional)'}
+                      </Text>
+                      {it.maquina && (it.maquina_serial || it.maquina_placa) ? (
+                        <Text style={{ color: colors.muted, fontSize: 10.5 }}>
+                          {[it.maquina_serial ? `Serial ${it.maquina_serial}` : '', it.maquina_placa ? `Placa ${it.maquina_placa}` : ''].filter(Boolean).join(' · ')}
                         </Text>
-                        {it.maquina && (it.maquina_serial || it.maquina_placa) ? (
-                          <Text style={{ color: colors.muted, fontSize: 10.5 }}>
-                            {[it.maquina_serial ? `Serial ${it.maquina_serial}` : '', it.maquina_placa ? `Placa ${it.maquina_placa}` : ''].filter(Boolean).join(' · ')}
-                          </Text>
-                        ) : null}
-                      </TouchableOpacity>
-                      {it.maquina ? (
-                        <TouchableOpacity onPress={() => setItem(i, { maquina_id: null, maquina: null, maquina_serial: null, maquina_placa: null })}>
-                          <Text style={{ color: colors.danger, fontSize: 12, fontWeight: '800' }}>quitar</Text>
-                        </TouchableOpacity>
                       ) : null}
-                    </View>
-                  ) : null}
+                    </TouchableOpacity>
+                    {it.maquina ? (
+                      <TouchableOpacity onPress={() => setItem(i, { maquina_id: null, maquina: null, maquina_serial: null, maquina_placa: null })}>
+                        <Text style={{ color: colors.danger, fontSize: 12, fontWeight: '800' }}>quitar</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
                 </View>
               ))}
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.sm }}>
@@ -1243,33 +1260,6 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
             onElegir={(id: string) => { setClientId(id); setPickCli(false); }}
           />
 
-          {/* 🚜 Selector de MÁQUINA para un renglón de servicio. Las que salen son
-              las del CLIENTE O PROVEEDOR elegido: las suyas ya guardadas, más las
-              del catálogo de equipos de su empresa interna para copiarlas, más
-              «➕ una que no está» para las de afuera.
-
-              Si todavía no se sabe de qué empresa interna es, el propio selector
-              deja enlazarla ahí mismo (lista buscable, con cuántas máquinas tiene
-              cada una). Antes eso solo se podía hacer en la ficha del contacto:
-              había que abandonar la venta a medias. */}
-          <MaquinaPicker
-            visible={pickMaq !== null}
-            contactoId={clientId || null}
-            contactoNombre={cliente?.name ?? null}
-            companyId={(cliente as any)?.company_id ?? null}
-            companies={empresas as any}
-            maquinas={maquinasContacto.filter((m) => m.contacto_id === clientId)}
-            machinery={machinery as any}
-            usuarioId={session?.user?.id ?? null}
-            onCerrar={() => setPickMaq(null)}
-            onCambio={refetchMaquinas}
-            onEmpresaEnlazada={refetchClientes}
-            onElegir={(m: MaquinaContacto) => {
-              if (pickMaq !== null) setItem(pickMaq, maquinaDeRenglon(m) ?? {});
-              setPickMaq(null);
-            }}
-          />
-
           {/* Selector de MATERIAL del inventario */}
           <Modal visible={pickMat} animationType="slide" onRequestClose={() => setPickMat(false)}>
             <Screen>
@@ -1337,9 +1327,29 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
                       <TextInput value={librePrice} onChangeText={setLibrePrice} keyboardType="decimal-pad" inputMode="decimal" style={input} />
                     </View>
                   </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginTop: spacing.sm }}>
+                    <TouchableOpacity
+                      onPress={() => abrirSelectorMaquina('libre')}
+                      style={{ flex: 1, paddingVertical: 8, paddingHorizontal: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderStyle: libreMaqItem?.maquina ? 'solid' : 'dashed', borderColor: colors.border, backgroundColor: colors.surfaceAlt }}
+                    >
+                      <Text style={{ color: libreMaqItem?.maquina ? colors.text : colors.brandText, fontSize: 12, fontWeight: '700' }}>
+                        {libreMaqItem?.maquina ? `🚜 ${libreMaqItem.maquina}` : '🚜 ¿A cuál máquina? (opcional)'}
+                      </Text>
+                      {libreMaqItem?.maquina && (libreMaqItem.maquina_serial || libreMaqItem.maquina_placa) ? (
+                        <Text style={{ color: colors.muted, fontSize: 10.5 }}>
+                          {[libreMaqItem.maquina_serial ? `Serial ${libreMaqItem.maquina_serial}` : '', libreMaqItem.maquina_placa ? `Placa ${libreMaqItem.maquina_placa}` : ''].filter(Boolean).join(' · ')}
+                        </Text>
+                      ) : null}
+                    </TouchableOpacity>
+                    {libreMaqItem?.maquina ? (
+                      <TouchableOpacity onPress={() => setLibreMaqItem(null)}>
+                        <Text style={{ color: colors.danger, fontSize: 12, fontWeight: '800' }}>quitar</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
                 </Card>
                 <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
-                  <TouchableOpacity onPress={() => setPickLibre(false)} style={{ flex: 1, backgroundColor: colors.surfaceAlt, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center' }}>
+                  <TouchableOpacity onPress={() => { setPickLibre(false); setLibreMaqItem(null); }} style={{ flex: 1, backgroundColor: colors.surfaceAlt, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center' }}>
                     <Text style={{ color: colors.text, fontWeight: '700' }}>Cancelar</Text>
                   </TouchableOpacity>
                   <TouchableOpacity onPress={addRenglonLibre} style={{ flex: 2, backgroundColor: colors.accent, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center' }}>
@@ -1349,6 +1359,28 @@ function VentasTab({ canWrite }: { canWrite: boolean }) {
               </ScrollView>
             </Screen>
           </Modal>
+
+          {/* 🚜 Selector de MÁQUINA para cualquier renglón (+ Material, + Servicio o + Renglón libre).
+              Va al final para quedar siempre por encima de otros modales (incluido Renglón libre). */}
+          <MaquinaPicker
+            visible={pickMaq !== null}
+            contactoId={clientId || null}
+            contactoNombre={cliente?.name ?? null}
+            companyId={(cliente as any)?.company_id ?? null}
+            companies={empresas as any}
+            maquinas={maquinasContacto.filter((m) => m.contacto_id === clientId)}
+            machinery={machinery as any}
+            usuarioId={session?.user?.id ?? null}
+            onCerrar={() => setPickMaq(null)}
+            onCambio={refetchMaquinas}
+            onEmpresaEnlazada={refetchClientes}
+            onElegir={(m: MaquinaContacto) => {
+              const seg = maquinaDeRenglon(m) ?? {};
+              if (pickMaq === 'libre') setLibreMaqItem(seg);
+              else if (typeof pickMaq === 'number') setItem(pickMaq, seg);
+              setPickMaq(null);
+            }}
+          />
         </Screen>
       </Modal>
       {/* Al final: en web gana el último modal montado. */}
