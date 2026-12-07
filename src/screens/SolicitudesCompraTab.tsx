@@ -67,6 +67,16 @@ import { ComprasDetalleModal } from '../components/compras/ComprasDetalleModal';
 import { AreaDepartmentPicker } from '../components/SelectoresComprasList';
 import { construirCatalogoAreas } from '../lib/selectoresCompras';
 import {
+  construirListaAnalistasCompras,
+  construirListaMotorizadosCompras,
+  esJefaComprasNombre,
+  extraerDestinoCompra,
+  extraerResponsableCompras,
+  extraerTiempoEntrega,
+  inyectarResponsableCompras,
+  type PerfilBasicoCompras,
+} from '../lib/comprasRolesYTiempo';
+import {
   OrdenVistaItem,
   construirColumnasKanban,
   construirFilasLista,
@@ -325,6 +335,7 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
     () => obtenerConfigLimitesCompras().maxTarjetasVisibles ?? 50,
   );
   const [usuariosLista, setUsuariosLista] = useState<UsuarioSimpleLimite[]>([]);
+  const [perfilesCompras, setPerfilesCompras] = useState<PerfilBasicoCompras[]>([]);
 
   useEffect(() => {
     return suscribirConfigLimitesCompras((cfg) => {
@@ -351,9 +362,16 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
       try {
         const [{ data: ft }, { data: profs }] = await Promise.all([
           supabase.from('feature_toggles').select('enabled, extra_user_ids').eq('key', 'compras_req_aprobacion').maybeSingle(),
-          supabase.from('profiles').select('id, full_name, username, role'),
+          supabase.from('profiles').select('id, full_name, username, role, app_role:app_role_id(name)'),
         ]);
         if (!active) return;
+        const perfilesRaw: PerfilBasicoCompras[] = ((profs ?? []) as any[]).map((p) => ({
+          id: String(p.id),
+          full_name: p.full_name || p.username || null,
+          role: p.role || null,
+          app_role: Array.isArray(p.app_role) ? (p.app_role[0] ?? null) : (p.app_role ?? null),
+        }));
+        setPerfilesCompras(perfilesRaw);
         const listaU: UsuarioSimpleLimite[] = ((profs ?? []) as any[])
           .filter((p) => String(p.full_name || p.username || '').trim())
           .map((p) => ({
@@ -443,7 +461,20 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
   const [convertPrice, setConvertPrice] = useState<string>('');
   const [convertCurrency, setConvertCurrency] = useState<'USD' | 'VES'>('USD');
   const [convertNote, setConvertNote] = useState<string>('');
+  const [convertRespCompras, setConvertRespCompras] = useState<string | null>(null);
+  const [convertRespExtra, setConvertRespExtra] = useState<string>('');
+  const [convertMotoId, setConvertMotoId] = useState<string | null>(null);
+  const [convertMotoNombre, setConvertMotoNombre] = useState<string>('');
   const [convertBusy, setConvertBusy] = useState(false);
+
+  const analistasCompras = useMemo(
+    () => construirListaAnalistasCompras(perfilesCompras, convertRespExtra.trim() ? [convertRespExtra.trim()] : []),
+    [perfilesCompras, convertRespExtra],
+  );
+  const motorizadosCompras = useMemo(
+    () => construirListaMotorizadosCompras(perfilesCompras),
+    [perfilesCompras],
+  );
 
   // Modal Aclaratoria Técnica
   const [aclaratoriaTarget, setAclaratoriaTarget] = useState<InventoryRequirement | null>(null);
@@ -783,7 +814,15 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
     setConvertSupplierId(r.supplier_id || null);
     setConvertCompanyId(r.company_id || null);
     setConvertEmpresaPagadoraId(r.empresa_pagadora_id || null);
-    setConvertPrioridad(esPrioridadCompra(r.prioridad) ? r.prioridad : null);
+    const tEnt = extraerTiempoEntrega(r.observaciones);
+    setConvertPrioridad(
+      esPrioridadCompra(r.prioridad) ? r.prioridad : tEnt?.prioridadSugerida || null,
+    );
+    const respExist = extraerResponsableCompras(r.observaciones);
+    setConvertRespCompras(respExist);
+    setConvertRespExtra('');
+    setConvertMotoId(r.motorizado_user_id || null);
+    setConvertMotoNombre(r.motorizado_nombre || '');
     setConvertSupQ('');
     setConvertSupOpen(false);
     // ⚠️ 31-oct-2026: ya no se precarga con el precio de la PRIMERA línea (se aplicaba a
@@ -855,15 +894,27 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
         convertTarget.status === 'esperando_recepcion' ||
         convertTarget.status === 'recibido';
 
+      const respComprasFinal = convertRespCompras?.trim() || convertRespExtra.trim() || null;
+      const motoSelObj = convertMotoId ? motorizadosCompras.find((m) => m.id === convertMotoId) : null;
+      const motoNombreFinal = (motoSelObj?.name || convertMotoNombre).trim() || null;
+      const motoIdValido = motoSelObj?.id && !motoSelObj.id.startsWith('base:') ? motoSelObj.id : null;
+
+      let obsConvertida: string | null = marcarObservacionesComoConvertidaEnReq(convertTarget.observaciones);
+      if (respComprasFinal) {
+        obsConvertida = inyectarResponsableCompras(obsConvertida, respComprasFinal);
+      }
+
       const patchPayload: Record<string, any> = {
         status: yaEstabaAprobado ? convertTarget.status : 'pendiente',
         supplier_id: supplierIdEfectivo,
         company_id: convertCompanyId || convertTarget.company_id || null,
         empresa_pagadora_id: convertEmpresaPagadoraId || null,
         empresa_pagadora_nombre: empPagadora?.name || null,
+        motorizado_user_id: motoIdValido,
+        motorizado_nombre: motoNombreFinal,
         items: updatedItems,
         note: convertNote.trim() || limpiarBoilerplateNotaSolicitud(convertTarget.note) || null,
-        observaciones: marcarObservacionesComoConvertidaEnReq(convertTarget.observaciones),
+        observaciones: obsConvertida,
         decision_note: '[CONVERTIDO_EN_REQ] Solicitud convertida en Requerimiento oficial.',
       };
 
@@ -2048,12 +2099,12 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
               >
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 }}>
                   <Text style={{ color: colors.text, fontSize: 12 }}>
-                    👤 <Text style={{ fontWeight: '700' }}>Solicitado por:</Text>{' '}
+                    🙋 <Text style={{ fontWeight: '700' }}>Solicitante (quien pide):</Text>{' '}
                     <Text style={{ color: colors.brandText, fontWeight: '800' }}>
                       {r.solicitante_nombre || r.requested_by_name || 'Personal de Campo'}
                     </Text>
                     {r.requested_by_name && r.requested_by_name !== r.solicitante_nombre ? (
-                      <Text style={{ color: colors.muted, fontSize: 11 }}> (registró: {r.requested_by_name})</Text>
+                      <Text style={{ color: colors.muted, fontSize: 11 }}> (registró en sistema: {r.requested_by_name})</Text>
                     ) : null}
                   </Text>
 
@@ -2061,6 +2112,43 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
                     🕒 <Text style={{ fontWeight: '700' }}>Fecha/Hora:</Text> {fmtDate(r.created_at)}
                   </Text>
                 </View>
+
+                {(() => {
+                  const tEnt = extraerTiempoEntrega(r.observaciones);
+                  const destDet = extraerDestinoCompra(r.observaciones);
+                  const respComp = extraerResponsableCompras(r.observaciones);
+                  if (!tEnt && !destDet && !respComp && !r.motorizado_nombre) return null;
+                  return (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+                      {tEnt ? (
+                        <View style={{ backgroundColor: tEnt.bg, paddingHorizontal: 8, paddingVertical: 2, borderRadius: radius.sm }}>
+                          <Text style={{ color: tEnt.text, fontSize: 11, fontWeight: '900' }}>
+                            Tiempo requerido: {tEnt.label}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {respComp ? (
+                        <View style={{ backgroundColor: '#EDE9FE', paddingHorizontal: 8, paddingVertical: 2, borderRadius: radius.sm }}>
+                          <Text style={{ color: '#5B21B6', fontSize: 11, fontWeight: '800' }}>
+                            {esJefaComprasNombre(respComp) ? '👑' : '🛒'} Compras ({esJefaComprasNombre(respComp) ? 'Jefa' : 'Analista'}): {respComp}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {r.motorizado_nombre ? (
+                        <View style={{ backgroundColor: '#DCFCE7', paddingHorizontal: 8, paddingVertical: 2, borderRadius: radius.sm }}>
+                          <Text style={{ color: '#166534', fontSize: 11, fontWeight: '800' }}>
+                            🏍️ Motorizado: {r.motorizado_nombre}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {destDet?.paraQuien ? (
+                        <Text style={{ color: colors.text, fontSize: 11, fontWeight: '700', alignSelf: 'center' }}>
+                          👤 Para: {destDet.paraQuien}
+                        </Text>
+                      ) : null}
+                    </View>
+                  );
+                })()}
 
                 <View style={{ flexDirection: 'row', gap: 12, flexWrap: 'wrap', marginTop: 2 }}>
                   {r.destino_tipo || r.title || r.observaciones ? (() => {
@@ -3066,6 +3154,120 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
                   </TouchableOpacity>
                 ) : null}
               </View>
+
+              {/* Responsable de Compras (Jefa Diana + Analistas Gabriela / Eliezer + adicionales) */}
+              <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700', marginBottom: 4 }}>
+                🛒 Responsable de Compras (Jefa o Analista que gestiona esta compra):
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+                <TouchableOpacity
+                  onPress={() => setConvertRespCompras(null)}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    borderRadius: radius.pill,
+                    backgroundColor: !convertRespCompras ? colors.brand : colors.surfaceAlt,
+                    borderWidth: 1,
+                    borderColor: !convertRespCompras ? colors.brand : colors.border,
+                  }}
+                >
+                  <Text style={{ color: !convertRespCompras ? colors.brandContrast : colors.text, fontSize: 11, fontWeight: '700' }}>
+                    Sin asignar
+                  </Text>
+                </TouchableOpacity>
+                {analistasCompras.map((a) => {
+                  const sel = (convertRespCompras || '').toLowerCase() === a.nombre.toLowerCase();
+                  return (
+                    <TouchableOpacity
+                      key={a.id}
+                      onPress={() => setConvertRespCompras(a.nombre)}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: radius.pill,
+                        backgroundColor: sel ? colors.brand : colors.surfaceAlt,
+                        borderWidth: 1,
+                        borderColor: sel ? colors.brand : colors.border,
+                      }}
+                    >
+                      <Text style={{ color: sel ? colors.brandContrast : colors.text, fontSize: 11, fontWeight: '800' }}>
+                        {a.etiqueta}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              <TextInput
+                value={convertRespExtra}
+                onChangeText={(t) => {
+                  setConvertRespExtra(t);
+                  if (t.trim()) setConvertRespCompras(t.trim());
+                }}
+                placeholder="¿Otro analista adicional? Escribe su nombre…"
+                placeholderTextColor={colors.muted}
+                style={[inp, { fontSize: 12, marginBottom: spacing.sm }]}
+              />
+
+              {/* Motorizado responsable (Gregory, Daniel, etc.) */}
+              <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700', marginBottom: 4 }}>
+                🏍️ Motorizado responsable (si aplica retiro / traslado):
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+                <TouchableOpacity
+                  onPress={() => {
+                    setConvertMotoId(null);
+                    setConvertMotoNombre('');
+                  }}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    borderRadius: radius.pill,
+                    backgroundColor: !convertMotoId && !convertMotoNombre ? colors.brand : colors.surfaceAlt,
+                    borderWidth: 1,
+                    borderColor: !convertMotoId && !convertMotoNombre ? colors.brand : colors.border,
+                  }}
+                >
+                  <Text style={{ color: !convertMotoId && !convertMotoNombre ? colors.brandContrast : colors.text, fontSize: 11, fontWeight: '700' }}>
+                    Sin motorizado
+                  </Text>
+                </TouchableOpacity>
+                {motorizadosCompras.map((m) => {
+                  const sel =
+                    (!!m.id && convertMotoId === m.id) ||
+                    (!!convertMotoNombre && convertMotoNombre.toLowerCase() === m.name.toLowerCase());
+                  return (
+                    <TouchableOpacity
+                      key={m.id || `moto:${m.name}`}
+                      onPress={() => {
+                        setConvertMotoId(m.id);
+                        setConvertMotoNombre(m.name);
+                      }}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: radius.pill,
+                        backgroundColor: sel ? colors.brand : colors.surfaceAlt,
+                        borderWidth: 1,
+                        borderColor: sel ? colors.brand : colors.border,
+                      }}
+                    >
+                      <Text style={{ color: sel ? colors.brandContrast : colors.text, fontSize: 11, fontWeight: '800' }}>
+                        🏍️ {m.name}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              <TextInput
+                value={convertMotoNombre}
+                onChangeText={(t) => {
+                  setConvertMotoId(null);
+                  setConvertMotoNombre(t);
+                }}
+                placeholder="O escribe el nombre del motorizado…"
+                placeholderTextColor={colors.muted}
+                style={[inp, { fontSize: 12, marginBottom: spacing.sm }]}
+              />
 
               {/* Motivo / Justificación que pasa al Requerimiento */}
               <Text style={{ color: colors.muted, fontSize: 11.5, fontWeight: '700', marginBottom: 4 }}>

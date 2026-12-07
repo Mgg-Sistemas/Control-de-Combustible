@@ -32,6 +32,7 @@ import {
 import { resolverEmpresaDeCuenta } from '../lib/cuentasEmpresa';
 import { montosBsCuenta, tasaDeNotaCuenta } from '../lib/cuentasBs';
 import { esEntregaDirecta, tieneReciboPagoReq } from '../lib/requerimientoFlujo';
+import { extraerResponsableCompras } from '../lib/comprasRolesYTiempo';
 import type { Company, Supplier, Machinery, PurchaseOrder } from '../types/database';
 
 interface Props {
@@ -277,7 +278,7 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
               destinoMaquinaria: maqConPlaca,
               proveedorNombre: sup?.name || 'Proveedor por pagar',
               proveedorRif: sup?.rif || null,
-              analistaNombre: reqVinc?.decided_by_name || reqVinc?.requested_by_name || '—',
+              analistaNombre: extraerResponsableCompras(reqVinc?.observaciones) || reqVinc?.decided_by_name || '—',
               solicitanteNombre: reqVinc?.solicitante_nombre || reqVinc?.requested_by_name || '—',
               prioridad: reqVinc?.prioridad || 'media',
               status: estaPagada ? 'pagada' : 'pendiente',
@@ -337,7 +338,7 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
               destinoMaquinaria: destinoConPlaca,
               proveedorNombre: sup?.name || 'Sin proveedor asignado',
               proveedorRif: sup?.rif || null,
-              analistaNombre: r.decided_by_name || r.requested_by_name || '—',
+              analistaNombre: extraerResponsableCompras(r.observaciones) || r.decided_by_name || '—',
               solicitanteNombre: r.solicitante_nombre || r.requested_by_name || '—',
               prioridad: r.prioridad || 'media',
               status: esDirectaOPagada ? 'pagada' : (esAprobadoORecibido ? 'pendiente' : (r.status || 'pendiente')),

@@ -45,6 +45,7 @@ import {
   SISTEMAS_INTERVENCION,
 } from '../lib/serviciosManoObra';
 import { construirIndiceFacturasServicios } from '../lib/serviciosFacturas';
+import { extraerDestinoCompra, extraerResponsableCompras } from '../lib/comprasRolesYTiempo';
 import { DateField } from '../components/DateField';
 import {
   resolverTrazabilidadPorPagar,
@@ -3427,8 +3428,14 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       proveedor: provResuelto,
       detalle: t?.tituloReq || c.concepto,
       nota: notaReq || (req ? '' : c.notaLimpia),
-      solicita: t?.areaTexto || req?.area || t?.destinoTexto || t?.solicitadoPor || null,
-      analista: t?.registradoPor || t?.enviadoPorPagarPor || null,
+      solicita: (() => {
+        const destDet = extraerDestinoCompra(req?.observaciones);
+        const solicitanteNombre = t?.solicitadoPor || req?.solicitante_nombre || t?.registradoPor || req?.requested_by_name || null;
+        const areaODest = destDet?.departamento || t?.areaTexto || req?.area || t?.destinoTexto || null;
+        const partes = [solicitanteNombre, areaODest].filter((x, i, arr) => x && arr.indexOf(x) === i);
+        return partes.length > 0 ? partes.join(' · ') : null;
+      })(),
+      analista: extraerResponsableCompras(req?.observaciones) || t?.enviadoPorPagarPor || null,
       autorizo: t?.aprobadoGerenciaPor || c.aprobacionInfo?.aprobadoPor || (c as any).aprobado_por_nombre || t?.autorizadoPor || null,
       condiciones: c.condicionesPago || c.infoPago?.condicionesPago || null,
       totalUsd: monto,

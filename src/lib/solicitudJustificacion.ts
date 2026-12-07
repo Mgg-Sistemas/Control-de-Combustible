@@ -14,6 +14,7 @@ export interface ItemSolicitudJustificacionInput {
 }
 
 const RE_TAG_PROVEEDOR_SUGERIDO = /\[PROVEEDOR SUGERIDO(?:\s*\([^)]*\))?:[^\]]*\]/gi;
+const RE_TAGS_SOLICITUD_V2 = /\[(?:TIEMPO_ENTREGA|DESTINO_DETALLE|COMPRAS_RESPONSABLE):[^\]]*\]/gi;
 
 const RE_BOILERPLATE_SOLICITUD_ANTIGUA =
   /^EQUIPOS:\s*.+?\s*·\s*SOLICITUD\s+T[ÉE]CNICA\s+CON\s+\d+\s+RENGL[ÓO]N\(ES\)(?:\s*·\s*PROVEEDORES\s+SUGERIDOS:[\s\S]*)?$/i;
@@ -28,6 +29,7 @@ export function limpiarBoilerplateNotaSolicitud(note?: string | null): string {
   if (!note) return '';
   const sinTags = String(note)
     .replace(RE_TAG_PROVEEDOR_SUGERIDO, '')
+    .replace(RE_TAGS_SOLICITUD_V2, '')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();

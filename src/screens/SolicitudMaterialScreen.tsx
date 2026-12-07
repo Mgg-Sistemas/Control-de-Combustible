@@ -43,7 +43,20 @@ import {
   Contacto,
   StockRequestUrgency,
   Supplier,
+  Company,
 } from '../types/database';
+import { generalCompanies } from '../lib/companies';
+import {
+  TIEMPOS_ENTREGA_SOLICITUD,
+  infoTiempoEntrega,
+  inyectarTiempoEntrega,
+  extraerTiempoEntrega,
+  inyectarDestinoCompra,
+  extraerDestinoCompra,
+  extraerResponsableCompras,
+  esJefaComprasNombre,
+  type TiempoEntregaKey,
+} from '../lib/comprasRolesYTiempo';
 import { pickAndUploadRequirementFile, captureAndUploadPhoto } from '../lib/photo';
 import { PersonaNominaPicker } from '../components/PersonaNominaPicker';
 import { AreaDepartmentPicker } from '../components/SelectoresComprasList';
@@ -115,6 +128,7 @@ export interface SolicitudCartItem {
   qty: number;
   stockDisponible?: number;
   urgency?: StockRequestUrgency;
+  tiempoEntrega?: TiempoEntregaKey;
   reason?: string;
   medidas?: string;
   fotoUrl?: string | null;
@@ -231,6 +245,8 @@ export default function SolicitudMaterialScreen() {
   });
 
   const { data: suppliers } = useTable<Supplier>('suppliers', { orderBy: 'name' });
+  const { data: rawCompanies } = useTable<Company>('companies', { orderBy: 'name' });
+  const empresasDestino = useMemo(() => generalCompanies(rawCompanies), [rawCompanies]);
 
   // Carrito de repuestos / materiales agregados
   const [cartItems, setCartItems] = useState<SolicitudCartItem[]>([]);
@@ -355,6 +371,10 @@ export default function SolicitudMaterialScreen() {
   const [selectedVehicleIds, setSelectedVehicleIds] = useState<string[]>([]);
   const [vehicleQuery, setVehicleQuery] = useState<string>('');
   const [areaTexto, setAreaTexto] = useState<string>('');
+  const [empresaDestinoId, setEmpresaDestinoId] = useState<string | null>(null);
+  const [empresaDestinoBusq, setEmpresaDestinoBusq] = useState<string>('');
+  const [paraQuienDirigido, setParaQuienDirigido] = useState<string>('');
+  const [compraTiempoEntrega, setCompraTiempoEntrega] = useState<TiempoEntregaKey>('24h');
   const [solicitante, setSolicitante] = useState<PersonaElegida>(() => {
     return fullName ? { nombre: fullName.trim(), employeeId: null } : SIN_PERSONA;
   });
@@ -621,6 +641,7 @@ export default function SolicitudMaterialScreen() {
     setCompraMedidas('');
     setCompraQty('1');
     setCompraMotivo('');
+    setCompraTiempoEntrega('24h');
     setCompraFoto(null);
     setCompraProvNombre('');
     setCompraProvTelefono('');
@@ -655,6 +676,11 @@ export default function SolicitudMaterialScreen() {
     if (!compraMedidas.trim()) {
       return toast.error(
         'Las medidas y especificaciones técnicas son OBLIGATORIAS (diámetro, rosca, paso, N° de parte, etc.) para que Compras y el proveedor no detengan la compra.'
+      );
+    }
+    if (!compraMotivo.trim()) {
+      return toast.error(
+        'La justificación de la compra es OBLIGATORIA: explica por qué y para qué necesitas este repuesto o material.'
       );
     }
     const qty = Math.max(1, parseNum(compraQty));
@@ -729,6 +755,21 @@ export default function SolicitudMaterialScreen() {
 
       const solicitanteNombre =
         solicitante.nombre || fullName || session?.user?.email || 'Taller';
+      const empresaSel = empresasDestino.find((c) => c.id === empresaDestinoId) || null;
+      const tiempoInfo = infoTiempoEntrega(compraTiempoEntrega);
+      const areaFinal =
+        areaTexto.trim() || (destinoTipo === 'area' ? null : 'TALLER / MANTENIMIENTO');
+
+      let obsCompra: string | null = marcarObservacionesComoSolicitud(
+        `Solicitud creada desde el portal técnico de taller para ${targetLabel}.${provInfo}`
+      );
+      obsCompra = inyectarTiempoEntrega(obsCompra, compraTiempoEntrega);
+      obsCompra = inyectarDestinoCompra(obsCompra, {
+        empresaNombre: empresaSel?.name || null,
+        empresaId: empresaSel?.id || null,
+        departamento: areaTexto.trim() || null,
+        paraQuien: paraQuienDirigido.trim() || targetLabel,
+      });
 
       const payload: Record<string, any> = {
         code,
@@ -736,6 +777,8 @@ export default function SolicitudMaterialScreen() {
         note: limpiarBoilerplateNotaSolicitud(compraMotivo) || null,
         status: 'pendiente',
         items,
+        company_id: empresaSel?.id || null,
+        prioridad: tiempoInfo?.prioridadSugerida ?? 'media',
         requested_by: uid,
         requested_by_name: fullName || session?.user?.email || 'Taller',
         solicitante_nombre: solicitanteNombre,
@@ -743,10 +786,8 @@ export default function SolicitudMaterialScreen() {
         destino_tipo: destinoTipo === 'maquinaria' || destinoTipo === 'vehiculo' ? destinoTipo : null,
         machinery_id: destinoTipo === 'maquinaria' ? targetMach?.id || null : null,
         vehicle_id: destinoTipo === 'vehiculo' ? targetVeh?.id || null : null,
-        area: destinoTipo === 'area' ? areaTexto.trim() || null : 'TALLER / MANTENIMIENTO',
-        observaciones: marcarObservacionesComoSolicitud(
-          `Solicitud creada desde el portal técnico de taller para ${targetLabel}.${provInfo}`
-        ),
+        area: areaFinal,
+        observaciones: obsCompra,
         attachment_url: compraFoto || null,
         attachment_type: compraFoto ? 'image' : null,
       };
@@ -839,13 +880,22 @@ export default function SolicitudMaterialScreen() {
 
       const codigosExistentes = (stockRequests || []).map((r) => r.code);
 
+      const empresaSel = empresasDestino.find((c) => c.id === empresaDestinoId) || null;
+      const areaLimpia = areaTexto.trim();
+      const paraQuienLimpio = paraQuienDirigido.trim();
+
       // Despacho de almacén para ítems de stock (agrupados bajo el mismo pedido si son varios)
       const codigoBaseLote = stockItems.length > 1 ? nextStockRequestCode(codigosExistentes, 0) : null;
       for (let i = 0; i < stockItems.length; i++) {
         const item = stockItems[i];
         const code = nextStockRequestCode(codigosExistentes, i);
         const ordenTag = codigoBaseLote ? `[ORDEN: ${codigoBaseLote}] ` : '';
-        const equipTag = targetLabel ? `[Destino: ${targetLabel}]` : '';
+        const extraDest = [empresaSel?.name, areaLimpia, paraQuienLimpio].filter(Boolean).join(' · ');
+        const equipTag = targetLabel
+          ? `[Destino: ${targetLabel}${extraDest ? ` (${extraDest})` : ''}]`
+          : extraDest
+          ? `[Destino: ${extraDest}]`
+          : '';
         const userReason = item.reason ? ` · ${item.reason}` : '';
         const fullReason = `${ordenTag}${equipTag}${userReason}`.trim() || null;
 
@@ -857,7 +907,7 @@ export default function SolicitudMaterialScreen() {
           qty: item.qty,
           machinery_id: targetPrimaryMachine,
           vehicle_id: targetPrimaryVehicle,
-          area: destinoTipo === 'area' ? targetArea : targetLabel.slice(0, 100),
+          area: destinoTipo === 'area' ? targetArea : (areaLimpia || targetLabel).slice(0, 100),
           solicitante_nombre: solicitante.nombre || fullName || 'Personal Taller',
           solicitante_employee_id: solicitante.employeeId || null,
           urgency: item.urgency || 'normal',
@@ -907,12 +957,35 @@ export default function SolicitudMaterialScreen() {
         //    también la de la solicitud; con varios no se copia (28-oct-2026).
         const firstPhoto = compraItems.length === 1 ? (compraItems[0].fotoUrl || null) : null;
 
+        const ordenTiempos = TIEMPOS_ENTREGA_SOLICITUD.map((t) => t.key);
+        const tiempoDominante: TiempoEntregaKey = compraItems.reduce<TiempoEntregaKey>(
+          (best, ci) => {
+            const k = ci.tiempoEntrega || compraTiempoEntrega;
+            return ordenTiempos.indexOf(k) < ordenTiempos.indexOf(best) ? k : best;
+          },
+          compraItems[0]?.tiempoEntrega || compraTiempoEntrega,
+        );
+        const tiempoInfo = infoTiempoEntrega(tiempoDominante);
+
+        let obsMulti: string | null = marcarObservacionesComoSolicitud(
+          `Solicitud múltiple creada desde el portal técnico de taller para ${targetLabel}.${provGlobal}`
+        );
+        obsMulti = inyectarTiempoEntrega(obsMulti, tiempoDominante);
+        obsMulti = inyectarDestinoCompra(obsMulti, {
+          empresaNombre: empresaSel?.name || null,
+          empresaId: empresaSel?.id || null,
+          departamento: areaLimpia || null,
+          paraQuien: paraQuienLimpio || targetLabel,
+        });
+
         const reqPayload: Record<string, any> = {
           code: reqCode,
           title: `Pedido técnico: ${compraItems.map((c) => c.name).join(', ')} para ${targetLabel}`,
           note: construirNotaJustificacionSolicitudCompra(compraItems),
           status: 'pendiente',
           items: reqLines,
+          company_id: empresaSel?.id || null,
+          prioridad: tiempoInfo?.prioridadSugerida ?? 'media',
           requested_by: uid,
           requested_by_name: fullName || session?.user?.email || 'Taller',
           solicitante_nombre: solicitante.nombre || fullName || 'Personal Taller',
@@ -920,10 +993,8 @@ export default function SolicitudMaterialScreen() {
           destino_tipo: destinoTipo === 'maquinaria' || destinoTipo === 'vehiculo' ? destinoTipo : null,
           machinery_id: destinoTipo === 'maquinaria' ? targetPrimaryMachine : null,
           vehicle_id: destinoTipo === 'vehiculo' ? targetPrimaryVehicle : null,
-          area: destinoTipo === 'area' ? targetArea : 'TALLER / MANTENIMIENTO',
-          observaciones: marcarObservacionesComoSolicitud(
-            `Solicitud múltiple creada desde el portal técnico de taller para ${targetLabel}.${provGlobal}`
-          ),
+          area: destinoTipo === 'area' ? targetArea : areaLimpia ? areaLimpia.toUpperCase() : 'TALLER / MANTENIMIENTO',
+          observaciones: obsMulti,
           attachment_url: firstPhoto,
           attachment_type: firstPhoto ? 'image' : null,
         };
@@ -1468,6 +1539,27 @@ export default function SolicitudMaterialScreen() {
             </TouchableOpacity>
           )}
 
+          {/* Guía obligatoria para agrupación de solicitudes por rubro y prioridad */}
+          <View
+            style={{
+              backgroundColor: scheme === 'dark' ? 'rgba(217, 119, 6, 0.16)' : '#FEF3C7',
+              borderWidth: 1.5,
+              borderColor: '#D97706',
+              borderLeftWidth: 4,
+              borderRadius: radius.md,
+              padding: spacing.sm,
+              gap: 3,
+            }}
+          >
+            <Text style={{ color: scheme === 'dark' ? '#FDE68A' : '#92400E', fontWeight: '900', fontSize: 13 }}>
+              📌 Guía para armar solicitudes ordenadas y rápidas
+            </Text>
+            <Text style={{ color: scheme === 'dark' ? '#FDE68A' : '#78350F', fontSize: 11.5, lineHeight: 16 }}>
+              • Agrupa en una misma solicitud los artículos del <Text style={{ fontWeight: '800' }}>mismo rubro</Text> (ej: solo repuestos mecánicos, solo ferretería, solo oficina o limpieza).{'\n'}
+              • <Text style={{ fontWeight: '800' }}>No mezcles prioridades ni tiempos:</Text> haz solicitudes separadas para compras urgentes / para ya y compras planificadas de reposición o stock.
+            </Text>
+          </View>
+
           {/* PASO 1: Destino y Solicitante */}
           <Card>
             <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15, marginBottom: 4 }}>
@@ -1762,25 +1854,111 @@ export default function SolicitudMaterialScreen() {
               </View>
             )}
 
-            {destinoTipo === 'area' && (
-              <View style={{ marginBottom: spacing.sm }}>
-                <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 3 }}>
-                  Área o Departamento:
+            {/* Empresa destino, Departamento/Área y Para quién (siempre visibles y claros) */}
+            <View style={{ gap: spacing.sm, marginBottom: spacing.sm }}>
+              {empresasDestino.length > 0 && (
+                <View>
+                  <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12, marginBottom: 4 }}>
+                    🏢 Empresa destino:
+                  </Text>
+                  {empresasDestino.length > 5 && (
+                    <TextInput
+                      value={empresaDestinoBusq}
+                      onChangeText={setEmpresaDestinoBusq}
+                      placeholder="Buscar empresa…"
+                      placeholderTextColor={colors.muted}
+                      style={[inp, { marginBottom: 6, fontSize: 12, paddingVertical: 6 }]}
+                    />
+                  )}
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    <TouchableOpacity
+                      onPress={() => setEmpresaDestinoId(null)}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: radius.pill,
+                        backgroundColor: !empresaDestinoId ? colors.brand : colors.surfaceAlt,
+                        borderWidth: 1,
+                        borderColor: !empresaDestinoId ? colors.brand : colors.border,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: !empresaDestinoId ? colors.brandContrast : colors.text,
+                          fontSize: 11.5,
+                          fontWeight: '700',
+                        }}
+                      >
+                        General / Sin especificar
+                      </Text>
+                    </TouchableOpacity>
+                    {empresasDestino
+                      .filter((c) => {
+                        const q = norm(empresaDestinoBusq);
+                        return !q || norm(c.name).includes(q);
+                      })
+                      .map((c) => {
+                        const sel = empresaDestinoId === c.id;
+                        return (
+                          <TouchableOpacity
+                            key={c.id}
+                            onPress={() => setEmpresaDestinoId(c.id)}
+                            style={{
+                              paddingHorizontal: 10,
+                              paddingVertical: 6,
+                              borderRadius: radius.pill,
+                              backgroundColor: sel ? colors.brand : colors.surfaceAlt,
+                              borderWidth: 1,
+                              borderColor: sel ? colors.brand : colors.border,
+                            }}
+                          >
+                            <Text
+                              style={{
+                                color: sel ? colors.brandContrast : colors.text,
+                                fontSize: 11.5,
+                                fontWeight: '700',
+                              }}
+                            >
+                              {c.name}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                  </View>
+                </View>
+              )}
+
+              <View>
+                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12, marginBottom: 3 }}>
+                  🗂️ Departamento / Área de destino{destinoTipo === 'area' ? ' *' : ' (recomendado)'}:
                 </Text>
                 <AreaDepartmentPicker
                   value={areaTexto}
                   onChange={setAreaTexto}
                   areas={catalogoAreas}
-                  placeholder="Ej: CDT, TALLER MECÁNICO, PLANTA, CANTERA…"
+                  placeholder="Ej: TALLER MECÁNICO, OPERACIONES, PLANTA, ADMINISTRATIVO…"
                 />
               </View>
-            )}
+
+              <View>
+                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12, marginBottom: 3 }}>
+                  👤 Para quién va dirigido (persona o frente de trabajo):
+                </Text>
+                <TextInput
+                  value={paraQuienDirigido}
+                  onChangeText={setParaQuienDirigido}
+                  placeholder="Ej: Jefe de Taller, Frente Vial, Operador de Excavadora…"
+                  placeholderTextColor={colors.muted}
+                  style={[inp, { fontSize: 12.5 }]}
+                />
+              </View>
+            </View>
 
             {/* Solicitante */}
             <View style={{ marginTop: spacing.xs }}>
               <PersonaNominaPicker
-                titulo="Persona que Solicita"
-                ayuda="Toma el nombre de la nómina o escribe el nombre si es contratista/externo."
+                titulo="Solicitante (quien genera el pedido)"
+                ayuda="Persona física que realiza la solicitud (selecciona de nómina o escribe si es externo)."
                 valor={solicitante}
                 onElegir={setSolicitante}
                 personas={personasNomina}
@@ -2174,6 +2352,24 @@ export default function SolicitudMaterialScreen() {
                                 </Text>
                               </View>
                             ) : null}
+                            {!esStock && item.tiempoEntrega ? (() => {
+                              const ti = infoTiempoEntrega(item.tiempoEntrega);
+                              if (!ti) return null;
+                              return (
+                                <View
+                                  style={{
+                                    backgroundColor: ti.bg,
+                                    paddingHorizontal: 6,
+                                    paddingVertical: 1,
+                                    borderRadius: radius.sm,
+                                  }}
+                                >
+                                  <Text style={{ color: ti.text, fontSize: 10, fontWeight: '800' }}>
+                                    {ti.corto}
+                                  </Text>
+                                </View>
+                              );
+                            })() : null}
                           </View>
 
                           <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13.5 }}>
@@ -3323,23 +3519,46 @@ export default function SolicitudMaterialScreen() {
                     }}
                   >
                     <Text style={{ color: colors.muted, fontSize: 11.5 }}>
-                      👷 <Text style={{ fontWeight: '700' }}>Persona que solicita (físico):</Text>{' '}
+                      🙋 <Text style={{ fontWeight: '700' }}>Solicitante (quien pide):</Text>{' '}
                       <Text style={{ color: colors.text, fontWeight: '800' }}>
                         {r.solicitante_nombre || 'Personal Taller'}
                       </Text>
                     </Text>
                     <Text style={{ color: colors.muted, fontSize: 11.5 }}>
-                      👤 <Text style={{ fontWeight: '700' }}>Registrado automáticamente por:</Text>{' '}
+                      👤 <Text style={{ fontWeight: '700' }}>Registrado en sistema por:</Text>{' '}
                       <Text style={{ color: colors.brandText, fontWeight: '800' }}>
                         {r.requested_by_name || (r.requested_by === uid ? `${fullName || 'Tu usuario'} (Tú)` : 'Usuario registrado')}
                       </Text>{' '}
                       el {dmyTimeOf(r.created_at)}
                     </Text>
-                    {r.area ? (
-                      <Text style={{ color: colors.muted, fontSize: 11 }}>
-                        🏢 <Text style={{ fontWeight: '700' }}>Área / Destino:</Text> {r.area}
-                      </Text>
-                    ) : null}
+                    {(() => {
+                      const tEnt = extraerTiempoEntrega(r.observaciones);
+                      const destDet = extraerDestinoCompra(r.observaciones);
+                      const respComp = extraerResponsableCompras(r.observaciones);
+                      return (
+                        <>
+                          {tEnt ? (
+                            <Text style={{ color: tEnt.text, fontSize: 11.5, fontWeight: '800' }}>
+                              ⏱️ Tiempo requerido: {tEnt.label}
+                            </Text>
+                          ) : null}
+                          {(destDet?.empresaNombre || destDet?.departamento || r.area || destDet?.paraQuien) ? (
+                            <Text style={{ color: colors.muted, fontSize: 11 }}>
+                              🏢 <Text style={{ fontWeight: '700' }}>Destino:</Text>{' '}
+                              {[destDet?.empresaNombre, destDet?.departamento || r.area, destDet?.paraQuien ? `Para: ${destDet.paraQuien}` : null]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </Text>
+                          ) : null}
+                          {respComp ? (
+                            <Text style={{ color: colors.muted, fontSize: 11 }}>
+                              🛒 <Text style={{ fontWeight: '700' }}>Compras ({esJefaComprasNombre(respComp) ? 'Jefa' : 'Analista'}):</Text>{' '}
+                              <Text style={{ color: colors.text, fontWeight: '800' }}>{respComp}</Text>
+                            </Text>
+                          ) : null}
+                        </>
+                      );
+                    })()}
                   </View>
 
                   {(() => {
@@ -4198,19 +4417,73 @@ export default function SolicitudMaterialScreen() {
                 </View>
               </View>
 
-              {/* Motivo */}
-              <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 3 }}>
-                Motivo / Justificación de la compra (opcional):
-              </Text>
-              <TextInput
-                value={compraMotivo}
-                onChangeText={setCompraMotivo}
-                placeholder="Ej: Desgaste severo en faena, pieza fracturada, equipo recalentando en jornada…"
-                placeholderTextColor={colors.muted}
-                multiline
-                numberOfLines={3}
-                style={[inp, { marginBottom: spacing.md, minHeight: 74, textAlignVertical: 'top' }]}
-              />
+              {/* Tiempo de entrega / urgencia real */}
+              <View style={{ marginBottom: spacing.sm }}>
+                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12.5, marginBottom: 4 }}>
+                  ⏱️ ¿En cuánto tiempo requieres esta compra? *
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {TIEMPOS_ENTREGA_SOLICITUD.map((t) => {
+                    const sel = compraTiempoEntrega === t.key;
+                    return (
+                      <TouchableOpacity
+                        key={t.key}
+                        onPress={() => setCompraTiempoEntrega(t.key)}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 7,
+                          borderRadius: radius.md,
+                          backgroundColor: sel ? t.bg : colors.surfaceAlt,
+                          borderWidth: sel ? 2 : 1,
+                          borderColor: sel ? t.border : colors.border,
+                        }}
+                      >
+                        <Text style={{ color: sel ? t.text : colors.text, fontWeight: sel ? '900' : '700', fontSize: 11.5 }}>
+                          {t.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* Justificación destacada y obligatoria */}
+              <View
+                style={{
+                  backgroundColor: scheme === 'dark' ? 'rgba(217, 119, 6, 0.14)' : '#FFFBEB',
+                  padding: spacing.sm,
+                  borderRadius: radius.md,
+                  borderWidth: 1.5,
+                  borderColor: '#F59E0B',
+                  marginBottom: spacing.md,
+                }}
+              >
+                <Text style={{ color: scheme === 'dark' ? '#FDE68A' : '#92400E', fontWeight: '900', fontSize: 13 }}>
+                  📝 Justificación Detallada de la Compra (OBLIGATORIO): *
+                </Text>
+                <Text style={{ color: scheme === 'dark' ? '#FCD34D' : '#B45309', fontSize: 11, marginVertical: 3 }}>
+                  Explica claramente POR QUÉ y PARA QUÉ se necesita este repuesto/material (falla detectada, impacto operativo o reposición de stock).
+                </Text>
+                <TextInput
+                  value={compraMotivo}
+                  onChangeText={setCompraMotivo}
+                  placeholder="Ej: Máquina excavadora CAT 320D detenida en frente vial por fuga de aceite en cilindro principal; sin este repuesto no puede operar…"
+                  placeholderTextColor="#64748B"
+                  multiline
+                  numberOfLines={4}
+                  style={[
+                    inp,
+                    {
+                      backgroundColor: colors.surface,
+                      minHeight: 110,
+                      textAlignVertical: 'top',
+                      borderColor: '#F59E0B',
+                      marginTop: 4,
+                      fontSize: 13,
+                    },
+                  ]}
+                />
+              </View>
 
               {/* 🏬 Proveedor Sugerido (Opcional - Audio Jefes de Dpto) */}
               <View
@@ -4280,6 +4553,11 @@ export default function SolicitudMaterialScreen() {
                         'Las medidas y especificaciones técnicas son OBLIGATORIAS (diámetro, rosca, paso, N° de parte, etc.).'
                       );
                     }
+                    if (!compraMotivo.trim()) {
+                      return toast.error(
+                        'La justificación de la compra es OBLIGATORIA: explica por qué y para qué es la compra.'
+                      );
+                    }
                     const qty = Math.max(1, parseNum(compraQty));
                     const ok = agregarItemAlCarrito({
                       tipo: 'compra',
@@ -4288,7 +4566,8 @@ export default function SolicitudMaterialScreen() {
                       unit: compraUnit.trim().toUpperCase() || 'UND',
                       qty,
                       medidas: compraMedidas.trim(),
-                      reason: compraMotivo.trim() || undefined,
+                      reason: compraMotivo.trim(),
+                      tiempoEntrega: compraTiempoEntrega,
                       fotoUrl: compraFoto || null,
                       proveedorSugerido: (compraProvNombre.trim() || compraProvTelefono.trim() || compraProvDireccion.trim()) ? {
                         nombre: compraProvNombre.trim(),

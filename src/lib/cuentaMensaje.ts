@@ -329,8 +329,8 @@ function cuerpoCuenta(d: DatosMensajeCuenta, op: OpcionesMensajeCuenta): string[
   if (txt(d.detalle)) L.push(`📝 *Detalle:* ${txt(d.detalle)}`);
   if (op.nota && txt(d.nota)) L.push(`📌 *Nota:* ${txt(d.nota)}`);
   if (op.personas) {
-    if (txt(d.solicita)) L.push(`🙋 *Solicita:* ${txt(d.solicita)}`);
-    if (txt(d.analista)) L.push(`🛒 *Analista de compras:* ${txt(d.analista)}`);
+    if (txt(d.solicita)) L.push(`🙋 *Solicitante:* ${txt(d.solicita)}`);
+    if (txt(d.analista)) L.push(`🛒 *Compras (Analista / Jefa):* ${txt(d.analista)}`);
     if (txt(d.autorizo)) L.push(`👔 *Autorizó:* ${txt(d.autorizo)}`);
   }
   if (txt(d.fechaAprobacion)) L.push(`📅 *Fecha de aprobación:* ${txt(d.fechaAprobacion)}`);
@@ -467,8 +467,8 @@ export function mensajeCuentasHtml(lista: DatosMensajeCuenta[], op: OpcionesMens
     if (txt(d.detalle)) filas.push(fila('Detalle', txt(d.detalle)));
     if (op.nota && txt(d.nota)) filas.push(fila('Nota', txt(d.nota)));
     if (op.personas) {
-      if (txt(d.solicita)) filas.push(fila('Solicita', txt(d.solicita)));
-      if (txt(d.analista)) filas.push(fila('Analista de compras', txt(d.analista)));
+      if (txt(d.solicita)) filas.push(fila('Solicitante', txt(d.solicita)));
+      if (txt(d.analista)) filas.push(fila('Compras (Analista / Jefa)', txt(d.analista)));
       if (txt(d.autorizo)) filas.push(fila('Autorizó', txt(d.autorizo)));
     }
     if (txt(d.fechaAprobacion)) filas.push(fila('Fecha de aprobación', txt(d.fechaAprobacion)));
@@ -662,8 +662,8 @@ export function construirListaTesoreriaCuentas(
     }
     if (cfg.incluirPersonas) {
       const partesPers = [
-        txt(d.solicita) ? `🙋 Solicita: ${txt(d.solicita)}` : '',
-        txt(d.analista) ? `🛒 Analista: ${txt(d.analista)}` : '',
+        txt(d.solicita) ? `🙋 Solicitante: ${txt(d.solicita)}` : '',
+        txt(d.analista) ? `🛒 Compras: ${txt(d.analista)}` : '',
         txt(d.autorizo) ? `👔 Autorizó: ${txt(d.autorizo)}` : '',
       ].filter(Boolean);
       if (partesPers.length > 0) L.push(`   ${partesPers.join(' · ')}`);

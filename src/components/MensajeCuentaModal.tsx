@@ -35,7 +35,7 @@ import {
 
 const ETIQUETAS: { k: keyof OpcionesMensajeCuenta; t: string; soloPdf?: boolean }[] = [
   { k: 'nota', t: '📌 Nota del requerimiento' },
-  { k: 'personas', t: '🙋 Solicita / analista / autorizó' },
+  { k: 'personas', t: '🙋 Solicitante / Compras / Autorizó' },
   { k: 'condiciones', t: '🤝 Condiciones de pago' },
   { k: 'bs', t: '💱 Monto en Bs' },
   { k: 'banco', t: '🏦 Datos bancarios del proveedor' },
@@ -53,7 +53,7 @@ const ETIQUETAS_TESORERIA: { k: keyof Omit<OpcionesListaTesoreria, 'desde' | 'ha
   { k: 'incluirMetodosPago', t: '💳 Métodos de pago de cada proveedor' },
   { k: 'incluirOrden', t: '🔢 Código de orden / documento (REQ)' },
   { k: 'incluirDetalle', t: '📝 Concepto / detalle del pedido' },
-  { k: 'incluirPersonas', t: '🙋 Quién solicita / analista / autorizó' },
+  { k: 'incluirPersonas', t: '🙋 Solicitante / Compras / Autorizó' },
   { k: 'incluirCondiciones', t: '🤝 Condiciones de pago' },
   { k: 'incluirBs', t: '💱 Equivalente en Bs' },
   { k: 'incluirPorPreparar', t: '💳 Resumen «Por preparar» (por método)' },

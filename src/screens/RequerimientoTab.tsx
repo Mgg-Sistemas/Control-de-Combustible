@@ -82,6 +82,16 @@ import { PersonaNominaPicker } from '../components/PersonaNominaPicker';
 import { AreaDepartmentPicker } from '../components/SelectoresComprasList';
 import { construirCatalogoAreas } from '../lib/selectoresCompras';
 import {
+  construirListaAnalistasCompras,
+  construirListaMotorizadosCompras,
+  esJefaComprasNombre,
+  extraerDestinoCompra,
+  extraerResponsableCompras,
+  extraerTiempoEntrega,
+  inyectarResponsableCompras,
+  type PerfilBasicoCompras,
+} from '../lib/comprasRolesYTiempo';
+import {
   areasSugeridas, camposRequerimiento, contactoDesdeNombre, destinoLabel, personasDeNomina,
   DESTINOS, SIN_PERSONA, faltaColumnaNueva,
   type PersonaElegida, type PersonaNomina,
@@ -785,9 +795,17 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
   // encargado es opcional, colócalo sin que diga opcional»).
   const [respId, setRespId] = useState<string | null>(null);
   const [respNombre, setRespNombre] = useState<string | null>(null);
+  const [respComprasNombre, setRespComprasNombre] = useState<string | null>(null);
+  const [respComprasLibre, setRespComprasLibre] = useState('');
   const [almacenistas, setAlmacenistas] = useState<{ id: string; name: string }[]>([]);
+  const [perfilesModal, setPerfilesModal] = useState<PerfilBasicoCompras[]>([]);
+  const motorizadosCompras = useMemo(() => construirListaMotorizadosCompras(perfilesModal), [perfilesModal]);
+  const analistasCompras = useMemo(
+    () => construirListaAnalistasCompras(perfilesModal, respComprasLibre.trim() ? [respComprasLibre.trim()] : []),
+    [perfilesModal, respComprasLibre],
+  );
   // 🔺 PRIORIDAD y 🏍️ MOTORIZADO responsable (29-oct-2026, a pedido). El motorizado
-  // puede ser un almacenista de la lista o un nombre escrito a mano. Son columnas
+  // puede ser un miembro de la lista o un nombre escrito a mano. Son columnas
   // nuevas: se guardan en un update APARTE y solo si cambiaron (lib/prioridadCompra),
   // para que el guardado no se caiga si el SQL del 29-oct aún no se corrió.
   const [prioridadReq, setPrioridadReq] = useState<PrioridadCompra | null>(null);
@@ -798,14 +816,26 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     if (!createOpen) return;
     (async () => {
       try {
-        // Mismo criterio que Compras usa para reconocer al almacenista: el NOMBRE del
-        // rol dinámico contiene «almacen» (esAlmacenista en ComprasScreen).
-        const { data } = await supabase.from('profiles').select('id, full_name, app_role:app_role_id(name)');
-        setAlmacenistas(((data ?? []) as any[])
+        // Cargamos todos los perfiles con su rol dinámico para Almacén, Compras y Motorizados
+        // (así aparecen Gregory, Daniel, Diana, Gabriela, Eliezer aunque no tengan rol «almacen»).
+        const { data } = await supabase.from('profiles').select('id, full_name, username, role, app_role:app_role_id(name)');
+        const rows = ((data ?? []) as any[]);
+        setPerfilesModal(
+          rows.map((p) => ({
+            id: String(p.id),
+            full_name: p.full_name || p.username || null,
+            role: p.role || null,
+            app_role: Array.isArray(p.app_role) ? (p.app_role[0] ?? null) : (p.app_role ?? null),
+          })),
+        );
+        setAlmacenistas(rows
           .filter((p) => /almacen/i.test(String(p.app_role?.name ?? '')) && String(p.full_name ?? '').trim())
           .map((p) => ({ id: String(p.id), name: String(p.full_name).trim() }))
           .sort((a, b) => a.name.localeCompare(b.name, 'es')));
-      } catch { setAlmacenistas([]); }
+      } catch {
+        setAlmacenistas([]);
+        setPerfilesModal([]);
+      }
     })();
   }, [createOpen]);
 
@@ -2151,6 +2181,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     setEmpresaPagadoraId(null); setEmpresaPagadoraNombre(null);
     setAlicuotaIva('16');
     setRows([]); setFormatos([]); setRespId(null); setRespNombre(null);
+    setRespComprasNombre(null); setRespComprasLibre('');
     setPrioridadReq(null); setMotoId(null); setMotoNombre(''); setExtrasAntes(null);
     setSolicitante(SIN_PERSONA); setAutorizado(SIN_PERSONA);
     setDestino(null); setReqMachineryId(null); setReqVehicleId(null); setReqPickEquipoOpen(false); setReqBusqEquipo('');
@@ -3113,6 +3144,10 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       : (observaciones.trim() || null);
     let obsCompuesta = inyectarCondicionesPagoEnNota(obsBaseTexto, condicionesPago.trim() || null) ?? '';
     obsCompuesta = inyectarIvaEnCuentaNota(obsCompuesta, alicNum) ?? obsCompuesta;
+    obsCompuesta = inyectarResponsableCompras(
+      obsCompuesta,
+      respComprasNombre?.trim() || respComprasLibre.trim() || null,
+    ) ?? obsCompuesta;
     if (editId && reqAnterior) {
       const facPrev = extraerFactura(reqAnterior);
       if (facPrev) obsCompuesta = inyectarFacturaEnObservaciones(obsCompuesta, facPrev);
@@ -3208,7 +3243,8 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     // 🔺🏍️ Prioridad y motorizado (29-oct-2026): update APARTE, solo con lo que cambió.
     //    Devuelve lo que NO se pudo guardar (para el aviso), o '' si todo bien.
     const guardarExtras = async (id: string, antes: ExtrasReq | null) => {
-      const parche = parcheExtrasReq(antes, { prioridad: prioridadReq, motorizado_user_id: motoId, motorizado_nombre: motoNombre });
+      const motoUserIdReal = motoId && !motoId.startsWith('base:') ? motoId : null;
+      const parche = parcheExtrasReq(antes, { prioridad: prioridadReq, motorizado_user_id: motoUserIdReal, motorizado_nombre: motoNombre });
       if (Object.keys(parche).length === 0) return '';
       const { error: exErr } = await supabase.from('inventory_requirements').update(parche).eq('id', id);
       if (exErr) {
@@ -3398,6 +3434,9 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     setEmpresaPagadoraNombre(r.empresa_pagadora_nombre ?? null);
     setRespId(r.responsable_id ?? null);
     setRespNombre(r.responsable_nombre ?? null);
+    const respCompExist = extraerResponsableCompras(r.observaciones);
+    setRespComprasNombre(respCompExist);
+    setRespComprasLibre('');
     setPrioridadReq(esPrioridadCompra(r.prioridad) ? r.prioridad : null);
     setMotoId(r.motorizado_user_id ?? null);
     setMotoNombre(r.motorizado_nombre ?? '');
@@ -4848,15 +4887,44 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                     return (
                                       <View style={{ marginTop: 3, gap: 1 }}>
                                         <Text style={{ color: colors.text, fontSize: 11.5 }}>
-                                          👤 <Text style={{ fontWeight: '700' }}>Solicitado por:</Text>{' '}
+                                          🙋 <Text style={{ fontWeight: '700' }}>Solicitante (quien pide):</Text>{' '}
                                           <Text style={{ color: colors.brandText, fontWeight: '800' }}>
                                             {r.solicitante_nombre || r.requested_by_name || 'Personal de Campo'}
                                           </Text>
                                           {r.requested_by_name && r.solicitante_nombre && r.requested_by_name !== r.solicitante_nombre ? (
-                                            <Text style={{ color: colors.muted, fontSize: 11 }}> (registró: {r.requested_by_name})</Text>
+                                            <Text style={{ color: colors.muted, fontSize: 11 }}> (registró en sistema: {r.requested_by_name})</Text>
                                           ) : null}
                                           <Text style={{ color: colors.muted, fontSize: 11 }}> · 🕒 {fmtFechaHora(r.created_at)}</Text>
                                         </Text>
+                                        {(() => {
+                                          const tEnt = extraerTiempoEntrega(r.observaciones);
+                                          const destDet = extraerDestinoCompra(r.observaciones);
+                                          const respComp = extraerResponsableCompras(r.observaciones);
+                                          if (!tEnt && !destDet && !respComp) return null;
+                                          return (
+                                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+                                              {tEnt ? (
+                                                <View style={{ backgroundColor: tEnt.bg, paddingHorizontal: 7, paddingVertical: 1.5, borderRadius: radius.sm }}>
+                                                  <Text style={{ color: tEnt.text, fontSize: 10.5, fontWeight: '900' }}>
+                                                    Tiempo requerido: {tEnt.label}
+                                                  </Text>
+                                                </View>
+                                              ) : null}
+                                              {respComp ? (
+                                                <View style={{ backgroundColor: '#EDE9FE', paddingHorizontal: 7, paddingVertical: 1.5, borderRadius: radius.sm }}>
+                                                  <Text style={{ color: '#5B21B6', fontSize: 10.5, fontWeight: '800' }}>
+                                                    {esJefaComprasNombre(respComp) ? '👑' : '🛒'} Compras ({esJefaComprasNombre(respComp) ? 'Jefa' : 'Analista'}): {respComp}
+                                                  </Text>
+                                                </View>
+                                              ) : null}
+                                              {destDet?.paraQuien ? (
+                                                <Text style={{ color: colors.text, fontSize: 11, fontWeight: '700' }}>
+                                                  👤 Para: {destDet.paraQuien}
+                                                </Text>
+                                              ) : null}
+                                            </View>
+                                          );
+                                        })()}
                                         {destConPlaca || r.area ? (
                                           <Text style={{ color: colors.muted, fontSize: 11.5 }}>
                                             {destConPlaca ? (
@@ -6104,15 +6172,54 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                 ) : null}
               </View>
 
-              {/* 🏍️ MOTORIZADO RESPONSABLE (29-oct-2026, a pedido): quien lleva o busca
-                  la compra. Puede ser un almacenista de la lista o un nombre a mano. */}
+              {/* 🛒 RESPONSABLE DE COMPRAS (Jefa Diana + Analistas Gabriela, Eliezer + adicionales) */}
+              <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, marginBottom: 4 }}>Responsable de Compras (Jefa / Analista)</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                <TouchableOpacity
+                  onPress={() => { setRespComprasNombre(null); setRespComprasLibre(''); }}
+                  style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: !respComprasNombre && !respComprasLibre ? colors.brand : colors.border, backgroundColor: !respComprasNombre && !respComprasLibre ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}
+                >
+                  <Text style={{ color: !respComprasNombre && !respComprasLibre ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>Sin asignar</Text>
+                </TouchableOpacity>
+                {analistasCompras.map((a) => {
+                  const on = (respComprasNombre || '').toLowerCase() === a.nombre.toLowerCase();
+                  return (
+                    <TouchableOpacity
+                      key={a.id}
+                      onPress={() => { setRespComprasNombre(a.nombre); setRespComprasLibre(''); }}
+                      style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}
+                    >
+                      <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{a.etiqueta}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              <TextInput
+                value={respComprasLibre}
+                onChangeText={(t) => { setRespComprasLibre(t); if (t.trim()) setRespComprasNombre(t.trim()); }}
+                placeholder="…o agrega otro analista de compras adicional"
+                placeholderTextColor={colors.muted}
+                style={{ marginTop: 6, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, color: colors.text }}
+              />
+
+              {/* 🏍️ MOTORIZADO RESPONSABLE: Gregory, Daniel + cualquier motorizado o almacén */}
               <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, marginBottom: 4 }}>Motorizado responsable</Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                {[{ id: null as string | null, name: 'Sin motorizado' }, ...almacenistas].map((a) => {
-                  const on = a.id ? motoId === a.id : (!motoId && !motoNombre.trim());
+                <TouchableOpacity
+                  onPress={() => { setMotoId(null); setMotoNombre(''); }}
+                  style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: !motoId && !motoNombre.trim() ? colors.brand : colors.border, backgroundColor: !motoId && !motoNombre.trim() ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}
+                >
+                  <Text style={{ color: !motoId && !motoNombre.trim() ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>Sin motorizado</Text>
+                </TouchableOpacity>
+                {motorizadosCompras.map((m) => {
+                  const on = (!!m.id && motoId === m.id) || (!!motoNombre.trim() && motoNombre.trim().toLowerCase() === m.name.toLowerCase());
                   return (
-                    <TouchableOpacity key={a.id ?? '__moto_none__'} onPress={() => { setMotoId(a.id); setMotoNombre(a.id ? a.name : ''); }} style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
-                      <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{a.id ? `🏍️ ${a.name}` : a.name}</Text>
+                    <TouchableOpacity
+                      key={m.id || `moto:${m.name}`}
+                      onPress={() => { setMotoId(m.id); setMotoNombre(m.name); }}
+                      style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}
+                    >
+                      <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>🏍️ {m.name}</Text>
                     </TouchableOpacity>
                   );
                 })}
@@ -6149,7 +6256,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                   se escribe y queda en Contactos. No se confunden con «Solicita»
                   (el usuario que registra) ni con quien aprueba en el sistema. */}
               <PersonaNominaPicker
-                titulo="Solicitado por"
+                titulo="Solicitante (quien pide)"
                 ayuda="👥 De la lista de la nómina. Si la persona no está, escribe su nombre y queda en Contactos."
                 icono="👤"
                 valor={solicitante}

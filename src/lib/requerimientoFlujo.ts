@@ -358,6 +358,16 @@ export function preservarMarcadoresSolicitudEnObservaciones(
   if (mHist && !/\[\[HISTORIAL_COMPRA:[\s\S]*?:FIN_HISTORIAL\]\]/i.test(res)) {
     res = res ? `${res}\n${mHist[0]}` : mHist[0];
   }
+  for (const tagRe of [
+    /\[TIEMPO_ENTREGA:[^\]]*\]/i,
+    /\[DESTINO_DETALLE:[^\]]*\]/i,
+    /\[COMPRAS_RESPONSABLE:[^\]]*\]/i,
+  ]) {
+    const mTag = orig.match(tagRe);
+    if (mTag && !tagRe.test(res)) {
+      res = res ? `${res}\n${mTag[0]}` : mTag[0];
+    }
+  }
   return res || null;
 }
 
@@ -412,6 +422,9 @@ export function limpiarMarcadoresSolicitudDeTexto(texto?: string | null): string
     .replace(/\[ORIGEN:SOLICITUD\]/g, '')
     .replace(/\[CONVERTIDO_EN_REQ\]/g, '')
     .replace(/\[ENVIADO_CXP:[^\]]*\]/gi, '')
+    .replace(/\[TIEMPO_ENTREGA:[^\]]*\]/gi, '')
+    .replace(/\[DESTINO_DETALLE:[^\]]*\]/gi, '')
+    .replace(/\[COMPRAS_RESPONSABLE:[^\]]*\]/gi, '')
     .replace(/\[\[HISTORIAL_COMPRA:[\s\S]*?:FIN_HISTORIAL\]\]/gi, '')
     .trim();
 }
