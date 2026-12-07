@@ -268,6 +268,10 @@ check(
   'GpsScreen incluye buscador, filtro por empresa y vinculación en lote de sugeridos',
 );
 check(gpsScreen.includes('Ver reporte') && gpsScreen.includes('gestionAbierta'), 'GpsScreen permite colapsar la gestión y saltar directo al reporte de una máquina');
+check(
+  gpsScreen.includes('verTodosSinGps') && gpsScreen.includes('ubiRes.error') && gpsScreen.includes('erroresDet'),
+  'GpsScreen permite ver todas las máquinas sin GPS y muestra avisos visibles ante errores de red/Detektor',
+);
 
 console.log(`test-gps-reporte: ${ok} checks ok${fallas.length ? `, ${fallas.length} fallas` : ''}`);
 if (fallas.length) {

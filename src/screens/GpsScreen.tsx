@@ -73,6 +73,7 @@ export default function GpsScreen() {
   const [buscaGestion, setBuscaGestion] = useState('');
   const [empresaGestion, setEmpresaGestion] = useState<string>('todas');
   const [verTodosVinculados, setVerTodosVinculados] = useState(false);
+  const [verTodosSinGps, setVerTodosSinGps] = useState(false);
   const [eligiendo, setEligiendo] = useState<string | null>(null);
   const [buscaEquipo, setBuscaEquipo] = useState('');
   const hoy = caracasBusinessToday();
@@ -144,17 +145,20 @@ export default function GpsScreen() {
     setVinculandoLote(true);
     let okCount = 0;
     let errCount = 0;
+    let primerError = '';
     for (const item of sugeridosPendientes) {
       const r = await vincularVehiculoGps(item.placaAlias, item.sug.id, uid);
-      if (r.error) errCount += 1;
-      else okCount += 1;
+      if (r.error) {
+        errCount += 1;
+        if (!primerError) primerError = r.error;
+      } else okCount += 1;
     }
     setVinculandoLote(false);
     if (okCount > 0) {
-      toast.success(`${okCount} GPS vinculados automáticamente.${errCount ? ` (${errCount} con error)` : ''}`);
+      toast.success(`${okCount} GPS vinculados automáticamente.${errCount ? ` (${errCount} con error: ${primerError})` : ''}`);
       setRecarga((n) => n + 1);
     } else if (errCount > 0) {
-      toast.error('No se pudieron vincular los vehículos sugeridos.');
+      toast.error(primerError || 'No se pudieron vincular los vehículos sugeridos.');
     }
   };
 
@@ -163,6 +167,7 @@ export default function GpsScreen() {
     if (!ok) return;
     const r = await quitarVehiculoGps(v.id);
     if (r.error) { toast.error(r.error); return; }
+    setFiltroEquiposIds((prev) => prev.filter((id) => id !== v.id));
     toast.success('GPS quitado.');
     setRecarga((n) => n + 1);
   };
@@ -229,6 +234,10 @@ export default function GpsScreen() {
     const actRows = leerResumenDiario(r.filas);
     setActividad(actRows);
 
+    if (ubiRes.error) {
+      toast.warn(`El resumen diario cargó bien, pero Detektor no devolvió la última ubicación: ${ubiRes.error}`);
+    }
+
     const ahoraMs = Date.now();
     const ubiDets = leerDetenciones(ubiRes.filas ?? []);
     const ubiEnr: UbicacionEnriquecida[] = [];
@@ -242,6 +251,12 @@ export default function GpsScreen() {
     setUbicaciones(ubiEnr);
 
     if (consultarDets) {
+      const erroresDet = detListRes.filter((res) => res?.error).map((res) => res.error as string);
+      if (erroresDet.length > 0 && erroresDet.length === detListRes.length) {
+        toast.warn(`No se pudieron cargar los sitios recorridos ni las paradas: ${erroresDet[0]}`);
+      } else if (erroresDet.length > 0) {
+        toast.warn(`Algunos equipos no devolvieron paradas en este intento (${erroresDet[0]}).`);
+      }
       const todasFilasDet = detListRes.flatMap((res) => (res && !res.error ? (res.filas ?? []) : []));
       const detList = leerDetenciones(todasFilasDet);
       const z = analizarZonasVisitadas(detList);
@@ -395,14 +410,21 @@ export default function GpsScreen() {
     });
   }, [porEnlazarCuenta, buscaGestion, catalogo]);
 
-  const sinGpsFiltrados = useMemo(() => {
+  const sinGpsFiltradosTodos = useMemo(() => {
     const q = buscaGestion.trim().toLowerCase();
     return sinGpsCatalogo.filter((c) => {
       if (empresaGestion !== 'todas' && (c.empresa ?? '') !== empresaGestion) return false;
       if (!q) return true;
       return [c.code, c.plate, c.marca, c.modelo, c.clasificacion, c.empresa].some((val) => String(val ?? '').toLowerCase().includes(q));
-    }).slice(0, 60);
+    });
   }, [sinGpsCatalogo, buscaGestion, empresaGestion]);
+
+  const sinGpsFiltrados = useMemo(
+    () => (verTodosSinGps || buscaGestion.trim() || empresaGestion !== 'todas'
+      ? sinGpsFiltradosTodos
+      : sinGpsFiltradosTodos.slice(0, 30)),
+    [sinGpsFiltradosTodos, verTodosSinGps, buscaGestion, empresaGestion],
+  );
 
   const placasEnCuenta = useMemo(() => {
     if (!cuenta) return null;
@@ -576,6 +598,7 @@ export default function GpsScreen() {
                               <TouchableOpacity
                                 onPress={() => {
                                   setFiltroEquiposIds([v.id]);
+                                  setGestionAbierta(false);
                                   toast.info(`Consultando reporte de ${nombreVehiculo(v)}…`);
                                   void consultarActividadPara([v]);
                                 }}
@@ -691,10 +714,15 @@ export default function GpsScreen() {
                         </View>
                       ))}
                     </View>
-                    {sinGpsCatalogo.length > 60 ? (
-                      <Text style={{ color: colors.muted, fontSize: 11 }}>
-                        Mostrando las primeras 60 máquinas sin GPS. Usa el buscador o el filtro de empresa para ubicar una específica.
-                      </Text>
+                    {sinGpsFiltradosTodos.length > 30 && !buscaGestion.trim() && empresaGestion === 'todas' ? (
+                      <TouchableOpacity
+                        onPress={() => setVerTodosSinGps((x) => !x)}
+                        style={[pill(false), { alignSelf: 'flex-start', paddingVertical: 5, paddingHorizontal: spacing.sm, marginTop: 4 }]}
+                      >
+                        <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 12 }}>
+                          {verTodosSinGps ? 'Mostrar menos' : `Ver todas las máquinas sin GPS (${sinGpsFiltradosTodos.length})`}
+                        </Text>
+                      </TouchableOpacity>
                     ) : null}
                   </>
                 )}
