@@ -15,6 +15,7 @@ import SurtidorMovil from '../components/combustible/SurtidorMovil';
 import CubicacionTab from './redesign/CubicacionTab';
 import ConciliacionTab from './redesign/ConciliacionTab';
 import MaquinasApoyoPanel from '../components/combustible/MaquinasApoyoPanel';
+import PlanillaPdvsaPanel from '../components/combustible/PlanillaPdvsaPanel';
 // 📁 24-nov-2026: bandeja de informes subidos desde la PC. Solo se monta en web.
 import InformesSubidosPanel from '../components/InformesSubidosPanel';
 
@@ -32,6 +33,8 @@ const TABS: { key: string; label: string; icon: string; Comp: React.ComponentTyp
   { key: 'autorizaciones', label: 'Solicitudes', icon: '📋', Comp: AuthorizationsPilot },
   // 02-nov-2026: consumo de las máquinas que no están en el catálogo (la ve quien ve Consumos).
   { key: 'apoyo', label: 'Máquinas de apoyo', icon: '🆘', Comp: MaquinasApoyoPanel },
+  // 07-dic-2026: Planilla oficial PDVSA separada por chofer de camión de combustible (visible para todo quien entra a Combustible).
+  { key: 'planilla_pdvsa', label: 'Planilla PDVSA', icon: '📄', Comp: PlanillaPdvsaPanel },
   // 24-nov-2026: 📁 Informes subidos. Módulo PROPIO cerrado por defecto, NO hereda
   // Combustible: lo abre el admin con escritura/full. Solo PC/web (abajo se filtra).
   { key: 'informes_archivos', label: 'Informes subidos', icon: '📁', Comp: InformesSubidosPanel },
@@ -47,6 +50,9 @@ export default function CombustibleScreen() {
   const tabs = TABS.filter((t) => {
     if (t.key === 'informes_archivos') {
       return Platform.OS === 'web' && ['escritura', 'full'].includes(moduleLevel('informes_archivos'));
+    }
+    if (t.key === 'planilla_pdvsa') {
+      return true;
     }
     return (
       canSee(t.key) ||
