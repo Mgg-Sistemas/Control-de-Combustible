@@ -3726,13 +3726,19 @@ export default function ViajesCamionesScreen() {
   // camiones, cargar la tara de UNO era pura rueda de ratón. Mismos campos
   // que el buscador del listero: código, placa, serial, marca, modelo, empresa.
   const [taraQuery, setTaraQuery] = useState('');
+  const tarasPorResponsable = useMemo(
+    () => (responsablesVigentesSelArray.length === 0
+      ? camionesEnObra
+      : camionesEnObra.filter((t) => pasaRespVigente(t.id))),
+    [camionesEnObra, responsablesVigentesSelArray, responsableVigenteClavePorCamion],
+  );
   const tarasFiltradas = useMemo(() => {
     const nq = norm(taraQuery.trim());
-    if (!nq) return camionesEnObra;
-    return camionesEnObra.filter((t) =>
+    if (!nq) return tarasPorResponsable;
+    return tarasPorResponsable.filter((t) =>
       [t.code, t.clasificacion, t.marca, t.modelo, t.plate, t.serial, t.companyName]
         .some((f) => f != null && norm(String(f)).includes(nq)));
-  }, [camionesEnObra, taraQuery]);
+  }, [tarasPorResponsable, taraQuery]);
   /** La tara guardada (kg), mostrada en la unidad elegida para poder editarla
    *  sin convertir de cabeza. En toneladas va con coma: leerNumero la entiende. */
   const taraMostrada = (kg: number) => taraUnidad === 'kg' ? String(kg) : String(kg / 1000).replace('.', ',');
@@ -7744,7 +7750,15 @@ export default function ViajesCamionesScreen() {
             <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800', marginTop: spacing.md, marginBottom: spacing.xs }}>👤 CHOFERES POR CAMIÓN</Text>
             <ChoferesCamionesBox camiones={camionesEnObra} uid={uid || null} />
             <View style={{ height: spacing.md }} />
-            <ResponsablesCamionesBox camiones={camionesEnObra} uid={uid || null} onChanged={loadTrucks} />
+            <ResponsablesCamionesBox
+              camiones={camionesEnObra}
+              uid={uid || null}
+              onChanged={loadTrucks}
+              resumenInicial={faltaSqlResponsables ? undefined : {
+                responsables: catalogoResponsables.filter((r) => r.active).length,
+                asignados: Object.keys(responsablesCamiones).length,
+              }}
+            />
 
             {/* 🧑‍🔧 Filtro de los reportes por CAMIÓN: aquí manda el responsable
                 VIGENTE. La lista de viajes y los PDFs por viaje usan el congelado. */}
@@ -7912,11 +7926,11 @@ export default function ViajesCamionesScreen() {
                   </TouchableOpacity>
                 ) : null}
               </View>
-              {taraQuery.trim() ? (
+              {(taraQuery.trim() || responsablesVigentesSelArray.length > 0) ? (
                 <Text style={{ color: colors.muted, fontSize: 10.5, marginBottom: 2 }}>
                   {tarasFiltradas.length === 0
-                    ? 'Ningún camión coincide con esa búsqueda.'
-                    : `${tarasFiltradas.length} de ${camionesEnObra.length} camión(es).`}
+                    ? 'Ningún camión coincide con ese filtro.'
+                    : `${tarasFiltradas.length} de ${tarasPorResponsable.length} camión(es)${responsablesVigentesSelArray.length > 0 ? ' del responsable seleccionado' : ''}.`}
                 </Text>
               ) : null}
               <ScrollView style={{ maxHeight: 360 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">

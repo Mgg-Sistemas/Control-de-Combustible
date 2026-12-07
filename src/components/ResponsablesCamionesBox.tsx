@@ -35,7 +35,12 @@ export type CamionParaResponsable = {
   id: string; code: string; plate: string | null; serial: string | null; companyName?: string | null;
 };
 
-type Props = { camiones: CamionParaResponsable[]; uid: string | null; onChanged?: () => void };
+type Props = {
+  camiones: CamionParaResponsable[];
+  uid: string | null;
+  onChanged?: () => void;
+  resumenInicial?: { responsables: number; asignados: number };
+};
 
 type Formulario = { name: string; phone: string; cedula: string; note: string };
 const FORM_VACIO: Formulario = { name: '', phone: '', cedula: '', note: '' };
@@ -60,13 +65,14 @@ function Boton({
 const referencia = (c: CamionParaResponsable) =>
   `${c.code}${c.plate ? ` · ${c.plate}` : c.serial ? ` · ${c.serial}` : ''}`;
 
-export function ResponsablesCamionesBox({ camiones, uid, onChanged }: Props) {
+export function ResponsablesCamionesBox({ camiones, uid, onChanged, resumenInicial }: Props) {
   const { colors } = useTheme();
   const toast = useToast();
   const confirm = useConfirm();
 
   const [abierto, setAbierto] = useState(false);
   const [cargando, setCargando] = useState(false);
+  const [yaCargo, setYaCargo] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const [faltaSql, setFaltaSql] = useState(false);
   const [responsables, setResponsables] = useState<ResponsableCamion[]>([]);
@@ -92,6 +98,7 @@ export function ResponsablesCamionesBox({ camiones, uid, onChanged }: Props) {
     setResponsables(resp.rows);
     setAsignaciones(asig.rows);
     setFaltaSql(resp.missing || asig.missing);
+    setYaCargo(true);
     setCargando(false);
   }, []);
 
@@ -287,9 +294,11 @@ export function ResponsablesCamionesBox({ camiones, uid, onChanged }: Props) {
     onChanged?.();
   };
 
+  const nRespVis = yaCargo || !resumenInicial ? activos.length : resumenInicial.responsables;
+  const nAsigVis = yaCargo || !resumenInicial ? asignados.size : resumenInicial.asignados;
   const resumen = faltaSql
     ? 'Falta correr el SQL en Supabase'
-    : `${activos.length} responsable(s) · ${asignados.size} camión(es) asignado(s)`;
+    : `${nRespVis} responsable(s) · ${nAsigVis} camión(es) asignado(s)`;
 
   return (
     <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm }}>

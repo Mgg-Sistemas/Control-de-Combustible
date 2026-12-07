@@ -253,6 +253,9 @@ ok('vacío: lo dice en vez de una tabla en blanco', cuerpoReporteTaras(CAMIONES,
     /camionesFiltrados\.map\(\(c\) => \(\{ \.\.\.c, choferDia:/.test(comp) && !/camionesPdf = camiones\.map\(/.test(comp));
   ok('⭐ la pantalla incluye el check y campo editable de nota personalizada',
     /verNotaPersonalizada/.test(comp) && /Nota \/ observación personalizada/.test(comp));
+  const viajesScr = fs.readFileSync(path.join(ROOT, 'src/screens/ViajesCamionesScreen.tsx'), 'utf8');
+  ok('⭐ la lista editable de taras en ViajesCamionesScreen también respeta el filtro de responsable vigente',
+    viajesScr.includes('tarasPorResponsable') && viajesScr.includes('pasaRespVigente(t.id)') && viajesScr.includes('resumenInicial='));
 }
 
 if (fail) {
