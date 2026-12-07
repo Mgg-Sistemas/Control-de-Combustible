@@ -22,7 +22,7 @@
 //
 // Prueba: scripts/test-comida-reporte.mjs
 
-import { precioDeEntrega, PrecioComida } from './cobroComidas';
+import { ContextoPrecio, DescuentoComida, precioDeEntrega, PrecioComida } from './cobroComidas';
 
 /** Una entrega por QR de empresa (food_company_meals). */
 export type EntregaEmpresa = {
@@ -237,15 +237,43 @@ function montoCon(
   return { monto: redondear(cant * p.precio), conPrecio: true, precioUnitario: p.precio };
 }
 
-export function montoDeEmpresa(r: EntregaEmpresa, precios: PrecioComida[] | null | undefined, platoAPrecio?: PlatoAPrecio): MontoEntrega {
+export type OptsPrecioReporte = {
+  descuentos?: DescuentoComida[] | null;
+  encargadoPorContacto?: Map<string, string | null> | null;
+};
+
+function montoConAlcance(
+  cantidad: unknown, categoria: unknown, fecha: unknown, precios: PrecioComida[] | null | undefined,
+  costoEscrito: unknown, categoriaPlato: string | null, ctx: ContextoPrecio, descuentos?: DescuentoComida[] | null,
+): MontoEntrega {
+  const cant = Math.floor(num(cantidad));
+  const cat = limpio(categoria);
+  const p = cat ? precioDeEntrega(precios, cat, dia(fecha), costoEscrito, categoriaPlato, ctx, descuentos) : null;
+  if (!p) return { monto: 0, conPrecio: false, precioUnitario: 0 };
+  return { monto: redondear(cant * p.precio), conPrecio: true, precioUnitario: p.precio };
+}
+
+export function montoDeEmpresa(r: EntregaEmpresa, precios: PrecioComida[] | null | undefined, platoAPrecio?: PlatoAPrecio, optsPrecio?: OptsPrecioReporte): MontoEntrega {
   const catPlato = limpio(r.meal_type) === 'otros' && platoAPrecio ? platoAPrecio(r.item_label) : null;
+  if (optsPrecio || (precios ?? []).some((p) => p?.alcance_tipo && p.alcance_tipo !== 'general')) {
+    return montoConAlcance(r.delivered, r.meal_type, r.meal_date, precios, r.unit_cost, catPlato, { empresaId: r.company_id || null }, optsPrecio?.descuentos);
+  }
   return montoCon(r.delivered, r.meal_type, r.meal_date, precios, r.unit_cost, catPlato);
 }
 
-export function montoDePersona(r: EntregaPersona, precios: PrecioComida[] | null | undefined, platoAPrecio?: PlatoAPrecio): MontoEntrega {
+export function montoDePersona(r: EntregaPersona, precios: PrecioComida[] | null | undefined, platoAPrecio?: PlatoAPrecio, optsPrecio?: OptsPrecioReporte): MontoEntrega {
   // El «Otros» de un contacto (22-sep-2026) vale lo que diga el catálogo de platos, igual
   // que el de una empresa. Sin costo escrito: por carnet nunca lo hubo.
   const catPlato = limpio(r.meal_type) === 'otros' && platoAPrecio ? platoAPrecio(r.item_label) : null;
+  if (optsPrecio || (precios ?? []).some((p) => p?.alcance_tipo && p.alcance_tipo !== 'general')) {
+    const cid = limpio(r.contacto_id) || null;
+    const ctx: ContextoPrecio = {
+      contactoId: cid,
+      empresaId: r.cobrar_a === 'empresa' ? (limpio(r.contacto_company_id) || null) : null,
+      encargadoId: cid ? (limpio(optsPrecio?.encargadoPorContacto?.get(cid)) || null) : null,
+    };
+    return montoConAlcance(r.meals, r.meal_type, r.distribution_date, precios, undefined, catPlato, ctx, optsPrecio?.descuentos);
+  }
   return montoCon(r.meals, r.meal_type, r.distribution_date, precios, undefined, catPlato);
 }
 
@@ -296,17 +324,17 @@ function armarGrupos<T>(
     .sort((a, b) => cmp(a.nombre, b.nombre));
 }
 
-export function agruparEmpresas(filas: EntregaEmpresa[], precios: PrecioComida[] | null | undefined, platoAPrecio?: PlatoAPrecio): GrupoComida[] {
+export function agruparEmpresas(filas: EntregaEmpresa[], precios: PrecioComida[] | null | undefined, platoAPrecio?: PlatoAPrecio, optsPrecio?: OptsPrecioReporte): GrupoComida[] {
   return armarGrupos(
     filas, claveEmpresa, (r) => limpio(r.company_name), (r) => limpio(r.meal_type),
-    (r) => num(r.delivered), (r) => dia(r.meal_date), (r) => montoDeEmpresa(r, precios, platoAPrecio),
+    (r) => num(r.delivered), (r) => dia(r.meal_date), (r) => montoDeEmpresa(r, precios, platoAPrecio, optsPrecio),
   );
 }
 
-export function agruparPersonas(filas: EntregaPersona[], precios: PrecioComida[] | null | undefined, platoAPrecio?: PlatoAPrecio): GrupoComida[] {
+export function agruparPersonas(filas: EntregaPersona[], precios: PrecioComida[] | null | undefined, platoAPrecio?: PlatoAPrecio, optsPrecio?: OptsPrecioReporte): GrupoComida[] {
   return armarGrupos(
     filas, clavePersona, (r) => limpio(r.employee_name), (r) => limpio(r.meal_type),
-    (r) => num(r.meals), (r) => dia(r.distribution_date), (r) => montoDePersona(r, precios, platoAPrecio),
+    (r) => num(r.meals), (r) => dia(r.distribution_date), (r) => montoDePersona(r, precios, platoAPrecio, optsPrecio),
   );
 }
 
@@ -345,16 +373,17 @@ export function montoPorComidaDe(
   entregas: { empresas: EntregaEmpresa[]; personas: EntregaPersona[] },
   precios: PrecioComida[] | null | undefined,
   platoAPrecio?: PlatoAPrecio,
+  optsPrecio?: OptsPrecioReporte,
 ): Record<string, number> {
   const res: Record<string, number> = {};
   (entregas.empresas ?? []).forEach((r) => {
     const k = limpio(r.meal_type) || 'sin_comida';
-    const m = montoDeEmpresa(r, precios, platoAPrecio);
+    const m = montoDeEmpresa(r, precios, platoAPrecio, optsPrecio);
     if (m.conPrecio) res[k] = redondear((res[k] || 0) + m.monto);
   });
   (entregas.personas ?? []).forEach((r) => {
     const k = limpio(r.meal_type) || 'sin_comida';
-    const m = montoDePersona(r, precios, platoAPrecio);
+    const m = montoDePersona(r, precios, platoAPrecio, optsPrecio);
     if (m.conPrecio) res[k] = redondear((res[k] || 0) + m.monto);
   });
   return res;
@@ -368,6 +397,7 @@ export function precioUnitarioPorComidaDe(
   precios: PrecioComida[] | null | undefined,
   platoAPrecio?: PlatoAPrecio,
   fechaReferencia?: string,
+  optsPrecio?: OptsPrecioReporte,
 ): Record<string, string> {
   const units = new Map<string, Set<number>>();
   const add = (k: string, u: number | null) => {
@@ -378,12 +408,12 @@ export function precioUnitarioPorComidaDe(
   };
   (entregas.empresas ?? []).forEach((r) => {
     const k = limpio(r.meal_type) || 'sin_comida';
-    const m = montoDeEmpresa(r, precios, platoAPrecio);
+    const m = montoDeEmpresa(r, precios, platoAPrecio, optsPrecio);
     if (m.conPrecio) add(k, m.precioUnitario);
   });
   (entregas.personas ?? []).forEach((r) => {
     const k = limpio(r.meal_type) || 'sin_comida';
-    const m = montoDePersona(r, precios, platoAPrecio);
+    const m = montoDePersona(r, precios, platoAPrecio, optsPrecio);
     if (m.conPrecio) add(k, m.precioUnitario);
   });
 
@@ -469,10 +499,11 @@ export function lineasDetalle(
   entregas: { empresas: EntregaEmpresa[]; personas: EntregaPersona[] },
   precios: PrecioComida[] | null | undefined,
   platoAPrecio?: PlatoAPrecio,
+  optsPrecio?: OptsPrecioReporte,
 ): LineaDetalle[] {
   const filas: LineaDetalle[] = [];
   entregas.empresas.forEach((r) => {
-    const m = montoDeEmpresa(r, precios, platoAPrecio);
+    const m = montoDeEmpresa(r, precios, platoAPrecio, optsPrecio);
     filas.push({
       fecha: dia(r.meal_date), hora: horaCaracas(r.delivered_at), quienRecibe: limpio(r.company_name) || '—',
       via: 'empresa', comida: limpio(r.meal_type), plato: limpio(r.item_label), cantidad: num(r.delivered),
@@ -480,7 +511,7 @@ export function lineasDetalle(
     });
   });
   entregas.personas.forEach((r) => {
-    const m = montoDePersona(r, precios, platoAPrecio);
+    const m = montoDePersona(r, precios, platoAPrecio, optsPrecio);
     filas.push({
       fecha: dia(r.distribution_date), hora: horaCaracas(r.delivered_at), quienRecibe: limpio(r.employee_name) || '—',
       via: 'persona', comida: limpio(r.meal_type), plato: limpio(r.item_label), cantidad: num(r.meals),

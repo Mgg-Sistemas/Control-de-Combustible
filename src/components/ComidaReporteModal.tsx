@@ -31,7 +31,8 @@ import { EncargadoCocina, filtrarEncargadosCocina, normalizarTextoEncargado, res
 import { cargarEncargadosCocina } from '../lib/comidaEncargadosDb';
 import { COMPANY_MEALS, MEALS } from '../lib/foodCompanyMeals';
 import { FoodCompanyMeal, FoodDistribution } from '../types/database';
-import { PrecioComida, precioComidaEn } from '../lib/cobroComidas';
+import { DescuentoComida, PrecioComida, precioComidaEn } from '../lib/cobroComidas';
+import { cargarDescuentosComida } from '../lib/cobroComidasDb';
 import { PlatoCatalogo, categoriaDePlato, ordenarPlatos, platoActivo, resolverPlatos } from '../lib/comidaPlatos';
 import { onlyDecimal } from '../lib/text';
 import {
@@ -39,7 +40,7 @@ import {
   ocultosComidaEnPalabras, sufijoArchivoComida, OpcionesComida,
 } from '../lib/comidaReporteOpciones';
 import {
-  AjustePrecioReporte, FiltroComida, SIN_ENCARGADO_FILTRO, acotarFiltro, agruparEmpresas, agruparPersonas,
+  AjustePrecioReporte, FiltroComida, OptsPrecioReporte, SIN_ENCARGADO_FILTRO, acotarFiltro, agruparEmpresas, agruparPersonas,
   alcanceEnPalabras, aplicarPreciosDeReporte, cedulasPorClave, comidasDeContactosACobrarA, cuentaDeContacto,
   esDeContacto, claveEmpresa, clavePersona, filtrarComidas, filtroSinEntregas, lineasDetalle,
   montoPorComidaDe, precioUnitarioPorComidaDe, totalesDeGrupos,
@@ -90,6 +91,7 @@ export function ComidaReporteModal({
   const [notaCarnet, setNotaCarnet] = useState(false);
   const [encargados, setEncargados] = useState<EncargadoCocina[]>([]);
   const [encargadoPorContacto, setEncargadoPorContacto] = useState<Map<string, string | null>>(new Map());
+  const [descuentos, setDescuentos] = useState<DescuentoComida[]>([]);
   const [encargadosSel, setEncargadosSel] = useState<Set<string>>(new Set());
   const [busqEncargado, setBusqEncargado] = useState('');
   const [busqPersona, setBusqPersona] = useState('');
@@ -139,11 +141,13 @@ export function ComidaReporteModal({
     Promise.all([
       cargarEncargadosCocina().catch(() => [] as EncargadoCocina[]),
       supabase.from('comida_contactos').select('id, encargado_id'),
-    ]).then(([encs, cRes]) => {
+      cargarDescuentosComida().catch(() => ({ descuentos: [] as DescuentoComida[], sinTabla: false })),
+    ]).then(([encs, cRes, dRes]) => {
       setEncargados(encs);
       const m = new Map<string, string | null>();
       ((cRes.data as any[] | null) ?? []).forEach((r) => m.set(String(r.id), r.encargado_id ? String(r.encargado_id) : null));
       setEncargadoPorContacto(m);
+      setDescuentos(dRes.descuentos);
     }).catch(() => {});
   }, [visible, desdeInicial, hastaInicial, empresaInicial]);
 
@@ -288,12 +292,17 @@ export function ComidaReporteModal({
     ),
   }), [empresasDisponibles, personasDisponibles, nombreEncargadoPorId, ajustesPrecio, platos]);
 
+  const optsPrecio = useMemo<OptsPrecioReporte | undefined>(
+    () => (descuentos.length || encargadoPorContacto.size ? { descuentos, encargadoPorContacto } : undefined),
+    [descuentos, encargadoPorContacto],
+  );
+
   // Se calcula en vivo para poder decir CUÁNTO va a salir antes de generar: un
   // botón que produce una hoja vacía se toca dos veces y se pierde la confianza.
   const previo = useMemo(() => {
     const e = filtrarComidas({ empresas: entregasEmpresa, personas: entregasPersona }, filtro, encargadoPorContacto);
-    const gE = agruparEmpresas(e.empresas, precios, platoAPrecio);
-    const gP = agruparPersonas(e.personas, precios, platoAPrecio);
+    const gE = agruparEmpresas(e.empresas, precios, platoAPrecio, optsPrecio);
+    const gP = optsPrecio ? agruparPersonas(e.personas, precios, platoAPrecio, optsPrecio) : agruparPersonas(e.personas, precios, platoAPrecio);
     return {
       e, gE, gP, totales: totalesDeGrupos(gE, gP), vacio: filtroSinEntregas(e),
       // ¿El papel es de UN contacto? Entonces se encabeza como su cuenta.
@@ -302,7 +311,7 @@ export function ComidaReporteModal({
       // papel NO trae: la tarjeta de cobro sí se las suma, y hay que decirlo.
       deContactosFuera: conContactos ? 0 : comidasDeContactosACobrarA(entregasPersona, filtro),
     };
-  }, [entregasEmpresa, entregasPersona, filtro, precios, platoAPrecio, conContactos, encargadoPorContacto]);
+  }, [entregasEmpresa, entregasPersona, filtro, precios, platoAPrecio, conContactos, encargadoPorContacto, optsPrecio]);
 
   const platosActivos = useMemo(() => ordenarPlatos(platos ?? []).filter(platoActivo), [platos]);
 
@@ -382,11 +391,11 @@ export function ComidaReporteModal({
         gruposPersonas: gP,
         cedulas: cedulasPorClave(e.personas),
         encargados: encargadoNombrePorClave,
-        montoPorComida: mostrarMontoComida ? montoPorComidaDe(e, precios, platoAPrecio) : undefined,
-        precioUnitPorComida: mostrarMontoComida ? precioUnitarioPorComidaDe(e, precios, platoAPrecio, filtro.hasta) : undefined,
+        montoPorComida: mostrarMontoComida ? montoPorComidaDe(e, precios, platoAPrecio, optsPrecio) : undefined,
+        precioUnitPorComida: mostrarMontoComida ? precioUnitarioPorComidaDe(e, precios, platoAPrecio, filtro.hasta, optsPrecio) : undefined,
         conMontoPorComida: mostrarMontoComida,
         // Solo se arma si va a salir: con miles de entregas es lo más pesado.
-        lineas: opcionesReales.sinDetalle ? [] : lineasDetalle(e, precios, platoAPrecio),
+        lineas: opcionesReales.sinDetalle ? [] : lineasDetalle(e, precios, platoAPrecio, optsPrecio),
         totales: previo.totales,
         nombres,
         cuentaContacto,

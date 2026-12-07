@@ -22,10 +22,40 @@
 //
 // El día es el de la entrega (fecha de Caracas), el mismo que usan los reportes de comida.
 
+export type AlcancePrecio = 'general' | 'empresa' | 'encargado' | 'contacto';
+
+export type TipoDescuentoComida = 'pct' | 'usd';
+
+export type ContextoPrecio = {
+  empresaId?: string | null;
+  encargadoId?: string | null;
+  contactoId?: string | null;
+};
+
 export type PrecioComida = {
   id: string;
   categoria: string;
   precio: number | string;
+  desde: string;
+  hasta?: string | null;
+  nota?: string | null;
+  /** Alcance del precio: 'general' (o null) = todas; 'empresa' | 'encargado' | 'contacto' = precio especial. */
+  alcance_tipo?: AlcancePrecio | null;
+  alcance_id?: string | null;
+  created_at?: string | null;
+  created_by_nombre?: string | null;
+  anulada_at?: string | null;
+  anulada_motivo?: string | null;
+};
+
+export type DescuentoComida = {
+  id: string;
+  alcance_tipo: Exclude<AlcancePrecio, 'general'>;
+  alcance_id: string;
+  /** null o 'todas' = aplica a todas las comidas y platos; o una categoría específica ('almuerzo', 'plato_...'). */
+  categoria?: string | null;
+  tipo_descuento: TipoDescuentoComida;
+  valor: number | string;
   desde: string;
   hasta?: string | null;
   nota?: string | null;
@@ -149,6 +179,8 @@ export type CuentaComida = {
   detalle: string[];
   /** Agrupado por categoría, precio y si se cobra. */
   items: ItemCobro[];
+  /** Total descontado ($) en esta cuenta cuando aplicaron descuentos vigentes. */
+  descuentoTotal?: number;
 };
 
 const dia = (v: unknown) => String(v ?? '').slice(0, 10);
@@ -164,16 +196,22 @@ export function normalizarDepartamento(v: unknown): string {
   return limpio(v).toUpperCase() || DEPTO_SIN_NOMBRE;
 }
 
-/** Precio de una categoría en una fecha: el blindado que la cubre gana; si no, el general de «desde» más reciente. */
-export function precioComidaEn(precios: PrecioComida[] | null | undefined, categoria: unknown, fecha: string): PrecioComida | null {
-  const c = String(categoria ?? '');
-  const f = dia(fecha);
-  if (!c || !f) return null;
+function buscarPrecioEnScope(
+  precios: PrecioComida[] | null | undefined,
+  c: string,
+  f: string,
+  scopeTipo: AlcancePrecio,
+  scopeId?: string | null,
+): PrecioComida | null {
   let blindado: PrecioComida | null = null;
   let general: PrecioComida | null = null;
   const at = (p: PrecioComida) => String(p.created_at ?? '');
+  const sid = limpio(scopeId);
   for (const p of precios ?? []) {
     if (!p || p.anulada_at || p.categoria !== c || !(num(p.precio) > 0)) continue;
+    const pt: AlcancePrecio = (p.alcance_tipo as AlcancePrecio) || 'general';
+    if (pt !== scopeTipo) continue;
+    if (scopeTipo !== 'general' && limpio(p.alcance_id) !== sid) continue;
     const desde = dia(p.desde);
     if (!desde || desde > f) continue;
     const hasta = p.hasta ? dia(p.hasta) : '';
@@ -188,22 +226,136 @@ export function precioComidaEn(precios: PrecioComida[] | null | undefined, categ
 }
 
 /**
- * PRECIO DE UNA ENTREGA (18-sep-2026): la regla ÚNICA que usan la tarjeta de cobro y el
- * reporte PDF con opciones (`montoCon` en comidaReporte.ts). Dos maneras de calcular
- * la misma plata es como se termina discutiendo una factura.
- *
- *   · Desayuno, almuerzo, lunch y cena: el precio de «Precios y cuentas» en su fecha. El
- *     costo que escribe la cocina en estas NO manda: el precio lo pone quien cobra.
- *   · «Otros», en este orden:
- *       1) el precio del PLATO en la tabla (pestaña «🧾 Platos»), en su fecha.
- *          `categoriaPlato` es su categoría `plato_…` (ver comidaPlatos.ts); la
- *          encuentra quien llama, porque la entrega solo guarda el nombre.
- *       2) si el plato todavía no tiene precio, el COSTO POR PLATO que escribió la
- *          cocina. Así los platos que la cocina inventa al registrar se cobran igual
- *          mientras alguien les pone precio (y la tarjeta avisa que les falta).
- *
- * Un costo en 0 (la cocina lo dejó en blanco) es «sin precio»: no suma y se avisa.
- * Redondeado a centavos ANTES de multiplicar, igual que el de la tabla.
+ * Precio de una categoría en una fecha:
+ *   1) Si hay contexto (`contacto` → `empresa` → `encargado`), manda el precio específico de ese alcance.
+ *   2) Si no tiene precio específico, cae al precio `general`.
+ *   Dentro de cada nivel, el blindado que cubre la fecha gana sobre el abierto más reciente.
+ */
+export function precioComidaEn(
+  precios: PrecioComida[] | null | undefined,
+  categoria: unknown,
+  fecha: string,
+  ctx?: ContextoPrecio | null,
+): PrecioComida | null {
+  const c = String(categoria ?? '');
+  const f = dia(fecha);
+  if (!c || !f) return null;
+  if (ctx?.contactoId) {
+    const hit = buscarPrecioEnScope(precios, c, f, 'contacto', ctx.contactoId);
+    if (hit) return hit;
+  }
+  if (ctx?.empresaId) {
+    const hit = buscarPrecioEnScope(precios, c, f, 'empresa', ctx.empresaId);
+    if (hit) return hit;
+  }
+  if (ctx?.encargadoId) {
+    const hit = buscarPrecioEnScope(precios, c, f, 'encargado', ctx.encargadoId);
+    if (hit) return hit;
+  }
+  return buscarPrecioEnScope(precios, c, f, 'general');
+}
+
+function buscarDescuentoEnScope(
+  descuentos: DescuentoComida[] | null | undefined,
+  c: string,
+  f: string,
+  scopeTipo: Exclude<AlcancePrecio, 'general'>,
+  scopeId: string,
+): DescuentoComida | null {
+  const sid = limpio(scopeId);
+  if (!sid) return null;
+  const pick = (soloCat: boolean): DescuentoComida | null => {
+    let blindado: DescuentoComida | null = null;
+    let abierto: DescuentoComida | null = null;
+    const at = (d: DescuentoComida) => String(d.created_at ?? '');
+    for (const d of descuentos ?? []) {
+      if (!d || d.anulada_at || d.alcance_tipo !== scopeTipo || limpio(d.alcance_id) !== sid) continue;
+      const val = num(d.valor);
+      if (!(val > 0)) continue;
+      const dCat = limpio(d.categoria);
+      const esTodas = !dCat || dCat === 'todas';
+      if (soloCat ? (esTodas || dCat !== c) : !esTodas) continue;
+      const desde = dia(d.desde);
+      if (!desde || desde > f) continue;
+      const hasta = d.hasta ? dia(d.hasta) : '';
+      if (hasta) {
+        if (f > hasta) continue;
+        if (!blindado || at(d) > at(blindado)) blindado = d;
+      } else if (!abierto || desde > dia(abierto.desde) || (desde === dia(abierto.desde) && at(d) > at(abierto))) {
+        abierto = d;
+      }
+    }
+    return blindado ?? abierto;
+  };
+  return pick(true) ?? pick(false);
+}
+
+/** Descuento vigente para una categoría y fecha según contexto (`contacto` → `empresa` → `encargado`). */
+export function descuentoComidaEn(
+  descuentos: DescuentoComida[] | null | undefined,
+  categoria: unknown,
+  fecha: string,
+  ctx?: ContextoPrecio | null,
+): DescuentoComida | null {
+  if (!descuentos?.length || !ctx) return null;
+  const c = String(categoria ?? '');
+  const f = dia(fecha);
+  if (!c || !f) return null;
+  if (ctx.contactoId) {
+    const hit = buscarDescuentoEnScope(descuentos, c, f, 'contacto', ctx.contactoId);
+    if (hit) return hit;
+  }
+  if (ctx.empresaId) {
+    const hit = buscarDescuentoEnScope(descuentos, c, f, 'empresa', ctx.empresaId);
+    if (hit) return hit;
+  }
+  if (ctx.encargadoId) {
+    const hit = buscarDescuentoEnScope(descuentos, c, f, 'encargado', ctx.encargadoId);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** Aplica un descuento (% o $ por plato) a un precio unitario. Nunca baja de 0. */
+export function aplicarDescuentoUnitario(
+  precioUnit: number,
+  desc: DescuentoComida | null | undefined,
+): { precioFinal: number; descuentoUnit: number } {
+  const base = redondear(Math.max(0, precioUnit));
+  if (!desc || base <= 0) return { precioFinal: base, descuentoUnit: 0 };
+  const val = num(desc.valor);
+  if (!(val > 0)) return { precioFinal: base, descuentoUnit: 0 };
+  const rebaja = desc.tipo_descuento === 'pct'
+    ? redondear(base * Math.min(100, val) / 100)
+    : redondear(Math.min(base, val));
+  const final = redondear(Math.max(0, base - rebaja));
+  return { precioFinal: final, descuentoUnit: redondear(base - final) };
+}
+
+/** Valida un descuento antes de guardarlo. Devuelve el motivo del rechazo o null. */
+export function validarDescuentoComida(
+  d: { alcanceTipo: unknown; alcanceId: unknown; tipoDescuento: unknown; valor: unknown; desde: unknown; hasta?: unknown },
+): string | null {
+  const t = String(d.alcanceTipo ?? '');
+  if (t !== 'empresa' && t !== 'encargado' && t !== 'contacto') return 'Elige a quién aplica el descuento (empresa, encargado o contacto).';
+  if (!limpio(d.alcanceId)) return 'Selecciona la empresa, encargado o contacto.';
+  const td = String(d.tipoDescuento ?? '');
+  if (td !== 'pct' && td !== 'usd') return 'Elige si el descuento es en % o en $.';
+  const v = Number(String(d.valor ?? '').replace(',', '.'));
+  if (!Number.isFinite(v) || v <= 0) return 'Escribe un valor de descuento mayor que 0.';
+  if (td === 'pct' && v > 100) return 'El porcentaje de descuento no puede pasar de 100%.';
+  const desde = dia(d.desde);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(desde)) return 'Elige la fecha desde la que rige.';
+  const hasta = d.hasta ? dia(d.hasta) : '';
+  if (hasta && !/^\d{4}-\d{2}-\d{2}$/.test(hasta)) return 'La fecha «hasta» no es válida.';
+  if (hasta && hasta < desde) return 'La fecha «hasta» no puede ser anterior a «desde».';
+  return null;
+}
+
+/**
+ * PRECIO DE UNA ENTREGA (18-sep-2026 · ampliado 07-dic-2026 con precios por alcance y descuentos):
+ * la regla ÚNICA que usan la tarjeta de cobro y el reporte PDF con opciones.
+ * Si una entrega tiene precio específico Y descuento vigente, se aplican AMBOS.
  */
 export function precioDeEntrega(
   precios: PrecioComida[] | null | undefined,
@@ -211,16 +363,30 @@ export function precioDeEntrega(
   fecha: string,
   costoEscrito?: unknown,
   categoriaPlato?: string | null,
-): { precio: number; fuente: FuentePrecio; desde: string } | null {
+  ctx?: ContextoPrecio | null,
+  descuentos?: DescuentoComida[] | null,
+): { precio: number; fuente: FuentePrecio; desde: string; precioBase?: number; descuentoUnit?: number } | null {
   const c = String(categoria ?? '');
+  let baseRes: { precio: number; fuente: FuentePrecio; desde: string } | null = null;
+  let catParaDesc = c;
   if (c === CATEGORIA_OTROS) {
-    const pp = categoriaPlato ? precioComidaEn(precios, categoriaPlato, fecha) : null;
-    if (pp) return { precio: redondear(num(pp.precio)), fuente: 'tabla', desde: dia(pp.desde) };
-    const u = redondear(num(costoEscrito));
-    return u > 0 ? { precio: u, fuente: 'cocina', desde: '' } : null;
+    catParaDesc = categoriaPlato || c;
+    const pp = categoriaPlato ? precioComidaEn(precios, categoriaPlato, fecha, ctx) : null;
+    if (pp) baseRes = { precio: redondear(num(pp.precio)), fuente: 'tabla', desde: dia(pp.desde) };
+    else {
+      const u = redondear(num(costoEscrito));
+      baseRes = u > 0 ? { precio: u, fuente: 'cocina', desde: '' } : null;
+    }
+  } else {
+    const p = precioComidaEn(precios, c, fecha, ctx);
+    baseRes = p ? { precio: redondear(num(p.precio)), fuente: 'tabla', desde: dia(p.desde) } : null;
   }
-  const p = precioComidaEn(precios, c, fecha);
-  return p ? { precio: redondear(num(p.precio)), fuente: 'tabla', desde: dia(p.desde) } : null;
+  if (!baseRes) return null;
+  const desc = descuentoComidaEn(descuentos, catParaDesc, fecha, ctx);
+  if (!desc) return baseRes;
+  const { precioFinal, descuentoUnit } = aplicarDescuentoUnitario(baseRes.precio, desc);
+  if (!(descuentoUnit > 0)) return baseRes;
+  return { ...baseRes, precio: precioFinal, precioBase: baseRes.precio, descuentoUnit };
 }
 
 /** Revisa un precio antes de guardarlo. Devuelve el motivo del rechazo o null. */
@@ -301,6 +467,10 @@ export function calcularCobroComidas(opts: {
   /** id → nombre del encargado. */
   encargados?: Map<string, string> | null;
   eje?: EjeCobro;
+  /** Descuentos vigentes por empresa, encargado o contacto (07-dic-2026). */
+  descuentos?: DescuentoComida[] | null;
+  /** Mapa contacto_id → encargado_id en Cocina (para aplicar precios/descuentos de encargado a contactos). */
+  encargadoPorContacto?: Map<string, string | null> | null;
   /**
    * Del nombre del plato de «Otros» escrito en la entrega a su categoría de precio
    * (`resolverPlatos` en comidaPlatos.ts). Sin esto, «Otros» se cobra solo con el
@@ -341,7 +511,15 @@ export function calcularCobroComidas(opts: {
     }
     const cat = m.categoria || SIN_CATEGORIA;
     const catPlato = cat === CATEGORIA_OTROS && opts.platoAPrecio ? opts.platoAPrecio(m.plato) : null;
-    const pe = m.categoria ? precioDeEntrega(opts.precios, m.categoria, m.fecha, m.costo, catPlato) : null;
+    const contactoIdCtx = m.clase === 'contacto' && m.clave.startsWith(PREFIJO_CUENTA_CONTACTO)
+      ? m.clave.slice(PREFIJO_CUENTA_CONTACTO.length)
+      : null;
+    const ctx: ContextoPrecio = {
+      empresaId: m.tipo === 'empresa' ? m.claveConfig : null,
+      encargadoId: limpio(cfg?.encargado_id) || (contactoIdCtx ? limpio(opts.encargadoPorContacto?.get(contactoIdCtx)) : '') || null,
+      contactoId: contactoIdCtx,
+    };
+    const pe = m.categoria ? precioDeEntrega(opts.precios, m.categoria, m.fecha, m.costo, catPlato, ctx, opts.descuentos) : null;
     const precio = pe ? pe.precio : null;
     const plato = cat === CATEGORIA_OTROS ? limpio(m.plato) || null : null;
     c.comidas += m.cantidad;
@@ -351,7 +529,13 @@ export function calcularCobroComidas(opts: {
     c._detalle.add(m.detalle);
     if (precio === null) c.sinPrecio += m.cantidad;
     if (!seCobra) c.comidasInternas += m.cantidad;
-    if (precio !== null && seCobra) { c.cobradas += m.cantidad; c.monto = redondear(c.monto + m.cantidad * precio); }
+    if (precio !== null && seCobra) {
+      c.cobradas += m.cantidad;
+      c.monto = redondear(c.monto + m.cantidad * precio);
+      if (pe?.descuentoUnit && pe.descuentoUnit > 0) {
+        c.descuentoTotal = redondear((c.descuentoTotal || 0) + m.cantidad * pe.descuentoUnit);
+      }
+    }
     if (precio !== null && !seCobra) c.montoInterno = redondear(c.montoInterno + m.cantidad * precio);
     // Los platos de «Otros» van uno por nombre (y por costo): «4 bolsas de hielo» dice
     // qué se cobra; «4 otros» no.

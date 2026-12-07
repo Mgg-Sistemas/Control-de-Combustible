@@ -23,13 +23,15 @@ import {
   ConfigCuenta,
   CATEGORIA_OTROS,
   CuentaComida,
+  DescuentoComida,
   EjeCobro,
   ItemCobro,
   EmpresaDePersona,
   PrecioComida,
   SIN_CATEGORIA,
 } from '../lib/cobroComidas';
-import { cargarConfigCuentas, cargarEmpresaDePersonas, cargarEncargados, cargarPreciosComida, EncargadoCatalogo } from '../lib/cobroComidasDb';
+import { cargarConfigCuentas, cargarDescuentosComida, cargarEmpresaDePersonas, cargarEncargados, cargarPreciosComida, EncargadoCatalogo } from '../lib/cobroComidasDb';
+import { supabase } from '../lib/supabase';
 import { PlatoCatalogo, nombreDeOpcion, resolverPlatos } from '../lib/comidaPlatos';
 import { cargarPlatos } from '../lib/comidaPlatosDb';
 import { useRealtimeRefresh } from '../hooks/useRealtime';
@@ -98,6 +100,8 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
   const [fichas, setFichas] = useState<Map<string, EmpresaDePersona> | null>(null);
   const [config, setConfig] = useState<ConfigCuenta[] | null>(null);
   const [encargados, setEncargados] = useState<EncargadoCatalogo[]>([]);
+  const [descuentos, setDescuentos] = useState<DescuentoComida[]>([]);
+  const [encargadoPorContacto, setEncargadoPorContacto] = useState<Map<string, string | null>>(new Map());
   const [platos, setPlatos] = useState<PlatoCatalogo[] | null>(null);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -145,18 +149,24 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
   const cargar = useCallback(async () => {
     setCargando(true);
     try {
-      const [p, f, c, e, pl] = await Promise.all([
+      const [p, f, c, e, pl, dRes, cRes] = await Promise.all([
         cargarPreciosComida(),
         cargarEmpresaDePersonas(claveIds ? claveIds.split(',') : []),
         cargarConfigCuentas(),
         cargarEncargados(),
         cargarPlatos(),
+        cargarDescuentosComida(),
+        supabase.from('comida_contactos').select('id, encargado_id'),
       ]);
       setPrecios(p);
       setPlatos(pl);
       setFichas(f);
       setConfig(c);
       setEncargados(e);
+      setDescuentos(dRes.descuentos);
+      const mEnc = new Map<string, string | null>();
+      ((cRes.data as any[] | null) ?? []).forEach((r) => mEnc.set(String(r.id), r.encargado_id ? String(r.encargado_id) : null));
+      setEncargadoPorContacto(mEnc);
       setError(null);
     } catch (e: any) {
       setError(`No se pudo leer el cobro de comidas (${e?.message ?? 'revisa la conexión'}). No se muestran montos a medias: toca «Actualizar».`);
@@ -177,12 +187,14 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
       precios,
       config: indexarConfigCuentas(config),
       encargados: new Map(encargados.map((e) => [e.id, e.name])),
+      descuentos,
+      encargadoPorContacto,
       eje,
       platoAPrecio: resolverPlatos(platos),
     });
     // El filtro de empresa de la pantalla solo tiene sentido viendo por cuenta.
     return eje === 'cuenta' && filtroEmpresa !== 'all' ? todas.filter((c) => c.clave === filtroEmpresa) : todas;
-  }, [precios, fichas, config, platos, encargados, error, empresas, personas, filtroEmpresa, eje]);
+  }, [precios, fichas, config, platos, encargados, descuentos, encargadoPorContacto, error, empresas, personas, filtroEmpresa, eje]);
 
   const tot = useMemo(() => totalCobroComidas(cuentas), [cuentas]);
   // Dos avisos distintos porque se arreglan en sitios distintos: a una comida fija le
@@ -325,6 +337,7 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
                 <Text style={{ color: colors.muted, fontSize: 12 }}>
                   {c.comidas} comida(s){c.porQr ? ` · ${c.porQr} por QR` : ''}{c.porCarnet ? ` · ${c.porCarnet} por carnet` : ''}{c.porContacto ? ` · ${c.porContacto} a contactos` : ''}
                   {c.comidasInternas ? ` · 🏠 interno ${usd(c.montoInterno)}` : ''}
+                  {c.descuentoTotal && c.descuentoTotal > 0 ? ` · 🏷️ desc. -${usd(c.descuentoTotal)}` : ''}
                   {c.sinPrecio ? ` · ⚠️ ${c.sinPrecio} sin precio` : ''} · {open ? '▲ ocultar' : '▼ ver detalle'}
                 </Text>
                 {(eje === 'encargado' || c.detalle.length > 1) && c.detalle.length ? (

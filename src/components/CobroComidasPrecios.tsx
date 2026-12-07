@@ -16,18 +16,21 @@ import { Screen, SectionTitle, Card } from './ui';
 import { DateField } from './DateField';
 import { useTheme } from '../theme/ThemeContext';
 import { spacing, radius } from '../theme';
-import { onlyDecimal } from '../lib/text';
+import { onlyDecimal, norm } from '../lib/text';
 import { MEALS } from '../lib/foodCompanyMeals';
-import { precioComidaEn, validarEdicionPrecioComida, validarPrecioComida, PrecioComida } from '../lib/cobroComidas';
-import { anularPrecioComida, cargarPreciosComida, crearPrecioComida, editarPrecioComida } from '../lib/cobroComidasDb';
+import { AlcancePrecio, DescuentoComida, precioComidaEn, validarEdicionPrecioComida, validarPrecioComida, PrecioComida } from '../lib/cobroComidas';
+import { anularPrecioComida, cargarDescuentosComida, cargarPreciosComida, crearPrecioComida, editarPrecioComida } from '../lib/cobroComidasDb';
 import { PlatoCatalogo, categoriaDePlato, esCategoriaDePlato, nombreDeCategoria, ordenarPlatos, platoActivo } from '../lib/comidaPlatos';
 import { cargarPlatos } from '../lib/comidaPlatosDb';
-import { ContactoCocina } from '../lib/comidaContactos';
+import { ContactoCocina, nombreDeContacto } from '../lib/comidaContactos';
 import { cargarContactos } from '../lib/comidaContactosDb';
+import { EncargadoCocina } from '../lib/comidaEncargados';
+import { cargarEncargadosCocina } from '../lib/comidaEncargadosDb';
 import { supabase } from '../lib/supabase';
 import { CobroComidasCuentas } from './CobroComidasCuentas';
 import { CobroComidasPlatos } from './CobroComidasPlatos';
 import { CobroComidasContactos } from './CobroComidasContactos';
+import { CobroComidasDescuentos } from './CobroComidasDescuentos';
 
 type Props = {
   visible: boolean;
@@ -55,8 +58,11 @@ const etiquetaCon = (platos: PlatoCatalogo[]) => (k: string) => {
 
 export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usuarioNombre, hoy, onChanged }: Props) {
   const { colors } = useTheme();
-  const [pestana, setPestana] = useState<'precios' | 'platos' | 'contactos' | 'cuentas'>('precios');
+  const [pestana, setPestana] = useState<'precios' | 'descuentos' | 'platos' | 'contactos' | 'cuentas'>('precios');
   const [precios, setPrecios] = useState<PrecioComida[]>([]);
+  const [descuentos, setDescuentos] = useState<DescuentoComida[]>([]);
+  const [sinTablaDescuentos, setSinTablaDescuentos] = useState(false);
+  const [encargados, setEncargados] = useState<EncargadoCocina[]>([]);
   const [platos, setPlatos] = useState<PlatoCatalogo[]>([]);
   // La agenda de cocina (21-sep-2026) y las empresas a las que se les puede asignar
   // un contacto. `sinTablaContactos` = falta correr el SQL: la pestaña lo dice y el
@@ -72,6 +78,9 @@ export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usua
   const [aviso, setAviso] = useState<string | null>(null);
 
   const [categoria, setCategoria] = useState<string>(MEALS[0].key);
+  const [alcanceTipo, setAlcanceTipo] = useState<AlcancePrecio>('general');
+  const [alcanceId, setAlcanceId] = useState('');
+  const [busqAlcance, setBusqAlcance] = useState('');
   const [precio, setPrecio] = useState('');
   const [desde, setDesde] = useState(hoy);
   const [conHasta, setConHasta] = useState(false);
@@ -95,18 +104,23 @@ export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usua
     try {
       // La agenda va en el MISMO Promise.all: si fuera una lectura aparte, la pestaña
       // de contactos se abriría vacía la primera vez y parecería que no hay nadie.
-      const [p, pl, ag, comps] = await Promise.all([
+      const [p, pl, ag, comps, encs, descRes] = await Promise.all([
         cargarPreciosComida(),
         cargarPlatos(),
         cargarContactos(),
         // Solo empresas visibles: a una empresa oculta no se le asigna a nadie.
         supabase.from('companies').select('id, name, hidden').order('name', { ascending: true }),
+        cargarEncargadosCocina().catch(() => [] as EncargadoCocina[]),
+        cargarDescuentosComida(),
       ]);
       setPrecios(p);
       setPlatos(pl);
       setContactos(ag.contactos);
       setSinTablaContactos(ag.sinTabla);
       setEmpresas(((comps.data ?? []) as any[]).filter((c) => !c.hidden).map((c) => ({ id: String(c.id), name: String(c.name ?? '') })));
+      setEncargados(encs);
+      setDescuentos(descRes.descuentos);
+      setSinTablaDescuentos(descRes.sinTabla);
     } catch (e: any) {
       setError(`No se pudieron leer los precios (${e?.message ?? 'revisa la conexión'}).`);
     } finally {
@@ -126,8 +140,34 @@ export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usua
     [precios, verAnulados],
   );
 
+  const destinosAlcance = useMemo(() => {
+    const q = norm(busqAlcance.trim());
+    let base: { id: string; name: string }[] = [];
+    if (alcanceTipo === 'empresa') base = empresas;
+    else if (alcanceTipo === 'encargado') base = encargados.filter((e) => e.active !== false).map((e) => ({ id: e.id, name: e.name }));
+    else if (alcanceTipo === 'contacto') base = contactos.filter((c) => c.activo !== false).map((c) => ({ id: c.id, name: nombreDeContacto(c) }));
+    return base.filter((x) => !q || norm(x.name).includes(q)).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  }, [alcanceTipo, busqAlcance, empresas, encargados, contactos]);
+
+  const etiquetaAlcance = useMemo(() => {
+    const empMap = new Map(empresas.map((e) => [e.id, e.name]));
+    const encMap = new Map(encargados.map((e) => [e.id, e.name]));
+    const conMap = new Map(contactos.map((c) => [c.id, nombreDeContacto(c)]));
+    return (tipo?: AlcancePrecio | null, id?: string | null) => {
+      if (!tipo || tipo === 'general') return '🌐 General';
+      if (tipo === 'empresa') return `🏢 ${empMap.get(String(id ?? '')) ?? 'Empresa'}`;
+      if (tipo === 'encargado') return `👤 ${encMap.get(String(id ?? '')) ?? 'Encargado'}`;
+      if (tipo === 'contacto') return `📇 ${conMap.get(String(id ?? '')) ?? 'Contacto'}`;
+      return '🌐 General';
+    };
+  }, [empresas, encargados, contactos]);
+
   const guardar = async () => {
     setAviso(null);
+    if (alcanceTipo !== 'general' && !alcanceId) {
+      setAviso(`❌ Selecciona la ${alcanceTipo} a la que aplica este precio especial.`);
+      return;
+    }
     // Válidas: las cuatro comidas y TODOS los platos (también un quitado de la lista,
     // que puede necesitar precio para sus entregas viejas).
     const validas = [...MEALS.map((m) => m.key as string), ...platos.map((p) => categoriaDePlato(p.id)).filter(Boolean)];
@@ -140,12 +180,15 @@ export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usua
       desde,
       hasta: conHasta ? hasta : null,
       nota,
+      alcanceTipo,
+      alcanceId: alcanceTipo === 'general' ? null : alcanceId,
     });
     setGuardando(false);
     if (err) { setAviso(`❌ ${err}`); return; }
+    const alcTxt = alcanceTipo === 'general' ? '' : ` (${etiquetaAlcance(alcanceTipo, alcanceId)})`;
     setAviso(conHasta
-      ? `✅ ${etiqueta(categoria)} a ${usd(precio.replace(',', '.'))} blindado del ${dmy(desde)} al ${dmy(hasta)}. Fuera de ese rango no cambia nada.`
-      : `✅ ${etiqueta(categoria)} a ${usd(precio.replace(',', '.'))} desde el ${dmy(desde)} en adelante. Los días anteriores conservan su precio.`);
+      ? `✅ ${etiqueta(categoria)}${alcTxt} a ${usd(precio.replace(',', '.'))} blindado del ${dmy(desde)} al ${dmy(hasta)}. Fuera de ese rango no cambia nada.`
+      : `✅ ${etiqueta(categoria)}${alcTxt} a ${usd(precio.replace(',', '.'))} desde el ${dmy(desde)} en adelante. Los días anteriores conservan su precio.`);
     setPrecio(''); setNota('');
     await cargar();
     onChanged();
@@ -188,6 +231,8 @@ export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usua
       hasta: editConHasta ? editHasta : null,
       motivo: editMotivo,
       usuarioId,
+      alcanceTipo: (p.alcance_tipo as AlcancePrecio) || 'general',
+      alcanceId: p.alcance_id ?? null,
     });
     setGuardandoEdit(false);
     if (err) { setAviso(`❌ ${err}`); return; }
@@ -213,9 +258,12 @@ export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usua
           El precio de cada comida y de cada plato, los platos que se entregan además de las cuatro comidas y, por
           cuenta, si se cobra y quién es su encargado. Todo cambio rige desde la fecha que elijas y no toca lo anterior.
         </Text>
-        <View style={{ flexDirection: 'row', gap: spacing.xs, marginBottom: spacing.sm }}>
+        <View style={{ flexDirection: 'row', gap: spacing.xs, marginBottom: spacing.sm, flexWrap: 'wrap' }}>
           <TouchableOpacity onPress={() => setPestana('precios')} style={chip(pestana === 'precios')}>
             <Text style={chipTxt(pestana === 'precios')}>💲 Precios</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => setPestana('descuentos')} style={chip(pestana === 'descuentos')}>
+            <Text style={chipTxt(pestana === 'descuentos')}>🏷️ Descuentos</Text>
           </TouchableOpacity>
           <TouchableOpacity onPress={() => setPestana('platos')} style={chip(pestana === 'platos')}>
             <Text style={chipTxt(pestana === 'platos')}>🧾 Platos</Text>
@@ -241,6 +289,22 @@ export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usua
 
         {pestana === 'cuentas' ? (
           <CobroComidasCuentas canEdit={canEdit} hoy={hoy} onChanged={onChanged} />
+        ) : pestana === 'descuentos' ? (
+          <ScrollView style={{ flex: 1 }}>
+            <CobroComidasDescuentos
+              canEdit={canEdit}
+              hoy={hoy}
+              usuarioId={usuarioId}
+              descuentos={descuentos}
+              sinTabla={sinTablaDescuentos}
+              empresas={empresas}
+              encargados={encargados}
+              contactos={contactos}
+              platos={platos}
+              onCambio={async () => { await cargar(); onChanged(); }}
+            />
+            <View style={{ height: spacing.lg }} />
+          </ScrollView>
         ) : pestana === 'contactos' ? (
           <ScrollView style={{ flex: 1 }}>
             <CobroComidasContactos
@@ -319,6 +383,39 @@ export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usua
               <Text style={{ color: colors.text, fontSize: 12, marginBottom: spacing.xs }}>
                 Precio para: <Text style={{ fontWeight: '800' }}>{etiqueta(categoria)}</Text>
               </Text>
+              <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Aplica a</Text>
+              <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginBottom: spacing.xs }}>
+                {([['general', '🌐 General'], ['empresa', '🏢 Empresa'], ['encargado', '👤 Encargado'], ['contacto', '📇 Contacto']] as const).map(([k, lbl]) => (
+                  <TouchableOpacity
+                    key={k}
+                    onPress={() => { setAlcanceTipo(k); setAlcanceId(''); setBusqAlcance(''); }}
+                    style={chip(alcanceTipo === k)}
+                  >
+                    <Text style={chipTxt(alcanceTipo === k)}>{lbl}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              {alcanceTipo !== 'general' ? (
+                <View style={{ marginBottom: spacing.sm }}>
+                  <TextInput
+                    value={busqAlcance}
+                    onChangeText={setBusqAlcance}
+                    placeholder={`🔎 Buscar ${alcanceTipo}…`}
+                    placeholderTextColor={colors.muted}
+                    style={{ ...input, marginBottom: spacing.xs }}
+                  />
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                    {destinosAlcance.slice(0, 24).map((d) => (
+                      <TouchableOpacity key={d.id} onPress={() => setAlcanceId(d.id)} style={chip(alcanceId === d.id)}>
+                        <Text style={chipTxt(alcanceId === d.id)}>{d.name}</Text>
+                      </TouchableOpacity>
+                    ))}
+                    {destinosAlcance.length === 0 ? (
+                      <Text style={{ color: colors.muted, fontSize: 12 }}>Sin resultados.</Text>
+                    ) : null}
+                  </View>
+                </View>
+              ) : null}
               <Text style={{ color: colors.muted, fontSize: 12 }}>Precio por comida ($)</Text>
               <TextInput value={precio} onChangeText={(v) => setPrecio(onlyDecimal(v))} keyboardType="numeric" inputMode="decimal" placeholder="0,00" placeholderTextColor={colors.muted} style={{ ...input, marginBottom: spacing.sm }} />
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Desde</Text>
@@ -355,8 +452,10 @@ export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usua
           {cargando && !precios.length ? <Text style={{ color: colors.muted, marginTop: spacing.sm }}>Cargando…</Text> : null}
           {ordenados.map((p) => (
             <Card key={p.id} style={p.anulada_at ? { opacity: 0.55 } : undefined}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Text style={{ color: colors.text, fontWeight: '800' }}>{etiqueta(p.categoria)} · {usd(p.precio)}</Text>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>
+                <Text style={{ color: colors.text, fontWeight: '800' }}>
+                  {etiqueta(p.categoria)} · {usd(p.precio)} · {etiquetaAlcance(p.alcance_tipo, p.alcance_id)}
+                </Text>
                 <Text style={{ color: p.hasta ? colors.warning : colors.muted, fontSize: 12, fontWeight: '700' }}>
                   {p.hasta ? `🔒 ${dmy(p.desde)} → ${dmy(p.hasta)}` : `desde ${dmy(p.desde)}`}
                 </Text>

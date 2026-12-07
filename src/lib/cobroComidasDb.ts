@@ -1,5 +1,5 @@
 import { supabase, selectAllRows } from './supabase';
-import { ConfigCuenta, EmpresaDePersona, normalizarDepartamento, PrecioComida, TipoCuenta } from './cobroComidas';
+import { AlcancePrecio, ConfigCuenta, DescuentoComida, EmpresaDePersona, normalizarDepartamento, PrecioComida, TipoCuenta, TipoDescuentoComida } from './cobroComidas';
 
 // Lecturas y escrituras del cobro de comidas. Las reglas de dinero viven en
 // `cobroComidas.ts`; acá solo se habla con la base.
@@ -10,11 +10,26 @@ import { ConfigCuenta, EmpresaDePersona, normalizarDepartamento, PrecioComida, T
 
 export const SIN_PERMISO_COMIDA = 'No se guardó: hace falta permiso completo en Distribución de comida.';
 
+function faltaColumnaOTabla(e: any): boolean {
+  const msg = String(e?.message ?? e).toLowerCase();
+  const code = String(e?.code ?? '').toLowerCase();
+  return code === '42p01' || code === '42703' || code === 'pgrst204' || code === 'pgrst205'
+    || msg.includes('does not exist') || msg.includes('schema cache') || msg.includes('column');
+}
+
 export async function cargarPreciosComida(): Promise<PrecioComida[]> {
-  return (await selectAllRows(
-    'comida_precios',
-    'id, categoria, precio, desde, hasta, nota, created_at, created_by_nombre, anulada_at, anulada_motivo',
-  )) as PrecioComida[];
+  try {
+    return (await selectAllRows(
+      'comida_precios',
+      'id, categoria, precio, desde, hasta, nota, alcance_tipo, alcance_id, created_at, created_by_nombre, anulada_at, anulada_motivo',
+    )) as PrecioComida[];
+  } catch (e) {
+    if (!faltaColumnaOTabla(e)) throw e;
+    return (await selectAllRows(
+      'comida_precios',
+      'id, categoria, precio, desde, hasta, nota, created_at, created_by_nombre, anulada_at, anulada_motivo',
+    )) as PrecioComida[];
+  }
 }
 
 /**
@@ -91,12 +106,36 @@ export async function guardarConfigCuentas(filas: { tipo: TipoCuenta; clave: str
   return {};
 }
 
-export async function crearPrecioComida(p: { categoria: string; precio: number; desde: string; hasta?: string | null; nota?: string | null }): Promise<{ error?: string }> {
+export async function crearPrecioComida(p: {
+  categoria: string;
+  precio: number;
+  desde: string;
+  hasta?: string | null;
+  nota?: string | null;
+  alcanceTipo?: AlcancePrecio;
+  alcanceId?: string | null;
+}): Promise<{ error?: string }> {
+  const row: Record<string, any> = {
+    categoria: p.categoria,
+    precio: p.precio,
+    desde: p.desde,
+    hasta: p.hasta || null,
+    nota: p.nota?.trim() || null,
+  };
+  if (p.alcanceTipo && p.alcanceTipo !== 'general') {
+    row.alcance_tipo = p.alcanceTipo;
+    row.alcance_id = p.alcanceId || null;
+  }
   const { data, error } = await supabase
     .from('comida_precios')
-    .insert({ categoria: p.categoria, precio: p.precio, desde: p.desde, hasta: p.hasta || null, nota: p.nota?.trim() || null })
+    .insert(row)
     .select('id');
-  if (error) return { error: error.message };
+  if (error) {
+    if (faltaColumnaOTabla(error) && p.alcanceTipo && p.alcanceTipo !== 'general') {
+      return { error: 'Falta ejecutar el SQL de precios por empresa/encargado en Supabase.' };
+    }
+    return { error: error.message };
+  }
   if (!data?.length) return { error: SIN_PERMISO_COMIDA };
   return {};
 }
@@ -125,6 +164,8 @@ export async function editarPrecioComida(p: {
   hasta?: string | null;
   motivo: string;
   usuarioId: string | null;
+  alcanceTipo?: AlcancePrecio;
+  alcanceId?: string | null;
 }): Promise<{ error?: string }> {
   const motivo = `Editado: ${p.motivo.trim()}`;
   const an = await anularPrecioComida(p.idAnterior, motivo, p.usuarioId);
@@ -135,5 +176,63 @@ export async function editarPrecioComida(p: {
     desde: p.desde,
     hasta: p.hasta || null,
     nota: motivo,
+    alcanceTipo: p.alcanceTipo,
+    alcanceId: p.alcanceId,
   });
+}
+
+export async function cargarDescuentosComida(): Promise<{ descuentos: DescuentoComida[]; sinTabla: boolean }> {
+  try {
+    const rows = await selectAllRows(
+      'comida_descuentos',
+      'id, alcance_tipo, alcance_id, categoria, tipo_descuento, valor, desde, hasta, nota, created_at, created_by_nombre, anulada_at, anulada_motivo',
+    );
+    return { descuentos: rows as DescuentoComida[], sinTabla: false };
+  } catch (e) {
+    if (faltaColumnaOTabla(e)) return { descuentos: [], sinTabla: true };
+    throw e;
+  }
+}
+
+export async function crearDescuentoComida(d: {
+  alcanceTipo: Exclude<AlcancePrecio, 'general'>;
+  alcanceId: string;
+  categoria?: string | null;
+  tipoDescuento: TipoDescuentoComida;
+  valor: number;
+  desde: string;
+  hasta?: string | null;
+  nota?: string | null;
+}): Promise<{ error?: string }> {
+  const { data, error } = await supabase
+    .from('comida_descuentos')
+    .insert({
+      alcance_tipo: d.alcanceTipo,
+      alcance_id: d.alcanceId,
+      categoria: d.categoria && d.categoria !== 'todas' ? d.categoria : null,
+      tipo_descuento: d.tipoDescuento,
+      valor: d.valor,
+      desde: d.desde,
+      hasta: d.hasta || null,
+      nota: d.nota?.trim() || null,
+    })
+    .select('id');
+  if (error) {
+    if (faltaColumnaOTabla(error)) return { error: 'Falta ejecutar el SQL de descuentos de comida en Supabase.' };
+    return { error: error.message };
+  }
+  if (!data?.length) return { error: SIN_PERMISO_COMIDA };
+  return {};
+}
+
+export async function anularDescuentoComida(id: string, motivo: string, usuarioId: string | null): Promise<{ error?: string }> {
+  const { data, error } = await supabase
+    .from('comida_descuentos')
+    .update({ anulada_at: new Date().toISOString(), anulada_por: usuarioId, anulada_motivo: motivo.trim() || null })
+    .eq('id', id)
+    .is('anulada_at', null)
+    .select('id');
+  if (error) return { error: error.message };
+  if (!data?.length) return { error: `${SIN_PERMISO_COMIDA} (o ese descuento ya estaba anulado)` };
+  return {};
 }
