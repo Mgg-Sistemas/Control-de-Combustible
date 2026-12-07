@@ -50,6 +50,8 @@ export type UbicacionEnriquecida = {
 };
 
 export type ZonaVisitadaRow = {
+  placa: string;
+  alias: string;
   fechaTxt: string;
   entradaTxt: string;
   salidaTxt: string;
@@ -85,6 +87,7 @@ export type KpisActividadGps = {
 export type OpcionesOcultarGpsPdf = {
   resumenKpis: boolean;
   ultimaUbicacion: boolean;
+  sitiosPorDia: boolean;
   horasEncendido: boolean;
   ralenti: boolean;
   motorApagado: boolean;
@@ -96,6 +99,7 @@ export type OpcionesOcultarGpsPdf = {
 export const OPCIONES_OCULTAR_GPS_DEFAULT: OpcionesOcultarGpsPdf = {
   resumenKpis: false,
   ultimaUbicacion: false,
+  sitiosPorDia: false,
   horasEncendido: false,
   ralenti: false,
   motorApagado: false,
@@ -107,6 +111,7 @@ export const OPCIONES_OCULTAR_GPS_DEFAULT: OpcionesOcultarGpsPdf = {
 export const PASTILLAS_OCULTAR_GPS: { k: keyof OpcionesOcultarGpsPdf; label: string }[] = [
   { k: 'resumenKpis', label: '🚫 Tarjetas KPI' },
   { k: 'ultimaUbicacion', label: '🚫 Última ubicación / zona' },
+  { k: 'sitiosPorDia', label: '🚫 Sitios recorridos por día' },
   { k: 'horasEncendido', label: '🚫 Total encendida' },
   { k: 'ralenti', label: '🚫 Ralentí (%)' },
   { k: 'motorApagado', label: '🚫 Motor apagado' },
@@ -152,6 +157,13 @@ export const fmtFechaCortaVe = (ms: number | null | undefined): string => {
   const d = new Date(ms - 4 * 3600_000);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${p(d.getUTCDate())}/${p(d.getUTCMonth() + 1)}/${d.getUTCFullYear()}`;
+};
+
+export const fmtFechaIsoVe = (ms: number | null | undefined): string => {
+  if (!ms || !Number.isFinite(ms)) return '';
+  const d = new Date(ms - 4 * 3600_000);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`;
 };
 
 export const dmyIso = (iso: string): string => {
@@ -272,6 +284,8 @@ export function analizarZonasVisitadas(detenciones: readonly Detencion[]): {
     const zonaNombre = String(d.lugar ?? '').trim() || sectorMapa || `${d.lat.toFixed(4)}, ${d.lng.toFixed(4)}`;
     const segs = d.segundos > 0 ? d.segundos : Math.max(0, Math.round((d.finMs - d.inicioMs) / 1000));
     const row: ZonaVisitadaRow = {
+      placa: d.placa,
+      alias: d.alias,
       fechaTxt: fmtFechaCortaVe(d.inicioMs),
       entradaTxt: fmtHoraVe(d.inicioMs),
       salidaTxt: fmtHoraVe(d.finMs),
@@ -314,17 +328,95 @@ export function analizarZonasVisitadas(detenciones: readonly Detencion[]): {
   return { visitas, agrupadas };
 }
 
-/** Construye el nombre de archivo claro incluyendo filtro de equipo y fechas. */
+/**
+ * Agrupa las detenciones cronológicamente por (placa normalizada + fecha YYYY-MM-DD en Caracas)
+ * para mostrar en la tabla diaria qué sitios recorrió y a qué hora estuvo en cada uno.
+ * Fusiona paradas consecutivas idénticas en el mismo sitio para mantener la lectura compacta.
+ */
+export function construirSitiosPorDia(detenciones: readonly Detencion[]): Map<string, string[]> {
+  const porClave = new Map<string, { inicioMs: number; finMs: number; segundos: number; sitio: string }[]>();
+  const ordenadas = [...(detenciones ?? [])]
+    .filter((d) => Number.isFinite(d.lat) && Number.isFinite(d.lng) && Number.isFinite(d.inicioMs))
+    .sort((a, b) => a.inicioMs - b.inicioMs);
+
+  for (const d of ordenadas) {
+    const fechaIso = fmtFechaIsoVe(d.inicioMs);
+    const placaNorm = normalizarPlaca(d.placa) || normalizarPlaca(d.alias);
+    if (!fechaIso || !placaNorm) continue;
+    const rawSector = sectorOf(d.lat, d.lng);
+    const sectorMapa = rawSector ? sectorLabel(rawSector) : null;
+    const lugar = String(d.lugar ?? '').trim();
+    const sitio = lugar && sectorMapa && !lugar.toLowerCase().includes(sectorMapa.toLowerCase())
+      ? `${lugar} (${sectorMapa})`
+      : (lugar || sectorMapa || `${d.lat.toFixed(4)}, ${d.lng.toFixed(4)}`);
+    const segs = d.segundos > 0 ? d.segundos : Math.max(0, Math.round((d.finMs - d.inicioMs) / 1000));
+    const clave = `${placaNorm}|${fechaIso}`;
+    const arr = porClave.get(clave) ?? [];
+    const ult = arr[arr.length - 1];
+    if (ult && ult.sitio.toUpperCase() === sitio.toUpperCase()) {
+      ult.finMs = Math.max(ult.finMs, d.finMs);
+      ult.segundos += segs;
+    } else {
+      arr.push({ inicioMs: d.inicioMs, finMs: d.finMs, segundos: segs, sitio });
+    }
+    porClave.set(clave, arr);
+  }
+
+  const out = new Map<string, string[]>();
+  for (const [clave, items] of porClave.entries()) {
+    const maxItems = 6;
+    const visibles = items.slice(0, maxItems).map((it) => {
+      const hIni = fmtHoraVe(it.inicioMs);
+      const dur = it.segundos >= 60 ? ` (${textoDuracion(it.segundos)})` : '';
+      return `${hIni} · ${it.sitio}${dur}`;
+    });
+    if (items.length > maxItems) {
+      visibles.push(`+ ${items.length - maxItems} sitio(s) más (ver detalle abajo)`);
+    }
+    out.set(clave, visibles);
+  }
+  return out;
+}
+
+/** Devuelve las líneas legibles de sitios recorridos para una fila de actividad diaria. */
+export function obtenerSitiosDiaLineas(
+  sitiosMap: ReadonlyMap<string, string[]> | null | undefined,
+  a: Pick<ActividadDia, 'placa' | 'alias' | 'fecha'>,
+  opts?: { sinActividad?: boolean; detencionesConsultadas?: boolean; desdeDet?: string | null },
+): string[] {
+  if (opts?.sinActividad) return ['—'];
+  const kPlaca = normalizarPlaca(a.placa);
+  const kAlias = normalizarPlaca(a.alias);
+  const hit =
+    (kPlaca ? sitiosMap?.get(`${kPlaca}|${a.fecha}`) : undefined)
+    ?? (kAlias ? sitiosMap?.get(`${kAlias}|${a.fecha}`) : undefined);
+  if (hit?.length) return hit;
+  if (opts?.detencionesConsultadas === false) return ['Selecciona ≤12 equipos para ver sitios'];
+  if (opts?.desdeDet && a.fecha < opts.desdeDet) return ['Solo últimos 7 días disponibles'];
+  return ['Sin paradas registradas'];
+}
+
+/** Construye el nombre de archivo claro incluyendo filtro de equipo(s) y fechas. */
 export function nombreArchivoGps(opts: {
   desde: string;
   hasta: string;
   equipoFiltro?: EquipoInfoReporte | null;
+  equiposFiltro?: readonly EquipoInfoReporte[] | null;
 }): string {
-  const eq = opts.equipoFiltro;
-  if (eq?.code) {
+  const lista = opts.equiposFiltro?.length
+    ? opts.equiposFiltro
+    : (opts.equipoFiltro ? [opts.equipoFiltro] : []);
+  if (lista.length === 1) {
+    const eq = lista[0];
     const placa = eq.plate || eq.placaAlias || '';
-    const tag = placa ? `${eq.code} (${placa})` : eq.code;
+    const base = eq.code || placa || 'Equipo';
+    const tag = eq.code && placa ? `${eq.code} (${placa})` : base;
     return `Informe GPS Detektor - ${tag} - ${opts.desde} a ${opts.hasta}`;
+  }
+  if (lista.length > 1) {
+    const cods = lista.slice(0, 3).map((e) => e.code || e.plate || e.placaAlias).join(', ');
+    const suf = lista.length <= 3 ? ` (${cods})` : '';
+    return `Informe GPS Detektor - ${lista.length} equipos${suf} - ${opts.desde} a ${opts.hasta}`;
   }
   return `Informe GPS Detektor - Flota Completa - ${opts.desde} a ${opts.hasta}`;
 }
@@ -338,25 +430,41 @@ export function generarCuerpoHtmlGps(opts: {
   zonasVisitadas: readonly ZonaVisitadaRow[];
   zonasAgrupadas: readonly ResumenZonaAgrupada[];
   equipoFiltro?: EquipoInfoReporte | null;
+  equiposFiltro?: readonly EquipoInfoReporte[] | null;
+  sitiosPorDiaMap?: ReadonlyMap<string, string[]> | null;
+  detencionesConsultadas?: boolean;
+  desdeDet?: string | null;
   detencionesRecortadas?: boolean;
   ocultar: OpcionesOcultarGpsPdf;
 }): string {
-  const { actividad, hoyISO, nombreDePlaca, ubicaciones, zonasVisitadas, zonasAgrupadas, equipoFiltro, ocultar } = opts;
+  const { actividad, hoyISO, nombreDePlaca, ubicaciones, zonasVisitadas, zonasAgrupadas, ocultar } = opts;
   const kpis = resumirKpisActividad(actividad, hoyISO);
+  const listaEquipos = opts.equiposFiltro?.length
+    ? opts.equiposFiltro
+    : (opts.equipoFiltro ? [opts.equipoFiltro] : []);
 
-  const fichaEquipoHtml = equipoFiltro
-    ? `<div class="eq-box">
-        <div class="eq-tit">🚜 EQUIPO SELECCIONADO: ${escGps(equipoFiltro.code || equipoFiltro.placaAlias)}${equipoFiltro.plate ? ` · PLACA ${escGps(equipoFiltro.plate)}` : ''}</div>
+  let fichaEquipoHtml = '';
+  if (listaEquipos.length === 1) {
+    const eq = listaEquipos[0];
+    fichaEquipoHtml = `<div class="eq-box">
+        <div class="eq-tit">🚜 EQUIPO SELECCIONADO: ${escGps(eq.code || eq.placaAlias)}${eq.plate ? ` · PLACA ${escGps(eq.plate)}` : ''}</div>
         <div class="eq-sub">${[
-          equipoFiltro.empresa ? `Empresa: ${equipoFiltro.empresa}` : '',
-          equipoFiltro.clasificacion ? `Clasificación: ${equipoFiltro.clasificacion}` : '',
-          equipoFiltro.tipo ? `Tipo/Modelo: ${equipoFiltro.tipo}` : '',
-          equipoFiltro.serial ? `Serial: ${equipoFiltro.serial}` : '',
-          equipoFiltro.encargado ? `Encargado: ${equipoFiltro.encargado}` : '',
-          `GPS Detektor: ${equipoFiltro.placaAlias}`,
+          eq.empresa ? `Empresa: ${eq.empresa}` : '',
+          eq.clasificacion ? `Clasificación: ${eq.clasificacion}` : '',
+          eq.tipo ? `Tipo/Modelo: ${eq.tipo}` : '',
+          eq.serial ? `Serial: ${eq.serial}` : '',
+          eq.encargado ? `Encargado: ${eq.encargado}` : '',
+          `GPS Detektor: ${eq.placaAlias}`,
         ].filter(Boolean).map(escGps).join(' · ')}</div>
-      </div>`
-    : '';
+      </div>`;
+  } else if (listaEquipos.length > 1) {
+    fichaEquipoHtml = `<div class="eq-box">
+        <div class="eq-tit">🚜 EQUIPOS SELECCIONADOS (${listaEquipos.length})</div>
+        <div class="eq-sub">${listaEquipos.map((eq) =>
+          escGps(`${eq.code || eq.placaAlias}${eq.plate ? ` (${eq.plate})` : ''}${eq.empresa ? ` · ${eq.empresa}` : ''}`),
+        ).join(' &nbsp;|&nbsp; ')}</div>
+      </div>`;
+  }
 
   const kpisHtml = ocultar.resumenKpis
     ? ''
@@ -400,10 +508,18 @@ export function generarCuerpoHtmlGps(opts: {
     const enc = a.horasEncendidoApagado != null ? a.horasEncendidoApagado : (mov != null ? mov + (ral ?? 0) : null);
     const basePct = enc && enc > 0 ? enc : ((mov ?? 0) + (ral ?? 0));
     const pctRal = basePct > 0 && ral != null ? `${Math.round((ral / basePct) * 100)}%` : '—';
+    const sitiosHtml = ocultar.sitiosPorDia
+      ? ''
+      : `<td class="sit">${obtenerSitiosDiaLineas(opts.sitiosPorDiaMap, a, {
+          sinActividad: l.estado === 'sin_actividad',
+          detencionesConsultadas: opts.detencionesConsultadas,
+          desdeDet: opts.desdeDet,
+        }).map(escGps).join('<br/>')}</td>`;
     return `<tr>
       <td>${escGps(dmyIso(a.fecha))}</td>
       <td><b>${escGps(nombreDePlaca(a.placa, a.alias))}</b></td>
       <td>${escGps(l.icono)} ${escGps(l.texto)}</td>
+      ${sitiosHtml}
       ${ocultar.horasEncendido ? '' : `<td class="n">${fmtHorasMin(enc)}</td>`}
       <td class="n"><b>${mov == null ? 'en curso' : fmtHorasMin(mov)}</b></td>
       ${ocultar.ralenti ? '' : `<td class="n">${fmtHorasMin(ral)} <span class="mut">(${pctRal})</span></td>`}
@@ -418,6 +534,7 @@ export function generarCuerpoHtmlGps(opts: {
         <th>Fecha</th>
         <th>Máquina</th>
         <th>Horario y estado</th>
+        ${ocultar.sitiosPorDia ? '' : '<th>Sitios recorridos (hora)</th>'}
         ${ocultar.horasEncendido ? '' : '<th class="n">Total encendida</th>'}
         <th class="n">En movimiento</th>
         ${ocultar.ralenti ? '' : '<th class="n">Ralentí (%)</th>'}
@@ -442,10 +559,11 @@ export function generarCuerpoHtmlGps(opts: {
          </tbody>
        </table>` : ''}
        <table class="gpst">
-         <thead><tr><th>Fecha</th><th>Llegada → Salida</th><th class="n">Duración</th><th>Zona / Georeferencia</th><th>Sector</th><th>Motor</th>${ocultar.coordenadas ? '' : '<th>Coordenadas</th>'}</tr></thead>
+         <thead><tr><th>Fecha</th><th>Máquina</th><th>Llegada → Salida</th><th class="n">Duración</th><th>Zona / Georeferencia</th><th>Sector</th><th>Motor</th>${ocultar.coordenadas ? '' : '<th>Coordenadas</th>'}</tr></thead>
          <tbody>
-           ${zonasVisitadas.slice(0, 100).map((v) => `<tr>
+           ${zonasVisitadas.slice(0, 120).map((v) => `<tr>
              <td>${escGps(v.fechaTxt)}</td>
+             <td><b>${escGps(nombreDePlaca(v.placa, v.alias))}</b></td>
              <td>${escGps(v.entradaTxt)} → ${escGps(v.salidaTxt)}</td>
              <td class="n">${escGps(v.duracionTxt)}</td>
              <td>${escGps(v.zonaNombre)}</td>
@@ -467,9 +585,10 @@ export function generarCuerpoHtmlGps(opts: {
       .kl{font-size:8.5px;color:#64748B;font-weight:700;text-transform:uppercase}
       .kv{font-size:13px;font-weight:900;color:#1E3A5F;margin-top:2px}
       .sec{font-size:11px;font-weight:800;color:#1E3A5F;margin:12px 0 4px;border-bottom:2px solid #E2E8F0;padding-bottom:3px}
-      .gpst{width:100%;border-collapse:collapse;font-size:9pt;margin-bottom:6px}
-      .gpst th{background:#1E3A5F;color:#fff;padding:5px 6px;text-align:left;font-size:8.5pt}
-      .gpst td{border-bottom:1px solid #E2E8F0;padding:5px 6px;vertical-align:top}
+      .gpst{width:100%;border-collapse:collapse;font-size:8.5pt;margin-bottom:6px}
+      .gpst th{background:#1E3A5F;color:#fff;padding:5px;text-align:left;font-size:8pt}
+      .gpst td{border-bottom:1px solid #E2E8F0;padding:4px 5px;vertical-align:top}
+      .gpst td.sit{font-size:7.8pt;line-height:1.3;min-width:150px}
       .gpst th.n,.gpst td.n{text-align:right;font-variant-numeric:tabular-nums}
       .mut{color:#64748B;font-size:8pt}
     </style>`;

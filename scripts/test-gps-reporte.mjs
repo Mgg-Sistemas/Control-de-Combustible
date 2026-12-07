@@ -148,6 +148,32 @@ eq(zonas.agrupadas.length, 1, 'agrupa las 2 paradas en 1 zona');
 eq(zonas.agrupadas[0].visitas, 2, 'registra 2 visitas a Patio BCV');
 eq(zonas.agrupadas[0].segundosTotales, 5400, 'suma 5400s (1h 30m) en Patio BCV');
 
+// ── 4b) Sitios recorridos por día (fusión consecutiva + orden cronológico) ──
+const detsDia = [
+  ...dets,
+  {
+    placa: 'A22-CY0J',
+    alias: 'JUMBO 320',
+    inicioMs: Date.parse('2026-12-06T16:30:00Z'),
+    finMs: Date.parse('2026-12-06T17:15:00Z'),
+    segundos: 2700,
+    lat: 10.6135,
+    lng: -66.8294,
+    lugar: 'Tanaguarena',
+    motorEncendido: false,
+  },
+];
+const sitiosMap = R.construirSitiosPorDia(detsDia);
+const sitios06 = R.obtenerSitiosDiaLineas(sitiosMap, act[0], { sinActividad: false, detencionesConsultadas: true, desdeDet: '2026-12-01' });
+eq(sitios06.length, 2, 'fusiona las 2 paradas consecutivas en Patio BCV y conserva Tanaguarena aparte');
+check(sitios06[0].includes('Patio BCV') && sitios06[1].includes('Tanaguarena'), 'ordena sitios cronológicamente con su hora', sitios06);
+eq(R.obtenerSitiosDiaLineas(sitiosMap, act[1], { sinActividad: true }), ['—'], 'día sin actividad devuelve guion');
+eq(
+  R.obtenerSitiosDiaLineas(sitiosMap, { placa: 'A22-CY0J', alias: '', fecha: '2026-11-20' }, { detencionesConsultadas: true, desdeDet: '2026-12-01' }),
+  ['Solo últimos 7 días disponibles'],
+  'indica límite de 7 días para fechas antiguas',
+);
+
 // ── 5) Nombre de archivo y HTML configurable ──
 check(
   R.nombreArchivoGps({ desde: '2026-12-01', hasta: '2026-12-07', equipoFiltro: { placaAlias: 'A22CY0J', code: 'JUMBO 320', plate: 'A22-CY0J' } })
@@ -158,6 +184,17 @@ check(
   R.nombreArchivoGps({ desde: '2026-12-01', hasta: '2026-12-07', equipoFiltro: null }).includes('Flota Completa'),
   'nombreArchivoGps indica Flota Completa sin filtro individual',
 );
+check(
+  R.nombreArchivoGps({
+    desde: '2026-12-01',
+    hasta: '2026-12-07',
+    equiposFiltro: [
+      { placaAlias: 'A22CY0J', code: 'TORONTO 1', plate: 'A22-CY0J' },
+      { placaAlias: 'A01FE8M', code: 'TORONTO 2', plate: 'A01-FE8M' },
+    ],
+  }).includes('2 equipos (TORONTO 1, TORONTO 2)'),
+  'nombreArchivoGps incluye conteo y códigos cuando hay varios equipos seleccionados',
+);
 
 const htmlVisible = R.generarCuerpoHtmlGps({
   actividad: act,
@@ -166,11 +203,19 @@ const htmlVisible = R.generarCuerpoHtmlGps({
   ubicaciones: [ubi],
   zonasVisitadas: zonas.visitas,
   zonasAgrupadas: zonas.agrupadas,
-  equipoFiltro: { placaAlias: 'A22CY0J', code: 'JUMBO 320', plate: 'A22-CY0J', empresa: 'SOS La Guaira' },
+  equiposFiltro: [
+    { placaAlias: 'A22CY0J', code: 'JUMBO 320', plate: 'A22-CY0J', empresa: 'SOS La Guaira' },
+    { placaAlias: 'A01FE8M', code: 'TORONTO 2', plate: 'A01-FE8M', empresa: 'Golden Touch' },
+  ],
+  sitiosPorDiaMap: sitiosMap,
+  detencionesConsultadas: true,
+  desdeDet: '2026-12-01',
   detencionesRecortadas: false,
   ocultar: R.OPCIONES_OCULTAR_GPS_DEFAULT,
 });
 check(!htmlVisible.includes('<script>'), 'generarCuerpoHtmlGps escapa etiquetas HTML peligrosas');
+check(htmlVisible.includes('EQUIPOS SELECCIONADOS (2)'), 'HTML lista múltiples equipos seleccionados');
+check(htmlVisible.includes('Sitios recorridos (hora)') && htmlVisible.includes('Tanaguarena'), 'HTML incluye columna de sitios recorridos por día');
 check(htmlVisible.includes('ÚLTIMA UBICACIÓN Y TRANSMISIÓN'), 'HTML incluye sección de última ubicación cuando está visible');
 check(htmlVisible.includes('HISTORIAL DE ZONAS VISITADAS'), 'HTML incluye historial de zonas cuando está visible');
 
@@ -182,10 +227,13 @@ const htmlOculto = R.generarCuerpoHtmlGps({
   zonasVisitadas: zonas.visitas,
   zonasAgrupadas: zonas.agrupadas,
   equipoFiltro: null,
+  sitiosPorDiaMap: sitiosMap,
+  detencionesConsultadas: true,
   detencionesRecortadas: false,
   ocultar: {
     resumenKpis: true,
     ultimaUbicacion: true,
+    sitiosPorDia: true,
     horasEncendido: true,
     ralenti: true,
     motorApagado: true,
@@ -195,6 +243,7 @@ const htmlOculto = R.generarCuerpoHtmlGps({
   },
 });
 check(!htmlOculto.includes('ÚLTIMA UBICACIÓN Y TRANSMISIÓN'), 'ocultar.ultimaUbicacion omite bloque de ubicación');
+check(!htmlOculto.includes('Sitios recorridos (hora)'), 'ocultar.sitiosPorDia omite columna de sitios');
 check(!htmlOculto.includes('HISTORIAL DE ZONAS VISITADAS'), 'ocultar.zonasVisitadas omite historial de zonas');
 check(!htmlOculto.includes('Total encendida'), 'ocultar.horasEncendido omite columna Total encendida');
 check(!htmlOculto.includes('Ralentí (%)'), 'ocultar.ralenti omite columna Ralentí');
@@ -208,6 +257,8 @@ check(gpsScreen.includes('exportarGpsDetektorExcel'), 'GpsScreen conecta exporta
 check(gpsScreen.includes('PASTILLAS_OCULTAR_GPS'), 'GpsScreen incluye pastillas ¿Qué se oculta? para PDF');
 check(gpsScreen.includes("flexDirection: 'row', flexWrap: 'wrap'") && gpsScreen.includes('buscaFiltroEq'), 'Selector individual de equipo en GpsScreen usa flexWrap y buscador');
 check(gpsScreen.includes('v.equipo.plate'), 'Selector de equipo en GpsScreen muestra la placa');
+check(gpsScreen.includes('toggleEquipoFiltro') && gpsScreen.includes('filtroEquiposIds'), 'GpsScreen permite seleccionar uno o varios equipos');
+check(gpsScreen.includes('Sitios recorridos (hora)'), 'GpsScreen muestra la columna de sitios recorridos por día');
 
 console.log(`test-gps-reporte: ${ok} checks ok${fallas.length ? `, ${fallas.length} fallas` : ''}`);
 if (fallas.length) {

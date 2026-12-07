@@ -24,12 +24,14 @@ import {
   OPCIONES_OCULTAR_GPS_DEFAULT,
   PASTILLAS_OCULTAR_GPS,
   analizarZonasVisitadas,
+  construirSitiosPorDia,
   dmyIso,
   enriquecerUbicacion,
   fmtHorasMin,
   fmtKmGps,
   generarCuerpoHtmlGps,
   nombreArchivoGps,
+  obtenerSitiosDiaLineas,
   rangoDetenciones7Dias,
   resumirKpisActividad,
   type EquipoInfoReporte,
@@ -42,7 +44,7 @@ import { exportarGpsDetektorExcel } from '../lib/gpsExcel';
 
 // Se redondea el TOTAL de minutos primero: 2 h 59 min 50 s = 3:00, no «2:60».
 const fmtH = fmtHorasMin;
-const ANCHOS = [92, 195, 275, 105, 105, 125, 105, 75];
+const ANCHOS = [92, 190, 230, 260, 100, 100, 118, 100, 70];
 const fmtKm = fmtKmGps;
 const dmy = dmyIso;
 const menosDias = (iso: string, n: number) => { const t = new Date(`${iso}T12:00:00Z`); t.setUTCDate(t.getUTCDate() - n); return t.toISOString().slice(0, 10); };
@@ -72,13 +74,16 @@ export default function GpsScreen() {
   const hoyGps = fechaDetektor(Date.now()).slice(0, 10);
   const [desde, setDesde] = useState(menosDias(hoy, 6));
   const [hasta, setHasta] = useState(hoy);
-  const [filtroEquipoId, setFiltroEquipoId] = useState<string>('todos');
+  const [filtroEquiposIds, setFiltroEquiposIds] = useState<string[]>([]);
   const [buscaFiltroEq, setBuscaFiltroEq] = useState('');
   const [verTodosEqFiltro, setVerTodosEqFiltro] = useState(false);
   const [actividad, setActividad] = useState<ActividadDia[] | null>(null);
   const [ubicaciones, setUbicaciones] = useState<UbicacionEnriquecida[]>([]);
   const [zonasVisitadas, setZonasVisitadas] = useState<ZonaVisitadaRow[]>([]);
   const [zonasAgrupadas, setZonasAgrupadas] = useState<ResumenZonaAgrupada[]>([]);
+  const [sitiosPorDiaMap, setSitiosPorDiaMap] = useState<Map<string, string[]>>(() => new Map());
+  const [detencionesConsultadas, setDetencionesConsultadas] = useState(false);
+  const [desdeDetUsado, setDesdeDetUsado] = useState<string | null>(null);
   const [detencionesRecortadas, setDetencionesRecortadas] = useState(false);
   const [consultando, setConsultando] = useState(false);
   const [opcPdfOpen, setOpcPdfOpen] = useState(false);
@@ -144,14 +149,18 @@ export default function GpsScreen() {
     referencia: v.equipo?.referencia ?? null,
   });
 
-  const vehiculoSeleccionado = useMemo(
-    () => (filtroEquipoId === 'todos' ? null : vehiculos.find((v) => v.id === filtroEquipoId) ?? null),
-    [filtroEquipoId, vehiculos],
+  const vehiculosSeleccionados = useMemo(
+    () => (filtroEquiposIds.length === 0 ? [] : vehiculos.filter((v) => filtroEquiposIds.includes(v.id))),
+    [filtroEquiposIds, vehiculos],
   );
-  const equipoFiltroInfo = useMemo(
-    () => (vehiculoSeleccionado ? aEquipoInfo(vehiculoSeleccionado) : null),
-    [vehiculoSeleccionado],
+  const equiposFiltroInfo = useMemo(
+    () => vehiculosSeleccionados.map(aEquipoInfo),
+    [vehiculosSeleccionados],
   );
+
+  const toggleEquipoFiltro = (id: string) => {
+    setFiltroEquiposIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
 
   const vehiculosFiltroUi = useMemo(() => {
     const q = buscaFiltroEq.trim().toLowerCase();
@@ -167,17 +176,23 @@ export default function GpsScreen() {
   const consultarActividad = async () => {
     if (!vehiculos.length) { toast.info('Primero vincula al menos un GPS.'); return; }
     if (hasta < desde) { toast.warn('La fecha «hasta» es anterior a «desde».'); return; }
-    const objetivos = vehiculoSeleccionado ? [vehiculoSeleccionado] : vehiculos;
+    const objetivos = vehiculosSeleccionados.length > 0 ? vehiculosSeleccionados : vehiculos;
     const placas = objetivos.map((v) => v.placaAlias);
     const { desdeDet, hastaDet, recortado } = rangoDetenciones7Dias(desde, hasta);
+    const consultarDets = objetivos.length <= 12;
 
     setConsultando(true);
-    const [r, ubiRes, detRes] = await Promise.all([
+    const [r, ubiRes, detListRes] = await Promise.all([
       consultarDetektor({ accion: 'resumen', placas, desde, hasta }),
       consultarDetektor({ accion: 'ubicacion', placas }).catch((e: any) => ({ filas: [] as any[], error: String(e?.message ?? e) })),
-      objetivos.length === 1
-        ? consultarDetektor({ accion: 'detenciones', placa: objetivos[0].placaAlias, desde: desdeDet, hasta: hastaDet }).catch((e: any) => ({ filas: [] as any[], error: String(e?.message ?? e) }))
-        : Promise.resolve({ filas: [] as any[], error: undefined as string | undefined }),
+      consultarDets
+        ? Promise.all(
+            objetivos.map((v) =>
+              consultarDetektor({ accion: 'detenciones', placa: v.placaAlias, desde: desdeDet, hasta: hastaDet })
+                .catch((e: any) => ({ filas: [] as any[], error: String(e?.message ?? e) })),
+            ),
+          )
+        : Promise.resolve([] as { filas: any[]; error?: string }[]),
     ]);
     setConsultando(false);
     if (r.error) { toast.error(r.error); return; }
@@ -197,15 +212,22 @@ export default function GpsScreen() {
     }
     setUbicaciones(ubiEnr);
 
-    if (objetivos.length === 1 && !detRes.error) {
-      const detList = leerDetenciones(detRes.filas ?? []);
+    if (consultarDets) {
+      const todasFilasDet = detListRes.flatMap((res) => (res && !res.error ? (res.filas ?? []) : []));
+      const detList = leerDetenciones(todasFilasDet);
       const z = analizarZonasVisitadas(detList);
       setZonasVisitadas(z.visitas);
       setZonasAgrupadas(z.agrupadas);
+      setSitiosPorDiaMap(construirSitiosPorDia(detList));
+      setDetencionesConsultadas(true);
+      setDesdeDetUsado(desdeDet);
       setDetencionesRecortadas(recortado);
     } else {
       setZonasVisitadas([]);
       setZonasAgrupadas([]);
+      setSitiosPorDiaMap(new Map());
+      setDetencionesConsultadas(false);
+      setDesdeDetUsado(null);
       setDetencionesRecortadas(false);
     }
   };
@@ -226,14 +248,19 @@ export default function GpsScreen() {
       ubicaciones,
       zonasVisitadas,
       zonasAgrupadas,
-      equipoFiltro: equipoFiltroInfo,
+      equiposFiltro: equiposFiltroInfo,
+      sitiosPorDiaMap,
+      detencionesConsultadas,
+      desdeDet: desdeDetUsado,
       detencionesRecortadas,
       ocultar: ocultarPdf,
     });
     const subtitulo = [
-      equipoFiltroInfo?.code
-        ? `${equipoFiltroInfo.code}${equipoFiltroInfo.plate ? ` · ${equipoFiltroInfo.plate}` : ''}`
-        : 'Flota completa vinculada',
+      equiposFiltroInfo.length === 1
+        ? `${equiposFiltroInfo[0].code || equiposFiltroInfo[0].placaAlias}${equiposFiltroInfo[0].plate ? ` · ${equiposFiltroInfo[0].plate}` : ''}`
+        : equiposFiltroInfo.length > 1
+          ? `${equiposFiltroInfo.length} equipos seleccionados`
+          : 'Flota completa vinculada',
       `Del ${dmy(desde)} al ${dmy(hasta)}`,
       'Fuente: Detektor GPS',
     ].join(' · ');
@@ -244,7 +271,7 @@ export default function GpsScreen() {
       logos: logosPdf,
       marcaTexto: false,
     });
-    const nombre = nombreArchivoGps({ desde, hasta, equipoFiltro: equipoFiltroInfo });
+    const nombre = nombreArchivoGps({ desde, hasta, equiposFiltro: equiposFiltroInfo });
     try { await exportPdf(html, nombre); } catch (e: any) { toast.error(e?.message || 'No se pudo generar el PDF.'); }
   };
 
@@ -259,8 +286,11 @@ export default function GpsScreen() {
       ubicaciones,
       zonasVisitadas,
       zonasAgrupadas,
-      equipoFiltro: equipoFiltroInfo,
-      nombreArchivo: nombreArchivoGps({ desde, hasta, equipoFiltro: equipoFiltroInfo }),
+      equiposFiltro: equiposFiltroInfo,
+      sitiosPorDiaMap,
+      detencionesConsultadas,
+      desdeDet: desdeDetUsado,
+      nombreArchivo: nombreArchivoGps({ desde, hasta, equiposFiltro: equiposFiltroInfo }),
     });
     if (!ok) toast.info('La exportación a Excel (.xlsx) está disponible desde la versión web.');
     else toast.success('Excel GPS descargado.');
@@ -358,26 +388,26 @@ export default function GpsScreen() {
             ) : null}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
               <TouchableOpacity
-                onPress={() => setFiltroEquipoId('todos')}
-                style={[pill(filtroEquipoId === 'todos'), { paddingVertical: 6, paddingHorizontal: spacing.sm }]}
+                onPress={() => setFiltroEquiposIds([])}
+                style={[pill(filtroEquiposIds.length === 0), { paddingVertical: 6, paddingHorizontal: spacing.sm }]}
               >
-                <Text style={{ color: filtroEquipoId === 'todos' ? colors.primaryContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
+                <Text style={{ color: filtroEquiposIds.length === 0 ? colors.primaryContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
                   🌐 Toda la flota ({vehiculos.length})
                 </Text>
               </TouchableOpacity>
               {vehiculosFiltroUi.map((v) => {
-                const on = filtroEquipoId === v.id;
+                const on = filtroEquiposIds.includes(v.id);
                 const label = v.equipo?.code
                   ? `${v.equipo.code}${v.equipo.plate ? ` · ${v.equipo.plate}` : ` · ${v.placaAlias}`}`
                   : v.placaAlias;
                 return (
                   <TouchableOpacity
                     key={v.id}
-                    onPress={() => setFiltroEquipoId(v.id)}
+                    onPress={() => toggleEquipoFiltro(v.id)}
                     style={[pill(on), { paddingVertical: 6, paddingHorizontal: spacing.sm }]}
                   >
                     <Text style={{ color: on ? colors.primaryContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
-                      🚜 {label}
+                      {on ? '☑ ' : '☐ '}🚜 {label}
                     </Text>
                   </TouchableOpacity>
                 );
@@ -393,6 +423,11 @@ export default function GpsScreen() {
                 </TouchableOpacity>
               ) : null}
             </View>
+            {filtroEquiposIds.length > 0 ? (
+              <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '800' }}>
+                ✓ {filtroEquiposIds.length} equipo(s) seleccionado(s) · toca otro para sumarlo o «Toda la flota» para ver todos.
+              </Text>
+            ) : null}
           </View>
         ) : null}
 
@@ -458,13 +493,22 @@ export default function GpsScreen() {
           </View>
         ) : null}
 
-        {equipoFiltroInfo && (actividad || ubicaciones.length > 0) ? (
+        {equiposFiltroInfo.length === 1 && (actividad || ubicaciones.length > 0) ? (
           <View style={{ marginTop: spacing.sm, padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background }}>
             <Text style={{ color: colors.primary, fontWeight: '900', fontSize: 13 }}>
-              🚜 {equipoFiltroInfo.code || equipoFiltroInfo.placaAlias}{equipoFiltroInfo.plate ? ` · PLACA ${equipoFiltroInfo.plate}` : ''}
+              🚜 {equiposFiltroInfo[0].code || equiposFiltroInfo[0].placaAlias}{equiposFiltroInfo[0].plate ? ` · PLACA ${equiposFiltroInfo[0].plate}` : ''}
             </Text>
             <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>
-              {[equipoFiltroInfo.empresa, equipoFiltroInfo.clasificacion, equipoFiltroInfo.tipo, equipoFiltroInfo.serial ? `Serial ${equipoFiltroInfo.serial}` : '', equipoFiltroInfo.encargado ? `Encargado: ${equipoFiltroInfo.encargado}` : ''].filter(Boolean).join(' · ')}
+              {[equiposFiltroInfo[0].empresa, equiposFiltroInfo[0].clasificacion, equiposFiltroInfo[0].tipo, equiposFiltroInfo[0].serial ? `Serial ${equiposFiltroInfo[0].serial}` : '', equiposFiltroInfo[0].encargado ? `Encargado: ${equiposFiltroInfo[0].encargado}` : ''].filter(Boolean).join(' · ')}
+            </Text>
+          </View>
+        ) : equiposFiltroInfo.length > 1 && (actividad || ubicaciones.length > 0) ? (
+          <View style={{ marginTop: spacing.sm, padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background }}>
+            <Text style={{ color: colors.primary, fontWeight: '900', fontSize: 13 }}>
+              🚜 {equiposFiltroInfo.length} equipos seleccionados
+            </Text>
+            <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>
+              {equiposFiltroInfo.map((e) => `${e.code || e.placaAlias}${e.plate ? ` (${e.plate})` : ''}`).join(' · ')}
             </Text>
           </View>
         ) : null}
@@ -517,7 +561,7 @@ export default function GpsScreen() {
           <ScrollView horizontal style={{ marginTop: spacing.sm }}>
             <View>
               <View style={{ flexDirection: 'row', backgroundColor: '#1E3A5F' }}>
-                {['Fecha', 'Máquina', 'Horario y estado', 'Total encendida', 'En movimiento', 'Ralentí (%)', 'Motor apagado', 'Km'].map((h, i) => (
+                {['Fecha', 'Máquina', 'Horario y estado', 'Sitios recorridos (hora)', 'Total encendida', 'En movimiento', 'Ralentí (%)', 'Motor apagado', 'Km'].map((h, i) => (
                   <Text key={h} style={{ color: '#fff', fontWeight: '800', fontSize: 12, padding: 6, width: ANCHOS[i] }}>{h}</Text>
                 ))}
               </View>
@@ -529,19 +573,25 @@ export default function GpsScreen() {
                 const enc = a.horasEncendidoApagado != null ? a.horasEncendidoApagado : (mov != null ? mov + (ral ?? 0) : null);
                 const basePct = enc && enc > 0 ? enc : ((mov ?? 0) + (ral ?? 0));
                 const pctRal = basePct > 0 && ral != null ? `${Math.round((ral / basePct) * 100)}%` : '—';
+                const sitiosTxt = obtenerSitiosDiaLineas(sitiosPorDiaMap, a, {
+                  sinActividad: l.estado === 'sin_actividad',
+                  detencionesConsultadas,
+                  desdeDet: desdeDetUsado,
+                }).join('\n');
                 return (
                   <View key={`${a.placa}-${a.fecha}`} style={{ flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: colors.border, opacity: l.estado === 'sin_actividad' ? 0.55 : 1 }}>
                     {[
                       dmy(a.fecha),
                       nombreDePlaca(a.placa, a.alias),
                       `${l.icono} ${l.texto}`,
+                      sitiosTxt,
                       fmtH(enc),
                       mov == null ? 'en curso' : fmtH(mov),
                       `${fmtH(ral)} (${pctRal})`,
                       fmtH(apg),
                       fmtKm(a.km),
                     ].map((t, i) => (
-                      <Text key={i} style={{ color: colors.text, fontSize: 12, padding: 6, width: ANCHOS[i] }}>{t}</Text>
+                      <Text key={i} style={{ color: colors.text, fontSize: i === 3 ? 11 : 12, padding: 6, width: ANCHOS[i] }}>{t}</Text>
                     ))}
                   </View>
                 );
@@ -571,7 +621,7 @@ export default function GpsScreen() {
             {zonasVisitadas.slice(0, 25).map((z, idx) => (
               <View key={`${z.fechaTxt}-${z.entradaTxt}-${idx}`} style={{ paddingVertical: 5, borderTopWidth: 1, borderTopColor: colors.border }}>
                 <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>
-                  {z.fechaTxt} · {z.entradaTxt} → {z.salidaTxt} ({z.duracionTxt}) · {z.motorTxt}
+                  {z.fechaTxt} · {nombreDePlaca(z.placa, z.alias)} · {z.entradaTxt} → {z.salidaTxt} ({z.duracionTxt}) · {z.motorTxt}
                 </Text>
                 <Text style={{ color: colors.muted, fontSize: 11 }}>
                   📌 {z.zonaNombre}{z.sectorMapa ? ` · ${z.sectorMapa}` : ''} · {z.coordenadasTxt}

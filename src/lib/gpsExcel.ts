@@ -12,6 +12,7 @@ import { lecturaDelDia, type ActividadDia } from './gps';
 import {
   dmyIso,
   fmtHorasMin,
+  obtenerSitiosDiaLineas,
   resumirKpisActividad,
   type EquipoInfoReporte,
   type ResumenZonaAgrupada,
@@ -49,18 +50,28 @@ export function exportarGpsDetektorExcel(opts: {
   zonasVisitadas: readonly ZonaVisitadaRow[];
   zonasAgrupadas: readonly ResumenZonaAgrupada[];
   equipoFiltro?: EquipoInfoReporte | null;
+  equiposFiltro?: readonly EquipoInfoReporte[] | null;
+  sitiosPorDiaMap?: ReadonlyMap<string, string[]> | null;
+  detencionesConsultadas?: boolean;
+  desdeDet?: string | null;
   nombreArchivo: string;
 }): boolean {
   const wb = XLSX.utils.book_new();
   const kpis = resumirKpisActividad(opts.actividad, opts.hoyISO);
+  const listaEquipos = opts.equiposFiltro?.length
+    ? opts.equiposFiltro
+    : (opts.equipoFiltro ? [opts.equipoFiltro] : []);
+  const alcanceTxt = listaEquipos.length === 1
+    ? `Equipo: ${listaEquipos[0].code || listaEquipos[0].placaAlias}${listaEquipos[0].plate ? ` · ${listaEquipos[0].plate}` : ''}`
+    : listaEquipos.length > 1
+      ? `Equipos (${listaEquipos.length}): ${listaEquipos.map((e) => e.code || e.plate || e.placaAlias).join(', ')}`
+      : 'Alcance: Flota completa vinculada';
 
   // Hoja 1: Resumen y Últimas Ubicaciones
   const resRows: any[][] = [
     ['INFORME GPS / DETEKTOR DE MAQUINARIA'],
     [
-      opts.equipoFiltro?.code
-        ? `Equipo: ${opts.equipoFiltro.code}${opts.equipoFiltro.plate ? ` · ${opts.equipoFiltro.plate}` : ''}`
-        : 'Alcance: Flota completa vinculada',
+      alcanceTxt,
       `Período: ${dmyIso(opts.desde)} al ${dmyIso(opts.hasta)}`,
     ],
     [],
@@ -91,17 +102,23 @@ export function exportarGpsDetektorExcel(opts: {
 
   // Hoja 2: Actividad Diaria Técnica
   const actRows: any[][] = [
-    ['Fecha', 'Máquina', 'Estado y Horario', 'Total Encendida (h:min)', 'En Movimiento (h:min)', 'Ralentí (h:min)', 'Motor Apagado (h:min)', 'Kilómetros'],
+    ['Fecha', 'Máquina', 'Estado y Horario', 'Sitios recorridos (hora)', 'Total Encendida (h:min)', 'En Movimiento (h:min)', 'Ralentí (h:min)', 'Motor Apagado (h:min)', 'Kilómetros'],
     ...opts.actividad.map((a) => {
       const l = lecturaDelDia(a, opts.hoyISO);
       const mov = l.horasMovimiento;
       const ral = a.horasDetenidoEncendido;
       const apg = a.horasDetenidoApagado;
       const enc = a.horasEncendidoApagado != null ? a.horasEncendidoApagado : (mov != null ? mov + (ral ?? 0) : null);
+      const sitiosTxt = obtenerSitiosDiaLineas(opts.sitiosPorDiaMap, a, {
+        sinActividad: l.estado === 'sin_actividad',
+        detencionesConsultadas: opts.detencionesConsultadas,
+        desdeDet: opts.desdeDet,
+      }).join(' | ');
       return [
         dmyIso(a.fecha),
         opts.nombreDePlaca(a.placa, a.alias),
         `${l.icono} ${l.texto}`,
+        sitiosTxt,
         fmtHorasMin(enc),
         mov == null ? 'En curso' : fmtHorasMin(mov),
         fmtHorasMin(ral),
@@ -111,7 +128,7 @@ export function exportarGpsDetektorExcel(opts: {
     }),
   ];
   const wsAct = XLSX.utils.aoa_to_sheet(actRows);
-  wsAct['!cols'] = [{ wch: 13 }, { wch: 28 }, { wch: 38 }, { wch: 20 }, { wch: 20 }, { wch: 16 }, { wch: 18 }, { wch: 12 }];
+  wsAct['!cols'] = [{ wch: 13 }, { wch: 28 }, { wch: 36 }, { wch: 48 }, { wch: 20 }, { wch: 20 }, { wch: 16 }, { wch: 18 }, { wch: 12 }];
   XLSX.utils.book_append_sheet(wb, wsAct, 'Actividad Diaria');
 
   // Hoja 3: Historial de Zonas Visitadas (si existe)
@@ -122,13 +139,13 @@ export function exportarGpsDetektorExcel(opts: {
       ...opts.zonasAgrupadas.map((z) => [z.zonaNombre, z.sectorMapa || '—', z.visitas, z.duracionTotalTxt, z.ultimaVisitaTxt]),
       [],
       ['DETALLE DE PARADAS / ZONAS'],
-      ['Fecha', 'Llegada', 'Salida', 'Duración', 'Zona / Georeferencia', 'Sector Mapa', 'Motor', 'Coordenadas'],
+      ['Fecha', 'Máquina', 'Llegada', 'Salida', 'Duración', 'Zona / Georeferencia', 'Sector Mapa', 'Motor', 'Coordenadas'],
       ...opts.zonasVisitadas.map((v) => [
-        v.fechaTxt, v.entradaTxt, v.salidaTxt, v.duracionTxt, v.zonaNombre, v.sectorMapa || '—', v.motorTxt, v.coordenadasTxt,
+        v.fechaTxt, opts.nombreDePlaca(v.placa, v.alias), v.entradaTxt, v.salidaTxt, v.duracionTxt, v.zonaNombre, v.sectorMapa || '—', v.motorTxt, v.coordenadasTxt,
       ]),
     ];
     const wsZon = XLSX.utils.aoa_to_sheet(zonRows);
-    wsZon['!cols'] = [{ wch: 28 }, { wch: 22 }, { wch: 14 }, { wch: 16 }, { wch: 34 }, { wch: 22 }, { wch: 16 }, { wch: 22 }];
+    wsZon['!cols'] = [{ wch: 28 }, { wch: 28 }, { wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 34 }, { wch: 22 }, { wch: 16 }, { wch: 22 }];
     XLSX.utils.book_append_sheet(wb, wsZon, 'Historial de Zonas');
   }
 
