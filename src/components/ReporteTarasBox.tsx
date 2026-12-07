@@ -220,7 +220,7 @@ export function ReporteTarasBox({ camiones, taras, fechaCombustible, responsable
         const dia = new Map<string, string>();
         const noche = new Map<string, string>();
         rows.forEach((a) => (a.shift === 'night' ? noche : dia).set(a.machinery_id, a.operator_name));
-        camionesPdf = camiones.map((c) => ({ ...c, choferDia: dia.get(c.id) ?? null, choferNoche: noche.get(c.id) ?? null }));
+        camionesPdf = camionesFiltrados.map((c) => ({ ...c, choferDia: dia.get(c.id) ?? null, choferNoche: noche.get(c.id) ?? null }));
       }
       const subBase = subtituloReporteTaras(r, op.alcance, op);
       const subComb = op.combustible !== false && rComb.totalLitros > 0
@@ -539,6 +539,44 @@ export function ReporteTarasBox({ camiones, taras, fechaCombustible, responsable
               label="📝 Nota al pie explicativa («La tara es el peso del camión vacío...»)"
               onPress={() => setOp('notaPie', op.notaPie === false)}
             />
+
+            <Toggle
+              on={op.verNotaPersonalizada === true}
+              label="🗒️ Nota / observación personalizada (opcional)"
+              ayuda="Actívalo para escribir una nota u observación propia al pie del PDF. Apagado, no sale en el papel."
+              onPress={() => setOp('verNotaPersonalizada', op.verNotaPersonalizada !== true)}
+            />
+            {op.verNotaPersonalizada === true ? (
+              <View style={{ marginTop: 4, marginBottom: 4, gap: 4 }}>
+                <TextInput
+                  value={op.notaPersonalizada ?? ''}
+                  onChangeText={(t) => setOp('notaPersonalizada', t)}
+                  placeholder="Escribe aquí la nota u observación que saldrá en el PDF…"
+                  placeholderTextColor={colors.muted}
+                  multiline
+                  numberOfLines={3}
+                  style={{
+                    backgroundColor: colors.surfaceAlt,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    borderRadius: radius.md,
+                    padding: spacing.sm,
+                    color: colors.text,
+                    fontSize: 12,
+                    minHeight: 64,
+                    textAlignVertical: 'top',
+                  }}
+                />
+                {(op.notaPersonalizada ?? '').trim().length > 0 ? (
+                  <TouchableOpacity
+                    onPress={() => setOp('notaPersonalizada', '')}
+                    style={{ alignSelf: 'flex-start', paddingHorizontal: 8, paddingVertical: 3, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceAlt }}
+                  >
+                    <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700' }}>Limpiar nota</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            ) : null}
 
             <Toggle
               on={op.verSubtitulo !== false}

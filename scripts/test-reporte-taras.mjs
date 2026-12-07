@@ -233,6 +233,26 @@ ok('vacío: lo dice en vez de una tabla en blanco', cuerpoReporteTaras(CAMIONES,
   const htmlSinFuelCol = cuerpoReporteTaras(CAMIONES, tarasConFuel, { ...OP, combustible: false });
   ok('⭐ apagada la columna Combustible, no sale en la tabla ni en las tarjetas', !htmlSinFuelCol.includes('Combustible (L)') && !htmlSinFuelCol.includes('150 L') && !htmlSinFuelCol.includes('TOTAL COMBUSTIBLE'));
   ok('⭐ el sufijo del archivo indica «sin combustible» cuando se apaga', /sin combustible/.test(sufijoArchivoTaras({ ...OP, combustible: false })));
+
+  // 🗒️ Nota / observación personalizada con check + filtro de responsable vigente con Chofer encendido
+  const conNotaCustom = cuerpoReporteTaras(CAMIONES, TARAS, {
+    ...OP,
+    verNotaPersonalizada: true,
+    notaPersonalizada: 'Solo turnos diurnos <script>alert(1)</script>',
+  });
+  ok('⭐ nota personalizada activa sale en el HTML y escapa etiquetas',
+    conNotaCustom.includes('nota-custom') && conNotaCustom.includes('Solo turnos diurnos &lt;script&gt;alert(1)&lt;/script&gt;') && !conNotaCustom.includes('<script>'));
+  const sinNotaCustom = cuerpoReporteTaras(CAMIONES, TARAS, {
+    ...OP,
+    verNotaPersonalizada: false,
+    notaPersonalizada: 'Texto oculto cuando el check está apagado',
+  });
+  ok('⭐ con el check apagado la nota personalizada NO deja rastro en el HTML',
+    !sinNotaCustom.includes('nota-custom') && !sinNotaCustom.includes('Texto oculto'));
+  ok('⭐ cuando la columna Chofer está encendida, usa camionesFiltrados (no toda la flota)',
+    /camionesFiltrados\.map\(\(c\) => \(\{ \.\.\.c, choferDia:/.test(comp) && !/camionesPdf = camiones\.map\(/.test(comp));
+  ok('⭐ la pantalla incluye el check y campo editable de nota personalizada',
+    /verNotaPersonalizada/.test(comp) && /Nota \/ observación personalizada/.test(comp));
 }
 
 if (fail) {

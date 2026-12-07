@@ -92,6 +92,10 @@ export type OpcionesReporteTaras = {
   totalesPie?: boolean;
   /** 📝 La nota al pie que explica qué es la tara. */
   notaPie?: boolean;
+  /** 🗒️ Check para mostrar una nota/observación personalizada al pie del PDF. */
+  verNotaPersonalizada?: boolean;
+  /** ✏️ Texto libre de la nota/observación personalizada (opcional). */
+  notaPersonalizada?: string;
 
   // ── Encabezado y membrete ──
   /** ✏️ Título personalizado del reporte (opcional). */
@@ -135,6 +139,8 @@ export const OPCIONES_TARAS_POR_DEFECTO: OpcionesReporteTaras = {
   kpiCombustible: true,
   totalesPie: true,
   notaPie: true,
+  verNotaPersonalizada: false,
+  notaPersonalizada: '',
   tituloPersonalizado: '',
   subtituloPersonalizado: '',
   verSubtitulo: true,
@@ -289,6 +295,7 @@ export const CSS_REPORTE_TARAS = `
   table.taras td.n,table.taras th.n{text-align:center}
   table.taras td.r,table.taras th.r{text-align:right}
   table.taras td.sin{color:#9A3412;font-weight:700}
+  .nota-custom{margin-top:10px;padding:7px 9px;border-left:3px solid #1E3A5F;background:#F8FAFC;border-radius:4px;font-size:10px;color:#1E293B;white-space:pre-wrap}
   .nota-t{margin-top:10px;font-size:9.5px;color:#6B7280;text-transform:none}
 `;
 
@@ -409,9 +416,12 @@ export function cuerpoReporteTaras(
     ? `<tr><td colspan="${nCols}" class="n">Todavía no hay camiones con tara cargada.</td></tr>`
     : '';
 
+  const notaCustom = op.verNotaPersonalizada === true ? String(op.notaPersonalizada ?? '').trim() : '';
+
   return `
     ${verKpis && kpis.length > 0 ? `<div class="kpis">${kpis.map(([v, t]) => `<div class="kpi"><div class="v">${esc(v)}</div><div class="t">${esc(t)}</div></div>`).join('')}</div>` : ''}
     <table class="taras"><thead><tr>${cab}</tr></thead><tbody>${cuerpo}${vacio}</tbody>${pieTotales}</table>
+    ${notaCustom ? `<div class="nota-custom"><strong>Observación:</strong> ${esc(notaCustom)}</div>` : ''}
     ${verNota ? `<div class="nota-t">La tara es el peso del camión vacío medido en romana. Cada viaje registrado conserva la tara que tenía ese día.</div>` : ''}
   `;
 }
