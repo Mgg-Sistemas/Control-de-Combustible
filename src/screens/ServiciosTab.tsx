@@ -68,6 +68,16 @@ import { ComprasViewToggle, useComprasVista } from '../components/compras/Compra
 import { PlanPagoModal } from '../components/PlanPagoModal';
 import { PLAN_PAGO_ACTIVO, PlanPago, normalizarPlan, lineaParte } from '../lib/planPago';
 import { ComprasListaTable } from '../components/compras/ComprasListaTable';
+import {
+  esOrigenOperaciones,
+  esPendienteRevisionCompras,
+  estadoFlujoEfectivo,
+  etiquetaBadgeFlujoServicio,
+  puedeAprobarServiciosAPorPagar,
+  puedeOperacionesEditarServicio,
+  puedeSincronizarServicioACxp,
+  type ModoServiciosTab,
+} from '../lib/serviciosFlujo';
 import { ComprasDetalleModal } from '../components/compras/ComprasDetalleModal';
 import { OrdenVistaItem, construirFilasLista } from '../lib/comprasVista';
 import {
@@ -163,20 +173,27 @@ export function ServiciosTab({
   canWrite,
   onGoToAires,
   onOpenInteligenciaFlota,
+  modo = 'compras',
 }: {
   canWrite: boolean;
   onGoToAires?: () => void;
   onOpenInteligenciaFlota?: () => void;
+  modo?: ModoServiciosTab;
 }) {
   const { colors } = useTheme();
-  const { session, fullName } = useAuth();
+  const { session, fullName, role, moduleLevel } = useAuth();
   const toast = useToast();
   const confirm = useConfirm();
+  const esOperaciones = modo === 'operaciones';
+  const puedeAprobarCxp = !esOperaciones && puedeAprobarServiciosAPorPagar(role === 'admin', moduleLevel('compras'));
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [syncingCxpId, setSyncingCxpId] = useState<string | null>(null);
+  const [flujoModal, setFlujoModal] = useState<{ srv: ServicioRecord; tipo: 'observar' | 'anular' } | null>(null);
+  const [flujoMotivo, setFlujoMotivo] = useState('');
+  const [guardandoFlujo, setGuardandoFlujo] = useState(false);
   const [modoVista, setModoVista] = useComprasVista('servicios', session?.user?.id, ['actual', 'lista']);
   const [qSrv, setQSrv] = useState('');
-  const [filtroRubro, setFiltroRubro] = useState<'todos' | 'maquinaria' | 'vehiculo' | 'obra' | 'aires' | 'pendientes_cxp'>('todos');
+  const [filtroRubro, setFiltroRubro] = useState<'todos' | 'pendientes_revision' | 'maquinaria' | 'vehiculo' | 'obra' | 'aires' | 'pendientes_cxp'>('todos');
   const [filtroFacturaSrv, setFiltroFacturaSrv] = useState<FiltroFacturaServicio>('todas');
   const [detalleSrvId, setDetalleSrvId] = useState<string | null>(null);
 
@@ -185,7 +202,19 @@ export function ServiciosTab({
     ascending: false,
     realtimeFrom: 'servicios',
   });
-  const servicios = useMemo(() => serviciosRaw.filter((s) => s.code !== 'AC-CATALOG-MASTER'), [serviciosRaw]);
+  const servicios = useMemo(
+    () =>
+      serviciosRaw.filter((s) => {
+        if (s.code === 'AC-CATALOG-MASTER') return false;
+        if (esOperaciones) return esOrigenOperaciones(s);
+        return true;
+      }),
+    [serviciosRaw, esOperaciones],
+  );
+  const conteoRevisionCompras = useMemo(
+    () => servicios.filter((s) => esPendienteRevisionCompras(s)).length,
+    [servicios],
+  );
   const { data: companies } = useTable<Company>('companies', { orderBy: 'name' });
   const { data: suppliers, refetch: refetchSuppliers } = useTable<Supplier>('suppliers', { orderBy: 'name' });
   const { data: cats, refetch: refetchCats } = useTable<ServiceCategory>('service_categories', { orderBy: 'name' });
@@ -486,8 +515,8 @@ export function ServiciosTab({
     const existKinds = new Set(kinds.map((k) => norm(k.name)));
     const nuevasCats = Array.from(new Set(rows.map((r) => r.categoria.trim()).filter((v) => v && !existCats.has(norm(v)))));
     const nuevosKinds = Array.from(new Set(rows.map((r) => r.tipo.trim()).filter((v) => v && !existKinds.has(norm(v)))));
-    if (nuevasCats.length) await supabase.from('service_categories').insert(nuevasCats.map((name) => ({ name }))).then(() => {}, () => {});
-    if (nuevosKinds.length) await supabase.from('service_kinds').insert(nuevosKinds.map((name) => ({ name }))).then(() => {}, () => {});
+    if (nuevasCats.length) await supabase.from('service_categories').insert(nuevasCats.map((name) => ({ name }))).then(() => { }, () => { });
+    if (nuevosKinds.length) await supabase.from('service_kinds').insert(nuevosKinds.map((name) => ({ name }))).then(() => { }, () => { });
     if (nuevasCats.length) refetchCats();
     if (nuevosKinds.length) refetchKinds();
   };
@@ -501,7 +530,7 @@ export function ServiciosTab({
     const tabla = field === 'categoria' ? 'service_categories' : 'service_kinds';
     const existe = (field === 'categoria' ? cats : kinds).some((o) => norm(o.name) === norm(clean));
     if (!existe) {
-      await supabase.from(tabla).insert({ name: clean }).then(() => {}, () => {});
+      await supabase.from(tabla).insert({ name: clean }).then(() => { }, () => { });
       field === 'categoria' ? refetchCats() : refetchKinds();
     }
   };
@@ -679,6 +708,10 @@ export function ServiciosTab({
   };
 
   const enviarTarjetaExistenteAPorPagar = async (s: ServicioRecord) => {
+    if (!puedeSincronizarServicioACxp(s)) {
+      toast.error('Este servicio está pendiente de revisión por la Jefa de Compras antes de enviarse a Por Pagar.');
+      return;
+    }
     if (!s.supplier_id) {
       toast.error('Edita primero el servicio y elige el Proveedor / Mecánico para poder enviarlo a Por Pagar.');
       return;
@@ -692,6 +725,101 @@ export function ServiciosTab({
     }
     await refetchCuentas();
     toast.success(`Servicio ${s.code} sincronizado con Cuentas por Pagar.`);
+  };
+
+  const aprobarYEnviarPorPagar = async (s: ServicioRecord) => {
+    if (!puedeAprobarCxp) {
+      toast.error('Solo la Jefa de Compras (permiso Full en Compras) o un Administrador puede aprobar hacia Por Pagar.');
+      return;
+    }
+    if (!s.supplier_id) {
+      toast.error('Edita el servicio y asigna el Proveedor / Mecánico antes de enviarlo a Por Pagar.');
+      return;
+    }
+    if (!(Number(s.total) > 0)) {
+      toast.error('El monto total debe ser mayor a $0 para aprobar y enviar a Por Pagar.');
+      return;
+    }
+    setSyncingCxpId(s.id);
+    const revisor = fullName || session?.user?.email || 'Jefa de Compras';
+    const ahora = new Date().toISOString();
+    const { data: updRows, error: upErr } = await supabase
+      .from('servicios')
+      .update({
+        estado_flujo: 'aprobado_por_pagar',
+        revisado_por: session?.user?.id ?? null,
+        revisado_por_nombre: revisor,
+        revisado_en: ahora,
+        observacion_revision: null,
+        updated_at: ahora,
+      })
+      .eq('id', s.id)
+      .select('id');
+    if (upErr || !updRows?.length) {
+      setSyncingCxpId(null);
+      toast.error(upErr?.message || 'No se pudo aprobar el servicio (verifica tus permisos en Compras).');
+      return;
+    }
+    const syncRes = await sincronizarConCuentasPorPagar(s);
+    setSyncingCxpId(null);
+    await Promise.all([refetch(), refetchCuentas()]);
+    if (!syncRes.ok) {
+      toast.error(syncRes.error || 'Se aprobó la revisión, pero falló el envío a Por Pagar.');
+      return;
+    }
+    toast.success(`${s.code} aprobado por ${revisor} y enviado a Cuentas por Pagar.`);
+  };
+
+  const confirmarAccionFlujo = async () => {
+    if (!flujoModal) return;
+    const motivoLimpio = flujoMotivo.trim();
+    if (!motivoLimpio) {
+      toast.error(
+        flujoModal.tipo === 'observar'
+          ? 'Escribe la observación para que el equipo de Servicios sepa qué corregir.'
+          : 'Indica brevemente por qué anulas este envío.',
+      );
+      return;
+    }
+    setGuardandoFlujo(true);
+    const actor = fullName || session?.user?.email || (esOperaciones ? 'Servicios' : 'Compras');
+    const ahora = new Date().toISOString();
+    const patch =
+      flujoModal.tipo === 'observar'
+        ? {
+            estado_flujo: 'observado_por_compras' as const,
+            observacion_revision: motivoLimpio,
+            revisado_por: session?.user?.id ?? null,
+            revisado_por_nombre: actor,
+            revisado_en: ahora,
+            updated_at: ahora,
+          }
+        : {
+            estado_flujo: 'anulado' as const,
+            observacion_revision: `Anulado por ${actor}: ${motivoLimpio}`,
+            updated_at: ahora,
+          };
+
+    const { data: updRows, error } = await supabase
+      .from('servicios')
+      .update(patch)
+      .eq('id', flujoModal.srv.id)
+      .select('id');
+    setGuardandoFlujo(false);
+    if (error || !updRows?.length) {
+      toast.error(error?.message || 'No se pudo actualizar el estado del servicio.');
+      return;
+    }
+    const srvCode = flujoModal.srv.code;
+    const tipoAcc = flujoModal.tipo;
+    setFlujoModal(null);
+    setFlujoMotivo('');
+    await refetch();
+    toast.success(
+      tipoAcc === 'observar'
+        ? `${srvCode} devuelto con observación al equipo de Servicios.`
+        : `${srvCode} marcado como anulado.`,
+    );
   };
 
   const crear = async () => {
@@ -726,13 +854,13 @@ export function ServiciosTab({
     if (clean.some((it) => it.usa_inventario && !it.item_id)) {
       return toast.error('Elige el repuesto del inventario en los renglones marcados, o desmarca «Usa repuesto de almacén».');
     }
-    if (enviarPorPagar && !supplier) {
+    if (!esOperaciones && enviarPorPagar && !supplier) {
       return toast.error('Elige el Proveedor / Mecánico para enviar a Cuentas por Pagar (o desmarca el envío si no aplica).');
     }
     const sub = itemsSubtotal(clean);
     const ivaUsd = alicuotaIva > 0 ? Math.round(sub * (alicuotaIva / 100) * 100) / 100 : 0;
     const totalSrv = Math.round((sub + ivaUsd) * 100) / 100;
-    if (enviarPorPagar && !(totalSrv > 0)) {
+    if (!esOperaciones && enviarPorPagar && !(totalSrv > 0)) {
       return toast.error('Para enviar a Cuentas por Pagar el monto total debe ser mayor a $0.');
     }
 
@@ -752,6 +880,28 @@ export function ServiciosTab({
       notaFinal = [notaFinal, ...bloquesFormatosPrevios].filter(Boolean).join('\n');
     }
 
+    const editingSrv = editingId ? serviciosRaw.find((x) => x.id === editingId) ?? null : null;
+    const flujoCampos = esOperaciones
+      ? {
+          origen_area: 'operaciones' as const,
+          estado_flujo: 'por_revision_compras' as const,
+          solicitado_por_nombre: fullName || session?.user?.email || 'Servicios',
+          observacion_revision: null,
+        }
+      : editingSrv && esPendienteRevisionCompras(editingSrv) && !(enviarPorPagar && puedeAprobarCxp)
+        ? {}
+        : {
+            estado_flujo: 'aprobado_por_pagar' as const,
+            ...(editingSrv && esPendienteRevisionCompras(editingSrv)
+              ? {
+                  revisado_por: session?.user?.id ?? null,
+                  revisado_por_nombre: fullName || session?.user?.email || 'Compras',
+                  revisado_en: new Date().toISOString(),
+                  observacion_revision: null,
+                }
+              : { origen_area: 'compras' as const }),
+          };
+
     const payload = {
       company_id: company,
       supplier_id: supplier || null,
@@ -764,19 +914,20 @@ export function ServiciosTab({
       factura_type: factura?.kind ?? null,
       factura_name: factura?.name ?? null,
       note: notaFinal,
+      ...flujoCampos,
     };
 
     await guardarNuevosCatalogos(clean);
     const resSrv = editingId
       ? await supabase
-          .from('servicios')
-          .update({ ...payload, updated_at: new Date().toISOString() })
-          .eq('id', editingId)
-          .select('id, code')
+        .from('servicios')
+        .update({ ...payload, updated_at: new Date().toISOString() })
+        .eq('id', editingId)
+        .select('id, code')
       : await supabase
-          .from('servicios')
-          .insert({ ...payload, created_by: session?.user?.id ?? null })
-          .select('id, code');
+        .from('servicios')
+        .insert({ ...payload, created_by: session?.user?.id ?? null })
+        .select('id, code');
 
     if (resSrv.error) {
       setBusy(false);
@@ -785,11 +936,16 @@ export function ServiciosTab({
     const filaGuardada = Array.isArray(resSrv.data) ? resSrv.data[0] : null;
     if (!filaGuardada?.id) {
       setBusy(false);
-      return toast.error('No se guardó el servicio: tu usuario no tiene permiso de escritura en Compras.');
+      return toast.error(
+        esOperaciones
+          ? 'No se guardó el servicio: tu usuario necesita permiso de escritura en Servicios de Maquinaria.'
+          : 'No se guardó el servicio: tu usuario no tiene permiso de escritura en Compras.',
+      );
     }
 
+    const debeSincronizarCxp = !esOperaciones && enviarPorPagar && supplier && totalSrv > 0 && (!editingSrv || !esPendienteRevisionCompras(editingSrv) || puedeAprobarCxp);
     let errorCxp: string | undefined;
-    if (enviarPorPagar && supplier && totalSrv > 0) {
+    if (debeSincronizarCxp) {
       const syncRes = await sincronizarConCuentasPorPagar(
         {
           id: filaGuardada.id,
@@ -803,7 +959,7 @@ export function ServiciosTab({
 
     setBusy(false);
     const editado = Boolean(editingId);
-    const fueCxp = enviarPorPagar && Boolean(supplier) && totalSrv > 0;
+    const fueCxp = Boolean(debeSincronizarCxp);
     resetForm();
     await Promise.all([refetch(), refetchCuentas()]);
 
@@ -812,13 +968,17 @@ export function ServiciosTab({
       return;
     }
     toast.success(
-      fueCxp
+      esOperaciones
         ? editado
-          ? 'Servicio y su Cuenta por Pagar actualizados con el desglose por equipo.'
-          : 'Servicio registrado y enviado automáticamente a Cuentas por Pagar.'
-        : editado
-          ? 'Servicio actualizado.'
-          : 'Servicio registrado.',
+          ? 'Servicio actualizado y reenviado a revisión de Jefa de Compras.'
+          : 'Servicio enviado a revisión de Jefa de Compras.'
+        : fueCxp
+          ? editado
+            ? 'Servicio y su Cuenta por Pagar actualizados con el desglose por equipo.'
+            : 'Servicio registrado y enviado automáticamente a Cuentas por Pagar.'
+          : editado
+            ? 'Servicio actualizado.'
+            : 'Servicio registrado.',
     );
   };
 
@@ -1101,11 +1261,11 @@ export function ServiciosTab({
 
   return (
     <Screen>
-      <ConfigBanner />
+      {!esOperaciones ? <ConfigBanner /> : null}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-        <SectionTitle>🧰 Servicios y Mano de Obra</SectionTitle>
+        <SectionTitle>{esOperaciones ? '💳 Servicios y Repuestos Externos' : '🧰 Servicios y Mano de Obra'}</SectionTitle>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-          {onOpenInteligenciaFlota ? (
+          {!esOperaciones && onOpenInteligenciaFlota ? (
             <TouchableOpacity
               onPress={onOpenInteligenciaFlota}
               style={{
@@ -1130,15 +1290,44 @@ export function ServiciosTab({
                 borderRadius: radius.pill,
               }}
             >
-              <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 13 }}>＋ Registrar Servicio / Mano de Obra</Text>
+              <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 13 }}>
+                {esOperaciones ? '＋ Registrar Servicio / Repuesto Externo' : '＋ Registrar Servicio / Mano de Obra'}
+              </Text>
             </TouchableOpacity>
           ) : null}
         </View>
       </View>
 
       <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.xs }}>
-        Registra facturas y mano de obra de mecánicos (maquinaria, camiones, carros, motos) y obreros de construcción, enlazadas automáticamente con Cuentas por Pagar y desglosadas por equipo con su placa.
+        {esOperaciones
+          ? 'Registra trabajos de talleres, mecánicos y repuestos externos (ej. Sr. Emilio). Pasan primero a revisión de Jefa de Compras antes de entrar a Por Pagar, y aquí ves su estado en vivo.'
+          : 'Registra facturas y mano de obra de mecánicos (maquinaria, camiones, carros, motos) y obreros de construcción, enlazadas automáticamente con Cuentas por Pagar y desglosadas por equipo con su placa.'}
       </Text>
+
+      {!esOperaciones && conteoRevisionCompras > 0 ? (
+        <TouchableOpacity
+          onPress={() => setFiltroRubro('pendientes_revision')}
+          activeOpacity={0.85}
+          style={{
+            backgroundColor: colors.warningSoftBg,
+            borderWidth: 1.5,
+            borderColor: colors.warning,
+            borderRadius: radius.md,
+            padding: spacing.sm,
+            marginBottom: spacing.sm,
+            flexDirection: 'row',
+            flexWrap: 'wrap',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 6,
+          }}
+        >
+          <Text style={{ color: colors.warningSoftText, fontWeight: '900', fontSize: 12.5, flex: 1 }}>
+            ⏳ Hay {conteoRevisionCompras} registro(s) enviado(s) desde Servicios / Operaciones esperando revisión de Jefa de Compras
+          </Text>
+          <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>Ver bandeja →</Text>
+        </TouchableOpacity>
+      ) : null}
 
       {onGoToAires ? (
         <TouchableOpacity
@@ -1174,10 +1363,11 @@ export function ServiciosTab({
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.sm }}>
         {[
           { key: 'todos' as const, label: '📋 Todos' },
+          { key: 'pendientes_revision' as const, label: `⏳ Por Revisión Jefa Compras (${conteoRevisionCompras})` },
           { key: 'maquinaria' as const, label: '🚜 Maquinaria y Camiones' },
           { key: 'vehiculo' as const, label: '🚗 Carros y Motos' },
           { key: 'obra' as const, label: '🧱 Obras / Construcción' },
-          { key: 'aires' as const, label: '❄️ Aires A/A' },
+          ...(!esOperaciones ? [{ key: 'aires' as const, label: '❄️ Aires A/A' }] : []),
           { key: 'pendientes_cxp' as const, label: '🕓 Pendientes de Pago' },
         ].map((f) => {
           const act = filtroRubro === f.key;
@@ -1256,6 +1446,9 @@ export function ServiciosTab({
                   norm(l.categoria).includes('OBRA'),
               );
               if (!okO) return false;
+            }
+            if (filtroRubro === 'pendientes_revision') {
+              if (!esPendienteRevisionCompras(s)) return false;
             }
             if (filtroRubro === 'pendientes_cxp') {
               const c = buscarCuentaDeServicio(s);
@@ -1372,8 +1565,15 @@ export function ServiciosTab({
           const docPrincipal = docsFactura[0] ?? null;
           const nroFacturaVisible = s.numero_factura || docPrincipal?.numeroFactura || null;
 
+          const estFlujo = estadoFlujoEfectivo(s);
+          const badgeInfo = etiquetaBadgeFlujoServicio(s, cta);
           const badgeCxp = (() => {
-            if (!cta) return { label: 'Sin enviar a Por Pagar', bg: colors.surfaceAlt, fg: colors.muted, border: colors.border };
+            if (estFlujo !== 'aprobado_por_pagar') {
+              if (badgeInfo.tone === 'warning') return { label: badgeInfo.label, bg: colors.warningSoftBg, fg: colors.warningSoftText, border: colors.warning };
+              if (badgeInfo.tone === 'danger') return { label: badgeInfo.label, bg: colors.surfaceAlt, fg: colors.danger, border: colors.danger };
+              return { label: badgeInfo.label, bg: colors.surfaceAlt, fg: colors.muted, border: colors.border };
+            }
+            if (!cta) return { label: badgeInfo.label, bg: colors.surfaceAlt, fg: colors.muted, border: colors.border };
             if (cta.estado === 'anulada') return { label: '⛔ CXP Anulada', bg: colors.surfaceAlt, fg: colors.danger, border: colors.danger };
             if (cta.estado === 'pagada' || saldoCta <= 0) return { label: '✅ Pagado en Tesorería', bg: colors.successSoftBg, fg: colors.success, border: colors.success };
             if (abonadoCta > 0) return { label: `🟠 Abonado ${usd(abonadoCta)} · Resta ${usd(saldoCta)}`, bg: colors.warningSoftBg, fg: colors.warningSoftText, border: colors.warning };
@@ -1478,7 +1678,7 @@ export function ServiciosTab({
                         </Text>
                       </TouchableOpacity>
                     ) : null}
-                    {!cta && canWrite && Number(s.total) > 0 && s.supplier_id ? (
+                    {!cta && canWrite && !esOperaciones && puedeSincronizarServicioACxp(s) && Number(s.total) > 0 && s.supplier_id ? (
                       <TouchableOpacity
                         onPress={(e) => {
                           e?.stopPropagation?.();
@@ -1497,7 +1697,60 @@ export function ServiciosTab({
                         </Text>
                       </TouchableOpacity>
                     ) : null}
+                    {!esOperaciones && esPendienteRevisionCompras(s) && puedeAprobarCxp ? (
+                      <TouchableOpacity
+                        onPress={(e) => {
+                          e?.stopPropagation?.();
+                          void aprobarYEnviarPorPagar(s);
+                        }}
+                        disabled={syncingCxpId === s.id}
+                        style={{
+                          backgroundColor: colors.success,
+                          borderRadius: radius.pill,
+                          paddingHorizontal: 10,
+                          paddingVertical: 3,
+                        }}
+                      >
+                        <Text style={{ color: '#fff', fontSize: 11, fontWeight: '900' }}>
+                          {syncingCxpId === s.id ? '⏳ Aprobando…' : '✅ Aprobar y enviar a Por Pagar'}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
+                    {!esOperaciones && esPendienteRevisionCompras(s) && canWrite ? (
+                      <TouchableOpacity
+                        onPress={(e) => {
+                          e?.stopPropagation?.();
+                          setFlujoMotivo(s.observacion_revision || '');
+                          setFlujoModal({ srv: s, tipo: 'observar' });
+                        }}
+                        style={{
+                          backgroundColor: colors.surface,
+                          borderWidth: 1,
+                          borderColor: colors.warning,
+                          borderRadius: radius.pill,
+                          paddingHorizontal: 10,
+                          paddingVertical: 3,
+                        }}
+                      >
+                        <Text style={{ color: colors.warningSoftText, fontSize: 11, fontWeight: '800' }}>
+                          ⚠️ Devolver con observación
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
                   </View>
+                  {esOrigenOperaciones(s) ? (
+                    <Text style={{ color: colors.muted, fontSize: 11, marginTop: 4 }}>
+                      👷 Cargado por Operaciones{s.solicitado_por_nombre ? `: ${s.solicitado_por_nombre}` : ''}
+                      {s.revisado_por_nombre ? ` · Revisado por: ${s.revisado_por_nombre}` : ''}
+                    </Text>
+                  ) : null}
+                  {s.observacion_revision ? (
+                    <View style={{ marginTop: 4, padding: 6, borderRadius: radius.sm, backgroundColor: colors.warningSoftBg, borderLeftWidth: 3, borderLeftColor: colors.warning }}>
+                      <Text style={{ color: colors.warningSoftText, fontSize: 11.5, fontWeight: '800' }}>
+                        💬 Observación: {s.observacion_revision}
+                      </Text>
+                    </View>
+                  ) : null}
                   {(() => {
                     const planCta = normalizarPlan((cta as any)?.plan_pago ?? null);
                     if (!condSrv && !notaSrv && !planCta) return null;
@@ -1565,7 +1818,7 @@ export function ServiciosTab({
                         </Text>
                       </TouchableOpacity>
                     ))}
-                    {canWrite ? (
+                    {canWrite && (!esOperaciones || puedeOperacionesEditarServicio(s)) ? (
                       <>
                         <TouchableOpacity
                           onPress={() => abrirSubirFacturaRapida(s)}
@@ -1581,15 +1834,27 @@ export function ServiciosTab({
                         >
                           <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>✏️ Editar</Text>
                         </TouchableOpacity>
-                        <TouchableOpacity
-                          onPress={() => eliminarServicio(s)}
-                          disabled={deletingId === s.id}
-                          style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.danger, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.md, alignItems: 'center', opacity: deletingId === s.id ? 0.6 : 1 }}
-                        >
-                          <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 13 }}>
-                            {deletingId === s.id ? '⏳ Eliminando…' : '🗑️ Eliminar'}
-                          </Text>
-                        </TouchableOpacity>
+                        {esOperaciones ? (
+                          <TouchableOpacity
+                            onPress={() => {
+                              setFlujoMotivo('');
+                              setFlujoModal({ srv: s, tipo: 'anular' });
+                            }}
+                            style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.danger, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.md, alignItems: 'center' }}
+                          >
+                            <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 13 }}>🚫 Anular envío</Text>
+                          </TouchableOpacity>
+                        ) : (
+                          <TouchableOpacity
+                            onPress={() => eliminarServicio(s)}
+                            disabled={deletingId === s.id}
+                            style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.danger, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.md, alignItems: 'center', opacity: deletingId === s.id ? 0.6 : 1 }}
+                          >
+                            <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 13 }}>
+                              {deletingId === s.id ? '⏳ Eliminando…' : '🗑️ Eliminar'}
+                            </Text>
+                          </TouchableOpacity>
+                        )}
                       </>
                     ) : null}
                   </View>
@@ -2019,17 +2284,19 @@ export function ServiciosTab({
                     { autoCapitalize: 'sentences' },
                   )}
 
-                  <TouchableOpacity
-                    onPress={() => setItem(i, { usa_inventario: !it.usa_inventario, item_id: null, item_name: '' })}
-                    activeOpacity={0.8}
-                    style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: spacing.sm }}
-                  >
-                    <Text style={{ fontSize: 15 }}>{it.usa_inventario ? '☑️' : '⬜'}</Text>
-                    <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700', flex: 1 }}>
-                      📦 Usa repuesto o filtro de nuestro Almacén (descuenta del stock)
-                    </Text>
-                  </TouchableOpacity>
-                  {it.usa_inventario ? (
+                  {!esOperaciones ? (
+                    <TouchableOpacity
+                      onPress={() => setItem(i, { usa_inventario: !it.usa_inventario, item_id: null, item_name: '' })}
+                      activeOpacity={0.8}
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: spacing.sm }}
+                    >
+                      <Text style={{ fontSize: 15 }}>{it.usa_inventario ? '☑️' : '⬜'}</Text>
+                      <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700', flex: 1 }}>
+                        📦 Usa repuesto o filtro de nuestro Almacén (descuenta del stock)
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {!esOperaciones && it.usa_inventario ? (
                     <>
                       <TouchableOpacity
                         onPress={() => {
@@ -2173,23 +2440,34 @@ export function ServiciosTab({
               ) : null}
             </Card>
 
-            {/* Enlace automático a Cuentas por Pagar */}
+            {/* Enlace automático a Cuentas por Pagar / Flujo de Revisión */}
             <Card>
-              <TouchableOpacity
-                onPress={() => setEnviarPorPagar((v) => !v)}
-                activeOpacity={0.8}
-                style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: spacing.sm }}
-              >
-                <Text style={{ fontSize: 18 }}>{enviarPorPagar ? '☑️' : '⬜'}</Text>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ color: colors.brandText, fontSize: 13.5, fontWeight: '900' }}>
-                    💸 Enviar automáticamente a Cuentas por Pagar
+              {esOperaciones ? (
+                <View style={{ backgroundColor: colors.warningSoftBg, borderWidth: 1, borderColor: colors.warning, borderRadius: radius.md, padding: spacing.sm, marginBottom: spacing.sm }}>
+                  <Text style={{ color: colors.warningSoftText, fontWeight: '900', fontSize: 12.5 }}>
+                    ⏳ Se enviará primero a Revisión de Jefa de Compras
                   </Text>
-                  <Text style={{ color: colors.muted, fontSize: 11.5 }}>
-                    Guarda cada máquina (con placa) y reparación en «Por Pagar» para controlar abonos y emitir el reporte de este mecánico por equipo.
+                  <Text style={{ color: colors.muted, fontSize: 11.5, marginTop: 2 }}>
+                    No pasa directo a Cuentas por Pagar hasta que Diana lo revise y apruebe. Mientras siga pendiente u observado podrás editarlo o anularlo aquí mismo.
                   </Text>
                 </View>
-              </TouchableOpacity>
+              ) : (
+                <TouchableOpacity
+                  onPress={() => setEnviarPorPagar((v) => !v)}
+                  activeOpacity={0.8}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: spacing.sm }}
+                >
+                  <Text style={{ fontSize: 18 }}>{enviarPorPagar ? '☑️' : '⬜'}</Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: colors.brandText, fontSize: 13.5, fontWeight: '900' }}>
+                      💸 Enviar automáticamente a Cuentas por Pagar
+                    </Text>
+                    <Text style={{ color: colors.muted, fontSize: 11.5 }}>
+                      Guarda cada máquina (con placa) y reparación en «Por Pagar» para controlar abonos y emitir el reporte de este mecánico por equipo.
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              )}
 
               <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '800', marginBottom: 4 }}>
                 💳 Condiciones de pago (opcional)
@@ -2701,15 +2979,15 @@ export function ServiciosTab({
                 const qH = norm(busqHermanoFac);
                 const filtradosHerm = qH
                   ? candidatosHermano.filter((h) => {
-                      const txt = [
-                        h.code,
-                        h.numero_factura,
-                        String(h.total),
-                        h.service_date,
-                        ...(h.items || []).map((it) => `${it.machine_label || ''} ${it.placa || ''} ${it.area_obra || ''} ${it.detalle || ''}`),
-                      ].join(' ');
-                      return norm(txt).includes(qH);
-                    })
+                    const txt = [
+                      h.code,
+                      h.numero_factura,
+                      String(h.total),
+                      h.service_date,
+                      ...(h.items || []).map((it) => `${it.machine_label || ''} ${it.placa || ''} ${it.area_obra || ''} ${it.detalle || ''}`),
+                    ].join(' ');
+                    return norm(txt).includes(qH);
+                  })
                   : candidatosHermano;
 
                 return (
@@ -2853,6 +3131,66 @@ export function ServiciosTab({
           onClose={() => setPlanModalOpen(false)}
         />
       ) : null}
+
+      <Modal visible={Boolean(flujoModal)} transparent animationType="fade" onRequestClose={() => !guardandoFlujo && setFlujoModal(null)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', padding: spacing.md }}>
+          <View style={{ backgroundColor: colors.surface, borderRadius: radius.lg, padding: spacing.md, maxWidth: 460, width: '100%', alignSelf: 'center', gap: spacing.sm }}>
+            <Text style={{ color: colors.text, fontWeight: '900', fontSize: 16 }}>
+              {flujoModal?.tipo === 'observar'
+                ? `⚠️ Devolver ${flujoModal.srv.code} con observación`
+                : `🚫 Anular envío ${flujoModal?.srv.code || ''}`}
+            </Text>
+            <Text style={{ color: colors.muted, fontSize: 12 }}>
+              {flujoModal?.tipo === 'observar'
+                ? 'El equipo de Servicios verá esta observación y podrá corregir y reenviar el registro.'
+                : 'El registro quedará marcado como anulado (sin borrarse) y saldrá de revisión.'}
+            </Text>
+            <TextInput
+              value={flujoMotivo}
+              onChangeText={setFlujoMotivo}
+              placeholder={flujoModal?.tipo === 'observar' ? 'Ej. Falta foto del talonario o ajustar monto de mano de obra…' : 'Ej. Servicio duplicado / ya no se ejecutará…'}
+              placeholderTextColor={colors.muted}
+              multiline
+              numberOfLines={3}
+              style={{
+                backgroundColor: colors.background,
+                borderWidth: 1,
+                borderColor: colors.border,
+                borderRadius: radius.md,
+                padding: spacing.sm,
+                color: colors.text,
+                fontSize: 13,
+                minHeight: 72,
+                textAlignVertical: 'top',
+              }}
+            />
+            <View style={{ flexDirection: 'row', gap: spacing.sm, justifyContent: 'flex-end' }}>
+              <TouchableOpacity
+                disabled={guardandoFlujo}
+                onPress={() => setFlujoModal(null)}
+                style={{ paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border }}
+              >
+                <Text style={{ color: colors.muted, fontWeight: '800' }}>Cancelar</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={guardandoFlujo}
+                onPress={confirmarAccionFlujo}
+                style={{
+                  paddingHorizontal: spacing.md,
+                  paddingVertical: spacing.sm,
+                  borderRadius: radius.md,
+                  backgroundColor: flujoModal?.tipo === 'observar' ? colors.warning : colors.danger,
+                  opacity: guardandoFlujo ? 0.6 : 1,
+                }}
+              >
+                <Text style={{ color: '#fff', fontWeight: '900' }}>
+                  {guardandoFlujo ? 'Guardando…' : flujoModal?.tipo === 'observar' ? 'Enviar observación' : 'Confirmar anulación'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </Screen>
   );
 }

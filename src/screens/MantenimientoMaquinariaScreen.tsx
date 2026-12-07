@@ -27,6 +27,7 @@ import { useConfirm } from '../components/ConfirmProvider';
 import { useToast } from '../components/ToastProvider';
 import { useRealtimeRefresh } from '../hooks/useRealtime';
 import ServicioRegistroTab from './ServicioRegistroTab';
+import { ServiciosTab } from './ServiciosTab';
 import InformeTecnicoTab from './InformeTecnicoTab';
 import { MantenimientoFiltrosBar } from '../components/MantenimientoFiltrosBar';
 import {
@@ -96,7 +97,7 @@ type Mach = { id: string; code: string; tipo: string | null; clasificacion: stri
 // (machine_rounds). Se muestra en la pestaña Horómetros junto a las horas acumuladas.
 type HoroRound = { reading: number | null; at: string | null; operator: string | null; inicial: number | null; final: number | null; photo: string | null };
 
-type Tab = 'averias' | 'reparacion' | 'historial' | 'horometros' | 'reporte' | 'servicios' | 'informe';
+type Tab = 'averias' | 'reparacion' | 'historial' | 'horometros' | 'reporte' | 'servicios' | 'servicios_externos' | 'informe';
 
 // ── LAS DOS SECCIONES ────────────────────────────────────────────────────────
 // El taller se ve en dos apartados separados, porque son dos trabajos distintos
@@ -1333,7 +1334,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
             arregla, queda el registro en el Historial. MANTENIMIENTO conserva su
             pestaña de taller intacta (es su forma de trabajar el preventivo). */}
         {((esServicio
-          ? [['averias', `⏳ Averías (${pendientes})`], ['servicios', '🧾 Servicios'], ['informe', '📄 Informe técnico'], ['historial', '✓ Historial'], ['reporte', '📊 Reporte']]
+          ? [['averias', `⏳ Averías (${pendientes})`], ['servicios', '🧾 Servicios'], ['servicios_externos', '💳 Servicios / Repuestos Externos'], ['informe', '📄 Informe técnico'], ['historial', '✓ Historial'], ['reporte', '📊 Reporte']]
           : [['horometros', '⏱️ Horómetros'], ['reparacion', `🧰 En mantenimiento (${enRepCount})`], ['historial', '✓ Historial']]
         ) as [Tab, string][]).map(([k, label]) => {
           const on = tab === k;
@@ -1422,18 +1423,24 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
         ) : null}
       </View>
 
-      <MantenimientoFiltrosBar
-        filtros={filtrosFlota}
-        onChange={setFiltrosFlota}
-        catalogo={catalogoFiltros}
-        totalMaquinas={machines.length}
-        maquinasFiltradas={machinesFiltradas.length}
-      />
+      {tab !== 'servicios_externos' ? (
+        <>
+          <MantenimientoFiltrosBar
+            filtros={filtrosFlota}
+            onChange={setFiltrosFlota}
+            catalogo={catalogoFiltros}
+            totalMaquinas={machines.length}
+            maquinasFiltradas={machinesFiltradas.length}
+          />
 
-      <TextInput value={query} onChangeText={setQuery} placeholder={tab === 'horometros' ? '🔎 Máquina, serial, placa, empresa, encargado, inspector, ubicación…' : '🔎 Máquina, empresa, placa, serial, material, nota, quién reportó…'} placeholderTextColor={colors.muted} style={{ ...input, marginBottom: spacing.sm }} />
+          <TextInput value={query} onChangeText={setQuery} placeholder={tab === 'horometros' ? '🔎 Máquina, serial, placa, empresa, encargado, inspector, ubicación…' : '🔎 Máquina, empresa, placa, serial, material, nota, quién reportó…'} placeholderTextColor={colors.muted} style={{ ...input, marginBottom: spacing.sm }} />
+        </>
+      ) : null}
 
       {loading ? (
         <Loading />
+      ) : tab === 'servicios_externos' ? (
+        <ServiciosTab canWrite={canWrite} modo="operaciones" />
       ) : tab === 'servicios' ? (
         <ServicioRegistroTab machines={machines} reqs={reqs} canWrite={canWrite} uid={uid} allowedMachineIds={allowedMachineIds} />
       ) : tab === 'informe' ? (

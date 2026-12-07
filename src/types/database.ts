@@ -829,6 +829,13 @@ export interface ServicioItem {
   item_name: string;
   detalle: string;
 }
+export type EstadoFlujoServicio =
+  | 'por_revision_compras'
+  | 'observado_por_compras'
+  | 'aprobado_por_pagar'
+  | 'rechazado'
+  | 'anulado';
+
 export interface ServicioRecord {
   id: string;
   code: string;                   // SRV-#### (correlativo en la base)
@@ -843,6 +850,13 @@ export interface ServicioRecord {
   factura_type: 'image' | 'pdf' | null;
   factura_name: string | null;
   note: string | null;
+  estado_flujo?: EstadoFlujoServicio | null;
+  origen_area?: 'operaciones' | 'compras' | null;
+  solicitado_por_nombre?: string | null;
+  revisado_por?: string | null;
+  revisado_por_nombre?: string | null;
+  revisado_en?: string | null;
+  observacion_revision?: string | null;
   created_by: string | null;
   created_at: string;
 }
