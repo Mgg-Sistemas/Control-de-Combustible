@@ -14,6 +14,8 @@ import {
   normalizarCedula, validarCantidadComidas,
 } from '../lib/comidaContactos';
 import { cargarContactos } from '../lib/comidaContactosDb';
+import { EncargadoCocina, mapaEncargadoPorEmpleado } from '../lib/comidaEncargados';
+import { cargarAsignacionesEncargadoEmpleados, cargarEncargadosCocina } from '../lib/comidaEncargadosDb';
 import { PlatoCatalogo, ordenarPlatos, platoActivo, validarNombrePlato } from '../lib/comidaPlatos';
 import { cargarPlatos, crearOReusarPlato } from '../lib/comidaPlatosDb';
 import { ContactoCocinaForm } from '../components/ContactoCocinaForm';
@@ -136,6 +138,8 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
   // en ese caso la pantalla sigue funcionando para todo lo de nómina.
   const [contactos, setContactos] = useState<ContactoCocina[]>([]);
   const [sinTablaContactos, setSinTablaContactos] = useState(false);
+  const [encargadosCocina, setEncargadosCocina] = useState<EncargadoCocina[]>([]);
+  const [encargadoPorEmpleado, setEncargadoPorEmpleado] = useState<Map<string, string>>(new Map());
   const [empresas, setEmpresas] = useState<{ id: string; name: string }[]>([]);
   const [formAbierto, setFormAbierto] = useState(false);
   // 🙈 Para dar de alta un contacto no se ofrecen las ocultas en cocina (03-nov-2026).
@@ -181,15 +185,19 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
   // está registrado, que es justo lo que esta agenda existe para evitar.
   const loadAgenda = React.useCallback(async () => {
     try {
-      const [ag, comps, pl] = await Promise.all([
+      const [ag, comps, pl, encs, asigRes] = await Promise.all([
         cargarContactos(),
         supabase.from('companies').select('id, name, hidden').order('name', { ascending: true }),
         // Si el catálogo falla, la cocina sigue repartiendo: solo se esconde «Otros».
         cargarPlatos().catch(() => [] as PlatoCatalogo[]),
+        cargarEncargadosCocina().catch(() => [] as EncargadoCocina[]),
+        cargarAsignacionesEncargadoEmpleados().catch(() => ({ asignaciones: [], sinTabla: false })),
       ]);
       setContactos(ag.contactos);
       setSinTablaContactos(ag.sinTabla);
       setPlatos(ordenarPlatos(pl));
+      setEncargadosCocina(encs);
+      setEncargadoPorEmpleado(mapaEncargadoPorEmpleado(asigRes.asignaciones));
       setEmpresas(((comps.data ?? []) as any[]).filter((c) => !c.hidden).map((c) => ({ id: String(c.id), name: String(c.name ?? '') })));
     } catch {
       setSinTablaContactos(false);
@@ -398,8 +406,10 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
       setNotice(`⚠️ ${p.name} YA pasó por ${mealLabel(serving).toUpperCase()} hoy (${caracasClock(already.delivered_at)}). No se registró de nuevo.`);
       return;
     }
+    const encIdSnap = encargadoPorEmpleado.get(p.id) ?? null;
     const { data: saved, error } = await saveFoodDistribution({
       employeeId: p.id, employeeName: p.name, cedula: p.cedula,
+      encargadoId: encIdSnap,
       meals: 1, mealType: serving, distributionDate: today, note: '',
       createdBy: uid || null, createdByName: cook?.name || myName || null,
     });
@@ -476,6 +486,9 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
       cuantas = Number(String(cantidad).replace(',', '.'));
     }
     setSavingMeal(mealType); setPlatoGuardando(mealType === 'otros' ? nombrePlato : null); setNotice(null);
+    const encIdPersona = esContacto
+      ? (contactos.find((c) => c.id === person.contactoId)?.encargado_id ?? null)
+      : (encargadoPorEmpleado.get(person.id) ?? null);
     const { data, error } = await saveFoodDistribution({
       // O es de nómina, o es de la agenda: nunca las dos columnas a la vez.
       employeeId: esContacto ? null : person.id,
@@ -483,6 +496,7 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
       cobrarA: esContacto ? (person.cobrarA ?? 'independiente') : null,
       contactoCompanyId: esContacto ? (person.companyId ?? null) : null,
       contactoCompanyNombre: esContacto && person.companyId ? person.companyName : null,
+      encargadoId: encIdPersona,
       employeeName: person.name,
       cedula: person.cedula,
       meals: cuantas,
@@ -704,6 +718,17 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
                     📇 Contacto de cocina · se le cobra a {person.cobrarA === 'empresa' ? person.companyName : 'él mismo'}
                   </Text>
                 ) : null}
+                {(() => {
+                  const encId = person.contactoId
+                    ? contactos.find((c) => c.id === person.contactoId)?.encargado_id
+                    : encargadoPorEmpleado.get(person.id);
+                  const encNom = encId ? encargadosCocina.find((e) => e.id === encId)?.name : null;
+                  return encNom ? (
+                    <Text style={{ color: colors.brand, fontSize: 11, fontWeight: '800', marginTop: 2 }}>
+                      👤 Bajo supervisión de: {encNom}
+                    </Text>
+                  ) : null;
+                })()}
               </View>
             </View>
           </Card>

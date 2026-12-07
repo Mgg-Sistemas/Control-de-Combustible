@@ -27,8 +27,8 @@ import { useTheme } from '../theme/ThemeContext';
 import { spacing, radius } from '../theme';
 import { exportPdf, pdfDocument } from '../lib/pdf';
 import { supabase } from '../lib/supabase';
-import { EncargadoCocina, filtrarEncargadosCocina, normalizarTextoEncargado, resolverEncargadoSeleccion } from '../lib/comidaEncargados';
-import { cargarEncargadosCocina } from '../lib/comidaEncargadosDb';
+import { EncargadoCocina, filtrarEncargadosCocina, mapaEncargadoPorEmpleado, normalizarTextoEncargado, resolverEncargadoSeleccion } from '../lib/comidaEncargados';
+import { cargarAsignacionesEncargadoEmpleados, cargarEncargadosCocina } from '../lib/comidaEncargadosDb';
 import { COMPANY_MEALS, MEALS } from '../lib/foodCompanyMeals';
 import { FoodCompanyMeal, FoodDistribution } from '../types/database';
 import { DescuentoComida, PrecioComida, precioComidaEn } from '../lib/cobroComidas';
@@ -91,6 +91,7 @@ export function ComidaReporteModal({
   const [notaCarnet, setNotaCarnet] = useState(false);
   const [encargados, setEncargados] = useState<EncargadoCocina[]>([]);
   const [encargadoPorContacto, setEncargadoPorContacto] = useState<Map<string, string | null>>(new Map());
+  const [encargadoPorEmpleado, setEncargadoPorEmpleado] = useState<Map<string, string>>(new Map());
   const [descuentos, setDescuentos] = useState<DescuentoComida[]>([]);
   const [encargadosSel, setEncargadosSel] = useState<Set<string>>(new Set());
   const [busqEncargado, setBusqEncargado] = useState('');
@@ -142,12 +143,14 @@ export function ComidaReporteModal({
       cargarEncargadosCocina().catch(() => [] as EncargadoCocina[]),
       supabase.from('comida_contactos').select('id, encargado_id'),
       cargarDescuentosComida().catch(() => ({ descuentos: [] as DescuentoComida[], sinTabla: false })),
-    ]).then(([encs, cRes, dRes]) => {
+      cargarAsignacionesEncargadoEmpleados().catch(() => ({ asignaciones: [], sinTabla: false })),
+    ]).then(([encs, cRes, dRes, asigRes]) => {
       setEncargados(encs);
       const m = new Map<string, string | null>();
       ((cRes.data as any[] | null) ?? []).forEach((r) => m.set(String(r.id), r.encargado_id ? String(r.encargado_id) : null));
       setEncargadoPorContacto(m);
       setDescuentos(dRes.descuentos);
+      setEncargadoPorEmpleado(mapaEncargadoPorEmpleado(asigRes.asignaciones));
     }).catch(() => {});
   }, [visible, desdeInicial, hastaInicial, empresaInicial]);
 
@@ -191,15 +194,19 @@ export function ComidaReporteModal({
 
   const encargadoNombrePorClave = useMemo(() => {
     const m = new Map<string, string>();
-    contactoIds.forEach((cid) => {
-      const eid = encargadoPorContacto.get(cid);
+    entregasPersona.forEach((r) => {
+      const clave = clavePersona(r);
+      const eid = (r.encargado_id ? String(r.encargado_id) : '')
+        || (esDeContacto(r)
+          ? (encargadoPorContacto.get(clave) ?? '')
+          : (r.employee_id ? (encargadoPorEmpleado.get(r.employee_id) ?? '') : ''));
       if (eid) {
         const nom = nombreEncargadoPorId.get(eid);
-        if (nom) m.set(cid, nom);
+        if (nom) m.set(clave, nom);
       }
     });
     return m;
-  }, [contactoIds, encargadoPorContacto, nombreEncargadoPorId]);
+  }, [entregasPersona, encargadoPorContacto, encargadoPorEmpleado, nombreEncargadoPorId]);
 
   const encargadosFiltrados = useMemo(
     () => filtrarEncargadosCocina(encargados, busqEncargado),
@@ -243,7 +250,7 @@ export function ComidaReporteModal({
       empresas: Array.from(empresasSel),
       personas: Array.from(personasSel),
       comidas: Array.from(comidasSel),
-      encargados: conContactos ? Array.from(encargadosSel) : [],
+      encargados: (conContactos || conPersonas) ? Array.from(encargadosSel) : [],
       conEmpresas, conPersonas, conContactos,
     },
     {
@@ -293,14 +300,16 @@ export function ComidaReporteModal({
   }), [empresasDisponibles, personasDisponibles, nombreEncargadoPorId, ajustesPrecio, platos]);
 
   const optsPrecio = useMemo<OptsPrecioReporte | undefined>(
-    () => (descuentos.length || encargadoPorContacto.size ? { descuentos, encargadoPorContacto } : undefined),
-    [descuentos, encargadoPorContacto],
+    () => (descuentos.length || encargadoPorContacto.size || encargadoPorEmpleado.size
+      ? { descuentos, encargadoPorContacto, encargadoPorEmpleado }
+      : undefined),
+    [descuentos, encargadoPorContacto, encargadoPorEmpleado],
   );
 
   // Se calcula en vivo para poder decir CUÁNTO va a salir antes de generar: un
   // botón que produce una hoja vacía se toca dos veces y se pierde la confianza.
   const previo = useMemo(() => {
-    const e = filtrarComidas({ empresas: entregasEmpresa, personas: entregasPersona }, filtro, encargadoPorContacto);
+    const e = filtrarComidas({ empresas: entregasEmpresa, personas: entregasPersona }, filtro, encargadoPorContacto, encargadoPorEmpleado);
     const gE = agruparEmpresas(e.empresas, precios, platoAPrecio, optsPrecio);
     const gP = optsPrecio ? agruparPersonas(e.personas, precios, platoAPrecio, optsPrecio) : agruparPersonas(e.personas, precios, platoAPrecio);
     return {
@@ -311,7 +320,7 @@ export function ComidaReporteModal({
       // papel NO trae: la tarjeta de cobro sí se las suma, y hay que decirlo.
       deContactosFuera: conContactos ? 0 : comidasDeContactosACobrarA(entregasPersona, filtro),
     };
-  }, [entregasEmpresa, entregasPersona, filtro, precios, platoAPrecio, conContactos, encargadoPorContacto, optsPrecio]);
+  }, [entregasEmpresa, entregasPersona, filtro, precios, platoAPrecio, conContactos, encargadoPorContacto, encargadoPorEmpleado, optsPrecio]);
 
   const platosActivos = useMemo(() => ordenarPlatos(platos ?? []).filter(platoActivo), [platos]);
 
@@ -612,9 +621,9 @@ export function ComidaReporteModal({
               </>
             ) : null}
 
-            {conContactos && contactoIds.size > 0 ? (
+            {(conContactos || conPersonas) && (contactoIds.size > 0 || encargados.length > 0) ? (
               <>
-                {rotulo('👤 Encargado de contactos (vacío = todos)')}
+                {rotulo('👤 Encargado (empleados y contactos · vacío = todos)')}
                 <TextInput
                   value={busqEncargado}
                   onChangeText={setBusqEncargado}

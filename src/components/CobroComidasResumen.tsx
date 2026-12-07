@@ -31,6 +31,8 @@ import {
   SIN_CATEGORIA,
 } from '../lib/cobroComidas';
 import { cargarConfigCuentas, cargarDescuentosComida, cargarEmpresaDePersonas, cargarEncargados, cargarPreciosComida, EncargadoCatalogo } from '../lib/cobroComidasDb';
+import { mapaEncargadoPorEmpleado } from '../lib/comidaEncargados';
+import { cargarAsignacionesEncargadoEmpleados } from '../lib/comidaEncargadosDb';
 import { supabase } from '../lib/supabase';
 import { PlatoCatalogo, nombreDeOpcion, resolverPlatos } from '../lib/comidaPlatos';
 import { cargarPlatos } from '../lib/comidaPlatosDb';
@@ -102,6 +104,7 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
   const [encargados, setEncargados] = useState<EncargadoCatalogo[]>([]);
   const [descuentos, setDescuentos] = useState<DescuentoComida[]>([]);
   const [encargadoPorContacto, setEncargadoPorContacto] = useState<Map<string, string | null>>(new Map());
+  const [encargadoPorEmpleado, setEncargadoPorEmpleado] = useState<Map<string, string>>(new Map());
   const [platos, setPlatos] = useState<PlatoCatalogo[] | null>(null);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -149,7 +152,7 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
   const cargar = useCallback(async () => {
     setCargando(true);
     try {
-      const [p, f, c, e, pl, dRes, cRes] = await Promise.all([
+      const [p, f, c, e, pl, dRes, cRes, asigRes] = await Promise.all([
         cargarPreciosComida(),
         cargarEmpresaDePersonas(claveIds ? claveIds.split(',') : []),
         cargarConfigCuentas(),
@@ -157,6 +160,7 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
         cargarPlatos(),
         cargarDescuentosComida(),
         supabase.from('comida_contactos').select('id, encargado_id'),
+        cargarAsignacionesEncargadoEmpleados().catch(() => ({ asignaciones: [], sinTabla: false })),
       ]);
       setPrecios(p);
       setPlatos(pl);
@@ -167,6 +171,7 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
       const mEnc = new Map<string, string | null>();
       ((cRes.data as any[] | null) ?? []).forEach((r) => mEnc.set(String(r.id), r.encargado_id ? String(r.encargado_id) : null));
       setEncargadoPorContacto(mEnc);
+      setEncargadoPorEmpleado(mapaEncargadoPorEmpleado(asigRes.asignaciones));
       setError(null);
     } catch (e: any) {
       setError(`No se pudo leer el cobro de comidas (${e?.message ?? 'revisa la conexión'}). No se muestran montos a medias: toca «Actualizar».`);
@@ -189,12 +194,13 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
       encargados: new Map(encargados.map((e) => [e.id, e.name])),
       descuentos,
       encargadoPorContacto,
+      encargadoPorEmpleado,
       eje,
       platoAPrecio: resolverPlatos(platos),
     });
     // El filtro de empresa de la pantalla solo tiene sentido viendo por cuenta.
     return eje === 'cuenta' && filtroEmpresa !== 'all' ? todas.filter((c) => c.clave === filtroEmpresa) : todas;
-  }, [precios, fichas, config, platos, encargados, descuentos, encargadoPorContacto, error, empresas, personas, filtroEmpresa, eje]);
+  }, [precios, fichas, config, platos, encargados, descuentos, encargadoPorContacto, encargadoPorEmpleado, error, empresas, personas, filtroEmpresa, eje]);
 
   const tot = useMemo(() => totalCobroComidas(cuentas), [cuentas]);
   // Dos avisos distintos porque se arreglan en sitios distintos: a una comida fija le

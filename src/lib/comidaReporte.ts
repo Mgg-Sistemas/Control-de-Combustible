@@ -58,6 +58,8 @@ export type EntregaPersona = {
   contacto_company_nombre?: string | null;
   /** Plato de «Otros» de un contacto (22-sep-2026). Las filas de nómina nunca lo traen. */
   item_label?: string | null;
+  /** Encargado de Cocina congelado en la entrega (07-dic-2026). */
+  encargado_id?: string | null;
 };
 
 /**
@@ -178,6 +180,7 @@ export function filtrarComidas(
   entregas: { empresas?: EntregaEmpresa[] | null; personas?: EntregaPersona[] | null },
   f: FiltroComida,
   encargadoPorContacto?: Map<string, string | null> | null,
+  encargadoPorEmpleado?: Map<string, string | null> | null,
 ): { empresas: EntregaEmpresa[]; personas: EntregaPersona[] } {
   const filtroEnc = (f.encargados ?? []).filter(Boolean);
   const empresas = !f.conEmpresas ? [] : (entregas.empresas ?? []).filter(
@@ -188,11 +191,18 @@ export function filtrarComidas(
   // Las dos clases viven en la misma tabla (`food_distributions`) y en el mismo cuadro
   // del papel, pero cada una tiene su interruptor: el carnet de nómina y el contacto.
   const personas = (entregas.personas ?? []).filter(
-    (r) => (esDeContacto(r) ? entranContactos(f) : f.conPersonas)
-      && entreFechas(dia(r.distribution_date), f.desde, f.hasta)
-      && pasa(f.personas, clavePersona(r))
-      && pasa(f.comidas, limpio(r.meal_type))
-      && (filtroEnc.length === 0 || (esDeContacto(r) && filtroEnc.includes(limpio(encargadoPorContacto?.get(limpio(r.contacto_id))) || SIN_ENCARGADO_FILTRO))),
+    (r) => {
+      if (!(esDeContacto(r) ? entranContactos(f) : f.conPersonas)) return false;
+      if (!entreFechas(dia(r.distribution_date), f.desde, f.hasta)) return false;
+      if (!pasa(f.personas, clavePersona(r))) return false;
+      if (!pasa(f.comidas, limpio(r.meal_type))) return false;
+      if (filtroEnc.length === 0) return true;
+      const encId = limpio(r.encargado_id)
+        || (esDeContacto(r)
+          ? limpio(encargadoPorContacto?.get(limpio(r.contacto_id)))
+          : limpio(encargadoPorEmpleado?.get(limpio(r.employee_id))));
+      return filtroEnc.includes(encId || SIN_ENCARGADO_FILTRO);
+    },
   );
   return { empresas, personas };
 }
@@ -240,6 +250,7 @@ function montoCon(
 export type OptsPrecioReporte = {
   descuentos?: DescuentoComida[] | null;
   encargadoPorContacto?: Map<string, string | null> | null;
+  encargadoPorEmpleado?: Map<string, string | null> | null;
 };
 
 function montoConAlcance(
@@ -267,10 +278,15 @@ export function montoDePersona(r: EntregaPersona, precios: PrecioComida[] | null
   const catPlato = limpio(r.meal_type) === 'otros' && platoAPrecio ? platoAPrecio(r.item_label) : null;
   if (optsPrecio || (precios ?? []).some((p) => p?.alcance_tipo && p.alcance_tipo !== 'general')) {
     const cid = limpio(r.contacto_id) || null;
+    const eid = limpio(r.employee_id) || null;
+    const encId = limpio(r.encargado_id)
+      || (cid ? limpio(optsPrecio?.encargadoPorContacto?.get(cid)) : '')
+      || (eid ? limpio(optsPrecio?.encargadoPorEmpleado?.get(eid)) : '')
+      || null;
     const ctx: ContextoPrecio = {
       contactoId: cid,
       empresaId: r.cobrar_a === 'empresa' ? (limpio(r.contacto_company_id) || null) : null,
-      encargadoId: cid ? (limpio(optsPrecio?.encargadoPorContacto?.get(cid)) || null) : null,
+      encargadoId: encId,
     };
     return montoConAlcance(r.meals, r.meal_type, r.distribution_date, precios, undefined, catPlato, ctx, optsPrecio?.descuentos);
   }

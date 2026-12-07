@@ -1225,6 +1225,8 @@ export interface FoodDistribution {
   /** Plato de «Otros» (bolsa de hielo, vasos…), solo en entregas de contactos con
    *  meal_type = 'otros' (22-sep-2026). Su precio sale del catálogo de platos. */
   item_label?: string | null;
+  /** Encargado de Cocina que supervisaba a la persona al momento de entregar (snapshot, 07-dic-2026). */
+  encargado_id?: string | null;
   meals: number;
   meal_type: MealType | null;  // desayuno/almuerzo/lunch/cena (1 por día por persona)
   delivered_at: string;        // hora de entrega (ISO UTC)

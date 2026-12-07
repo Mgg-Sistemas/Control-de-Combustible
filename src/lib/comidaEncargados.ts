@@ -68,3 +68,74 @@ export function resolverEncargadoSeleccion(
   const limpio = String(encargadoId ?? '').trim();
   return limpio || null;
 }
+
+/** Asignación de un empleado de nómina bajo supervisión de un encargado de Cocina (07-dic-2026). */
+export type EncargadoEmpleadoAsignacion = {
+  employee_id: string;
+  encargado_id: string;
+  assigned_at?: string | null;
+  assigned_by_nombre?: string | null;
+};
+
+/** Construye un mapa employee_id → encargado_id. */
+export function mapaEncargadoPorEmpleado(
+  asignaciones: readonly EncargadoEmpleadoAsignacion[] | null | undefined,
+): Map<string, string> {
+  const m = new Map<string, string>();
+  for (const a of asignaciones ?? []) {
+    if (!a) continue;
+    const eid = String(a.employee_id ?? '').trim();
+    const enc = String(a.encargado_id ?? '').trim();
+    if (eid && enc) m.set(eid, enc);
+  }
+  return m;
+}
+
+/**
+ * Resuelve el encargado de una entrega (empleado o contacto):
+ *   1) Si la entrega trae `encargado_id` congelado (snapshot del día), manda ese.
+ *   2) Si no, si es contacto usa `encargadoPorContacto`.
+ *   3) Si es empleado de nómina usa `encargadoPorEmpleado`.
+ */
+export function resolverEncargadoDeEntrega(
+  entrega: { encargado_id?: string | null; contacto_id?: string | null; employee_id?: string | null },
+  encargadoPorContacto?: Map<string, string | null> | null,
+  encargadoPorEmpleado?: Map<string, string | null> | null,
+): string | null {
+  const snap = String(entrega.encargado_id ?? '').trim();
+  if (snap) return snap;
+  const cid = String(entrega.contacto_id ?? '').trim();
+  if (cid) {
+    const cEnc = String(encargadoPorContacto?.get(cid) ?? '').trim();
+    return cEnc || null;
+  }
+  const eid = String(entrega.employee_id ?? '').trim();
+  if (eid) {
+    const eEnc = String(encargadoPorEmpleado?.get(eid) ?? '').trim();
+    return eEnc || null;
+  }
+  return null;
+}
+
+/** Cuenta cuántos empleados y cuántos contactos activos tiene asignados cada encargado. */
+export function contarAsignadosPorEncargado(
+  asignaciones: readonly EncargadoEmpleadoAsignacion[] | null | undefined,
+  contactos: readonly { encargado_id?: string | null; active?: boolean | null }[] | null | undefined,
+): Map<string, { empleados: number; contactos: number }> {
+  const m = new Map<string, { empleados: number; contactos: number }>();
+  const ensure = (id: string) => {
+    let cur = m.get(id);
+    if (!cur) { cur = { empleados: 0, contactos: 0 }; m.set(id, cur); }
+    return cur;
+  };
+  for (const a of asignaciones ?? []) {
+    const enc = String(a?.encargado_id ?? '').trim();
+    if (enc) ensure(enc).empleados++;
+  }
+  for (const c of contactos ?? []) {
+    if (!c || c.active === false) continue;
+    const enc = String(c.encargado_id ?? '').trim();
+    if (enc) ensure(enc).contactos++;
+  }
+  return m;
+}

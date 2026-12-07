@@ -98,6 +98,8 @@ export type ComidaPersonaCobro = {
   employee_name?: string | null;
   /** Plato de «Otros» de un contacto (22-sep-2026). Se cobra por el catálogo, como el de las empresas. */
   item_label?: string | null;
+  /** Encargado de Cocina congelado al momento de entregar (07-dic-2026). */
+  encargado_id?: string | null;
 };
 
 /** Ficha de cada persona: companyId null = nómina propia (con su departamento). */
@@ -471,6 +473,8 @@ export function calcularCobroComidas(opts: {
   descuentos?: DescuentoComida[] | null;
   /** Mapa contacto_id → encargado_id en Cocina (para aplicar precios/descuentos de encargado a contactos). */
   encargadoPorContacto?: Map<string, string | null> | null;
+  /** Mapa employee_id → encargado_id en Cocina (empleados asignados bajo supervisión de un encargado, 07-dic-2026). */
+  encargadoPorEmpleado?: Map<string, string | null> | null;
   /**
    * Del nombre del plato de «Otros» escrito en la entrega a su categoría de precio
    * (`resolverPlatos` en comidaPlatos.ts). Sin esto, «Otros» se cobra solo con el
@@ -486,15 +490,18 @@ export function calcularCobroComidas(opts: {
     clave: string; nombre: string; orden: number; tipo: TipoCuenta | null; claveConfig: string; detalle: string;
     categoria: string | null; fecha: string; cantidad: number; via: 'qr' | 'carnet' | 'contacto';
     clase?: 'contacto';
+    /** Encargado directo de la persona (snapshot de la entrega o asignación vigente). */
+    encargadoDirectoId?: string | null;
     /** Solo las entregas por QR: costo por plato y nombre del plato de «Otros». */
     costo?: unknown; plato?: unknown;
   }) => {
     if (!(m.cantidad > 0)) return;
     const cfg = m.tipo ? configCuentaEn(opts.config, m.tipo, m.claveConfig, m.fecha) : null;
     const seCobra = cfg ? cfg.se_cobra : seCobraPorDefecto(m.tipo);
+    const encDirecto = limpio(m.encargadoDirectoId);
     let { clave, nombre, orden } = m;
     if (eje === 'encargado') {
-      const id = limpio(cfg?.encargado_id);
+      const id = encDirecto || limpio(cfg?.encargado_id);
       clave = id || SIN_ENCARGADO;
       nombre = id ? opts.encargados?.get(id) || 'Encargado sin nombre' : 'Sin encargado asignado';
       orden = id ? 0 : 1;
@@ -516,7 +523,7 @@ export function calcularCobroComidas(opts: {
       : null;
     const ctx: ContextoPrecio = {
       empresaId: m.tipo === 'empresa' ? m.claveConfig : null,
-      encargadoId: limpio(cfg?.encargado_id) || (contactoIdCtx ? limpio(opts.encargadoPorContacto?.get(contactoIdCtx)) : '') || null,
+      encargadoId: encDirecto || limpio(cfg?.encargado_id) || (contactoIdCtx ? limpio(opts.encargadoPorContacto?.get(contactoIdCtx)) : '') || null,
       contactoId: contactoIdCtx,
     };
     const pe = m.categoria ? precioDeEntrega(opts.precios, m.categoria, m.fecha, m.costo, catPlato, ctx, opts.descuentos) : null;
@@ -572,7 +579,8 @@ export function calcularCobroComidas(opts: {
       // `plato`: el «Otros» de un contacto se cobra por el precio del PLATO en el catálogo
       // (22-sep-2026). No hay costo escrito por la cocina: sin precio en el catálogo, sale
       // como «sin precio» y la tarjeta avisa, igual que un plato nuevo de una empresa.
-      const baseC = { categoria: r.meal_type, fecha: dia(r.distribution_date), cantidad: Math.floor(num(r.meals)), via: 'contacto' as const, plato: r.item_label };
+      const encContacto = limpio(r.encargado_id) || limpio(opts.encargadoPorContacto?.get(contactoId)) || null;
+      const baseC = { encargadoDirectoId: encContacto, categoria: r.meal_type, fecha: dia(r.distribution_date), cantidad: Math.floor(num(r.meals)), via: 'contacto' as const, plato: r.item_label };
       const persona = limpio(r.employee_name) || 'Contacto sin nombre';
       const empresaId = limpio(r.contacto_company_id);
       if (r.cobrar_a === 'empresa' && empresaId) {
@@ -590,7 +598,8 @@ export function calcularCobroComidas(opts: {
       continue;
     }
     const ficha = r.employee_id ? opts.empresaDePersona.get(r.employee_id) : undefined;
-    const base = { categoria: r.meal_type, fecha: dia(r.distribution_date), cantidad: Math.floor(num(r.meals)), via: 'carnet' as const };
+    const encEmpleado = limpio(r.encargado_id) || (r.employee_id ? limpio(opts.encargadoPorEmpleado?.get(r.employee_id)) : '') || null;
+    const base = { categoria: r.meal_type, fecha: dia(r.distribution_date), cantidad: Math.floor(num(r.meals)), via: 'carnet' as const, encargadoDirectoId: encEmpleado };
     if (ficha && ficha.companyId) {
       const nombre = limpio(ficha.companyName) || 'Empresa';
       sumar({ ...base, clave: ficha.companyId, nombre, orden: 0, tipo: 'empresa', claveConfig: ficha.companyId, detalle: nombre });

@@ -28,6 +28,8 @@ export type SaveFoodInput = {
   itemLabel?: string | null;
   distributionDate: string;   // día ISO (Caracas)
   deliveredAt?: string;       // hora de entrega (ISO). Por defecto ahora.
+  /** Encargado de Cocina que supervisaba a la persona al registrar la entrega (snapshot, 07-dic-2026). */
+  encargadoId?: string | null;
   note?: string | null;
   createdBy?: string | null;
   createdByName?: string | null;
@@ -35,7 +37,7 @@ export type SaveFoodInput = {
 
 /** Registra una entrega de comida. Devuelve la fila creada. */
 export async function saveFoodDistribution(input: SaveFoodInput): Promise<{ data: FoodDistribution | null; error?: string }> {
-  const { data, error } = await supabase
+  const intentar = (conEncargado: boolean) => supabase
     .from('food_distributions')
     .insert({
       employee_id: input.employeeId,
@@ -56,6 +58,7 @@ export async function saveFoodDistribution(input: SaveFoodInput): Promise<{ data
         // El plato solo viaja en «Otros»: la base rechaza un plato en un almuerzo.
         ...(input.mealType === 'otros' ? { item_label: (input.itemLabel ?? '').trim() || null } : {}),
       } : {}),
+      ...(conEncargado && input.encargadoId ? { encargado_id: input.encargadoId } : {}),
       meals: input.meals,
       meal_type: input.mealType ?? null,
       distribution_date: input.distributionDate,
@@ -66,6 +69,13 @@ export async function saveFoodDistribution(input: SaveFoodInput): Promise<{ data
     })
     .select()
     .single();
+  let { data, error } = await intentar(true);
+  // Tolerancia si aún no se creó la columna `encargado_id` en Supabase: reintenta sin ella para nunca frenar la cocina.
+  if (error && input.encargadoId && /encargado_id|schema cache/i.test(error.message)) {
+    const retry = await intentar(false);
+    data = retry.data;
+    error = retry.error;
+  }
   if (error) {
     const dup = (error as any).code === '23505' || /duplicate|unique/i.test(error.message);
     if (dup) return { data: null, error: 'Esa comida ya se registró hoy para esta persona.' };

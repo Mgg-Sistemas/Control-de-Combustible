@@ -31,6 +31,7 @@ import { CobroComidasCuentas } from './CobroComidasCuentas';
 import { CobroComidasPlatos } from './CobroComidasPlatos';
 import { CobroComidasContactos } from './CobroComidasContactos';
 import { CobroComidasDescuentos } from './CobroComidasDescuentos';
+import { CobroComidasEncargados } from './CobroComidasEncargados';
 
 type Props = {
   visible: boolean;
@@ -58,7 +59,7 @@ const etiquetaCon = (platos: PlatoCatalogo[]) => (k: string) => {
 
 export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usuarioNombre, hoy, onChanged }: Props) {
   const { colors } = useTheme();
-  const [pestana, setPestana] = useState<'precios' | 'descuentos' | 'platos' | 'contactos' | 'cuentas'>('precios');
+  const [pestana, setPestana] = useState<'precios' | 'descuentos' | 'platos' | 'contactos' | 'encargados' | 'cuentas'>('precios');
   const [precios, setPrecios] = useState<PrecioComida[]>([]);
   const [descuentos, setDescuentos] = useState<DescuentoComida[]>([]);
   const [sinTablaDescuentos, setSinTablaDescuentos] = useState(false);
@@ -271,6 +272,9 @@ export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usua
           <TouchableOpacity onPress={() => setPestana('contactos')} style={chip(pestana === 'contactos')}>
             <Text style={chipTxt(pestana === 'contactos')}>📇 Contactos</Text>
           </TouchableOpacity>
+          <TouchableOpacity onPress={() => setPestana('encargados')} style={chip(pestana === 'encargados')}>
+            <Text style={chipTxt(pestana === 'encargados')}>👥 Encargados</Text>
+          </TouchableOpacity>
           <TouchableOpacity onPress={() => setPestana('cuentas')} style={chip(pestana === 'cuentas')}>
             <Text style={chipTxt(pestana === 'cuentas')}>👤 Cuentas</Text>
           </TouchableOpacity>
@@ -301,6 +305,18 @@ export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usua
               encargados={encargados}
               contactos={contactos}
               platos={platos}
+              onCambio={async () => { await cargar(); onChanged(); }}
+            />
+            <View style={{ height: spacing.lg }} />
+          </ScrollView>
+        ) : pestana === 'encargados' ? (
+          <ScrollView style={{ flex: 1 }}>
+            <CobroComidasEncargados
+              canEdit={canEdit}
+              encargados={encargados}
+              contactos={contactos}
+              usuarioId={usuarioId}
+              usuarioNombre={usuarioNombre}
               onCambio={async () => { await cargar(); onChanged(); }}
             />
             <View style={{ height: spacing.lg }} />
