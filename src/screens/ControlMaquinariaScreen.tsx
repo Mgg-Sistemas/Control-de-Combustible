@@ -33,6 +33,13 @@ import { cargarLecturasHorometro } from '../lib/horometroTrabajoDb';
 import { HorometroTrabajoCelda } from '../components/HorometroTrabajoCelda';
 import { HorometroCorregirModal } from '../components/HorometroCorregirModal';
 import { levelMeets } from '../lib/permissions';
+import {
+  resumirTramosPorClave,
+  detectarDesfaseConTramos,
+  leerHorasTurnoManual,
+  type ResumenTramosDia,
+  type DesfaseTramosInfo,
+} from '../lib/jornadaTramosReales';
 import { ControlHorometrosPanel } from '../components/ControlHorometrosPanel';
 
 export const ROUND_TIMES = ['07:00', '11:00', '15:00', '19:00'];
@@ -204,6 +211,8 @@ export default function ControlMaquinariaScreen({ navigation, route }: any) {
   }, [route?.params?.q]);
   const [hoursInput, setHoursInput] = useState<Record<string, string>>({}); // parada en edición (máquina|fecha)
   const [overtimeInput, setOvertimeInput] = useState<Record<string, string>>({}); // extras en edición (máquina|fecha)
+  const [shiftInputs, setShiftInputs] = useState<Record<string, string>>({}); // horas reales por turno en edición (máquina|fecha|day/night)
+  const [tramosPorClave, setTramosPorClave] = useState<Map<string, ResumenTramosDia>>(() => new Map());
   const [companyFilter, setCompanyFilter] = useState<string>('__all__'); // '__all__' | '__none__' | company id
   // Filtro por ENCARGADO (multi-selección tipo check, buscable). Vacío = todos.
   const [encargadoSel, setEncargadoSel] = useState<Set<string>>(new Set());
@@ -381,6 +390,10 @@ export default function ControlMaquinariaScreen({ navigation, route }: any) {
       loadFuelByMachine(days[0], days[days.length - 1]).then(setFuelWeek).catch(() => {});
       // Horómetro de trabajo (modo sombra): mismo rango; si la tabla no existe llega [].
       cargarLecturasHorometro(days[0], days[days.length - 1]).then(setLecturasHoro).catch(() => setLecturasHoro([]));
+      // Tramos de trabajo cerrados (para advertir desfases con botones 6h/12h y restaurar horas reales).
+      selectAllRows('machine_work_segments', 'machinery_id, round_date, shift, hours, source', (q) => q.in('round_date', days))
+        .then((segs) => setTramosPorClave(resumirTramosPorClave((segs ?? []) as any[])))
+        .catch(() => {});
       // Guardia/militar actual de cada máquina (para mostrarlo en cada ronda).
       fetchActiveGuards((m ?? []).map((x: any) => x.id)).then(setGuards).catch(() => {});
       // Inspector "asignado" = quien hizo el último check-in en cada máquina.
@@ -466,7 +479,7 @@ export default function ControlMaquinariaScreen({ navigation, route }: any) {
         });
         return fetched;
       });
-      if (!silent) { setHoursInput({}); setOvertimeInput({}); }
+      if (!silent) { setHoursInput({}); setOvertimeInput({}); setShiftInputs({}); }
     } catch (e: any) {
       if (!silent) toast.error('No se pudo cargar el control. Revisa tu conexión e inténtalo de nuevo.');
     } finally {
@@ -664,6 +677,77 @@ export default function ControlMaquinariaScreen({ navigation, route }: any) {
         notes: `Ajuste manual: ${h2(curTurno)}h → ${h2(hoursVal)}h`,
       }).then(() => {}, () => {});
     }
+  };
+
+  // Guarda horas reales decimales (acepta coma o punto, 0–24h) en Día o Noche desde el campo manual.
+  const setShiftManual = async (m: Machinery, dISO: string, which: 'day' | 'night', rawVal: string) => {
+    const sk = `${m.id}|${dISO}|${which}`;
+    const clearDraft = () => setShiftInputs((p) => { const n = { ...p }; delete n[sk]; return n; });
+    const parsed = leerHorasTurnoManual(rawVal);
+    if (!parsed.ok) {
+      toast.error(parsed.error);
+      clearDraft();
+      return;
+    }
+    const ex = rounds[rkey(m.id, dISO)];
+    const curTurno = which === 'day' ? h2(Number(ex?.day_hours ?? 0)) : h2(Number(ex?.night_hours ?? 0));
+    clearDraft();
+    if (Math.abs(parsed.horas - curTurno) <= 0.001) return;
+    await setShift(m, dISO, which, parsed.horas);
+  };
+
+  // Restaura día y noche desde los tramos reales de cierre en `machine_work_segments` (y deja parada en 0).
+  const restaurarDesdeTramosReales = async (m: Machinery, dISO: string, desfase: DesfaseTramosInfo) => {
+    if (dISO > todayISO()) { toast.error('No se pueden editar días futuros.'); return; }
+    const ik = `${m.id}|${dISO}`;
+    const ex = rounds[rkey(m.id, dISO)];
+    if (analistaMaqConHoras(ex)) {
+      toast.error('Esta máquina ya tiene horas ese día. Como analista solo puedes cargar horas a máquinas SIN horas; para modificar o restaurar, pide a un administrador.');
+      return;
+    }
+    const ok = await confirm({
+      title: 'Restaurar horas reales desde tramos',
+      message:
+        `${m.code} · ${dayLabel(dISO)}\n\n` +
+        `Guardado actualmente (lo que sale en el reporte):\n` +
+        `• ☀️ Día: ${h2(desfase.diaGuardado)} h · 🌙 Noche: ${h2(desfase.nocheGuardada)} h · ⏸ Parada: ${h2(desfase.paradaGuardada)} h (Total ${h2(desfase.trabajadasGuardadas)} h)\n\n` +
+        `Tramos reales registrados:\n` +
+        `• ☀️ Día: ${h2(desfase.diaReal)} h · 🌙 Noche: ${h2(desfase.nocheReal)} h · ⏸ Parada: 0 h (Total ${h2(desfase.trabajadasReales)} h)\n\n` +
+        `¿Actualizar Control y los reportes con estas horas reales?`,
+      confirmText: 'Sí, usar horas reales',
+      cancelText: 'Cancelar',
+    });
+    if (!ok) return;
+
+    await upsertRound(m, dISO, {
+      day_hours: desfase.diaReal,
+      night_hours: desfase.nocheReal,
+      hours_stopped: 0,
+    });
+    setHoursInput((p) => { const n = { ...p }; delete n[ik]; return n; });
+    setShiftInputs((p) => {
+      const n = { ...p };
+      delete n[`${ik}|day`];
+      delete n[`${ik}|night`];
+      return n;
+    });
+
+    const nowIso = new Date().toISOString();
+    const ajustes: Array<{ shift: 'day' | 'night'; antes: number; despues: number }> = [
+      { shift: 'day', antes: desfase.diaGuardado, despues: desfase.diaReal },
+      { shift: 'night', antes: desfase.nocheGuardada, despues: desfase.nocheReal },
+    ];
+    for (const aj of ajustes) {
+      if (Math.abs(aj.despues - aj.antes) <= 0.01) continue;
+      const delta = Math.round((aj.despues - aj.antes) * 100) / 100;
+      supabase.from('machine_work_segments').insert({
+        machinery_id: m.id, round_date: dISO, shift: aj.shift,
+        started_at: nowIso, ended_at: nowIso, hours: delta,
+        source: 'ajuste_manual', recorded_by: session?.user?.id ?? null,
+        notes: `Restaurado desde tramos reales: ${h2(aj.antes)}h → ${h2(aj.despues)}h`,
+      }).then(() => {}, () => {});
+    }
+    toast.success(`Horas reales restauradas en ${m.code}: ☀️ ${h2(desfase.diaReal)} h · 🌙 ${h2(desfase.nocheReal)} h.`);
   };
 
   const setHours = async (m: Machinery, dISO: string, val: string) => {
@@ -2405,28 +2489,62 @@ export default function ControlMaquinariaScreen({ navigation, route }: any) {
                       {esFuturo ? <Text style={{ color: colors.warning, fontSize: 10.5, fontWeight: '700', marginBottom: 4 }}>🚫 Día futuro — no se pueden cargar horas</Text> : null}
                       {(['day', 'night'] as const).map((which) => {
                         const cur = which === 'day' ? dayH : nightH;
+                        const sk = `${ik}|${which}`;
                         const lockTurno = analistaMaqConHoras(b); // analista: máquina con horas → bloqueada (no agregar/modificar/borrar)
+                        const valMostrado = shiftInputs[sk] !== undefined ? shiftInputs[sk] : (cur > 0 ? String(h2(cur)) : '');
+                        const esDecimalReal = cur > 0 && cur !== 6 && cur !== 12;
                         return (
                           <View key={which} style={{ marginBottom: 4 }}>
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, alignItems: 'center' }}>
                               <Text style={{ width: 20, fontSize: 14, textAlign: 'center' }}>{which === 'day' ? '☀️' : '🌙'}</Text>
                               {SHIFT_OPTS.map((opt) => {
                                 // Resalta el botón solo si las horas YA son exactamente 0/6/12 (redondeadas hacia
-                                // arriba). Con horas reales (ej. 7.6→8) ningún botón queda activo a propósito —
-                                // esos botones son un atajo manual, no fuerzan el valor real ya cargado.
+                                // arriba). Con horas reales (ej. 10.07 o 6.8) ningún botón fijo queda activo.
                                 const active = turnoH(cur) === opt.hours;
                                 const activeBg = opt.hours === 0 ? colors.danger : colors.success;
                                 return (
                                   <TouchableOpacity
                                     key={opt.hours}
-                                    onPress={() => setShift(m, dISO, which, opt.hours)}
+                                    onPress={() => {
+                                      setShiftInputs((p) => { const n = { ...p }; delete n[sk]; return n; });
+                                      setShift(m, dISO, which, opt.hours);
+                                    }}
                                     disabled={(lockTurno && !active) || esFuturo}
-                                    style={{ flex: 1, minWidth: 68, minHeight: 36, paddingHorizontal: 4, borderRadius: radius.sm, borderWidth: 1, borderColor: active ? activeBg : colors.border, backgroundColor: active ? activeBg : colors.surfaceAlt, alignItems: 'center', justifyContent: 'center', opacity: (lockTurno && !active) || esFuturo ? 0.4 : 1 }}
+                                    style={{ flex: 1, minWidth: 64, minHeight: 36, paddingHorizontal: 4, borderRadius: radius.sm, borderWidth: 1, borderColor: active ? activeBg : colors.border, backgroundColor: active ? activeBg : colors.surfaceAlt, alignItems: 'center', justifyContent: 'center', opacity: (lockTurno && !active) || esFuturo ? 0.4 : 1 }}
                                   >
                                     <Text style={{ color: active ? '#fff' : colors.text, fontWeight: '700', fontSize: 11, textAlign: 'center' }}>{opt.label}</Text>
                                   </TouchableOpacity>
                                 );
                               })}
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+                                <TextInput
+                                  value={valMostrado}
+                                  editable={!lockTurno && !esFuturo}
+                                  onChangeText={(t) => setShiftInputs((p) => ({ ...p, [sk]: onlyDecimal(t) }))}
+                                  onBlur={() => shiftInputs[sk] !== undefined && setShiftManual(m, dISO, which, shiftInputs[sk])}
+                                  onSubmitEditing={() => shiftInputs[sk] !== undefined && setShiftManual(m, dISO, which, shiftInputs[sk])}
+                                  keyboardType="numeric"
+                                  inputMode="decimal"
+                                  placeholder="0 h"
+                                  placeholderTextColor={colors.muted}
+                                  style={{
+                                    width: 66,
+                                    minHeight: 36,
+                                    backgroundColor: esDecimalReal ? colors.infoSoftBg : colors.surface,
+                                    borderWidth: 1.5,
+                                    borderColor: esDecimalReal ? colors.brand : colors.border,
+                                    borderRadius: radius.sm,
+                                    paddingVertical: 4,
+                                    paddingHorizontal: 6,
+                                    color: esDecimalReal ? colors.brandText : colors.text,
+                                    fontWeight: esDecimalReal ? '800' : '600',
+                                    textAlign: 'right',
+                                    fontSize: 12,
+                                    opacity: lockTurno || esFuturo ? 0.5 : 1,
+                                  }}
+                                />
+                                <Text style={{ color: colors.muted, fontSize: 10.5 }}>h</Text>
+                              </View>
                               {lockTurno ? <Text style={{ fontSize: 11 }}>🔒</Text> : null}
                             </View>
                             {/* Operador PLANEADO (machine_operators) para este turno — solo tiene sentido
@@ -2439,6 +2557,34 @@ export default function ControlMaquinariaScreen({ navigation, route }: any) {
                           </View>
                         );
                       })}
+                      {(() => {
+                        const desfase = detectarDesfaseConTramos({
+                          dayHours: dayH,
+                          nightHours: nightH,
+                          stoppedHours: stopped,
+                          overtimeHours: ot,
+                          tramos: tramosPorClave.get(ik),
+                        });
+                        if (!desfase || !desfase.hayDesfase) return null;
+                        const locked = analistaMaqConHoras(b) || esFuturo;
+                        return (
+                          <View style={{ marginVertical: 4, padding: spacing.xs, borderRadius: radius.sm, backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#F59E0B', gap: 4 }}>
+                            <Text style={{ color: '#92400E', fontSize: 11, fontWeight: '700' }}>
+                              ⚠️ Guardado ({h2(desfase.diaGuardado)} h día · {h2(desfase.nocheGuardada)} h noche{desfase.paradaGuardada > 0 ? ` · ${h2(desfase.paradaGuardada)} h parada` : ''}) ≠ tramos reales cerrados (☀️ {h2(desfase.diaReal)} h · 🌙 {h2(desfase.nocheReal)} h).
+                            </Text>
+                            {!locked ? (
+                              <TouchableOpacity
+                                onPress={() => restaurarDesdeTramosReales(m, dISO, desfase)}
+                                style={{ alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.sm, backgroundColor: '#D97706' }}
+                              >
+                                <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>
+                                  ↺ Usar tramos reales (☀️ {h2(desfase.diaReal)} h · 🌙 {h2(desfase.nocheReal)} h)
+                                </Text>
+                              </TouchableOpacity>
+                            ) : null}
+                          </View>
+                        );
+                      })()}
                       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, alignItems: 'center', marginTop: 2 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flex: 1, minWidth: 120 }}>
                           <Text style={{ color: colors.muted, fontSize: 11 }}>⏸ parada {(analistaMaqConHoras(b) || bloqueadoAnalista(stopped)) ? '🔒' : ''}</Text>

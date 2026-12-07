@@ -46,6 +46,7 @@ import {
 } from '../lib/jornadaPorMaquina';
 import { machineLabel } from '../lib/machineLabel';
 import { horasVivasTurno } from '../lib/hours';
+import { resumirTramosPorClave, detectarDesfaseConTramos } from '../lib/jornadaTramosReales';
 import {
   FiltroJornadaEquipo, MaquinaCatalogoJornada, acotarFiltroJornada, alcanceFiltroJornada, clasificacionDe,
   clasificacionesDisponibles, etiquetaMaquinaJornada, hayFiltroJornada, maquinasDisponibles, pasaFiltroJornada, sufijoArchivoFiltroJornada,
@@ -919,6 +920,7 @@ export default function ReportsScreen({ route }: any) {
   const [maqDias, setMaqDias] = useState<Set<string>>(new Set());
   const [maqDetalle, setMaqDetalle] = useState(true);
   const [maqAbierto, setMaqAbierto] = useState<string | null>(null);
+  const [roundsTramosAlerts, setRoundsTramosAlerts] = useState<string[]>([]);
   const toggleMaq = (id: string, label: string) =>
     setMaqSel((prev) => { const n = new Map(prev); n.has(id) ? n.delete(id) : n.set(id, label); return n; });
   // Al cerrar la vista previa se limpia todo: dejar un filtro puesto haría que
@@ -1283,9 +1285,11 @@ export default function ReportsScreen({ route }: any) {
     // más reciente del rango (machine_work_segments). Se muestra junto a la máquina.
     const segRows = await selectAllRows(
       'machine_work_segments',
-      'machinery_id, ended_at, close_reason, source, recorded_by',
+      'machinery_id, round_date, shift, hours, ended_at, close_reason, source, recorded_by',
       (q) => q.gte('round_date', fromArg).lte('round_date', toArg)
     );
+    const tramosMapa = resumirTramosPorClave((segRows ?? []) as any[]);
+    const alertasDesfase: string[] = [];
     const cierreMotivoById = new Map<string, { motivo: string; ms: number }>();
     // FINALIZADA POR: usuario que cerró (recorded_by del último tramo de cierre manual del rango).
     const cierreFinById = new Map<string, { id: string; ms: number }>();
@@ -1369,6 +1373,18 @@ export default function ReportsScreen({ route }: any) {
           else dd = horasVivasTurno({ bancado: dd, startMs, shift: 'day', nowMs });
         }
         const w = workedFromShifts(dd, nn, s, o);
+        const desf = detectarDesfaseConTramos({
+          dayHours: dd,
+          nightHours: nn,
+          stoppedHours: s,
+          overtimeHours: o,
+          tramos: tramosMapa.get(`${key}|${dateKey}`),
+        });
+        if (desf?.posibleSobreescrituraFija) {
+          alertasDesfase.push(
+            `${machineLabel({ code: a.machine, plate: a.plate, serial: a.serial, identifier: a.identifier }) || a.machine} (${fmtDMY(dateKey)}): guardado ${desf.diaGuardado}h día / ${desf.nocheGuardada}h noche${desf.paradaGuardada > 0 ? ` · ${desf.paradaGuardada}h parada` : ''}; tramos reales ${desf.diaReal}h día / ${desf.nocheReal}h noche`
+          );
+        }
         dayH += dd; nightH += nn; totalH += w;
         if (w > 0) days += 1; // solo jornadas con horas trabajadas > 0
         // Monto por ronda con SU precio efectivo (congelado o actual); así los cortes
@@ -1545,6 +1561,7 @@ export default function ReportsScreen({ route }: any) {
     setRoundsFiltroEq(alcanceFiltroJornada(filtroEq, nombreMaqPorId));
     setRoundGroupsEnc(listEnc);
     setRoundGroups(list);
+    setRoundsTramosAlerts(alertasDesfase);
     setLoading(false);
     setRoundsPreview(true);
   };
@@ -5961,6 +5978,22 @@ export default function ReportsScreen({ route }: any) {
               Ver `src/lib/jornadaPorMaquina.ts`. */}
           {roundGroups.length > 0 ? (
             <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, marginBottom: spacing.md, backgroundColor: colors.surfaceAlt }}>
+              {roundsTramosAlerts.length > 0 ? (
+                <View style={{ backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#F59E0B', borderRadius: radius.sm, padding: spacing.xs, marginBottom: spacing.sm, gap: 2 }}>
+                  <Text style={{ color: '#92400E', fontWeight: '800', fontSize: 11.5 }}>
+                    ⚠️ Se detectaron {roundsTramosAlerts.length} jornada(s) con turno fijo (6h/12h) que difiere de sus tramos de cierre manual anticipado:
+                  </Text>
+                  {roundsTramosAlerts.slice(0, 5).map((txt, idx) => (
+                    <Text key={idx} style={{ color: '#78350F', fontSize: 11 }}>• {txt}</Text>
+                  ))}
+                  {roundsTramosAlerts.length > 5 ? (
+                    <Text style={{ color: '#78350F', fontSize: 11 }}>…y {roundsTramosAlerts.length - 5} más.</Text>
+                  ) : null}
+                  <Text style={{ color: '#92400E', fontSize: 10.5, fontStyle: 'italic' }}>
+                    Entra a Control de Maquinaria y toca «↺ Usar tramos reales» en esos días para que el reporte y los pagos reflejen las horas exactas de Día y Noche.
+                  </Text>
+                </View>
+              ) : null}
               <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 15, marginBottom: 2 }}>🔎 Total por equipo</Text>
               <Text style={{ color: colors.muted, fontSize: 11, marginBottom: spacing.sm }}>
                 Busca una máquina y mira su total de horas{jornadaSoloHoras ? '' : ' y de dinero'}. No cambia
