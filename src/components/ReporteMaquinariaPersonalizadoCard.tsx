@@ -31,7 +31,7 @@ import { HistorialTodosPersonalizado } from './HistorialTodosPersonalizado';
 import { spacing, radius } from '../theme';
 import { selectAllRows } from '../lib/supabase';
 import { exportPdf, pdfDocument } from '../lib/pdf';
-import { caracasToday } from '../lib/caracasDay';
+import { caracasBusinessToday, caracasToday } from '../lib/caracasDay';
 import { norm } from '../lib/text';
 import { loadFuelByMachine } from '../lib/fuelPerMachine';
 import { cargarDatosUbicaciones } from '../lib/ubicacionesReporteDb';
@@ -41,6 +41,7 @@ import {
 } from '../lib/machineLiveStatus';
 import {
   FRENTES_MAQUINARIA,
+  FRENTES_VIAJES,
   listAsignacionesHasta,
   listFrentes,
 } from '../lib/camionViajes';
@@ -134,6 +135,9 @@ export function ReporteMaquinariaPersonalizadoCard() {
   const [empresaUnificada, setEmpresaUnificada] = useState('');
   const [empresaUnifBusca, setEmpresaUnifBusca] = useState('');
   const [empresasMaestras, setEmpresasMaestras] = useState<string[]>([]);
+  const [catalogoAbierto, setCatalogoAbierto] = useState(true);
+  const [filasListaAbierta, setFilasListaAbierta] = useState(true);
+  const [filaEditandoId, setFilaEditandoId] = useState<string | null>(null);
   const [mostrarTodasPastillas, setMostrarTodasPastillas] = useState(false);
   const [manuales, setManuales] = useState(0);
   const [confirmaVaciar, setConfirmaVaciar] = useState(false);
@@ -168,7 +172,8 @@ export function ReporteMaquinariaPersonalizadoCard() {
   const cargar = useCallback(async () => {
     setCargando(true); setError(null);
     try {
-      const [maqs, averias, averiaCatVivo, jornadaCat, inspByShift, vehs, frentesCat, frentesAsigs, empresasCat] = await Promise.all([
+      const hoyFrente = caracasBusinessToday();
+      const [maqs, averias, averiaCatVivo, jornadaCat, inspByShift, vehs, frentesMaqRes, frentesViajesRes, asigMaqRes, asigViajesRes, empresasCat] = await Promise.all([
         selectAllRows(
           'machinery',
           'id, code, marca, modelo, clasificacion, serial, plate, zona, location, encargado, operational, en_espera, active, transferida, weight_ton, length_m, width_m, height_m, last_horometro, company:company_id(name)',
@@ -190,17 +195,37 @@ export function ReporteMaquinariaPersonalizadoCard() {
         //    eso se puede leer, el taller sigue solo con la maquinaria.
         selectAllRows('vehicles', 'id, plate, name, brand, model, vehicle_type, clasificacion, serial, encargado, en_espera, active, company:company_id(name)')
           .catch(() => selectAllRows('vehicles', 'id, plate, brand, model, vehicle_type, active').catch(() => [] as any[])),
-        listFrentes(FRENTES_MAQUINARIA).catch(() => ({ frentes: [] as any[], missing: true })),
-        listAsignacionesHasta(caracasToday(), FRENTES_MAQUINARIA).catch(() => ({ asignaciones: [] as any[], missing: true })),
+        listFrentes(FRENTES_MAQUINARIA).catch(() => ({ frentes: [], missing: true })),
+        listFrentes(FRENTES_VIAJES).catch(() => ({ frentes: [], missing: true })),
+        listAsignacionesHasta(hoyFrente, FRENTES_MAQUINARIA).catch(() => ({ asignaciones: [], missing: true })),
+        listAsignacionesHasta(hoyFrente, FRENTES_VIAJES).catch(() => ({ asignaciones: [], missing: true })),
         selectAllRows('companies', 'id, name').catch(() => [] as any[]),
       ]);
-      const frentesPorId = new Map<string, string>((frentesCat?.frentes || []).map((fr) => [fr.id, limpio(fr.name)]));
-      const asigsVigentes = vigentesAlDia(frentesAsigs?.asignaciones || [], caracasToday());
+      const frentesCatMap = new Map<string, string>();
+      [...(frentesMaqRes?.frentes ?? []), ...(frentesViajesRes?.frentes ?? [])]
+        .filter((fr) => fr.activo)
+        .forEach((fr) => {
+          const nom = limpio(fr.nombre);
+          if (nom && !frentesCatMap.has(nom.toLowerCase())) frentesCatMap.set(nom.toLowerCase(), nom);
+        });
       const frentePorMaquina = new Map<string, string>();
-      asigsVigentes.forEach((asig) => {
-        const nomFr = frentesPorId.get(asig.frente_id);
-        if (nomFr) frentePorMaquina.set(String(asig.truck_id), nomFr);
-      });
+      // 1) Frentes de maquinaria (reporte de frentes)
+      for (const a of vigentesAlDia(asigMaqRes?.asignaciones ?? [], hoyFrente)) {
+        const nom = limpio(a.frenteNombre);
+        if (a.machineryId && nom) {
+          const canon = frentesCatMap.get(nom.toLowerCase()) ?? nom;
+          frentePorMaquina.set(String(a.machineryId), canon);
+        }
+      }
+      // 2) Respaldo desde Frentes de viajes de camiones
+      for (const a of vigentesAlDia(asigViajesRes?.asignaciones ?? [], hoyFrente)) {
+        const id = String(a.machineryId ?? '');
+        const nom = limpio(a.frenteNombre);
+        if (id && nom && !frentePorMaquina.has(id)) {
+          const canon = frentesCatMap.get(nom.toLowerCase()) ?? nom;
+          frentePorMaquina.set(id, canon);
+        }
+      }
       const nombresEmpMaestras = Array.from(
         new Set(((empresasCat as any[]) ?? []).map((e) => limpio(e.name)).filter(Boolean)),
       ).sort((a, b) => a.localeCompare(b, 'es'));
@@ -458,7 +483,13 @@ export function ReporteMaquinariaPersonalizadoCard() {
     if (campo === 'litros' || campo === 'cardinal' || campo === 'encargado') editados.current.add(`${id}|${campo}`);
     setFilas((prev) => prev.map((f) => (f.id === id ? { ...f, [campo]: valor } : f)));
   };
-  const agregarManual = () => { setManuales((n) => n + 1); setFilas((prev) => [...prev, filaVacia(`manual-${manuales + 1}`)]); };
+  const agregarManual = () => {
+    const nueva = filaVacia(`manual-${manuales + 1}`);
+    setManuales((n) => n + 1);
+    setFilas((prev) => [...prev, nueva]);
+    setFilasListaAbierta(true);
+    setFilaEditandoId(nueva.id);
+  };
   const vaciar = () => {
     if (!confirmaVaciar) { setConfirmaVaciar(true); setTimeout(() => setConfirmaVaciar(false), 3000); return; }
     setConfirmaVaciar(false); editados.current.clear(); setFilas([]);
@@ -1355,7 +1386,53 @@ export function ReporteMaquinariaPersonalizadoCard() {
       ) : null}
       {errorRango ? <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 12 }}>⚠️ {errorRango}</Text> : null}
 
-      {rotulo('🚜 AGREGAR MÁQUINAS Y VEHÍCULOS DEL CATÁLOGO (toca para meter o sacar)')}
+      {filasEfectivas.length > 0 ? (
+        <View style={{ flexDirection: esMovil ? 'column' : 'row', gap: spacing.xs, marginTop: spacing.sm, marginBottom: spacing.xs, padding: spacing.xs, borderRadius: radius.md, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}>
+          <TouchableOpacity
+            disabled={descargando || cargando || cargandoLitros || cargandoCardinal}
+            onPress={descargarPdf}
+            style={{ flex: esMovil ? 0 : 2, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.md, alignItems: 'center', backgroundColor: descargando || cargando || cargandoLitros || cargandoCardinal ? colors.border : colors.brand }}
+          >
+            <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 13 }}>
+              {descargando ? 'Armando el papel…' : `📄 Descargar PDF (${filasEfectivas.length} equipos)`}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            disabled={cargando || cargandoLitros || cargandoCardinal}
+            onPress={() => { void guardarActualEnHistorico('manual'); }}
+            style={{ flex: esMovil ? 0 : 1, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center', borderWidth: 1, borderColor: colors.brand, backgroundColor: colors.surface }}
+          >
+            <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12.5 }}>💾 Guardar en histórico</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
+
+      <TouchableOpacity
+        onPress={() => setCatalogoAbierto((v) => !v)}
+        style={{
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          marginTop: spacing.sm,
+          marginBottom: spacing.xs,
+          paddingHorizontal: spacing.sm,
+          paddingVertical: 8,
+          borderRadius: radius.md,
+          backgroundColor: colors.surfaceAlt,
+          borderWidth: 1,
+          borderColor: colors.border,
+        }}
+      >
+        <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 12.5, flex: 1 }}>
+          🚜 CATÁLOGO DE MÁQUINAS Y VEHÍCULOS ({coincidentes.length} disponibles · {filasEfectivas.length} en el papel)
+        </Text>
+        <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>
+          {catalogoAbierto ? '▲ Ocultar catálogo' : '▼ Abrir catálogo'}
+        </Text>
+      </TouchableOpacity>
+
+      {catalogoAbierto ? (
+        <>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.xs }}>
         {pastilla('f-todos', 'Todos', fuente === 'todos', () => setFuente('todos'))}
         {pastilla('f-maq', '🚜 Máquinas', fuente === 'maq', () => setFuente('maq'))}
@@ -1699,46 +1776,77 @@ export function ReporteMaquinariaPersonalizadoCard() {
           </TouchableOpacity>
         </View>
       ) : null}
+        </>
+      ) : null}
 
-      {filasEfectivas.length > 0 ? rotulo(`✏️ LAS ${filasEfectivas.length} FILA(S) DEL PAPEL (toca cualquier celda y corrígela)`) : null}
-      {filasEfectivas.map((f, i) => (
-        <View key={f.id} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, marginTop: spacing.xs, backgroundColor: colors.surfaceAlt }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 }}>
-            <Text style={{ color: colors.text, fontWeight: '900', fontSize: 13, flex: 1 }}>
-              {i + 1}. {esVehiculo(f.id) ? '🚗 ' : ''}{f.code || '(sin código)'} · Placa: {f.plate || 'S/P'}{f.empresa ? ` · ${f.empresa}` : ''}{f.encargado ? ` · 👤 ${f.encargado}` : ''}
+      {filasEfectivas.length > 0 ? (
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: spacing.sm, marginBottom: spacing.xs }}>
+          <Text style={{ color: colors.muted, fontWeight: '900', fontSize: 12 }}>
+            ✏️ LAS {filasEfectivas.length} FILA(S) DEL PAPEL (toca «✎ Editar» para corregir una)
+          </Text>
+          <TouchableOpacity
+            onPress={() => setFilasListaAbierta((v) => !v)}
+            style={{
+              paddingHorizontal: spacing.sm,
+              paddingVertical: 4,
+              borderRadius: radius.pill,
+              backgroundColor: colors.surfaceAlt,
+              borderWidth: 1,
+              borderColor: colors.border,
+            }}
+          >
+            <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>
+              {filasListaAbierta ? '▲ Ocultar lista del papel' : `▼ Ver lista (${filasEfectivas.length})`}
             </Text>
-            <View style={{ flexDirection: 'row', gap: spacing.xs }}>
+          </TouchableOpacity>
+        </View>
+      ) : null}
+      {filasListaAbierta ? filasEfectivas.map((f, i) => {
+        const editandoEsta = filaEditandoId === f.id;
+        return (
+        <View key={f.id} style={{ borderWidth: 1, borderColor: editandoEsta ? colors.brand : colors.border, borderRadius: radius.md, padding: spacing.sm, marginTop: spacing.xs, backgroundColor: colors.surfaceAlt }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, flex: 1 }}>
+              {i + 1}. {esVehiculo(f.id) ? '🚗 ' : ''}{f.code || '(sin código)'} · Placa: {f.plate || 'S/P'}{f.empresa ? ` · ${f.empresa}` : ''}{f.frente ? ` · ⛏️ ${f.frente}` : ''}{f.estado ? ` [${f.estado}]` : ''}
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
               {pastilla(`up${f.id}`, '↑', false, () => mover(i, -1))}
               {pastilla(`dn${f.id}`, '↓', false, () => mover(i, 1))}
+              {pastilla(`ed${f.id}`, editandoEsta ? '▲ Cerrar' : '✎ Editar', editandoEsta, () => setFilaEditandoId(editandoEsta ? null : f.id))}
               {pastilla(`rm${f.id}`, '✕ Quitar', false, () => quitar(f.id))}
             </View>
           </View>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs }}>
-            {campo(f, 'code', 'Código')}
-            {campo(f, 'marca', 'Marca')}
-            {campo(f, 'modelo', 'Modelo')}
-            {campo(f, 'clasificacion', 'Clasificación')}
-            {campo(f, 'serial', 'Serial')}
-            {campo(f, 'plate', 'Placa')}
-            {campo(f, 'empresa', 'Empresa')}
-            {campo(f, 'zona', 'Zona / ubicación')}
-            {campo(f, 'frente', '⛏️ Frente')}
-            {!opciones.sinCardinal ? campo(f, 'cardinal', '🧭 Este / Oeste') : null}
-            {!opciones.sinConsumo ? campo(f, 'litros', '⛽ Combustible (L)') : null}
-            {campo(f, 'encargado', 'Encargado')}
-            {campo(f, 'horometro', 'Horómetro')}
-            {campo(f, 'peso', 'Peso')}
-            {campo(f, 'medidas', 'Medidas')}
-            {campo(f, 'nota', 'Nota de la fila', 2)}
-          </View>
-          <Text style={{ color: colors.muted, fontSize: 10, fontWeight: '700', marginTop: spacing.xs }}>Estado (toca uno o escribe el tuyo)</Text>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: 2 }}>
-            {ESTADOS_PERSONALIZADO.map((e) => pastilla(`${f.id}-${e}`, e, f.estado === e, () => editar(f.id, 'estado', e)))}
-          </View>
-          <TextInput value={f.estado} onChangeText={(v) => editar(f.id, 'estado', v)} placeholder="Estado libre…" placeholderTextColor={colors.muted}
-            style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 8, paddingVertical: 5, color: colors.text, fontSize: 12, backgroundColor: colors.surface, marginTop: 4 }} />
+          {editandoEsta ? (
+            <>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs }}>
+                {campo(f, 'code', 'Código')}
+                {campo(f, 'marca', 'Marca')}
+                {campo(f, 'modelo', 'Modelo')}
+                {campo(f, 'clasificacion', 'Clasificación')}
+                {campo(f, 'serial', 'Serial')}
+                {campo(f, 'plate', 'Placa')}
+                {campo(f, 'empresa', 'Empresa')}
+                {campo(f, 'zona', 'Zona / ubicación')}
+                {campo(f, 'frente', '⛏️ Frente')}
+                {!opciones.sinCardinal ? campo(f, 'cardinal', '🧭 Este / Oeste') : null}
+                {!opciones.sinConsumo ? campo(f, 'litros', '⛽ Combustible (L)') : null}
+                {campo(f, 'encargado', 'Encargado')}
+                {campo(f, 'horometro', 'Horómetro')}
+                {campo(f, 'peso', 'Peso')}
+                {campo(f, 'medidas', 'Medidas')}
+                {campo(f, 'nota', 'Nota de la fila', 2)}
+              </View>
+              <Text style={{ color: colors.muted, fontSize: 10, fontWeight: '700', marginTop: spacing.xs }}>Estado (toca uno o escribe el tuyo)</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: 2 }}>
+                {ESTADOS_PERSONALIZADO.map((e) => pastilla(`${f.id}-${e}`, e, f.estado === e, () => editar(f.id, 'estado', e)))}
+              </View>
+              <TextInput value={f.estado} onChangeText={(v) => editar(f.id, 'estado', v)} placeholder="Estado libre…" placeholderTextColor={colors.muted}
+                style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 8, paddingVertical: 5, color: colors.text, fontSize: 12, backgroundColor: colors.surface, marginTop: 4 }} />
+            </>
+          ) : null}
         </View>
-      ))}
+      );
+      }) : null}
 
       {rotulo('🗂️ ¿CÓMO QUIERES AGRUPAR EL REPORTE EN EL PDF?')}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>

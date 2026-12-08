@@ -81,6 +81,8 @@ check(P.PASTILLAS_PERSONALIZADO.some((p) => p.key === 'sinFrente' && p.chip === 
 const card = leer('src/components/ReporteMaquinariaPersonalizadoCard.tsx');
 const manual = leer('src/screens/ManualScreen.tsx');
 check(card.includes('frentesCatalogoPersonalizado') && card.includes('Filtrar por frente'), 'Card integra filtro múltiple por frente');
+check(card.includes('FRENTES_VIAJES') && card.includes('a.machineryId') && card.includes('a.frenteNombre'), 'Card sincroniza frentes desde reporte de frentes y viajes de camiones');
+check(card.includes('catalogoAbierto') && card.includes('filasListaAbierta') && card.includes('filaEditandoId'), 'Card hace colapsables catálogo y filas del papel (edición individual)');
 check(card.includes('aplicarEmpresaUnificadaPersonalizado') && card.includes('Mostrar todas las máquinas a nombre de'), 'Card integra selector de empresa unificada');
 check(manual.includes('08/12/2026') && manual.includes('EMPRESA UNIFICADA EN REPORTE PERSONALIZADO'), 'ManualScreen documenta el cambio con fecha 08/12/2026');
 
