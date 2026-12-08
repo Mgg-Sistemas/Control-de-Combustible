@@ -915,3 +915,62 @@ export function resolverInfoMetodoPagoPorPagar(
     resumenCopiable: lineasCopia.join('\n'),
   };
 }
+
+/**
+ * Resuelve la trazabilidad al adjuntar/guardar un comprobante de pago en Por Pagar.
+ * Regla (08-dic-2026): se permite adjuntar comprobante y marcar como pagada incluso
+ * cuando la cuenta sigue esperando aprobación administrativa (pagos urgentes), dejando
+ * constancia explícita en el historial para su regularización posterior.
+ */
+export function resolverTrazabilidadComprobanteCxp(params: {
+  tipoCuenta: string;
+  aprobacionEstado: string;
+  requiereAprobacionPendiente?: boolean;
+  marcarPagada: boolean;
+  autor: string;
+  referencia: string;
+  metodo: string;
+  montoTexto: string;
+  nota?: string;
+}): {
+  permitido: boolean;
+  sinAprobacionPrevia: boolean;
+  tituloEvento: string;
+  detalleEvento: string;
+  mensajeExito: string;
+} {
+  const sinAprobacionPrevia =
+    params.tipoCuenta === 'por_pagar' &&
+    (params.aprobacionEstado === 'esperando_aprobacion' || Boolean(params.requiereAprobacionPendiente));
+  const refTxt = (params.referencia || '').trim() || 'S/Ref';
+  const metodoTxt = (params.metodo || '').trim() || 'Cuentas por Pagar';
+  const notaTxt = (params.nota || '').trim();
+
+  const tituloEvento = params.marcarPagada
+    ? sinAprobacionPrevia
+      ? `Cuenta marcada como PAGADA sin aprobación previa (urgencia) por ${params.autor} con comprobante (${refTxt})`
+      : `Cuenta marcada como PAGADA por ${params.autor} con comprobante (${refTxt})`
+    : sinAprobacionPrevia
+      ? `Comprobante de pago adjuntado sin aprobación previa por ${params.autor} (${refTxt})`
+      : `Comprobante de pago adjuntado por ${params.autor} (${refTxt})`;
+
+  const partesDetalle = [`Método: ${metodoTxt}`, `Monto: ${params.montoTexto}`];
+  if (sinAprobacionPrevia) partesDetalle.push('⚠️ Pendiente por regularizar aprobación administrativa');
+  if (notaTxt) partesDetalle.push(notaTxt);
+
+  const mensajeExito = params.marcarPagada
+    ? sinAprobacionPrevia
+      ? 'Comprobante guardado y cuenta marcada como PAGADA (pendiente de regularizar aprobación administrativa).'
+      : 'Comprobante(s) de pago guardado(s) y cuenta marcada como PAGADA (reflejado en Requerimientos).'
+    : sinAprobacionPrevia
+      ? 'Comprobante(s) de pago guardado(s) en la cuenta (pendiente de aprobación administrativa).'
+      : 'Comprobante(s) de pago guardado(s) en la cuenta.';
+
+  return {
+    permitido: true,
+    sinAprobacionPrevia,
+    tituloEvento,
+    detalleEvento: partesDetalle.join(' · '),
+    mensajeExito,
+  };
+}

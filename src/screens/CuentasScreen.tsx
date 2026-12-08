@@ -134,6 +134,7 @@ import {
   detectarDiasCreditoChip,
   toggleChipCondicionPago,
   inyectarCondicionesPagoEnNota,
+  resolverTrazabilidadComprobanteCxp,
   resolverCondicionesYNotaCuenta,
   resolverInfoMetodoPagoPorPagar,
   type ReciboPagoInfo,
@@ -356,6 +357,7 @@ type CuentaCalc = Cuenta & {
   notaLimpia: string;
   aprobacionEstado: 'esperando_aprobacion' | 'esperando_pago' | 'pagada' | 'no_aplica';
   aprobacionInfo: AprobacionCxpInfo | null;
+  requiereAprobacionPendiente?: boolean;
   esMayorAMil: boolean;
   traza: TrazabilidadPorPagar;
   infoPago: InfoMetodoPagoPorPagar;
@@ -418,6 +420,7 @@ function calcular(
     notaLimpia: condYNota.notaLimpia,
     aprobacionEstado: estadoAprobFinal,
     aprobacionInfo,
+    requiereAprobacionPendiente: c.tipo === 'por_pagar' && aprobacionEstado === 'esperando_aprobacion',
     esMayorAMil: monto >= 1000,
     traza,
     infoPago,
@@ -1522,13 +1525,20 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
 
   const guardarComprobanteDirecto = async () => {
     if (!comprobanteDe) return;
-    // 🔒 Una cuenta que espera aprobación no se da por pagada (30-oct-2026).
-    if (compMarcarPagada && (comprobanteDe as any).aprobacionEstado === 'esperando_aprobacion' && !puedeAprobarPagos) {
-      return toast.error('Esta cuenta espera aprobación: el aprobador designado debe aprobarla antes de marcarla pagada.');
-    }
     if (compArchivos.length === 0 && !compRef.trim() && !compNota.trim()) {
       return toast.error('Adjunta al menos una foto/PDF del comprobante o escribe el número de referencia.');
     }
+    const trazaComp = resolverTrazabilidadComprobanteCxp({
+      tipoCuenta: tipo,
+      aprobacionEstado: (comprobanteDe as any).aprobacionEstado || '',
+      requiereAprobacionPendiente: (comprobanteDe as any).requiereAprobacionPendiente,
+      marcarPagada: compMarcarPagada,
+      autor: miPerfil?.full_name || fullName || session?.user?.email || 'Tesorería',
+      referencia: compRef,
+      metodo: compMetodo,
+      montoTexto: usd(Number(comprobanteDe.monto) || 0),
+      nota: compNota,
+    });
     setGuardandoComp(true);
     try {
       const autor = miPerfil?.full_name || fullName || session?.user?.email || 'Tesorería';
@@ -1541,10 +1551,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         usuarioNombre: autor,
         usuarioId: uid,
         origen: 'por_pagar' as const,
-        titulo: compMarcarPagada
-          ? `Cuenta marcada como PAGADA por ${autor} con comprobante (${compRef.trim() || 'S/Ref'})`
-          : `Comprobante de pago adjuntado por ${autor} (${compRef.trim() || 'S/Ref'})`,
-        detalle: `Método: ${compMetodo.trim() || 'Cuentas por Pagar'} · Monto: ${usd(Number(comprobanteDe.monto) || 0)}${compNota.trim() ? ` · ${compNota.trim()}` : ''}`,
+        titulo: trazaComp.tituloEvento,
+        detalle: trazaComp.detalleEvento,
       };
       const notaActualizada = anexarEventoHistorial(
         inyectarReciboPagoEnNota(comprobanteDe.nota, {
@@ -1611,11 +1619,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
 
       setComprobanteDe(null);
       refetch();
-      toast.success(
-        compMarcarPagada
-          ? 'Comprobante(s) de pago guardado(s) y cuenta marcada como PAGADA (reflejado en Requerimientos).'
-          : 'Comprobante(s) de pago guardado(s) en la cuenta.'
-      );
+      toast.success(trazaComp.mensajeExito);
     } catch (e: any) {
       toast.error(e?.message || 'No se pudo guardar el comprobante de pago.');
     } finally {
@@ -1670,7 +1674,11 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     }
 
     refetch();
-    toast.success(`✅ Pago autorizado por ${aprobadorNombre}. Cuenta ahora en ⏳ Esperando Pago.`);
+    toast.success(
+      c.situacion === 'pagada'
+        ? `✅ Aprobación regularizada por ${aprobadorNombre}.`
+        : `✅ Pago autorizado por ${aprobadorNombre}. Cuenta ahora en ⏳ Esperando Pago.`
+    );
   };
 
   const autorizarPagoLote = async (cuentasParaAprobar: CuentaCalc[]) => {
@@ -4950,7 +4958,49 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                     ) : null}
                     <Pill label={st.label} {...toneSoft(colors, st.tone)} />
                   </View>
-                  {/* Estado gerencial de aprobación o espera de pago (solo en Por Pagar cuando sigue abierta) */}
+                  {/* Estado gerencial de aprobación o espera de pago (solo en Por Pagar cuando sigue abierta o pagada sin aprobación previa) */}
+                  {tipo === 'por_pagar' && !abiertas && c.situacion === 'pagada' && c.requiereAprobacionPendiente ? (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, marginTop: 4, width: '100%', maxWidth: '100%', minWidth: 0 }}>
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                          paddingHorizontal: 8,
+                          paddingVertical: 3,
+                          borderRadius: radius.sm,
+                          backgroundColor: colors.warningSoftBg,
+                          borderWidth: 1,
+                          borderColor: colors.warningSoftBorder,
+                          maxWidth: '100%',
+                          flexShrink: 1,
+                        }}
+                      >
+                        <Text style={{ color: colors.warningSoftText, fontSize: 11, fontWeight: '900', flexShrink: 1 }}>
+                          ⚠️ Pagada sin aprobación previa · Pendiente de {aprobadoresLabel}
+                        </Text>
+                      </View>
+                      {(puedeAprobarPagos || role === 'admin') ? (
+                        <TouchableOpacity
+                          onPress={() => autorizarPagoCuenta(c)}
+                          style={{
+                            backgroundColor: colors.successSoftBg,
+                            borderWidth: 1,
+                            borderColor: colors.successSoftBorder,
+                            borderRadius: radius.pill,
+                            paddingHorizontal: 10,
+                            paddingVertical: 4,
+                            maxWidth: '100%',
+                            flexShrink: 1,
+                          }}
+                        >
+                          <Text style={{ color: colors.successSoftText, fontSize: 11, fontWeight: '900', flexShrink: 1 }}>
+                            👔 Regularizar Aprobación
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+                  ) : null}
                   {tipo === 'por_pagar' && abiertas ? (
                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, marginTop: 4, width: '100%', maxWidth: '100%', minWidth: 0 }}>
                       {c.aprobacionEstado === 'esperando_aprobacion' ? (
