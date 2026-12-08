@@ -17,12 +17,12 @@ const WAKE_COOLDOWN_MS = 30_000;
  *  Trae TODAS las filas (pagina internamente en bloques de 1000; ver PAGE_SIZE arriba). */
 export function useTable<T = any>(
   table: string,
-  opts: { select?: string; orderBy?: string; ascending?: boolean; realtimeFrom?: string | string[] } = {}
+  opts: { select?: string; orderBy?: string; ascending?: boolean; realtimeFrom?: string | string[]; enabled?: boolean } = {}
 ) {
   // Por defecto ASCENDENTE (A→Z): todo el sistema muestra las listas en orden
   // alfabético salvo que la pantalla pida explícitamente lo contrario (p. ej. los
   // logs cronológicos usan `ascending: false` para mostrar lo más reciente primero).
-  const { select = '*', orderBy, ascending = true, realtimeFrom } = opts;
+  const { select = '*', orderBy, ascending = true, realtimeFrom, enabled = true } = opts;
   const [data, setData] = useState<T[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -31,6 +31,12 @@ export function useTable<T = any>(
   // `silent`: recarga SIN mostrar "Cargando…" (para refrescos en tiempo real y tras
   //  guardar). Evita que la lista parpadee/re-renderice en cada cambio → app más fluida.
   const fetch = useCallback(async (silent = false) => {
+    if (!enabled) {
+      setData([]);
+      setLoading(false);
+      setError(null);
+      return;
+    }
     if (!isSupabaseConfigured) {
       setLoading(false);
       setError('Supabase no está configurado.');
@@ -62,7 +68,7 @@ export function useTable<T = any>(
       setError(null);
     }
     if (!silent) setLoading(false);
-  }, [table, select, orderBy, ascending]);
+  }, [table, select, orderBy, ascending, enabled]);
 
   useEffect(() => {
     fetch(); // primera carga: sí muestra "Cargando…"
@@ -75,7 +81,7 @@ export function useTable<T = any>(
   // recuperar INTERNET; y OPTIMIZA saltándose refrescos mientras la pestaña está oculta.
   const sourcesKey = Array.isArray(realtimeFrom) ? realtimeFrom.join(',') : realtimeFrom ?? table;
   useEffect(() => {
-    if (!isSupabaseConfigured) return;
+    if (!enabled || !isSupabaseConfigured) return;
     const sources = sourcesKey.split(',');
     const g: any = globalThis as any;
     const doc = g.document;

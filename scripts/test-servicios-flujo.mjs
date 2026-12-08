@@ -85,6 +85,14 @@ check(
   srv.includes('Anular envío') && srv.includes('puedeOperacionesEditarServicio'),
   'ServiciosTab modo operaciones permite anular/editar solo mientras no se haya aprobado',
 );
+check(
+  srv.includes('esOperaciones ? View : Screen') && srv.includes('enabled: !esOperaciones'),
+  'ServiciosTab modo operaciones evita el doble Screen/ScrollView y apaga consultas masivas innecesarias',
+);
+check(
+  mant.includes("tab !== 'servicios_externos'") && !mant.includes('<ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: spacing.sm }}'),
+  'MantenimientoMaquinariaScreen envuelve sus pestañas con flexWrap y oculta bloques de averías en Servicios Externos',
+);
 
 console.log(`test-servicios-flujo: ${ok} checks ok${fallas.length ? `, ${fallas.length} fallas` : ''}`);
 if (fallas.length) {

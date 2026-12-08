@@ -1328,7 +1328,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
           TouchableOpacity con flex:1 no se encoge por debajo del ancho de su propio
           texto salvo que además tenga minWidth:0). Aquí cada pestaña conserva su ancho
           natural y legible, y la fila entera se desliza si no cabe. */}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: spacing.sm }} contentContainerStyle={{ flexDirection: 'row', gap: spacing.xs }}>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm }}>
         {/* SERVICIO ya NO tiene "🔧 En reparación": el cliente pidió sacar el circuito
             de "enviado a reparar" de este módulo — acá se atiende la avería y, si se
             arregla, queda el registro en el Historial. MANTENIMIENTO conserva su
@@ -1344,7 +1344,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
             </TouchableOpacity>
           );
         })}
-      </ScrollView>
+      </View>
 
       {notice ? (
         <TouchableOpacity onPress={() => setNotice(null)} style={{ marginBottom: spacing.sm }}>
@@ -1358,7 +1358,7 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
       {/* ── PARADAS viejas: "MÁQUINA PARADA" pendiente hace más de 4h sin que nadie la
           resuelva. Va solo en SERVICIO: una parada es una máquina caída, no un
           mantenimiento programado. ── */}
-      {esServicio && paradasStale.length > 0 ? (
+      {esServicio && tab !== 'servicios_externos' && paradasStale.length > 0 ? (
         <TouchableOpacity activeOpacity={0.8} onPress={() => setParadasOpen((v) => !v)} style={{ marginBottom: spacing.sm }}>
           <View style={{ backgroundColor: colors.dangerSoftBg, borderLeftWidth: 4, borderLeftColor: colors.danger, borderRadius: radius.md, padding: spacing.md }}>
             <Text style={{ color: colors.dangerSoftText, fontWeight: '800', fontSize: 13 }}>🔴 {paradasStale.length} máquina(s) parada(s) hace más de {PARADA_STALE_HOURS}h sin resolver {paradasOpen ? '▾' : '▸'}</Text>
@@ -1403,25 +1403,27 @@ export function TallerMaquinariaScreen({ seccion }: { seccion: Seccion }) {
           llega por radio o el QR está roto. El "Enviar a reparación" que vivía acá se
           quitó: en Servicio ya no se manda nada al taller.
           En MANTENIMIENTO el único envío al taller es el preventivo y sigue igual. */}
-      <View style={{ flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.sm }}>
-        {esServicio ? (
-          <TouchableOpacity onPress={() => setScanOpen(true)} style={{ flex: 1, minWidth: 0, backgroundColor: colors.brand, borderRadius: radius.md, padding: spacing.md, alignItems: 'center' }}>
-            <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 13, textAlign: 'center' }}>📷 Escanear · reportar avería</Text>
-          </TouchableOpacity>
-        ) : null}
-        {/* Registrar/corregir a mano pide ESCRITURA: quien solo tiene lectura mira el
-            módulo pero no carga averías (mismo criterio que el resto de la app). */}
-        {esServicio && canWrite ? (
-          <TouchableOpacity onPress={() => { setPickerQ(''); setPickerOpen(true); }} style={{ flex: 1, minWidth: 0, backgroundColor: colors.accent, borderRadius: radius.md, padding: spacing.md, alignItems: 'center' }}>
-            <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 13, textAlign: 'center' }}>➕ Registrar avería</Text>
-          </TouchableOpacity>
-        ) : null}
-        {!esServicio ? (
-          <TouchableOpacity onPress={() => { setPickerQ(''); setPickerOpen(true); }} style={{ flex: 1, minWidth: 0, backgroundColor: colors.accent, borderRadius: radius.md, padding: spacing.md, alignItems: 'center' }}>
-            <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 13, textAlign: 'center' }}>🧰 Enviar a mantenimiento</Text>
-          </TouchableOpacity>
-        ) : null}
-      </View>
+      {tab !== 'servicios_externos' ? (
+        <View style={{ flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.sm }}>
+          {esServicio ? (
+            <TouchableOpacity onPress={() => setScanOpen(true)} style={{ flex: 1, minWidth: 0, backgroundColor: colors.brand, borderRadius: radius.md, padding: spacing.md, alignItems: 'center' }}>
+              <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 13, textAlign: 'center' }}>📷 Escanear · reportar avería</Text>
+            </TouchableOpacity>
+          ) : null}
+          {/* Registrar/corregir a mano pide ESCRITURA: quien solo tiene lectura mira el
+              módulo pero no carga averías (mismo criterio que el resto de la app). */}
+          {esServicio && canWrite ? (
+            <TouchableOpacity onPress={() => { setPickerQ(''); setPickerOpen(true); }} style={{ flex: 1, minWidth: 0, backgroundColor: colors.accent, borderRadius: radius.md, padding: spacing.md, alignItems: 'center' }}>
+              <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 13, textAlign: 'center' }}>➕ Registrar avería</Text>
+            </TouchableOpacity>
+          ) : null}
+          {!esServicio ? (
+            <TouchableOpacity onPress={() => { setPickerQ(''); setPickerOpen(true); }} style={{ flex: 1, minWidth: 0, backgroundColor: colors.accent, borderRadius: radius.md, padding: spacing.md, alignItems: 'center' }}>
+              <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 13, textAlign: 'center' }}>🧰 Enviar a mantenimiento</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      ) : null}
 
       {tab !== 'servicios_externos' ? (
         <>

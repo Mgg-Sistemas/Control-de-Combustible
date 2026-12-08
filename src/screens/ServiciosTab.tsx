@@ -12,11 +12,12 @@
 // al editar) con Cuentas por Pagar (`public.cuentas`), mostrando en vivo el
 // estado de pago (Pendiente / Abonado / Pagado).
 // ============================================================================
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View, Text, TouchableOpacity, TextInput, Modal, ScrollView, Image, Linking, Platform } from 'react-native';
 import { Screen, Card, SectionTitle, EmptyState, Loading, ExpandableCard, AccordionGroup } from '../components/ui';
 import { ConfigBanner } from '../components/ConfigBanner';
 import { supabase } from '../lib/supabase';
+import { subscribeRealtime } from '../lib/realtimeBus';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
@@ -197,11 +198,78 @@ export function ServiciosTab({
   const [filtroFacturaSrv, setFiltroFacturaSrv] = useState<FiltroFacturaServicio>('todas');
   const [detalleSrvId, setDetalleSrvId] = useState<string | null>(null);
 
-  const { data: serviciosRaw, loading, refetch } = useTable<ServicioRecord>('servicios', {
+  const { data: serviciosTbl, loading: loadingTbl, refetch: refetchTbl } = useTable<ServicioRecord>('servicios', {
     orderBy: 'created_at',
     ascending: false,
     realtimeFrom: 'servicios',
+    enabled: !esOperaciones,
   });
+  const [opServicios, setOpServicios] = useState<ServicioRecord[]>([]);
+  const [opCuentas, setOpCuentas] = useState<Cuenta[]>([]);
+  const [opAbonos, setOpAbonos] = useState<CuentaAbono[]>([]);
+  const [opLoading, setOpLoading] = useState(esOperaciones);
+  const [opError, setOpError] = useState<string | null>(null);
+
+  const cargarOperaciones = useCallback(async (silent = false) => {
+    if (!esOperaciones) return;
+    if (!silent) setOpLoading(true);
+    const { data: srvs, error: srvErr } = await supabase
+      .from('servicios')
+      .select('*')
+      .eq('origen_area', 'operaciones')
+      .order('created_at', { ascending: false })
+      .limit(500);
+    if (srvErr) {
+      setOpError(srvErr.message);
+      setOpLoading(false);
+      return;
+    }
+    const lista = (srvs ?? []) as ServicioRecord[];
+    setOpServicios(lista);
+    setOpError(null);
+    const ids = lista.map((s) => s.id).filter(Boolean);
+    if (ids.length > 0) {
+      const { data: ctas } = await supabase
+        .from('cuentas')
+        .select('*')
+        .eq('tipo', 'por_pagar')
+        .in('servicio_id', ids);
+      const ctasList = (ctas ?? []) as Cuenta[];
+      setOpCuentas(ctasList);
+      const ctaIds = ctasList.map((c) => c.id).filter(Boolean);
+      if (ctaIds.length > 0) {
+        const { data: abs } = await supabase.from('cuenta_abonos').select('*').in('cuenta_id', ctaIds);
+        setOpAbonos((abs ?? []) as CuentaAbono[]);
+      } else {
+        setOpAbonos([]);
+      }
+    } else {
+      setOpCuentas([]);
+      setOpAbonos([]);
+    }
+    setOpLoading(false);
+  }, [esOperaciones]);
+
+  useEffect(() => {
+    if (!esOperaciones) return;
+    void cargarOperaciones(false);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const unsub = subscribeRealtime(['servicios', 'cuentas', 'cuenta_abonos'], () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => { void cargarOperaciones(true); }, 450);
+    });
+    return () => {
+      if (timer) clearTimeout(timer);
+      unsub();
+    };
+  }, [esOperaciones, cargarOperaciones]);
+
+  const serviciosRaw = esOperaciones ? opServicios : serviciosTbl;
+  const loading = esOperaciones ? opLoading : loadingTbl;
+  const refetch = useCallback(
+    () => (esOperaciones ? cargarOperaciones(true) : refetchTbl()),
+    [esOperaciones, cargarOperaciones, refetchTbl],
+  );
   const servicios = useMemo(
     () =>
       serviciosRaw.filter((s) => {
@@ -224,9 +292,15 @@ export function ServiciosTab({
     orderBy: 'code',
   });
   const { data: vehicles, refetch: refetchVehicles } = useTable<Vehicle>('vehicles', { orderBy: 'plate' });
-  const { data: invItems } = useTable<Inv>('inventory_items', { select: 'id, name, unit', orderBy: 'name' });
-  const { data: cuentas, refetch: refetchCuentas } = useTable<Cuenta>('cuentas', { orderBy: 'created_at', ascending: false, realtimeFrom: 'cuentas' });
-  const { data: abonos } = useTable<CuentaAbono>('cuenta_abonos');
+  const { data: invItems } = useTable<Inv>('inventory_items', { select: 'id, name, unit', orderBy: 'name', enabled: !esOperaciones });
+  const { data: cuentasTbl, refetch: refetchCuentasTbl } = useTable<Cuenta>('cuentas', { orderBy: 'created_at', ascending: false, realtimeFrom: 'cuentas', enabled: !esOperaciones });
+  const { data: abonosTbl } = useTable<CuentaAbono>('cuenta_abonos', { enabled: !esOperaciones });
+  const cuentas = esOperaciones ? opCuentas : cuentasTbl;
+  const abonos = esOperaciones ? opAbonos : abonosTbl;
+  const refetchCuentas = useCallback(
+    () => (esOperaciones ? cargarOperaciones(true) : refetchCuentasTbl()),
+    [esOperaciones, cargarOperaciones, refetchCuentasTbl],
+  );
 
   const indiceFacturas = useMemo(
     () => construirIndiceFacturasServicios(servicios, cuentas),
@@ -1259,9 +1333,16 @@ export function ServiciosTab({
     />
   );
 
+  const Contenedor = esOperaciones ? View : Screen;
+
   return (
-    <Screen>
+    <Contenedor style={esOperaciones ? { gap: spacing.xs } : undefined}>
       {!esOperaciones ? <ConfigBanner /> : null}
+      {esOperaciones && opError ? (
+        <Card>
+          <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 12 }}>⚠️ No se pudieron cargar los servicios: {opError}</Text>
+        </Card>
+      ) : null}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
         <SectionTitle>{esOperaciones ? '💳 Servicios y Repuestos Externos' : '🧰 Servicios y Mano de Obra'}</SectionTitle>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
@@ -3191,6 +3272,6 @@ export function ServiciosTab({
           </View>
         </View>
       </Modal>
-    </Screen>
+    </Contenedor>
   );
 }
