@@ -150,6 +150,44 @@ export function coincideBusquedaPeriodo(
   return norm(texto).includes(nq);
 }
 
+/** Orden estándar de períodos: primero sort_order manual ascendente (null=0), luego created_at descendente. */
+export function ordenarPeriodos(periodos: ReadonlyArray<StaffPayPeriod>): StaffPayPeriod[] {
+  return periodos.slice().sort((a, b) => {
+    const sa = a.sort_order ?? 0;
+    const sb = b.sort_order ?? 0;
+    if (sa !== sb) return sa - sb;
+    return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+  });
+}
+
+/**
+ * Calcula los nuevos `sort_order` (10, 20, 30...) al subir o bajar un período dentro de una lista.
+ * Devuelve únicamente los períodos cuyo `sort_order` cambió para minimizar escrituras en BD.
+ */
+export function reordenarListaPeriodos(
+  lista: ReadonlyArray<StaffPayPeriod>,
+  periodId: string,
+  direccion: 'subir' | 'bajar',
+): Array<{ id: string; sort_order: number }> {
+  const idx = lista.findIndex((p) => p.id === periodId);
+  if (idx < 0) return [];
+  const targetIdx = direccion === 'subir' ? idx - 1 : idx + 1;
+  if (targetIdx < 0 || targetIdx >= lista.length) return [];
+
+  const reordenada = lista.slice();
+  const [moved] = reordenada.splice(idx, 1);
+  reordenada.splice(targetIdx, 0, moved);
+
+  const cambios: Array<{ id: string; sort_order: number }> = [];
+  reordenada.forEach((p, i) => {
+    const nuevo = (i + 1) * 10;
+    if ((p.sort_order ?? null) !== nuevo) {
+      cambios.push({ id: p.id, sort_order: nuevo });
+    }
+  });
+  return cambios;
+}
+
 /** Orden estándar de carpetas activas: sort_order ascendente, luego las más recientes primero. */
 export function ordenarCarpetasActivas(folders: ReadonlyArray<StaffPayFolder>): StaffPayFolder[] {
   return folders
@@ -200,7 +238,7 @@ export function agruparPeriodosPorCarpetas(opts: {
   const carpetas: GrupoCarpeta[] = [];
   if (filtroVista !== 'sueltos') {
     for (const f of activas) {
-      const todosDeCarpeta = periodosPorCarpeta.get(f.id) ?? [];
+      const todosDeCarpeta = ordenarPeriodos(periodosPorCarpeta.get(f.id) ?? []);
       const matchNombreCarpeta = Boolean(nq && norm(f.name).includes(nq));
       const mostrados = !nq || matchNombreCarpeta
         ? todosDeCarpeta
@@ -219,7 +257,7 @@ export function agruparPeriodosPorCarpetas(opts: {
 
   const sueltos = filtroVista === 'carpetas'
     ? []
-    : allSueltos.filter((p) => coincideBusquedaPeriodo(p, nq, '', companyName(p.company_id)));
+    : ordenarPeriodos(allSueltos.filter((p) => coincideBusquedaPeriodo(p, nq, '', companyName(p.company_id))));
 
   return {
     carpetas,

@@ -523,6 +523,8 @@ export interface StaffPayPeriod {
   company_id: string | null;
   /** Carpeta opcional donde está agrupado el período (null = período suelto). */
   folder_id?: string | null;
+  /** Orden manual dentro de su carpeta o en períodos sueltos (menor = más arriba; null = 0, más reciente arriba). */
+  sort_order?: number | null;
   name: string;
   period_type: 'dia' | 'semana' | 'quincena'; // rango de fechas del período
   date_from: string;

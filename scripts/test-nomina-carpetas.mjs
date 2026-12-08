@@ -237,6 +237,42 @@ const resSoloSueltos = C.agruparPeriodosPorCarpetas({
 eq(resSoloSueltos.carpetas.length, 0, 'filtro sueltos no renderiza carpetas');
 eq(resSoloSueltos.sueltos.length, 2, 'filtro sueltos muestra los 2 sueltos');
 
+// ── 3b) Orden manual de nóminas (`sort_order`) ──
+const car1 = { id: 'c-nov4', name: 'CARBOZULIA 4TA NOV', created_at: '2026-11-30T10:00:00Z', sort_order: null };
+const car2 = { id: 'c-nov3', name: 'CARBOZULIA 3ERA NOV', created_at: '2026-11-23T10:00:00Z', sort_order: null };
+const carOctTarde = { id: 'c-oct-viat', name: 'CARBOZULIA VIATICOS OCTUBRE', created_at: '2026-12-08T09:46:00Z', sort_order: null };
+const ordenInicial = C.ordenarPeriodos([car2, car1, carOctTarde]);
+eq(ordenInicial.map((x) => x.id), ['c-oct-viat', 'c-nov4', 'c-nov3'], 'sin orden manual, la recién creada sale arriba');
+
+const cambios1 = C.reordenarListaPeriodos(ordenInicial, 'c-oct-viat', 'bajar');
+eq(cambios1, [
+  { id: 'c-nov4', sort_order: 10 },
+  { id: 'c-oct-viat', sort_order: 20 },
+  { id: 'c-nov3', sort_order: 30 },
+], 'bajar viáticos de octubre asigna sort_order 10, 20, 30');
+
+const conOrden1 = ordenInicial.map((p) => {
+  const c = cambios1.find((x) => x.id === p.id);
+  return c ? { ...p, sort_order: c.sort_order } : p;
+});
+const ordenTrasPaso1 = C.ordenarPeriodos(conOrden1);
+eq(ordenTrasPaso1.map((x) => x.id), ['c-nov4', 'c-oct-viat', 'c-nov3'], 'viáticos pasa debajo de 4ta nov');
+
+const cambios2 = C.reordenarListaPeriodos(ordenTrasPaso1, 'c-oct-viat', 'bajar');
+eq(cambios2, [
+  { id: 'c-nov3', sort_order: 20 },
+  { id: 'c-oct-viat', sort_order: 30 },
+], 'segundo bajar actualiza solo los 2 renglones intercambiados');
+
+eq(C.reordenarListaPeriodos(ordenTrasPaso1, 'c-nov4', 'subir'), [], 'subir el primero no hace cambios');
+eq(C.reordenarListaPeriodos(ordenTrasPaso1, 'c-nov3', 'bajar'), [], 'bajar el último no hace cambios');
+
+const conOrdenFinal = ordenTrasPaso1.map((p) => {
+  const c = cambios2.find((x) => x.id === p.id);
+  return c ? { ...p, sort_order: c.sort_order } : p;
+});
+eq(C.ordenarPeriodos(conOrdenFinal).map((x) => x.id), ['c-nov4', 'c-nov3', 'c-oct-viat'], 'viáticos de octubre queda ubicado en octubre al final');
+
 // ── 4) Verificación estática en pantalla, tipos, auditoría y manual ──
 const pantalla = leer('src/screens/PagoPersonalScreen.tsx');
 const typesTs = leer('src/types/database.ts');
@@ -244,10 +280,18 @@ const auditMod = leer('src/lib/auditModulos.ts');
 const auditScr = leer('src/screens/AuditScreen.tsx');
 const manual = leer('src/screens/ManualScreen.tsx');
 
-check(typesTs.includes('export interface StaffPayFolder') && typesTs.includes('folder_id?: string | null;'), 'database.ts define StaffPayFolder y folder_id en StaffPayPeriod');
+check(typesTs.includes('export interface StaffPayFolder') && typesTs.includes('folder_id?: string | null;') && typesTs.includes('sort_order?: number | null;'), 'database.ts define StaffPayFolder, folder_id y sort_order en StaffPayPeriod');
 check(auditMod.includes("staff_pay_folders: 'nomina'"), 'auditModulos.ts registra staff_pay_folders en nomina');
 check(auditScr.includes("staff_pay_folders: 'Carpeta de nómina'"), 'AuditScreen.tsx muestra etiqueta legible para carpetas de nómina');
-check(manual.includes('08/12/2026') && manual.includes('CARPETAS / GRUPOS DE PERÍODOS EN NÓMINA'), 'ManualScreen.tsx documenta las carpetas de nómina con fecha 08/12/2026');
+check(manual.includes('08/12/2026') && manual.includes('CARPETAS / GRUPOS Y ORDEN MANUAL DE PERÍODOS EN NÓMINA'), 'ManualScreen.tsx documenta las carpetas y orden manual con fecha 08/12/2026');
+check(
+  pantalla.includes('moverOrdenPeriodo') &&
+    pantalla.includes('reordenarListaPeriodos') &&
+    pantalla.includes('▲ Subir') &&
+    pantalla.includes('▼ Bajar') &&
+    pantalla.includes('↕️ Ordenar'),
+  'PagoPersonalScreen integra modo Ordenar manual con ▲ Subir / ▼ Bajar',
+);
 
 check(
   pantalla.includes("useTable<StaffPayFolder>('staff_pay_folders'") &&

@@ -34,6 +34,7 @@ import {
   agruparPeriodosPorCarpetas,
   limpioNombreCarpeta,
   ordenarCarpetasActivas,
+  reordenarListaPeriodos,
   validarNombreCarpeta,
 } from '../lib/nominaCarpetas';
 import { useTable } from '../hooks/useTable';
@@ -241,6 +242,8 @@ export default function PagoPersonalScreen() {
   const [sueltosExpanded, setSueltosExpanded] = useState(true);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedPeriodIds, setSelectedPeriodIds] = useState<Set<string>>(new Set());
+  const [sortMode, setSortMode] = useState(false);
+  const [sortingBusy, setSortingBusy] = useState(false);
 
   // Crear / editar / archivar carpetas de períodos
   const [folderModalOpen, setFolderModalOpen] = useState(false);
@@ -1823,19 +1826,55 @@ export default function PagoPersonalScreen() {
     dias: parseNum(eDias), dias_noche: parseNum(eDiasNoche), horas: parseNum(eHoras), semanas: parseNum(eSemanas), bonos: eBonos, deducciones: eDed,
   } : null;
 
+  const moverOrdenPeriodo = async (
+    listaGrupo: ReadonlyArray<StaffPayPeriod>,
+    periodId: string,
+    direccion: 'subir' | 'bajar',
+  ) => {
+    const cambios = reordenarListaPeriodos(listaGrupo, periodId, direccion);
+    if (cambios.length === 0) return;
+    setSortingBusy(true);
+    const results = await Promise.all(
+      cambios.map((c) =>
+        supabase
+          .from('staff_pay_periods')
+          .update({ sort_order: c.sort_order })
+          .eq('id', c.id)
+          .select('id'),
+      ),
+    );
+    setSortingBusy(false);
+    const errRes = results.find((r) => r.error);
+    if (errRes?.error) {
+      toast.error('No se pudo guardar el orden: ' + errRes.error.message);
+      return;
+    }
+    const sinFilas = results.find((r) => !r.data || r.data.length === 0);
+    if (sinFilas) {
+      toast.error('No tienes permiso para reordenar estas nóminas.');
+      return;
+    }
+    await refetch();
+  };
+
   // Renderiza una tarjeta de período (tanto dentro de una carpeta como en "Períodos sueltos").
-  // Se llama como función `{renderPeriodCard(p)}` (no como `<PeriodCard/>`) para evitar remontar al escribir.
-  const renderPeriodCard = (p: StaffPayPeriod) => {
+  // Se llama como función `{renderPeriodCard(p, lista, idx)}` (no como `<PeriodCard/>`) para evitar remontar al escribir.
+  const renderPeriodCard = (p: StaffPayPeriod, listaGrupo: ReadonlyArray<StaffPayPeriod> = [], idxGrupo = 0) => {
     const st = PAGO_STATUS_META[p.status] ?? PAGO_STATUS_META.borrador;
     const tasaP = tasaDePeriodo(p);
     const isSel = selectedPeriodIds.has(p.id);
     const fActual = p.folder_id ? folderById.get(p.folder_id) : null;
     const enCarpetaActiva = Boolean(fActual && !fActual.archived);
+    const esPrimero = idxGrupo <= 0;
+    const esUltimo = idxGrupo >= listaGrupo.length - 1;
     return (
       <TouchableOpacity
         key={p.id}
-        activeOpacity={0.7}
-        onPress={() => (selectMode ? toggleSelectPeriod(p.id) : openDetail(p))}
+        activeOpacity={sortMode ? 1 : 0.7}
+        onPress={() => {
+          if (selectMode) toggleSelectPeriod(p.id);
+          else if (!sortMode) openDetail(p);
+        }}
       >
         <Card style={selectMode && isSel ? { borderWidth: 2, borderColor: colors.primary } : undefined}>
           <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm }}>
@@ -1883,7 +1922,49 @@ export default function PagoPersonalScreen() {
                   ) : null}
                 </View>
               </View>
-              {puedeTarifa && !selectMode ? (
+              {puedeTarifa && sortMode && !selectMode ? (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+                  <TouchableOpacity
+                    disabled={sortingBusy || esPrimero}
+                    onPress={() => moverOrdenPeriodo(listaGrupo, p.id, 'subir')}
+                    style={{
+                      flex: 1,
+                      minWidth: 100,
+                      paddingVertical: 7,
+                      borderRadius: radius.md,
+                      alignItems: 'center',
+                      backgroundColor: esPrimero ? colors.surfaceAlt : colors.primary + '1C',
+                      borderWidth: 1,
+                      borderColor: esPrimero ? colors.border : colors.primary,
+                      opacity: esPrimero || sortingBusy ? 0.45 : 1,
+                    }}
+                  >
+                    <Text style={{ color: esPrimero ? colors.muted : colors.brandText, fontWeight: '800', fontSize: 12.5 }}>
+                      ▲ Subir
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    disabled={sortingBusy || esUltimo}
+                    onPress={() => moverOrdenPeriodo(listaGrupo, p.id, 'bajar')}
+                    style={{
+                      flex: 1,
+                      minWidth: 100,
+                      paddingVertical: 7,
+                      borderRadius: radius.md,
+                      alignItems: 'center',
+                      backgroundColor: esUltimo ? colors.surfaceAlt : colors.primary + '1C',
+                      borderWidth: 1,
+                      borderColor: esUltimo ? colors.border : colors.primary,
+                      opacity: esUltimo || sortingBusy ? 0.45 : 1,
+                    }}
+                  >
+                    <Text style={{ color: esUltimo ? colors.muted : colors.brandText, fontWeight: '800', fontSize: 12.5 }}>
+                      ▼ Bajar
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+              {puedeTarifa && !selectMode && !sortMode ? (
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
                   <TouchableOpacity
                     onPress={() => abrirMoverPeriodos([p.id])}
@@ -2067,6 +2148,7 @@ export default function PagoPersonalScreen() {
                         setSelectMode(false);
                         setSelectedPeriodIds(new Set());
                       } else {
+                        setSortMode(false);
                         setSelectMode(true);
                         setExpandedFolders(new Set(activeFolders.map((f) => f.id)));
                         setSueltosExpanded(true);
@@ -2083,6 +2165,33 @@ export default function PagoPersonalScreen() {
                   >
                     <Text style={{ color: selectMode ? colors.warningSoftText : colors.text, fontWeight: '800', fontSize: 12.5 }}>
                       {selectMode ? '✕ Cancelar selección' : '☑️ Agrupar períodos'}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+                {periods.length > 1 ? (
+                  <TouchableOpacity
+                    onPress={() => {
+                      if (sortMode) {
+                        setSortMode(false);
+                      } else {
+                        setSelectMode(false);
+                        setSelectedPeriodIds(new Set());
+                        setSortMode(true);
+                        setExpandedFolders(new Set(activeFolders.map((f) => f.id)));
+                        setSueltosExpanded(true);
+                      }
+                    }}
+                    style={{
+                      paddingHorizontal: spacing.md,
+                      paddingVertical: spacing.xs,
+                      borderRadius: radius.pill,
+                      backgroundColor: sortMode ? colors.primary : colors.surfaceAlt,
+                      borderWidth: 1,
+                      borderColor: sortMode ? colors.primary : colors.border,
+                    }}
+                  >
+                    <Text style={{ color: sortMode ? colors.primaryContrast : colors.text, fontWeight: '800', fontSize: 12.5 }}>
+                      {sortMode ? '✓ Listo ordenando' : '↕️ Ordenar'}
                     </Text>
                   </TouchableOpacity>
                 ) : null}
@@ -2104,6 +2213,29 @@ export default function PagoPersonalScreen() {
               </>
             ) : null}
           </View>
+
+          {/* Barra activa de modo ordenar */}
+          {sortMode ? (
+            <View
+              style={{
+                backgroundColor: colors.primary + '16',
+                borderWidth: 1,
+                borderColor: colors.primary,
+                borderRadius: radius.md,
+                padding: spacing.sm,
+                marginBottom: spacing.sm,
+              }}
+            >
+              <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>
+                ↕️ Modo ordenar activo · Toca «▲ Subir» o «▼ Bajar» en cualquier nómina para ubicarla donde corresponde.
+              </Text>
+              {periodQuery.trim() ? (
+                <Text style={{ color: colors.warning, fontSize: 11.5, fontWeight: '700', marginTop: 2 }}>
+                  💡 Borra el texto del buscador si quieres ver y ordenar la lista completa sin filtros.
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
 
           {/* Barra activa de selección múltiple */}
           {selectMode ? (
@@ -2267,7 +2399,7 @@ export default function PagoPersonalScreen() {
                             No hay períodos dentro de esta carpeta todavía.
                           </Text>
                         ) : (
-                          g.items.map((p) => renderPeriodCard(p))
+                          g.items.map((p, idx) => renderPeriodCard(p, g.items, idx))
                         )}
                       </View>
                     ) : null}
@@ -2313,7 +2445,7 @@ export default function PagoPersonalScreen() {
                     </TouchableOpacity>
                   ) : null}
                   {sueltosExpanded || Boolean(periodQuery.trim()) || agrupadoCarpetas.carpetas.length === 0
-                    ? agrupadoCarpetas.sueltos.map((p) => renderPeriodCard(p))
+                    ? agrupadoCarpetas.sueltos.map((p, idx) => renderPeriodCard(p, agrupadoCarpetas.sueltos, idx))
                     : null}
                 </View>
               ) : null}
