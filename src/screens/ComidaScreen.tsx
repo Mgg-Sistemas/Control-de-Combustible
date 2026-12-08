@@ -20,6 +20,7 @@ import { useAuth } from '../context/AuthContext';
 import { levelMeets } from '../lib/permissions';
 import { CobroComidasResumen } from '../components/CobroComidasResumen';
 import { ComidaEditor } from '../components/ComidaEditor';
+import { ComidaHieloAguaCard } from '../components/ComidaHieloAguaCard';
 import { ComidaMovimientos } from '../components/ComidaMovimientos';
 import { ComidaReporteModal } from '../components/ComidaReporteModal';
 import { cargarPreciosComida } from '../lib/cobroComidasDb';
@@ -72,6 +73,7 @@ export default function ComidaScreen() {
   // ver y poner precios es quien responde por lo que se cobra.
   const canCobro = levelMeets(moduleLevel('comida'), 'full');
   const canEditar = canCobro;
+  const canHieloAgua = levelMeets(moduleLevel('comida'), 'escritura');
   const [mode, setMode] = useState<'dia' | 'control'>('dia');
   const [date, setDate] = useState(caracasToday());
   const [loading, setLoading] = useState(true);
@@ -469,6 +471,19 @@ export default function ComidaScreen() {
               </View>
             </Card>
 
+            {/* Resumen de Hielo y Agua del rango (llegadas vs. despachado) */}
+            {!rangeError ? (
+              <ComidaHieloAguaCard
+                desde={from}
+                hasta={to}
+                entregasEmpresa={rangeRows}
+                entregasPersona={rangePersons}
+                canWrite={canHieloAgua}
+                usuarioId={session?.user?.id ?? null}
+                usuarioNombre={fullName ?? null}
+              />
+            ) : null}
+
             {/* Con la lectura del rango fallida no se ofrece el PDF: saldría con
                 datos incompletos o viejos y nadie lo notaría al leerlo. */}
             <TouchableOpacity
@@ -610,6 +625,17 @@ export default function ComidaScreen() {
           {MEALS.map((m) => kpi(`${m.icon} ${m.label}`, dayByMeal[m.key] || 0, m.color))}
         </View>
       </Card>
+
+      {/* Control de Hielo (bolsas) y Agua (botellones): llegadas vs. despachado del día (08-dic-2026). */}
+      <ComidaHieloAguaCard
+        desde={date}
+        hasta={date}
+        entregasEmpresa={companyMeals}
+        entregasPersona={rows}
+        canWrite={canHieloAgua}
+        usuarioId={session?.user?.id ?? null}
+        usuarioNombre={fullName ?? null}
+      />
 
       {/* Agregar y corregir las comidas de ESTE día, sea hoy o cualquier día
           pasado. Va acá arriba, pegado a la fecha: configurar en un sitio y
