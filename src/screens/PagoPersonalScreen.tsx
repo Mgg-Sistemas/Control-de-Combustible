@@ -35,6 +35,7 @@ import {
   limpioNombreCarpeta,
   ordenarCarpetasActivas,
   reordenarListaPeriodos,
+  sumarPeriodosCarpeta,
   validarNombreCarpeta,
 } from '../lib/nominaCarpetas';
 import { useTable } from '../hooks/useTable';
@@ -239,6 +240,7 @@ export default function PagoPersonalScreen() {
   const [periodQuery, setPeriodQuery] = useState('');
   const [activeFolderTab, setActiveFolderTab] = useState<'todos' | 'sueltos' | string>('todos');
   const [selectMode, setSelectMode] = useState(false);
+  const [sumMode, setSumMode] = useState(false);
   const [selectedPeriodIds, setSelectedPeriodIds] = useState<Set<string>>(new Set());
   const [sortMode, setSortMode] = useState(false);
   const [sortingBusy, setSortingBusy] = useState(false);
@@ -1390,6 +1392,11 @@ export default function PagoPersonalScreen() {
     });
   }, [periods, periodQuery, folderById, companies]);
 
+  const resumenSumaSeleccionada = useMemo(
+    () => sumarPeriodosCarpeta(periods.filter((p) => selectedPeriodIds.has(p.id)), tasaDePeriodo),
+    [periods, selectedPeriodIds, tasaDePeriodo],
+  );
+
   const moverOrdenPeriodo = async (
     listaGrupo: ReadonlyArray<StaffPayPeriod>,
     periodId: string,
@@ -1881,6 +1888,7 @@ export default function PagoPersonalScreen() {
     const st = PAGO_STATUS_META[p.status] ?? PAGO_STATUS_META.borrador;
     const tasaP = tasaDePeriodo(p);
     const isSel = selectedPeriodIds.has(p.id);
+    const modoCheck = selectMode || sumMode;
     const fActual = p.folder_id ? folderById.get(p.folder_id) : null;
     const enCarpetaActiva = Boolean(fActual && !fActual.archived);
     const esPrimero = idxGrupo <= 0;
@@ -1890,13 +1898,13 @@ export default function PagoPersonalScreen() {
         key={p.id}
         activeOpacity={sortMode ? 1 : 0.7}
         onPress={() => {
-          if (selectMode) toggleSelectPeriod(p.id);
+          if (modoCheck) toggleSelectPeriod(p.id);
           else if (!sortMode) openDetail(p);
         }}
       >
-        <Card style={selectMode && isSel ? { borderWidth: 2, borderColor: colors.primary } : undefined}>
+        <Card style={modoCheck && isSel ? { borderWidth: 2, borderColor: colors.primary } : undefined}>
           <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm }}>
-            {selectMode ? (
+            {modoCheck ? (
               <View
                 style={{
                   width: 24,
@@ -1982,7 +1990,7 @@ export default function PagoPersonalScreen() {
                   </TouchableOpacity>
                 </View>
               ) : null}
-              {puedeTarifa && !selectMode && !sortMode ? (
+              {puedeTarifa && !selectMode && !sumMode && !sortMode ? (
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
                   <TouchableOpacity
                     onPress={() => abrirMoverPeriodos([p.id])}
@@ -2167,16 +2175,44 @@ export default function PagoPersonalScreen() {
             ) : null}
           </View>
 
-          {/* Acciones de organización (Agrupar / Ordenar / Archivadas) */}
-          {puedeTarifa && (periods.length > 0 || archivedFolders.length > 0) ? (
+          {/* Acciones de organización y suma parcial (Agrupar / Sumar / Ordenar / Archivadas) */}
+          {periods.length > 0 || (puedeTarifa && archivedFolders.length > 0) ? (
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm, alignItems: 'center' }}>
-              {periods.length > 0 ? (
+              {periods.length > 1 ? (
+                <TouchableOpacity
+                  onPress={() => {
+                    if (sumMode) {
+                      setSumMode(false);
+                      setSelectedPeriodIds(new Set());
+                    } else {
+                      setSelectMode(false);
+                      setSortMode(false);
+                      setSelectedPeriodIds(new Set());
+                      setSumMode(true);
+                    }
+                  }}
+                  style={{
+                    paddingHorizontal: spacing.md,
+                    paddingVertical: spacing.xs,
+                    borderRadius: radius.pill,
+                    backgroundColor: sumMode ? '#0F766E' : colors.surfaceAlt,
+                    borderWidth: 1,
+                    borderColor: sumMode ? '#0F766E' : colors.border,
+                  }}
+                >
+                  <Text style={{ color: sumMode ? '#fff' : colors.text, fontWeight: '800', fontSize: 12 }}>
+                    {sumMode ? '✕ Cerrar suma' : '🧮 Sumar seleccionados'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+              {puedeTarifa && periods.length > 0 ? (
                 <TouchableOpacity
                   onPress={() => {
                     if (selectMode) {
                       setSelectMode(false);
                       setSelectedPeriodIds(new Set());
                     } else {
+                      setSumMode(false);
                       setSortMode(false);
                       setSelectMode(true);
                     }
@@ -2195,12 +2231,13 @@ export default function PagoPersonalScreen() {
                   </Text>
                 </TouchableOpacity>
               ) : null}
-              {periods.length > 1 ? (
+              {puedeTarifa && periods.length > 1 ? (
                 <TouchableOpacity
                   onPress={() => {
                     if (sortMode) {
                       setSortMode(false);
                     } else {
+                      setSumMode(false);
                       setSelectMode(false);
                       setSelectedPeriodIds(new Set());
                       setSortMode(true);
@@ -2220,7 +2257,7 @@ export default function PagoPersonalScreen() {
                   </Text>
                 </TouchableOpacity>
               ) : null}
-              {archivedFolders.length > 0 ? (
+              {puedeTarifa && archivedFolders.length > 0 ? (
                 <TouchableOpacity
                   onPress={() => setArchivedFoldersOpen(true)}
                   style={{
@@ -2234,6 +2271,59 @@ export default function PagoPersonalScreen() {
                 >
                   <Text style={{ color: colors.muted, fontWeight: '700', fontSize: 12 }}>📦 Archivadas ({archivedFolders.length})</Text>
                 </TouchableOpacity>
+              ) : null}
+            </View>
+          ) : null}
+
+          {/* Barra en vivo de suma parcial seleccionada */}
+          {sumMode ? (
+            <View
+              style={{
+                backgroundColor: '#0F766E18',
+                borderWidth: 1,
+                borderColor: '#0F766E',
+                borderRadius: radius.md,
+                padding: spacing.sm,
+                marginBottom: spacing.sm,
+                gap: spacing.xs,
+              }}
+            >
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 13 }}>
+                    🧮 Suma seleccionada ({resumenSumaSeleccionada.cantidad} {resumenSumaSeleccionada.cantidad === 1 ? 'período' : 'períodos'})
+                  </Text>
+                  <Text style={{ color: colors.muted, fontSize: 11.5 }}>
+                    Toca las nóminas que quieres sumar (ej. los 4 cortes de noviembre).
+                  </Text>
+                </View>
+                <View style={{ alignItems: 'flex-end' }}>
+                  <Text style={{ color: colors.success, fontWeight: '900', fontSize: 17, fontVariant: ['tabular-nums'] as any }}>
+                    {usd(resumenSumaSeleccionada.totalUsd)}
+                  </Text>
+                  {resumenSumaSeleccionada.conTasaCount > 0 ? (
+                    <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 12.5, fontVariant: ['tabular-nums'] as any }}>
+                      {fmtMontoVes(resumenSumaSeleccionada.totalVes)}
+                    </Text>
+                  ) : null}
+                </View>
+              </View>
+              {selectedPeriodIds.size > 0 ? (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                  <TouchableOpacity
+                    onPress={() => setSelectedPeriodIds(new Set())}
+                    style={{
+                      backgroundColor: colors.surface,
+                      borderWidth: 1,
+                      borderColor: '#0F766E',
+                      paddingHorizontal: spacing.md,
+                      paddingVertical: 5,
+                      borderRadius: radius.md,
+                    }}
+                  >
+                    <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 12 }}>✕ Limpiar selección</Text>
+                  </TouchableOpacity>
+                </View>
               ) : null}
             </View>
           ) : null}

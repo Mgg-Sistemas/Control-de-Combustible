@@ -283,7 +283,14 @@ const manual = leer('src/screens/ManualScreen.tsx');
 check(typesTs.includes('export interface StaffPayFolder') && typesTs.includes('folder_id?: string | null;') && typesTs.includes('sort_order?: number | null;'), 'database.ts define StaffPayFolder, folder_id y sort_order en StaffPayPeriod');
 check(auditMod.includes("staff_pay_folders: 'nomina'"), 'auditModulos.ts registra staff_pay_folders en nomina');
 check(auditScr.includes("staff_pay_folders: 'Carpeta de nómina'"), 'AuditScreen.tsx muestra etiqueta legible para carpetas de nómina');
-check(manual.includes('08/12/2026') && manual.includes('CARPETAS / GRUPOS Y ORDEN MANUAL DE PERÍODOS EN NÓMINA'), 'ManualScreen.tsx documenta las carpetas y orden manual con fecha 08/12/2026');
+check(manual.includes('08/12/2026') && manual.includes('SUMA PARCIAL'), 'ManualScreen.tsx documenta las carpetas, suma parcial y orden manual con fecha 08/12/2026');
+check(
+  pantalla.includes('Sumar seleccionados') &&
+    pantalla.includes('Suma seleccionada') &&
+    pantalla.includes('Limpiar selección') &&
+    pantalla.includes('resumenSumaSeleccionada'),
+  'PagoPersonalScreen integra modo Sumar seleccionados con totalización en US$ y Bs.',
+);
 check(
   pantalla.includes('moverOrdenPeriodo') &&
     pantalla.includes('reordenarListaPeriodos') &&
