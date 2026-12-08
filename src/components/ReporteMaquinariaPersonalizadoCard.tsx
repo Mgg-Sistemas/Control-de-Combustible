@@ -1722,6 +1722,7 @@ export function ReporteMaquinariaPersonalizadoCard() {
             {campo(f, 'plate', 'Placa')}
             {campo(f, 'empresa', 'Empresa')}
             {campo(f, 'zona', 'Zona / ubicación')}
+            {campo(f, 'frente', '⛏️ Frente')}
             {!opciones.sinCardinal ? campo(f, 'cardinal', '🧭 Este / Oeste') : null}
             {!opciones.sinConsumo ? campo(f, 'litros', '⛽ Combustible (L)') : null}
             {campo(f, 'encargado', 'Encargado')}

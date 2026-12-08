@@ -66,6 +66,16 @@ const html = P.cuerpoReportePersonalizado({
   agruparPor: 'empresa',
 });
 check(html.includes('Golden Touch 1127 C.A.') && !html.includes('Construcciones Liccione'), 'el PDF muestra únicamente la empresa unificada');
+check(html.includes('<th>Frente</th>') && html.includes('Frente Macuto'), 'el PDF muestra la columna Frente cuando sinFrente=false');
+const htmlSinFrente = P.cuerpoReportePersonalizado({
+  filas: unif,
+  opciones: { ...P.OPCIONES_PERSONALIZADO_INICIAL, sinFrente: true },
+  nota: '',
+  dias: 1,
+  agruparPor: 'ninguno',
+});
+check(!htmlSinFrente.includes('<th>Frente</th>') && !htmlSinFrente.includes('Frente Macuto'), 'ocultar Frente (sinFrente=true) lo quita del PDF');
+check(P.PASTILLAS_PERSONALIZADO.some((p) => p.key === 'sinFrente' && p.chip === '🚫 Frente'), 'existe pastilla 🚫 Frente para ocultarlo');
 
 // 5) Cableado en Card y Manual
 const card = leer('src/components/ReporteMaquinariaPersonalizadoCard.tsx');

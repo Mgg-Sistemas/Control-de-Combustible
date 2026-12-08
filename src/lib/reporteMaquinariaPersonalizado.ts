@@ -83,6 +83,7 @@ export type OpcionesPersonalizado = {
   sinPlaca: boolean;
   sinEmpresa: boolean;
   sinZona: boolean;
+  sinFrente: boolean;
   sinEncargado: boolean;
   sinEstado: boolean;
   sinHorometro: boolean;
@@ -107,7 +108,7 @@ export type OpcionesPersonalizado = {
 export const OPCIONES_PERSONALIZADO_INICIAL: OpcionesPersonalizado = {
   sinResumen: false, sinTabla: false, sinPorEmpresa: true, sinPorEncargado: true,
   sinMarcaModelo: false, sinClasificacion: false, sinSerial: false, sinPlaca: false,
-  sinEmpresa: false, sinZona: false, sinEstado: false,
+  sinEmpresa: false, sinZona: false, sinFrente: false, sinEstado: false,
   sinEncargado: true, sinHorometro: true, sinPeso: true, sinMedidas: true, sinNotas: true,
   // Lo nuevo nace apagado: el papel de siempre no cambia hasta que se pida.
   sinConsumo: true, sinTotalConsumo: false, sinCardinal: true,
@@ -117,7 +118,7 @@ export const OPCIONES_PERSONALIZADO_INICIAL: OpcionesPersonalizado = {
 
 /** ⛽📅 Las opciones que llegaron DESPUÉS: un reporte guardado antes no las tenía, y
  *  reimprimirlo «como estaba» no puede sumarle columnas. Sin la llave = oculto. */
-const OPCIONES_NUEVAS_OCULTAS: (keyof OpcionesPersonalizado)[] = ['sinPromedioDia', 'sinTotalPromedioDia', 'sinPorEncargado'];
+const OPCIONES_NUEVAS_OCULTAS: (keyof OpcionesPersonalizado)[] = ['sinPromedioDia', 'sinTotalPromedioDia', 'sinPorEncargado', 'sinFrente'];
 
 export const PASTILLAS_PERSONALIZADO: { key: keyof OpcionesPersonalizado; chip: string; largo: string; archivo: string }[] = [
   { key: 'sinResumen', chip: '🚫 Resumen por estado', largo: 'resumen por estado', archivo: 'sin resumen' },
@@ -130,6 +131,7 @@ export const PASTILLAS_PERSONALIZADO: { key: keyof OpcionesPersonalizado; chip: 
   { key: 'sinPlaca', chip: '🚫 Placa', largo: 'placa', archivo: 'sin placa' },
   { key: 'sinEmpresa', chip: '🚫 Empresa', largo: 'columna de empresa', archivo: 'sin empresa' },
   { key: 'sinZona', chip: '🚫 Zona/ubicación', largo: 'zona/ubicación', archivo: 'sin zona' },
+  { key: 'sinFrente', chip: '🚫 Frente', largo: 'frente', archivo: 'sin frente' },
   { key: 'sinEstado', chip: '🚫 Estado', largo: 'columna de estado', archivo: 'sin estado' },
   { key: 'sinEncargado', chip: '🚫 Encargado', largo: 'encargado', archivo: 'con encargado' },
   { key: 'sinHorometro', chip: '🚫 Horómetro', largo: 'horómetro', archivo: 'con horometro' },
@@ -808,6 +810,7 @@ export function cuerpoReportePersonalizado(d: DatosPapelPersonalizado): string {
     if (!o.sinPlaca) cab.push('<th>Placa</th>');
     if (!o.sinEmpresa) cab.push('<th>Empresa</th>');
     if (!o.sinZona) cab.push('<th>Zona / ubicación</th>');
+    if (!o.sinFrente) cab.push('<th>Frente</th>');
     if (!o.sinCardinal) cab.push('<th>Este / Oeste</th>');
     if (!o.sinEncargado) cab.push('<th>Encargado</th>');
     if (!o.sinEstado) cab.push('<th>Estado</th>');
@@ -830,6 +833,7 @@ export function cuerpoReportePersonalizado(d: DatosPapelPersonalizado): string {
         if (!o.sinPlaca) c.push(`<td>${celda(f.plate)}</td>`);
         if (!o.sinEmpresa) c.push(`<td>${celda(f.empresa)}</td>`);
         if (!o.sinZona) c.push(`<td>${celda(f.zona)}</td>`);
+        if (!o.sinFrente) c.push(`<td>${celda(f.frente ?? '')}</td>`);
         if (!o.sinCardinal) c.push(`<td>${celda(f.cardinal)}</td>`);
         if (!o.sinEncargado) c.push(`<td>${celda(f.encargado)}</td>`);
         if (!o.sinEstado) c.push(`<td>${celda(f.estado)}</td>`);
