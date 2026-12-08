@@ -41,6 +41,8 @@ export type FilaPersonalizada = {
   cardinal: string;
   /** ⛏️ Frente de trabajo vigente en maquinaria (opcional, para filtrar en el taller). */
   frente?: string;
+  /** 📷 Si la máquina tiene o no código QR colocado (texto editable: «Sí», «No» o libre). */
+  qr?: string;
 };
 
 /** Estados sugeridos (los mismos 6 cubos reales del Catálogo). El campo acepta
@@ -59,7 +61,7 @@ export function filaVacia(id: string): FilaPersonalizada {
   return {
     id, code: '', marca: '', modelo: '', clasificacion: '', serial: '', plate: '',
     empresa: '', zona: '', encargado: '', estado: '', horometro: '', peso: '', medidas: '', nota: '',
-    litros: '', cardinal: '',
+    litros: '', cardinal: '', qr: '',
   };
 }
 
@@ -90,6 +92,8 @@ export type OpcionesPersonalizado = {
   sinPeso: boolean;
   sinMedidas: boolean;
   sinNotas: boolean;
+  /** 📷 Columna QR (si la máquina tiene o no QR). */
+  sinQr: boolean;
   /** ⛽ Columna de consumo de combustible del rango (30-oct-2026). */
   sinConsumo: boolean;
   /** ⛽ Total de litros (al pie de la tabla y en el resumen). Solo aplica con la columna. */
@@ -109,7 +113,7 @@ export const OPCIONES_PERSONALIZADO_INICIAL: OpcionesPersonalizado = {
   sinResumen: false, sinTabla: false, sinPorEmpresa: true, sinPorEncargado: true,
   sinMarcaModelo: false, sinClasificacion: false, sinSerial: false, sinPlaca: false,
   sinEmpresa: false, sinZona: false, sinFrente: false, sinEstado: false,
-  sinEncargado: true, sinHorometro: true, sinPeso: true, sinMedidas: true, sinNotas: true,
+  sinEncargado: true, sinHorometro: true, sinPeso: true, sinMedidas: true, sinNotas: true, sinQr: true,
   // Lo nuevo nace apagado: el papel de siempre no cambia hasta que se pida.
   sinConsumo: true, sinTotalConsumo: false, sinCardinal: true,
   // El promedio sale junto con la columna de combustible (que nace apagada); cada uno se oculta aparte.
@@ -118,7 +122,7 @@ export const OPCIONES_PERSONALIZADO_INICIAL: OpcionesPersonalizado = {
 
 /** ⛽📅 Las opciones que llegaron DESPUÉS: un reporte guardado antes no las tenía, y
  *  reimprimirlo «como estaba» no puede sumarle columnas. Sin la llave = oculto. */
-const OPCIONES_NUEVAS_OCULTAS: (keyof OpcionesPersonalizado)[] = ['sinPromedioDia', 'sinTotalPromedioDia', 'sinPorEncargado', 'sinFrente'];
+const OPCIONES_NUEVAS_OCULTAS: (keyof OpcionesPersonalizado)[] = ['sinPromedioDia', 'sinTotalPromedioDia', 'sinPorEncargado', 'sinFrente', 'sinQr'];
 
 export const PASTILLAS_PERSONALIZADO: { key: keyof OpcionesPersonalizado; chip: string; largo: string; archivo: string }[] = [
   { key: 'sinResumen', chip: '🚫 Resumen por estado', largo: 'resumen por estado', archivo: 'sin resumen' },
@@ -138,6 +142,7 @@ export const PASTILLAS_PERSONALIZADO: { key: keyof OpcionesPersonalizado; chip: 
   { key: 'sinPeso', chip: '🚫 Peso', largo: 'peso', archivo: 'con peso' },
   { key: 'sinMedidas', chip: '🚫 Medidas', largo: 'medidas', archivo: 'con medidas' },
   { key: 'sinNotas', chip: '🚫 Notas', largo: 'columna de notas', archivo: 'con notas' },
+  { key: 'sinQr', chip: '🚫 QR', largo: 'columna QR', archivo: 'con qr' },
   { key: 'sinConsumo', chip: '🚫 Consumo de combustible', largo: 'consumo de combustible', archivo: 'con combustible' },
   { key: 'sinTotalConsumo', chip: '🚫 Total de litros', largo: 'total de litros', archivo: 'sin total de litros' },
   { key: 'sinPromedioDia', chip: '🚫 Promedio por día', largo: 'promedio de litros por día', archivo: 'sin promedio por dia' },
@@ -823,6 +828,7 @@ export function cuerpoReportePersonalizado(d: DatosPapelPersonalizado): string {
     const colPromedio = conPromedio ? cab.length : -1;
     if (conPromedio) cab.push('<th>Promedio por día (L)</th>');
     if (!o.sinNotas) cab.push('<th>Notas</th>');
+    if (!o.sinQr) cab.push('<th>QR</th>');
 
     const armarFilasHtml = (lista: readonly FilaPersonalizada[]) =>
       lista.map((f) => {
@@ -843,6 +849,7 @@ export function cuerpoReportePersonalizado(d: DatosPapelPersonalizado): string {
         if (!o.sinConsumo) c.push(`<td class="c">${celda(f.litros)}</td>`);
         if (conPromedio) c.push(`<td class="c">${celda(litrosTexto(promedioLitrosDia(f.litros, dias)))}</td>`);
         if (!o.sinNotas) c.push(`<td>${celda(f.nota)}</td>`);
+        if (!o.sinQr) c.push(`<td class="c">${celda(f.qr ?? '')}</td>`);
         return `<tr>${c.join('')}</tr>`;
       });
 

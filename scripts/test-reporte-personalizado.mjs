@@ -428,6 +428,40 @@ ok('el botón genérico de generar no aplica en la pestaña nueva', srcPantalla.
     srcCard.includes('Agrupar por Encargado'));
 }
 
+// ——— Columna QR (08-dic-2026) ———
+{
+  const filasQr = [
+    { ...L.filaVacia('q1'), code: 'EXC-01', estado: 'Operativa', qr: 'Sí' },
+    { ...L.filaVacia('q2'), code: 'EXC-02', estado: 'Parada', qr: 'No' },
+    { ...L.filaVacia('q3'), code: 'EXC-03', estado: 'Operativa', qr: '<script>x</script>' },
+    { ...L.filaVacia('q4'), code: 'EXC-04', estado: 'Operativa', qr: '' },
+  ];
+  const htmlSinQr = L.cuerpoReportePersonalizado({
+    filas: filasQr,
+    opciones: L.OPCIONES_PERSONALIZADO_INICIAL,
+  });
+  ok('columna QR nace oculta en el PDF por defecto', !htmlSinQr.includes('<th>QR</th>'));
+
+  const opConQr = L.alternarPersonalizado(L.OPCIONES_PERSONALIZADO_INICIAL, 'sinQr');
+  eq('alternar sinQr la activa (false)', opConQr.sinQr, false);
+  const htmlConQr = L.cuerpoReportePersonalizado({
+    filas: filasQr,
+    opciones: opConQr,
+  });
+  ok('con sinQr=false sale la columna QR, sus valores Sí/No y escapa HTML',
+    htmlConQr.includes('<th>QR</th>') &&
+    htmlConQr.includes('<td class="c">Sí</td>') &&
+    htmlConQr.includes('<td class="c">No</td>') &&
+    htmlConQr.includes('&lt;script&gt;x&lt;/script&gt;') &&
+    !htmlConQr.includes('<script>'));
+  ok('sufijo de archivo incluye "con qr" cuando está activa',
+    L.sufijoArchivoPersonalizado('2026-12-08', opConQr).includes('con qr'));
+  ok('la tarjeta incluye botones rápidos y campo libre de QR',
+    srcCard.includes('QR (toca Sí / No o escribe libre)') &&
+    srcCard.includes("editar(f.id, 'qr', 'Sí')") &&
+    srcCard.includes("editar(f.id, 'qr', 'No')"));
+}
+
 // ——— Cierre ———
 console.log(`\n🛠️ Reporte personalizado: ${pass} OK · ${fail} FALLO(S)`);
 if (fail) {
