@@ -237,9 +237,7 @@ export default function PagoPersonalScreen() {
   // Buscador de la LISTA DE NÓMINAS (pestaña "Por período"). Con decenas de nóminas
   // cargadas, encontrar la del mes pasado era bajar a ojo por toda la lista.
   const [periodQuery, setPeriodQuery] = useState('');
-  const [filtroVistaCarpetas, setFiltroVistaCarpetas] = useState<FiltroVistaCarpetas>('todos');
-  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
-  const [sueltosExpanded, setSueltosExpanded] = useState(true);
+  const [activeFolderTab, setActiveFolderTab] = useState<'todos' | 'sueltos' | string>('todos');
   const [selectMode, setSelectMode] = useState(false);
   const [selectedPeriodIds, setSelectedPeriodIds] = useState<Set<string>>(new Set());
   const [sortMode, setSortMode] = useState(false);
@@ -287,16 +285,16 @@ export default function PagoPersonalScreen() {
   // del período (mismo patrón que PagoPorPersona). Default 'todos': un período ya cerrado tiene
   // sentido verlo completo, incluidos los desincorporados después de cargarlo.
   const [personaQuery, setPersonaQuery] = useState('');
-  const [ estadoSel, setEstadoSel ] = useState<EstadoFiltro>('activos');
-  const [ gruposConfig, setGruposConfig ] = useState<GrupoApartadoConfig[]>(DEFAULT_GRUPOS_APARTADOS);
-  const [ mapaCartasLocal, setMapaCartasLocal ] = useState<MapaCartasBancoTercero>({});
-  const [ mapaCargaLocal, setMapaCargaLocal ] = useState<MapaCargaFamiliar>({});
-  const [ filtroCargaPer, setFiltroCargaPer ] = useState<FiltroCargaFamiliar>('todos');
-  const [ filtroHijosPer, setFiltroHijosPer ] = useState<FiltroHijos>('todos');
-  const [ familiaPerOpen, setFamiliaPerOpen ] = useState(false);
-  const [ recibosPorHoja, setRecibosPorHoja ] = useState<RecibosPorHoja>(1);
-  const [ cartaBancoFor, setCartaBancoFor ] = useState<Employee | null>(null);
-  const [ itemEmployeeRecord, setItemEmployeeRecord ] = useState<Map<string, Employee>>(new Map());
+  const [estadoSel, setEstadoSel] = useState<EstadoFiltro>('activos');
+  const [gruposConfig, setGruposConfig] = useState<GrupoApartadoConfig[]>(DEFAULT_GRUPOS_APARTADOS);
+  const [mapaCartasLocal, setMapaCartasLocal] = useState<MapaCartasBancoTercero>({});
+  const [mapaCargaLocal, setMapaCargaLocal] = useState<MapaCargaFamiliar>({});
+  const [filtroCargaPer, setFiltroCargaPer] = useState<FiltroCargaFamiliar>('todos');
+  const [filtroHijosPer, setFiltroHijosPer] = useState<FiltroHijos>('todos');
+  const [familiaPerOpen, setFamiliaPerOpen] = useState(false);
+  const [recibosPorHoja, setRecibosPorHoja] = useState<RecibosPorHoja>(1);
+  const [cartaBancoFor, setCartaBancoFor] = useState<Employee | null>(null);
+  const [itemEmployeeRecord, setItemEmployeeRecord] = useState<Map<string, Employee>>(new Map());
 
   const mapaCartasTercero = useMemo(
     () => ({ ...mapaCartasLocal, ...extraerMapaCartasDeEmpresas(payrollCompanies) }),
@@ -659,7 +657,7 @@ export default function PagoPersonalScreen() {
     const total = round2(rows.reduce((s, r) => s + r.total, 0));
     await supabase.from('staff_pay_periods').update({ total_amount: total }).eq('id', per.id);
     if (cFolderId) {
-      setExpandedFolders((prev) => new Set([...prev, cFolderId]));
+      setActiveFolderTab(cFolderId);
     }
     setCreating(false); setCreateOpen(false); setCName(''); setCRate(''); setCFolderId(''); setCNewFolderOpen(false); setCNewFolderName('');
     refetch();
@@ -1081,9 +1079,9 @@ export default function PagoPersonalScreen() {
           <tr><td>Pago</td><td style="text-align:right">${MODE_LABEL[sel.mode]}</td></tr>
           ${tasaP ? `<tr><td>Tasa de cambio aplicada</td><td style="text-align:right"><b>${fmtTasaCambio(tasaP)} / US$</b></td></tr>` : ''}
           ${sel.mode === 'dia'
-            ? `<tr><td>Precio ☀️ día / 🌙 noche</td><td style="text-align:right">${usd(Number(it.precio_dia) || 0)} / ${usd(nightPrice(it))}</td></tr>
+          ? `<tr><td>Precio ☀️ día / 🌙 noche</td><td style="text-align:right">${usd(Number(it.precio_dia) || 0)} / ${usd(nightPrice(it))}</td></tr>
                <tr><td>Jornadas ☀️ día / 🌙 noche</td><td style="text-align:right">${Number(it.dias) || 0} / ${nightQty(it)}</td></tr>`
-            : `<tr><td>Precio (${MODE_LABEL[sel.mode].toLowerCase()})</td><td style="text-align:right">${usd(priceOf(it, sel.mode))}</td></tr>
+          : `<tr><td>Precio (${MODE_LABEL[sel.mode].toLowerCase()})</td><td style="text-align:right">${usd(priceOf(it, sel.mode))}</td></tr>
                <tr><td>Cantidad</td><td style="text-align:right">${qtyOf(it, sel.mode)} ${UNIT[sel.mode]}</td></tr>`}
           ${mExt > 0 ? `<tr><td>Precio ⏱️ hora extra</td><td style="text-align:right">${usd(pExt)}</td></tr>
             <tr><td>Cantidad ⏱️ horas extras</td><td style="text-align:right">${hExt} h</td></tr>` : ''}
@@ -1092,9 +1090,9 @@ export default function PagoPersonalScreen() {
         <table><thead><tr><th>Concepto</th><th style="text-align:right">Monto (USD / Bs)</th></tr></thead>
         <tbody>
           ${mExt > 0
-            ? `<tr><td>Devengado base (${escHtmlNomina(desgloseBaseTexto(it, sel.mode, usd))})</td><td style="text-align:right">${bimo(devBase)}</td></tr>
+          ? `<tr><td>Devengado base (${escHtmlNomina(desgloseBaseTexto(it, sel.mode, usd))})</td><td style="text-align:right">${bimo(devBase)}</td></tr>
                <tr><td>+ ⏱️ Horas extras (${hExt} h × ${usd(pExt)})</td><td style="text-align:right">${bimo(mExt)}</td></tr>`
-            : `<tr><td>Devengado (${escHtmlNomina(devDesc(it, sel.mode, sel.status))})</td><td style="text-align:right">${bimo(dev)}</td></tr>`}
+          : `<tr><td>Devengado (${escHtmlNomina(devDesc(it, sel.mode, sel.status))})</td><td style="text-align:right">${bimo(dev)}</td></tr>`}
           ${(it.bonos || []).map((l) => `<tr><td>+ Bono: ${escHtmlNomina(l.label || '—')}</td><td style="text-align:right">${bimo(l.amount)}</td></tr>`).join('')}
           ${(it.deducciones || []).map((l) => `<tr><td>− Deducción: ${escHtmlNomina(l.label || '—')}</td><td style="text-align:right">−${bimo(l.amount)}</td></tr>`).join('')}
           <tr class="tot"><td>Total a pagar</td><td style="text-align:right">${bimo(it.total)}</td></tr>
@@ -1357,20 +1355,70 @@ export default function PagoPersonalScreen() {
         periods,
         folders,
         query: periodQuery,
-        filtroVista: filtroVistaCarpetas,
+        filtroVista: 'todos',
         resolverTasa: tasaDePeriodo,
         companyName,
       }),
-    [periods, folders, periodQuery, filtroVistaCarpetas, tasaDePeriodo, companies],
+    [periods, folders, periodQuery, tasaDePeriodo, companies],
   );
 
-  const toggleExpandFolder = (id: string) => {
-    setExpandedFolders((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
+  const periodosTodosFiltrados = useMemo(() => {
+    const nq = norm(periodQuery);
+    const base = nq
+      ? periods.filter((p) => {
+          const f = p.folder_id ? folderById.get(p.folder_id) : null;
+          const fn = f && !f.archived ? f.name : '';
+          return (
+            norm([
+              p.name,
+              TYPE_LABEL[p.period_type],
+              fmtDMY(p.date_from),
+              fmtDMY(p.date_to),
+              MODE_LABEL[p.mode],
+              PAGO_STATUS_META[p.status]?.label ?? p.status,
+              companyName(p.company_id),
+              fn,
+            ].join(' ')).includes(nq)
+          );
+        })
+      : periods;
+    return base.slice().sort((a, b) => {
+      const sa = a.sort_order ?? 0;
+      const sb = b.sort_order ?? 0;
+      if (sa !== sb) return sa - sb;
+      return String(b.created_at || '').localeCompare(String(a.created_at || ''));
     });
+  }, [periods, periodQuery, folderById, companies]);
+
+  const moverOrdenPeriodo = async (
+    listaGrupo: ReadonlyArray<StaffPayPeriod>,
+    periodId: string,
+    direccion: 'subir' | 'bajar',
+  ) => {
+    const cambios = reordenarListaPeriodos(listaGrupo, periodId, direccion);
+    if (cambios.length === 0) return;
+    setSortingBusy(true);
+    const results = await Promise.all(
+      cambios.map((c) =>
+        supabase
+          .from('staff_pay_periods')
+          .update({ sort_order: c.sort_order })
+          .eq('id', c.id)
+          .select('id'),
+      ),
+    );
+    setSortingBusy(false);
+    const errRes = results.find((r) => r.error);
+    if (errRes?.error) {
+      toast.error('No se pudo guardar el orden: ' + errRes.error.message);
+      return;
+    }
+    const sinFilas = results.find((r) => !r.data || r.data.length === 0);
+    if (sinFilas) {
+      toast.error('No tienes permiso para reordenar estas nóminas.');
+      return;
+    }
+    await refetch();
   };
 
   const toggleSelectPeriod = (id: string) => {
@@ -1424,7 +1472,7 @@ export default function PagoPersonalScreen() {
     }
     const creada = data[0] as StaffPayFolder;
     await refetchFolders();
-    setExpandedFolders((prev) => new Set([...prev, creada.id]));
+    setActiveFolderTab(creada.id);
     return creada;
   };
 
@@ -1481,6 +1529,7 @@ export default function PagoPersonalScreen() {
     if (error) return toast.error('No se pudo archivar la carpeta: ' + error.message);
     if (!data || data.length === 0) return toast.error('No tienes permiso para archivar carpetas.');
     setFolderModalOpen(false);
+    if (activeFolderTab === folder.id) setActiveFolderTab('todos');
     await Promise.all([refetchFolders(), refetch()]);
     toast.success(`Carpeta "${folder.name}" archivada. Sus períodos siguen intactos en Períodos sueltos.`);
   };
@@ -1496,7 +1545,7 @@ export default function PagoPersonalScreen() {
     if (error) return toast.error('No se pudo restaurar la carpeta: ' + error.message);
     if (!data || data.length === 0) return toast.error('No tienes permiso para restaurar esta carpeta.');
     await refetchFolders();
-    setExpandedFolders((prev) => new Set([...prev, folder.id]));
+    setActiveFolderTab(folder.id);
     toast.success(`📁 Carpeta "${folder.name}" restaurada.`);
   };
 
@@ -1539,7 +1588,7 @@ export default function PagoPersonalScreen() {
     if (error) return toast.error('No se pudo mover el período: ' + error.message);
     if (!data || data.length === 0) return toast.error('No tienes permiso para mover este período.');
     if (sel && sel.id === periodId) setSel({ ...sel, folder_id: targetFolderId });
-    if (targetFolderId) setExpandedFolders((prev) => new Set([...prev, targetFolderId]));
+    if (targetFolderId) setActiveFolderTab(targetFolderId);
     setSelFolderPickerOpen(false);
     await refetch();
     const fNameDest = targetFolderId ? folderById.get(targetFolderId)?.name : null;
@@ -1573,7 +1622,7 @@ export default function PagoPersonalScreen() {
       }
       setAssignBusy(false);
       setAssignModalOpen(false);
-      setExpandedFolders((prev) => new Set([...prev, targetId]));
+      setActiveFolderTab(targetId);
       await refetch();
       toast.success(`📁 Carpeta "${assignTargetFolder.name}" actualizada (${assignSelectedPeriodIds.size} período(s)).`);
       return;
@@ -1592,7 +1641,7 @@ export default function PagoPersonalScreen() {
       setAssignModalOpen(false);
       setSelectMode(false);
       setSelectedPeriodIds(new Set());
-      if (destId) setExpandedFolders((prev) => new Set([...prev, destId]));
+      if (destId) setActiveFolderTab(destId);
       await refetch();
       const destNombre = destId ? folderById.get(destId)?.name : null;
       toast.success(
@@ -1825,37 +1874,6 @@ export default function PagoPersonalScreen() {
     precio_semana: puedeTarifa ? parseNum(ePSemana) : editItem.precio_semana,
     dias: parseNum(eDias), dias_noche: parseNum(eDiasNoche), horas: parseNum(eHoras), semanas: parseNum(eSemanas), bonos: eBonos, deducciones: eDed,
   } : null;
-
-  const moverOrdenPeriodo = async (
-    listaGrupo: ReadonlyArray<StaffPayPeriod>,
-    periodId: string,
-    direccion: 'subir' | 'bajar',
-  ) => {
-    const cambios = reordenarListaPeriodos(listaGrupo, periodId, direccion);
-    if (cambios.length === 0) return;
-    setSortingBusy(true);
-    const results = await Promise.all(
-      cambios.map((c) =>
-        supabase
-          .from('staff_pay_periods')
-          .update({ sort_order: c.sort_order })
-          .eq('id', c.id)
-          .select('id'),
-      ),
-    );
-    setSortingBusy(false);
-    const errRes = results.find((r) => r.error);
-    if (errRes?.error) {
-      toast.error('No se pudo guardar el orden: ' + errRes.error.message);
-      return;
-    }
-    const sinFilas = results.find((r) => !r.data || r.data.length === 0);
-    if (sinFilas) {
-      toast.error('No tienes permiso para reordenar estas nóminas.');
-      return;
-    }
-    await refetch();
-  };
 
   // Renderiza una tarjeta de período (tanto dentro de una carpeta como en "Períodos sueltos").
   // Se llama como función `{renderPeriodCard(p, lista, idx)}` (no como `<PeriodCard/>`) para evitar remontar al escribir.
@@ -2091,148 +2109,131 @@ export default function PagoPersonalScreen() {
             />
           ) : null}
 
-          {/* Barra de carpetas, filtros rápidos y selección múltiple */}
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm, alignItems: 'center' }}>
-            {(
-              [
-                ['todos', `Todo (${periods.length})`],
-                ['carpetas', `📁 Carpetas (${agrupadoCarpetas.totalCarpetasActivas})`],
-                ['sueltos', `📄 Sueltos (${agrupadoCarpetas.totalPeriodosSueltos})`],
-              ] as const
-            ).map(([k, t]) => (
-              <TouchableOpacity key={k} onPress={() => setFiltroVistaCarpetas(k)} style={chip(filtroVistaCarpetas === k)}>
-                <Text style={chipTxt(filtroVistaCarpetas === k)}>{t}</Text>
-              </TouchableOpacity>
-            ))}
+          {/* Pestañas de carpetas tipo Empleados (limpias y con flexWrap para PC y teléfono) */}
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.xs, alignItems: 'center' }}>
+            <TouchableOpacity
+              onPress={() => setActiveFolderTab('todos')}
+              style={chip(activeFolderTab === 'todos')}
+            >
+              <Text style={chipTxt(activeFolderTab === 'todos')}>Todas · {periods.length}</Text>
+            </TouchableOpacity>
 
-            {agrupadoCarpetas.carpetas.length > 0 ? (
-              <TouchableOpacity
-                onPress={() => {
-                  const todasAbiertas = agrupadoCarpetas.carpetas.every((g) => expandedFolders.has(g.folder.id));
-                  setExpandedFolders(todasAbiertas ? new Set() : new Set(agrupadoCarpetas.carpetas.map((g) => g.folder.id)));
-                }}
-                style={{
-                  paddingHorizontal: spacing.sm,
-                  paddingVertical: spacing.xs,
-                  borderRadius: radius.pill,
-                  backgroundColor: colors.surfaceAlt,
-                  borderWidth: 1,
-                  borderColor: colors.border,
-                }}
-              >
-                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>
-                  {agrupadoCarpetas.carpetas.every((g) => expandedFolders.has(g.folder.id)) ? '▲ Colapsar carpetas' : '▼ Expandir carpetas'}
-                </Text>
-              </TouchableOpacity>
-            ) : null}
+            {agrupadoCarpetas.carpetas.map((g) => {
+              const f = g.folder;
+              const on = activeFolderTab === f.id;
+              const acento = f.color || colors.primary;
+              return (
+                <TouchableOpacity
+                  key={f.id}
+                  onPress={() => setActiveFolderTab(f.id)}
+                  style={{
+                    borderRadius: radius.pill,
+                    borderWidth: 1,
+                    borderColor: on ? acento : colors.border,
+                    backgroundColor: on ? acento : colors.surfaceAlt,
+                    paddingHorizontal: spacing.md,
+                    paddingVertical: spacing.xs,
+                  }}
+                >
+                  <Text style={{ color: on ? '#fff' : colors.text, fontWeight: '700', fontSize: 13 }}>
+                    📁 {f.name} · {g.totales.cantidad}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+
+            <TouchableOpacity
+              onPress={() => setActiveFolderTab('sueltos')}
+              style={chip(activeFolderTab === 'sueltos')}
+            >
+              <Text style={chipTxt(activeFolderTab === 'sueltos')}>📄 Sueltos · {agrupadoCarpetas.totalPeriodosSueltos}</Text>
+            </TouchableOpacity>
 
             {puedeTarifa ? (
-              <>
+              <TouchableOpacity
+                onPress={abrirCrearCarpeta}
+                style={{
+                  borderRadius: radius.pill,
+                  borderWidth: 1,
+                  borderStyle: 'dashed',
+                  borderColor: colors.primary,
+                  backgroundColor: colors.surfaceAlt,
+                  paddingHorizontal: spacing.md,
+                  paddingVertical: spacing.xs,
+                }}
+              >
+                <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12.5 }}>＋ 📁 Nueva carpeta</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+
+          {/* Acciones de organización (Agrupar / Ordenar / Archivadas) */}
+          {puedeTarifa && (periods.length > 0 || archivedFolders.length > 0) ? (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm, alignItems: 'center' }}>
+              {periods.length > 0 ? (
                 <TouchableOpacity
-                  onPress={abrirCrearCarpeta}
+                  onPress={() => {
+                    if (selectMode) {
+                      setSelectMode(false);
+                      setSelectedPeriodIds(new Set());
+                    } else {
+                      setSortMode(false);
+                      setSelectMode(true);
+                    }
+                  }}
                   style={{
                     paddingHorizontal: spacing.md,
                     paddingVertical: spacing.xs,
                     borderRadius: radius.pill,
-                    backgroundColor: colors.primary + '1F',
+                    backgroundColor: selectMode ? colors.warningSoftBg : colors.surfaceAlt,
                     borderWidth: 1,
-                    borderColor: colors.primary,
+                    borderColor: selectMode ? colors.warningSoftBorder : colors.border,
                   }}
                 >
-                  <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12.5 }}>＋ 📁 Nueva carpeta</Text>
+                  <Text style={{ color: selectMode ? colors.warningSoftText : colors.text, fontWeight: '800', fontSize: 12 }}>
+                    {selectMode ? '✕ Cancelar selección' : '☑️ Agrupar períodos'}
+                  </Text>
                 </TouchableOpacity>
-                {periods.length > 0 ? (
-                  <TouchableOpacity
-                    onPress={() => {
-                      if (selectMode) {
-                        setSelectMode(false);
-                        setSelectedPeriodIds(new Set());
-                      } else {
-                        setSortMode(false);
-                        setSelectMode(true);
-                        setExpandedFolders(new Set(activeFolders.map((f) => f.id)));
-                        setSueltosExpanded(true);
-                      }
-                    }}
-                    style={{
-                      paddingHorizontal: spacing.md,
-                      paddingVertical: spacing.xs,
-                      borderRadius: radius.pill,
-                      backgroundColor: selectMode ? colors.warningSoftBg : colors.surfaceAlt,
-                      borderWidth: 1,
-                      borderColor: selectMode ? colors.warningSoftBorder : colors.border,
-                    }}
-                  >
-                    <Text style={{ color: selectMode ? colors.warningSoftText : colors.text, fontWeight: '800', fontSize: 12.5 }}>
-                      {selectMode ? '✕ Cancelar selección' : '☑️ Agrupar períodos'}
-                    </Text>
-                  </TouchableOpacity>
-                ) : null}
-                {periods.length > 1 ? (
-                  <TouchableOpacity
-                    onPress={() => {
-                      if (sortMode) {
-                        setSortMode(false);
-                      } else {
-                        setSelectMode(false);
-                        setSelectedPeriodIds(new Set());
-                        setSortMode(true);
-                        setExpandedFolders(new Set(activeFolders.map((f) => f.id)));
-                        setSueltosExpanded(true);
-                      }
-                    }}
-                    style={{
-                      paddingHorizontal: spacing.md,
-                      paddingVertical: spacing.xs,
-                      borderRadius: radius.pill,
-                      backgroundColor: sortMode ? colors.primary : colors.surfaceAlt,
-                      borderWidth: 1,
-                      borderColor: sortMode ? colors.primary : colors.border,
-                    }}
-                  >
-                    <Text style={{ color: sortMode ? colors.primaryContrast : colors.text, fontWeight: '800', fontSize: 12.5 }}>
-                      {sortMode ? '✓ Listo ordenando' : '↕️ Ordenar'}
-                    </Text>
-                  </TouchableOpacity>
-                ) : null}
-                {archivedFolders.length > 0 ? (
-                  <TouchableOpacity
-                    onPress={() => setArchivedFoldersOpen(true)}
-                    style={{
-                      paddingHorizontal: spacing.sm,
-                      paddingVertical: spacing.xs,
-                      borderRadius: radius.pill,
-                      backgroundColor: colors.surfaceAlt,
-                      borderWidth: 1,
-                      borderColor: colors.border,
-                    }}
-                  >
-                    <Text style={{ color: colors.muted, fontWeight: '700', fontSize: 12 }}>📦 Archivadas ({archivedFolders.length})</Text>
-                  </TouchableOpacity>
-                ) : null}
-              </>
-            ) : null}
-          </View>
-
-          {/* Barra activa de modo ordenar */}
-          {sortMode ? (
-            <View
-              style={{
-                backgroundColor: colors.primary + '16',
-                borderWidth: 1,
-                borderColor: colors.primary,
-                borderRadius: radius.md,
-                padding: spacing.sm,
-                marginBottom: spacing.sm,
-              }}
-            >
-              <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>
-                ↕️ Modo ordenar activo · Toca «▲ Subir» o «▼ Bajar» en cualquier nómina para ubicarla donde corresponde.
-              </Text>
-              {periodQuery.trim() ? (
-                <Text style={{ color: colors.warning, fontSize: 11.5, fontWeight: '700', marginTop: 2 }}>
-                  💡 Borra el texto del buscador si quieres ver y ordenar la lista completa sin filtros.
-                </Text>
+              ) : null}
+              {periods.length > 1 ? (
+                <TouchableOpacity
+                  onPress={() => {
+                    if (sortMode) {
+                      setSortMode(false);
+                    } else {
+                      setSelectMode(false);
+                      setSelectedPeriodIds(new Set());
+                      setSortMode(true);
+                    }
+                  }}
+                  style={{
+                    paddingHorizontal: spacing.md,
+                    paddingVertical: spacing.xs,
+                    borderRadius: radius.pill,
+                    backgroundColor: sortMode ? colors.primary : colors.surfaceAlt,
+                    borderWidth: 1,
+                    borderColor: sortMode ? colors.primary : colors.border,
+                  }}
+                >
+                  <Text style={{ color: sortMode ? colors.primaryContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
+                    {sortMode ? '✓ Listo ordenando' : '↕️ Ordenar'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+              {archivedFolders.length > 0 ? (
+                <TouchableOpacity
+                  onPress={() => setArchivedFoldersOpen(true)}
+                  style={{
+                    paddingHorizontal: spacing.sm,
+                    paddingVertical: spacing.xs,
+                    borderRadius: radius.pill,
+                    backgroundColor: colors.surfaceAlt,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                  }}
+                >
+                  <Text style={{ color: colors.muted, fontWeight: '700', fontSize: 12 }}>📦 Archivadas ({archivedFolders.length})</Text>
+                </TouchableOpacity>
               ) : null}
             </View>
           ) : null}
@@ -2291,164 +2292,145 @@ export default function PagoPersonalScreen() {
             <Loading />
           ) : periods.length === 0 && activeFolders.length === 0 ? (
             <EmptyState title="Sin períodos" subtitle="Toca “+ Nuevo” para crear el primer pago a personal." />
-          ) : agrupadoCarpetas.carpetas.length === 0 && agrupadoCarpetas.sueltos.length === 0 ? (
-            /* Hay nóminas, pero ninguna coincide con la búsqueda o filtro. */
-            <EmptyState
-              title={periodQuery.trim() ? 'Ninguna nómina coincide' : 'Sin elementos en esta vista'}
-              subtitle={
-                periodQuery.trim()
-                  ? `No hay nóminas ni carpetas que digan "${periodQuery.trim()}". Borra la búsqueda para verlas todas.`
-                  : filtroVistaCarpetas === 'carpetas'
-                    ? 'Aún no hay carpetas creadas. Toca «＋ 📁 Nueva carpeta» para crear una.'
-                    : 'Todos los períodos están agrupados dentro de carpetas.'
-              }
-            />
           ) : (
             <View style={{ marginBottom: spacing.sm }}>
               <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 15, marginBottom: spacing.xs }}>
                 🏢 {EMPLEADOR}
               </Text>
 
-              {/* ── Carpetas personalizadas expandibles/colapsables ── */}
-              {agrupadoCarpetas.carpetas.map((g) => {
-                const f = g.folder;
-                const tot = g.totales;
-                const buscando = Boolean(periodQuery.trim());
-                const abierta = buscando || expandedFolders.has(f.id);
-                const acento = f.color || colors.primary;
-                const statusPartes = [
-                  tot.pagadas ? `${tot.pagadas} pagada(s)` : '',
-                  tot.aprobadas ? `${tot.aprobadas} aprobada(s)` : '',
-                  tot.borradores ? `${tot.borradores} borrador(es)` : '',
-                ].filter(Boolean).join(' · ');
-
-                return (
-                  <Card key={f.id} style={{ borderLeftWidth: 5, borderLeftColor: acento, padding: spacing.md }}>
-                    <TouchableOpacity
-                      activeOpacity={0.75}
-                      onPress={() => toggleExpandFolder(f.id)}
-                      style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: spacing.sm }}
-                    >
-                      <View style={{ flex: 1 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                          <Text style={{ color: acento, fontWeight: '900', fontSize: 14 }}>{abierta ? '▼' : '▶'}</Text>
-                          <Text style={{ color: colors.text, fontWeight: '900', fontSize: 15.5 }}>📁 {f.name}</Text>
-                          <View style={{ backgroundColor: acento + '1E', borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}>
-                            <Text style={{ color: acento, fontWeight: '800', fontSize: 11.5 }}>
-                              {tot.cantidad} {tot.cantidad === 1 ? 'período' : 'períodos'}
-                              {buscando && tot.cantidad !== g.totalEnCarpeta ? ` de ${g.totalEnCarpeta}` : ''}
+              {(() => {
+                if (activeFolderTab === 'sueltos') {
+                  const totS = agrupadoCarpetas.totalesSueltos;
+                  return (
+                    <>
+                      <Card style={{ borderLeftWidth: 5, borderLeftColor: colors.border, marginBottom: spacing.sm }}>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm }}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ color: colors.text, fontWeight: '900', fontSize: 15 }}>📄 Períodos sueltos sin carpeta</Text>
+                            <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>
+                              {totS.cantidad} {totS.cantidad === 1 ? 'período' : 'períodos'} sin asignar a una carpeta
                             </Text>
                           </View>
+                          <View style={{ alignItems: 'flex-end' }}>
+                            <Text style={{ color: colors.success, fontWeight: '900', fontSize: 16, fontVariant: ['tabular-nums'] as any }}>
+                              {usd(totS.totalUsd)}
+                            </Text>
+                            {totS.conTasaCount > 0 ? (
+                              <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 12, fontVariant: ['tabular-nums'] as any }}>
+                                {fmtMontoVes(totS.totalVes)}
+                              </Text>
+                            ) : null}
+                          </View>
                         </View>
-                        <Text style={{ color: colors.muted, fontSize: 11.5, marginTop: 3 }}>
-                          {tot.dateFrom && tot.dateTo
-                            ? `${fmtDMY(tot.dateFrom)} → ${fmtDMY(tot.dateTo)}${statusPartes ? ` · ${statusPartes}` : ''}`
-                            : 'Carpeta vacía · Toca «＋ Incluir períodos» para agrupar nóminas'}
-                        </Text>
-                      </View>
-                      <View style={{ alignItems: 'flex-end' }}>
-                        <Text style={{ color: colors.success, fontWeight: '900', fontSize: 16.5, fontVariant: ['tabular-nums'] as any }}>
-                          {usd(tot.totalUsd)}
-                        </Text>
-                        {tot.conTasaCount > 0 ? (
-                          <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 12, fontVariant: ['tabular-nums'] as any }}>
-                            {fmtMontoVes(tot.totalVes)}
-                          </Text>
-                        ) : null}
-                        {tot.sinTasaCount > 0 && tot.conTasaCount > 0 ? (
-                          <Text style={{ color: colors.muted, fontSize: 10 }}>({tot.sinTasaCount} sin tasa)</Text>
-                        ) : null}
-                      </View>
-                    </TouchableOpacity>
+                      </Card>
+                      {agrupadoCarpetas.sueltos.length === 0 ? (
+                        <EmptyState
+                          title={periodQuery.trim() ? 'Ningún período suelto coincide' : 'Sin períodos sueltos'}
+                          subtitle={periodQuery.trim() ? 'Prueba borrar el buscador.' : 'Todos los períodos están agrupados dentro de carpetas.'}
+                        />
+                      ) : (
+                        agrupadoCarpetas.sueltos.map((p, idx) => renderPeriodCard(p, agrupadoCarpetas.sueltos, idx))
+                      )}
+                    </>
+                  );
+                }
 
-                    {puedeTarifa ? (
-                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs, paddingTop: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border }}>
-                        <TouchableOpacity
-                          onPress={() => abrirIncluirEnCarpeta(f)}
-                          style={{
-                            paddingHorizontal: spacing.sm,
-                            paddingVertical: 5,
-                            borderRadius: radius.pill,
-                            backgroundColor: acento + '18',
-                            borderWidth: 1,
-                            borderColor: acento,
-                          }}
-                        >
-                          <Text style={{ color: acento, fontWeight: '800', fontSize: 11.5 }}>＋ Incluir períodos</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                          onPress={() => abrirEditarCarpeta(f)}
-                          style={{
-                            paddingHorizontal: spacing.sm,
-                            paddingVertical: 5,
-                            borderRadius: radius.pill,
-                            backgroundColor: colors.surfaceAlt,
-                            borderWidth: 1,
-                            borderColor: colors.border,
-                          }}
-                        >
-                          <Text style={{ color: colors.text, fontWeight: '700', fontSize: 11.5 }}>✏️ Editar carpeta</Text>
-                        </TouchableOpacity>
-                      </View>
-                    ) : null}
+                if (activeFolderTab !== 'todos') {
+                  const grupoSel = agrupadoCarpetas.carpetas.find((g) => g.folder.id === activeFolderTab);
+                  if (!grupoSel) {
+                    return (
+                      <EmptyState
+                        title={periodQuery.trim() ? 'Nada coincide en esta carpeta' : 'Carpeta no disponible'}
+                        subtitle="Toca «Todas» arriba para ver todas las nóminas."
+                      />
+                    );
+                  }
+                  const f = grupoSel.folder;
+                  const tot = grupoSel.totales;
+                  const acento = f.color || colors.primary;
+                  const statusPartes = [
+                    tot.pagadas ? `${tot.pagadas} pagada(s)` : '',
+                    tot.aprobadas ? `${tot.aprobadas} aprobada(s)` : '',
+                    tot.borradores ? `${tot.borradores} borrador(es)` : '',
+                  ].filter(Boolean).join(' · ');
 
-                    {abierta ? (
-                      <View style={{ marginTop: spacing.sm }}>
-                        {g.items.length === 0 ? (
-                          <Text style={{ color: colors.muted, fontSize: 12.5, fontStyle: 'italic', paddingVertical: spacing.xs }}>
-                            No hay períodos dentro de esta carpeta todavía.
-                          </Text>
-                        ) : (
-                          g.items.map((p, idx) => renderPeriodCard(p, g.items, idx))
-                        )}
-                      </View>
-                    ) : null}
-                  </Card>
-                );
-              })}
-
-              {/* ── Períodos sueltos sin carpeta (siempre visibles y accesibles) ── */}
-              {agrupadoCarpetas.sueltos.length > 0 ? (
-                <View style={{ marginTop: agrupadoCarpetas.carpetas.length > 0 ? spacing.sm : 0 }}>
-                  {agrupadoCarpetas.carpetas.length > 0 ? (
-                    <TouchableOpacity
-                      activeOpacity={0.75}
-                      onPress={() => setSueltosExpanded((v) => !v)}
-                      style={{
-                        flexDirection: 'row',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        backgroundColor: colors.surfaceAlt,
-                        borderWidth: 1,
-                        borderColor: colors.border,
-                        borderRadius: radius.md,
-                        paddingHorizontal: spacing.md,
-                        paddingVertical: spacing.sm,
-                        marginBottom: spacing.xs,
-                      }}
-                    >
-                      <View style={{ flex: 1 }}>
-                        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13.5 }}>
-                          {sueltosExpanded || periodQuery.trim() ? '▼' : '▶'} 📄 Períodos sueltos sin carpeta ({agrupadoCarpetas.sueltos.length})
-                        </Text>
-                      </View>
-                      <View style={{ alignItems: 'flex-end' }}>
-                        <Text style={{ color: colors.success, fontWeight: '800', fontSize: 13.5, fontVariant: ['tabular-nums'] as any }}>
-                          {usd(agrupadoCarpetas.totalesSueltos.totalUsd)}
-                        </Text>
-                        {agrupadoCarpetas.totalesSueltos.conTasaCount > 0 ? (
-                          <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 11, fontVariant: ['tabular-nums'] as any }}>
-                            {fmtMontoVes(agrupadoCarpetas.totalesSueltos.totalVes)}
-                          </Text>
+                  return (
+                    <>
+                      <Card style={{ borderLeftWidth: 5, borderLeftColor: acento, padding: spacing.md, marginBottom: spacing.sm }}>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: spacing.sm }}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ color: colors.text, fontWeight: '900', fontSize: 16 }}>📁 {f.name}</Text>
+                            <Text style={{ color: colors.muted, fontSize: 12, marginTop: 3 }}>
+                              {tot.cantidad} {tot.cantidad === 1 ? 'período' : 'períodos'}
+                              {tot.dateFrom && tot.dateTo ? ` · ${fmtDMY(tot.dateFrom)} → ${fmtDMY(tot.dateTo)}` : ''}
+                              {statusPartes ? ` · ${statusPartes}` : ''}
+                            </Text>
+                          </View>
+                          <View style={{ alignItems: 'flex-end' }}>
+                            <Text style={{ color: colors.success, fontWeight: '900', fontSize: 17, fontVariant: ['tabular-nums'] as any }}>
+                              {usd(tot.totalUsd)}
+                            </Text>
+                            {tot.conTasaCount > 0 ? (
+                              <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 12.5, fontVariant: ['tabular-nums'] as any }}>
+                                {fmtMontoVes(tot.totalVes)}
+                              </Text>
+                            ) : null}
+                          </View>
+                        </View>
+                        {puedeTarifa ? (
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm, paddingTop: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border }}>
+                            <TouchableOpacity
+                              onPress={() => abrirIncluirEnCarpeta(f)}
+                              style={{
+                                paddingHorizontal: spacing.md,
+                                paddingVertical: 6,
+                                borderRadius: radius.pill,
+                                backgroundColor: acento + '18',
+                                borderWidth: 1,
+                                borderColor: acento,
+                              }}
+                            >
+                              <Text style={{ color: acento, fontWeight: '800', fontSize: 12 }}>＋ Incluir períodos</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              onPress={() => abrirEditarCarpeta(f)}
+                              style={{
+                                paddingHorizontal: spacing.md,
+                                paddingVertical: 6,
+                                borderRadius: radius.pill,
+                                backgroundColor: colors.surfaceAlt,
+                                borderWidth: 1,
+                                borderColor: colors.border,
+                              }}
+                            >
+                              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>✏️ Editar carpeta</Text>
+                            </TouchableOpacity>
+                          </View>
                         ) : null}
-                      </View>
-                    </TouchableOpacity>
-                  ) : null}
-                  {sueltosExpanded || Boolean(periodQuery.trim()) || agrupadoCarpetas.carpetas.length === 0
-                    ? agrupadoCarpetas.sueltos.map((p, idx) => renderPeriodCard(p, agrupadoCarpetas.sueltos, idx))
-                    : null}
-                </View>
-              ) : null}
+                      </Card>
+                      {grupoSel.items.length === 0 ? (
+                        <EmptyState
+                          title="Carpeta vacía"
+                          subtitle="Toca «＋ Incluir períodos» arriba para agregar nóminas a esta carpeta."
+                        />
+                      ) : (
+                        grupoSel.items.map((p, idx) => renderPeriodCard(p, grupoSel.items, idx))
+                      )}
+                    </>
+                  );
+                }
+
+                // Pestaña "Todas"
+                if (periodosTodosFiltrados.length === 0) {
+                  return (
+                    <EmptyState
+                      title="Ninguna nómina coincide"
+                      subtitle={`No hay nóminas que digan "${periodQuery.trim()}". Borra la búsqueda para verlas todas.`}
+                    />
+                  );
+                }
+                return periodosTodosFiltrados.map((p, idx) => renderPeriodCard(p, periodosTodosFiltrados, idx));
+              })()}
             </View>
           )}
         </>
@@ -3085,12 +3067,12 @@ export default function PagoPersonalScreen() {
                     subtitle={estadoSel === 'inactivos'
                       ? 'Nadie de los que están en este período figura como inactivo o desincorporado. Si buscas a alguien que NO está en el período, tráelo desde el registro completo.'
                       : estadoSel === 'carbozulia'
-                      ? 'En este período no hay nadie de Carbozulia. Se reconocen por su “Empresa filtro nómina” en la ficha del empleado.'
-                      : estadoSel === 'seguridad'
-                      ? 'En este período no hay nadie de Seguridad. Se reconocen por el cargo SEGURIDAD en la ficha del empleado.'
-                      : gruposConfig.some((g) => g.id === estadoSel)
-                      ? `En este período no hay nadie del grupo “${gruposConfig.find((g) => g.id === estadoSel)?.label}”. Se reconocen según las reglas configuradas en Empleados.`
-                      : 'Ningún empleado del período coincide con el cargo, la búsqueda o el estado filtrados.'}
+                        ? 'En este período no hay nadie de Carbozulia. Se reconocen por su “Empresa filtro nómina” en la ficha del empleado.'
+                        : estadoSel === 'seguridad'
+                          ? 'En este período no hay nadie de Seguridad. Se reconocen por el cargo SEGURIDAD en la ficha del empleado.'
+                          : gruposConfig.some((g) => g.id === estadoSel)
+                            ? `En este período no hay nadie del grupo “${gruposConfig.find((g) => g.id === estadoSel)?.label}”. Se reconocen según las reglas configuradas en Empleados.`
+                            : 'Ningún empleado del período coincide con el cargo, la búsqueda o el estado filtrados.'}
                   />
                   {!readOnly ? (
                     <TouchableOpacity
@@ -3129,171 +3111,171 @@ export default function PagoPersonalScreen() {
                     ) : null}
                   </View>
                   {itemsShown.map((it) => {
-                  const pagado = paidOf(it.id); const saldo = saldoOf(it);
-                  const abonos = pays.filter((p) => p.item_id === it.id);
-                  // Estado ACTUAL del empleado (puede haber cambiado desde que se incluyó en
-                  // el período): si ya fue desincorporado, se avisa con un badge (solo visual,
-                  // no afecta el pago ya cargado).
-                  const empStatusNow = it.employee_id ? itemEmployeeStatus.get(it.employee_id) : undefined;
-                  const desincorporado = esDesincorporado(empStatusNow);
-                  const areaDepto = deptoDe(it);
-                  const empNominaName = it.employee_id ? itemEmployeeEmpresaNomina.get(it.employee_id) : undefined;
-                  const itSel = itemSelIds.has(it.id);
-                  return (
-                    <Card key={it.id}>
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                        <TouchableOpacity onPress={() => toggleItemSel(it.id)} style={{ paddingTop: 2, paddingRight: spacing.sm }}>
-                          <View style={{ width: 20, height: 20, borderRadius: 5, borderWidth: 2, borderColor: itSel ? colors.primary : colors.border, backgroundColor: itSel ? colors.primary : 'transparent', alignItems: 'center', justifyContent: 'center' }}>
-                            {itSel ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 12 }}>✓</Text> : null}
-                          </View>
-                        </TouchableOpacity>
-                        <View style={{ flex: 1 }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15 }}>{it.person_name}</Text>
-                            {desincorporado ? <Badge label="Desincorporado" tone="danger" /> : null}
-                          </View>
-                          <Text style={{ color: colors.muted, fontSize: 12 }}>
-                            {[it.cargo, it.source === 'auto' ? '⚙️ operador (auto)' : '✍️ manual'].filter(Boolean).join(' · ')}
-                          </Text>
-                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
-                            {areaDepto && areaDepto !== SIN_DEPARTAMENTO ? (
-                              <TouchableOpacity
-                                onPress={() => { if (!deptoSel.has(areaDepto)) toggleDepto(areaDepto); }}
-                                style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}
-                              >
-                                <Text style={{ color: colors.brandText, fontSize: 10.5, fontWeight: '700' }}>🏛️ {areaDepto}</Text>
-                              </TouchableOpacity>
-                            ) : null}
-                            {empNominaName ? (
-                              <View style={{ backgroundColor: colors.primary + '18', borderWidth: 1, borderColor: colors.primary + '55', borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}>
-                                <Text style={{ color: colors.brandText, fontSize: 10.5, fontWeight: '800' }}>🏢 {empNominaName}</Text>
-                              </View>
-                            ) : null}
-                            {(() => {
-                              const famIt = cargaFamiliarDeItem(it);
-                              if (famIt.length === 0) return null;
-                              return (
-                                <View style={{ backgroundColor: 'rgba(14,116,144,0.12)', borderWidth: 1, borderColor: '#0E7490', borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}>
-                                  <Text style={{ color: '#0E7490', fontSize: 10.5, fontWeight: '800' }}>
-                                    👨‍👩‍👧‍👦 {resumenConteoCargaFamiliar(famIt)}
-                                  </Text>
-                                </View>
-                              );
-                            })()}
-                            {(() => {
-                              const empRec = it.employee_id ? itemEmployeeRecord.get(it.employee_id) : null;
-                              if (!empRec) return null;
-                              const estBco = estadoCartaBancoTercero(empRec, mapaCartasTercero);
-                              if (!estBco.esTercero) return null;
-                              const okBco = estBco.tieneSoporteFirmado;
-                              return (
-                                <TouchableOpacity
-                                  onPress={() => setCartaBancoFor(empRec)}
-                                  style={{
-                                    backgroundColor: okBco ? 'rgba(22,163,74,0.14)' : 'rgba(217,119,6,0.14)',
-                                    borderWidth: 1,
-                                    borderColor: okBco ? '#16A34A' : '#D97706',
-                                    borderRadius: radius.pill,
-                                    paddingHorizontal: 8,
-                                    paddingVertical: 2,
-                                  }}
-                                >
-                                  <Text style={{ color: okBco ? '#15803D' : '#B45309', fontSize: 10.5, fontWeight: '800' }}>
-                                    {estBco.etiquetaCorta}
-                                  </Text>
-                                </TouchableOpacity>
-                              );
-                            })()}
-                          </View>
-                          <Text style={{ color: colors.muted, fontSize: 12, marginTop: 3 }}>
-                            {devDesc(it, sel.mode, sel.status)} = {usd(devengadoOf(it, sel.mode, sel.status))}
-                            {tasaDePeriodo(sel) ? ` (${fmtMontoVes(calcularVesDesdeUsd(devengadoOf(it, sel.mode, sel.status), tasaDePeriodo(sel)))})` : ''}
-                            {sumLines(it.bonos) ? ` · +${usd(sumLines(it.bonos))}` : ''}{sumLines(it.deducciones) ? ` · −${usd(sumLines(it.deducciones))}` : ''}
-                          </Text>
-                          {it.source === 'auto' && it.jornadas_pendientes > 0 ? (
-                            <Text style={{ color: colors.warning, fontSize: 11, marginTop: 2 }}>⚠️ {it.jornadas_pendientes} jornada(s) sin validar (no suman)</Text>
-                          ) : null}
-                        </View>
-                        <View style={{ alignItems: 'flex-end' }}>
-                          <Text style={{ color: colors.success, fontWeight: '800', fontSize: 16, fontVariant: ['tabular-nums'] as any }}>{usd(it.total)}</Text>
-                          {tasaDePeriodo(sel) ? (
-                            <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 12, fontVariant: ['tabular-nums'] as any }}>
-                              {fmtMontoVes(calcularVesDesdeUsd(it.total, tasaDePeriodo(sel)))}
-                            </Text>
-                          ) : null}
-                          {pagado > 0 ? (
-                            <Text style={{ color: saldo > 0 ? colors.danger : colors.success, fontSize: 11, fontWeight: '700' }}>
-                              {saldo > 0
-                                ? `saldo ${usd(saldo)}${tasaDePeriodo(sel) ? ` (${fmtMontoVes(calcularVesDesdeUsd(saldo, tasaDePeriodo(sel)))})` : ''}`
-                                : '✓ pagado'}
-                            </Text>
-                          ) : null}
-                        </View>
-                      </View>
-                      {abonos.length ? (
-                        <View style={{ marginTop: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.xs }}>
-                          {abonos.map((p) => (
-                            <View key={p.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}>
-                              <Text style={{ color: colors.muted, fontSize: 11 }}>🟢 {fmtDMY(p.fecha)} · {p.metodo}</Text>
-                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
-                                <Text style={{ color: colors.success, fontSize: 12, fontWeight: '700' }}>
-                                  {usd(p.monto)}{tasaDePeriodo(sel) ? ` (${fmtMontoVes(calcularVesDesdeUsd(p.monto, tasaDePeriodo(sel)))})` : ''}
-                                </Text>
-                                {sel.status !== 'pagada' ? <TouchableOpacity onPress={() => deleteAbono(p)}><Text style={{ color: colors.danger, fontSize: 12 }}>✕</Text></TouchableOpacity> : null}
-                              </View>
+                    const pagado = paidOf(it.id); const saldo = saldoOf(it);
+                    const abonos = pays.filter((p) => p.item_id === it.id);
+                    // Estado ACTUAL del empleado (puede haber cambiado desde que se incluyó en
+                    // el período): si ya fue desincorporado, se avisa con un badge (solo visual,
+                    // no afecta el pago ya cargado).
+                    const empStatusNow = it.employee_id ? itemEmployeeStatus.get(it.employee_id) : undefined;
+                    const desincorporado = esDesincorporado(empStatusNow);
+                    const areaDepto = deptoDe(it);
+                    const empNominaName = it.employee_id ? itemEmployeeEmpresaNomina.get(it.employee_id) : undefined;
+                    const itSel = itemSelIds.has(it.id);
+                    return (
+                      <Card key={it.id}>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                          <TouchableOpacity onPress={() => toggleItemSel(it.id)} style={{ paddingTop: 2, paddingRight: spacing.sm }}>
+                            <View style={{ width: 20, height: 20, borderRadius: 5, borderWidth: 2, borderColor: itSel ? colors.primary : colors.border, backgroundColor: itSel ? colors.primary : 'transparent', alignItems: 'center', justifyContent: 'center' }}>
+                              {itSel ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 12 }}>✓</Text> : null}
                             </View>
-                          ))}
+                          </TouchableOpacity>
+                          <View style={{ flex: 1 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15 }}>{it.person_name}</Text>
+                              {desincorporado ? <Badge label="Desincorporado" tone="danger" /> : null}
+                            </View>
+                            <Text style={{ color: colors.muted, fontSize: 12 }}>
+                              {[it.cargo, it.source === 'auto' ? '⚙️ operador (auto)' : '✍️ manual'].filter(Boolean).join(' · ')}
+                            </Text>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                              {areaDepto && areaDepto !== SIN_DEPARTAMENTO ? (
+                                <TouchableOpacity
+                                  onPress={() => { if (!deptoSel.has(areaDepto)) toggleDepto(areaDepto); }}
+                                  style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}
+                                >
+                                  <Text style={{ color: colors.brandText, fontSize: 10.5, fontWeight: '700' }}>🏛️ {areaDepto}</Text>
+                                </TouchableOpacity>
+                              ) : null}
+                              {empNominaName ? (
+                                <View style={{ backgroundColor: colors.primary + '18', borderWidth: 1, borderColor: colors.primary + '55', borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}>
+                                  <Text style={{ color: colors.brandText, fontSize: 10.5, fontWeight: '800' }}>🏢 {empNominaName}</Text>
+                                </View>
+                              ) : null}
+                              {(() => {
+                                const famIt = cargaFamiliarDeItem(it);
+                                if (famIt.length === 0) return null;
+                                return (
+                                  <View style={{ backgroundColor: 'rgba(14,116,144,0.12)', borderWidth: 1, borderColor: '#0E7490', borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}>
+                                    <Text style={{ color: '#0E7490', fontSize: 10.5, fontWeight: '800' }}>
+                                      👨‍👩‍👧‍👦 {resumenConteoCargaFamiliar(famIt)}
+                                    </Text>
+                                  </View>
+                                );
+                              })()}
+                              {(() => {
+                                const empRec = it.employee_id ? itemEmployeeRecord.get(it.employee_id) : null;
+                                if (!empRec) return null;
+                                const estBco = estadoCartaBancoTercero(empRec, mapaCartasTercero);
+                                if (!estBco.esTercero) return null;
+                                const okBco = estBco.tieneSoporteFirmado;
+                                return (
+                                  <TouchableOpacity
+                                    onPress={() => setCartaBancoFor(empRec)}
+                                    style={{
+                                      backgroundColor: okBco ? 'rgba(22,163,74,0.14)' : 'rgba(217,119,6,0.14)',
+                                      borderWidth: 1,
+                                      borderColor: okBco ? '#16A34A' : '#D97706',
+                                      borderRadius: radius.pill,
+                                      paddingHorizontal: 8,
+                                      paddingVertical: 2,
+                                    }}
+                                  >
+                                    <Text style={{ color: okBco ? '#15803D' : '#B45309', fontSize: 10.5, fontWeight: '800' }}>
+                                      {estBco.etiquetaCorta}
+                                    </Text>
+                                  </TouchableOpacity>
+                                );
+                              })()}
+                            </View>
+                            <Text style={{ color: colors.muted, fontSize: 12, marginTop: 3 }}>
+                              {devDesc(it, sel.mode, sel.status)} = {usd(devengadoOf(it, sel.mode, sel.status))}
+                              {tasaDePeriodo(sel) ? ` (${fmtMontoVes(calcularVesDesdeUsd(devengadoOf(it, sel.mode, sel.status), tasaDePeriodo(sel)))})` : ''}
+                              {sumLines(it.bonos) ? ` · +${usd(sumLines(it.bonos))}` : ''}{sumLines(it.deducciones) ? ` · −${usd(sumLines(it.deducciones))}` : ''}
+                            </Text>
+                            {it.source === 'auto' && it.jornadas_pendientes > 0 ? (
+                              <Text style={{ color: colors.warning, fontSize: 11, marginTop: 2 }}>⚠️ {it.jornadas_pendientes} jornada(s) sin validar (no suman)</Text>
+                            ) : null}
+                          </View>
+                          <View style={{ alignItems: 'flex-end' }}>
+                            <Text style={{ color: colors.success, fontWeight: '800', fontSize: 16, fontVariant: ['tabular-nums'] as any }}>{usd(it.total)}</Text>
+                            {tasaDePeriodo(sel) ? (
+                              <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 12, fontVariant: ['tabular-nums'] as any }}>
+                                {fmtMontoVes(calcularVesDesdeUsd(it.total, tasaDePeriodo(sel)))}
+                              </Text>
+                            ) : null}
+                            {pagado > 0 ? (
+                              <Text style={{ color: saldo > 0 ? colors.danger : colors.success, fontSize: 11, fontWeight: '700' }}>
+                                {saldo > 0
+                                  ? `saldo ${usd(saldo)}${tasaDePeriodo(sel) ? ` (${fmtMontoVes(calcularVesDesdeUsd(saldo, tasaDePeriodo(sel)))})` : ''}`
+                                  : '✓ pagado'}
+                              </Text>
+                            ) : null}
+                          </View>
                         </View>
-                      ) : null}
-                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm }}>
-                        <TouchableOpacity onPress={() => openItem(it)} style={{ flex: 1, minWidth: 80, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: readOnly ? colors.surfaceAlt : colors.primary, borderWidth: readOnly ? 1 : 0, borderColor: colors.border }}>
-                          <Text style={{ color: readOnly ? colors.text : colors.primaryContrast, fontWeight: '700', fontSize: 12 }}>{readOnly ? '👁 Ver' : '✎ Editar'}</Text>
-                        </TouchableOpacity>
-                        {saldo > 0 && sel.status !== 'borrador' ? (
-                          <TouchableOpacity onPress={() => openPay(it)} style={{ flex: 1, minWidth: 80, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.success }}>
-                            <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>💵 Abonar</Text>
-                          </TouchableOpacity>
+                        {abonos.length ? (
+                          <View style={{ marginTop: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.xs }}>
+                            {abonos.map((p) => (
+                              <View key={p.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}>
+                                <Text style={{ color: colors.muted, fontSize: 11 }}>🟢 {fmtDMY(p.fecha)} · {p.metodo}</Text>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
+                                  <Text style={{ color: colors.success, fontSize: 12, fontWeight: '700' }}>
+                                    {usd(p.monto)}{tasaDePeriodo(sel) ? ` (${fmtMontoVes(calcularVesDesdeUsd(p.monto, tasaDePeriodo(sel)))})` : ''}
+                                  </Text>
+                                  {sel.status !== 'pagada' ? <TouchableOpacity onPress={() => deleteAbono(p)}><Text style={{ color: colors.danger, fontSize: 12 }}>✕</Text></TouchableOpacity> : null}
+                                </View>
+                              </View>
+                            ))}
+                          </View>
                         ) : null}
-                        <TouchableOpacity onPress={() => reciboPdf(it)} style={{ flex: 1, minWidth: 80, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}>
-                          <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>🧾 Recibo</Text>
-                        </TouchableOpacity>
-                        {it.employee_id && itemEmployeeRecord.get(it.employee_id) ? (
-                          <TouchableOpacity
-                            onPress={() => setCartaBancoFor(itemEmployeeRecord.get(it.employee_id!) ?? null)}
-                            style={{ flex: 1, minWidth: 88, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: '#7C3AED' }}
-                          >
-                            <Text style={{ color: '#7C3AED', fontWeight: '800', fontSize: 12 }}>🤝 Banco 3°</Text>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm }}>
+                          <TouchableOpacity onPress={() => openItem(it)} style={{ flex: 1, minWidth: 80, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: readOnly ? colors.surfaceAlt : colors.primary, borderWidth: readOnly ? 1 : 0, borderColor: colors.border }}>
+                            <Text style={{ color: readOnly ? colors.text : colors.primaryContrast, fontWeight: '700', fontSize: 12 }}>{readOnly ? '👁 Ver' : '✎ Editar'}</Text>
                           </TouchableOpacity>
-                        ) : null}
-                        {/* 📎 Soportes (19-oct-2026, a pedido): factura o comprobante
+                          {saldo > 0 && sel.status !== 'borrador' ? (
+                            <TouchableOpacity onPress={() => openPay(it)} style={{ flex: 1, minWidth: 80, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.success }}>
+                              <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>💵 Abonar</Text>
+                            </TouchableOpacity>
+                          ) : null}
+                          <TouchableOpacity onPress={() => reciboPdf(it)} style={{ flex: 1, minWidth: 80, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}>
+                            <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>🧾 Recibo</Text>
+                          </TouchableOpacity>
+                          {it.employee_id && itemEmployeeRecord.get(it.employee_id) ? (
+                            <TouchableOpacity
+                              onPress={() => setCartaBancoFor(itemEmployeeRecord.get(it.employee_id!) ?? null)}
+                              style={{ flex: 1, minWidth: 88, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: '#7C3AED' }}
+                            >
+                              <Text style={{ color: '#7C3AED', fontWeight: '800', fontSize: 12 }}>🤝 Banco 3°</Text>
+                            </TouchableOpacity>
+                          ) : null}
+                          {/* 📎 Soportes (19-oct-2026, a pedido): factura o comprobante
                             de ESTA persona en ESTE período. Se abre y cierra acá;
                             el número dice cuántos tiene sin abrirla. */}
-                        <TouchableOpacity onPress={() => setSoportesDe((v) => (v === it.id ? null : it.id))}
-                          style={{ flex: 1, minWidth: 85, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: soportesDe === it.id ? colors.primary : colors.surfaceAlt, borderWidth: soportesDe === it.id ? 0 : 1, borderColor: colors.border }}>
-                          <Text style={{ color: soportesDe === it.id ? colors.primaryContrast : colors.text, fontWeight: '700', fontSize: 12 }}>
-                            📎 {(soportesPorItem.get(it.id) ?? []).length || 'Soportes'}
-                          </Text>
-                        </TouchableOpacity>
-                        {!readOnly ? (
-                          <TouchableOpacity onPress={() => eliminarItem(it)} disabled={busy} style={{ paddingHorizontal: spacing.sm, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.danger }}>
-                            <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 12 }}>🗑️</Text>
+                          <TouchableOpacity onPress={() => setSoportesDe((v) => (v === it.id ? null : it.id))}
+                            style={{ flex: 1, minWidth: 85, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: soportesDe === it.id ? colors.primary : colors.surfaceAlt, borderWidth: soportesDe === it.id ? 0 : 1, borderColor: colors.border }}>
+                            <Text style={{ color: soportesDe === it.id ? colors.primaryContrast : colors.text, fontWeight: '700', fontSize: 12 }}>
+                              📎 {(soportesPorItem.get(it.id) ?? []).length || 'Soportes'}
+                            </Text>
                           </TouchableOpacity>
+                          {!readOnly ? (
+                            <TouchableOpacity onPress={() => eliminarItem(it)} disabled={busy} style={{ paddingHorizontal: spacing.sm, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.danger }}>
+                              <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 12 }}>🗑️</Text>
+                            </TouchableOpacity>
+                          ) : null}
+                        </View>
+                        {soportesDe === it.id && sel ? (
+                          <SoportesPagoBox
+                            itemId={it.id}
+                            periodId={sel.id}
+                            soportes={soportesPorItem.get(it.id) ?? []}
+                            puedeSubir={puedeTarifa}
+                            puedeBorrar={puedeEditarPeriodo}
+                            uid={session?.user?.id ?? null}
+                            userName={fullName || null}
+                            onCambio={recargarSoportes}
+                          />
                         ) : null}
-                      </View>
-                      {soportesDe === it.id && sel ? (
-                        <SoportesPagoBox
-                          itemId={it.id}
-                          periodId={sel.id}
-                          soportes={soportesPorItem.get(it.id) ?? []}
-                          puedeSubir={puedeTarifa}
-                          puedeBorrar={puedeEditarPeriodo}
-                          uid={session?.user?.id ?? null}
-                          userName={fullName || null}
-                          onCambio={recargarSoportes}
-                        />
-                      ) : null}
-                    </Card>
-                  );
+                      </Card>
+                    );
                   })}
                 </>
               )}
