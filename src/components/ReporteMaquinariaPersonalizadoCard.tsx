@@ -1829,7 +1829,7 @@ export function ReporteMaquinariaPersonalizadoCard() {
               <View key={f.id} style={{ borderWidth: 1, borderColor: editandoEsta ? colors.brand : colors.border, borderRadius: radius.md, padding: spacing.sm, marginTop: spacing.xs, backgroundColor: colors.surfaceAlt }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
                   <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, flex: 1 }}>
-                    {i + 1}. {esVehiculo(f.id) ? '🚗 ' : ''}{f.code || '(sin código)'} · Placa: {f.plate || 'S/P'}{f.empresa ? ` · ${f.empresa}` : ''}{f.frente ? ` · ⛏️ ${f.frente}` : ''}{f.estado ? ` [${f.estado}]` : ''}
+                    {i + 1}. {esVehiculo(f.id) ? '🚗 ' : ''}{f.code || '(sin código)'} · Placa: {f.plate || 'S/P'}{f.empresa ? ` · ${f.empresa}` : ''}{f.frente ? ` · ⛏️ ${f.frente}` : ''}{f.qr ? ` · QR: ${f.qr}` : ''}{f.estado ? ` [${f.estado}]` : ''}
                   </Text>
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
                     {pastilla(`up${f.id}`, '↑', false, () => mover(i, -1))}
@@ -1863,6 +1863,14 @@ export function ReporteMaquinariaPersonalizadoCard() {
                       {ESTADOS_PERSONALIZADO.map((e) => pastilla(`${f.id}-${e}`, e, f.estado === e, () => editar(f.id, 'estado', e)))}
                     </View>
                     <TextInput value={f.estado} onChangeText={(v) => editar(f.id, 'estado', v)} placeholder="Estado libre…" placeholderTextColor={colors.muted}
+                      style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 8, paddingVertical: 5, color: colors.text, fontSize: 12, backgroundColor: colors.surface, marginTop: 4 }} />
+                    <Text style={{ color: colors.muted, fontSize: 10, fontWeight: '700', marginTop: spacing.xs }}>QR (toca Sí / No o escribe libre)</Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: 2 }}>
+                      {pastilla(`${f.id}-qr-si`, '✅ Sí', (f.qr ?? '').trim().toLowerCase() === 'sí' || (f.qr ?? '').trim().toLowerCase() === 'si', () => editar(f.id, 'qr', 'Sí'))}
+                      {pastilla(`${f.id}-qr-no`, '❌ No', (f.qr ?? '').trim().toLowerCase() === 'no', () => editar(f.id, 'qr', 'No'))}
+                      {pastilla(`${f.id}-qr-vacio`, '— Vacío', !(f.qr ?? '').trim(), () => editar(f.id, 'qr', ''))}
+                    </View>
+                    <TextInput value={f.qr ?? ''} onChangeText={(v) => editar(f.id, 'qr', v)} placeholder="QR (Sí, No o texto libre…)" placeholderTextColor={colors.muted}
                       style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 8, paddingVertical: 5, color: colors.text, fontSize: 12, backgroundColor: colors.surface, marginTop: 4 }} />
                   </>
                 ) : null}
