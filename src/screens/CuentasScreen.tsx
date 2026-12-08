@@ -1221,6 +1221,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const [emision, setEmision] = useState(hoy);
   const [vence, setVence] = useState('');
   const [condicionesPago, setCondicionesPago] = useState('');
+  const [draftPlanPago, setDraftPlanPago] = useState<PlanPago | null>(null);
+  const [draftPlanModalOpen, setDraftPlanModalOpen] = useState(false);
   const [nota, setNota] = useState('');
   const [prioridad, setPrioridad] = useState<Prioridad | null>(null);   // grado de prioridad (opcional)
   const [orderId, setOrderId] = useState<string | null>(null);          // orden de compra atada (opcional)
@@ -1760,6 +1762,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     setFormDescValor('');
     setFormDescMotivo('');
     setFormMontoBruto('');
+    setDraftPlanPago(null);
+    setDraftPlanModalOpen(false);
     setOpen(true);
   };
   const abrirEdicion = (c: Cuenta) => {
@@ -1831,6 +1835,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       setFormDescMotivo('');
       setFormMontoBruto(String(mNum));
     }
+    setDraftPlanPago(normalizarPlan((c as any).plan_pago ?? null));
+    setDraftPlanModalOpen(false);
     setOpen(true);
   };
 
@@ -2139,6 +2145,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
             machinery_id: maqUnicas.length === 1 && vehUnicos.length === 0 ? maqUnicas[0] : null,
             vehicle_id: vehUnicos.length === 1 && maqUnicas.length === 0 ? vehUnicos[0] : null,
             equipos_desglose: desgloseLimpio.length > 0 ? desgloseLimpio : null,
+            ...(PLAN_PAGO_ACTIVO ? { plan_pago: draftPlanPago } : {}),
           }
         : {}),
     };
@@ -7004,6 +7011,57 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
               />
             </Card>
 
+            {tipo === 'por_pagar' && PLAN_PAGO_ACTIVO ? (
+              <Card>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
+                  <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '800' }}>
+                    📋 Plan de pago (cuotas / tramos en US$ y Bs.)
+                  </Text>
+                  {draftPlanPago ? (
+                    <TouchableOpacity onPress={() => setDraftPlanPago(null)}>
+                      <Text style={{ color: colors.danger, fontSize: 11.5, fontWeight: '700' }}>✕ Quitar plan</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+                {draftPlanPago && draftPlanPago.partes.length > 0 ? (
+                  <View style={{ gap: 3, marginBottom: 8 }}>
+                    {draftPlanPago.partes.map((p, idx) => (
+                      <Text key={p.id || idx} style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>
+                        • {tituloParte(p, idx)}: {lineaParte(p, tasaBcv)}
+                      </Text>
+                    ))}
+                  </View>
+                ) : (
+                  <Text style={{ color: colors.muted, fontSize: 11.5, marginBottom: 8 }}>
+                    Opcional. Programa pago único o fraccionado en cuotas (porcentaje o monto directo) con tasa BCV / sistema.
+                  </Text>
+                )}
+                <TouchableOpacity
+                  onPress={() => {
+                    const m = parseNum(monto);
+                    if (!(m > 0)) {
+                      toast.info('Primero ingresa el monto total de la cuenta para configurar el plan de pago.');
+                      return;
+                    }
+                    setDraftPlanModalOpen(true);
+                  }}
+                  style={{
+                    backgroundColor: colors.primary + '1A',
+                    borderWidth: 1,
+                    borderColor: colors.primary,
+                    borderRadius: radius.md,
+                    paddingVertical: 10,
+                    paddingHorizontal: spacing.md,
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12.5 }}>
+                    {draftPlanPago ? '✏️ Editar plan de pago' : '📋 Configurar plan de pago'}
+                  </Text>
+                </TouchableOpacity>
+              </Card>
+            ) : null}
+
             <Card>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>📝 Nota / Instrucciones para Pagos (opcional)</Text>
               <TextInput
@@ -9424,6 +9482,22 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       </Modal>
 
       {/* Al final: en web gana el último modal montado. */}
+      {draftPlanModalOpen ? (
+        <PlanPagoModal
+          visible
+          titulo={documento.trim() || concepto.trim() || 'Nueva cuenta por pagar'}
+          totalUsd={parseNum(monto)}
+          alicuotaIva={aplicaIvaForm ? (parseNum(alicuotaIvaForm) || 0) : 0}
+          planInicial={draftPlanPago}
+          tasaBcv={tasaBcv}
+          onGuardar={async (plan) => {
+            setDraftPlanPago(plan);
+            setDraftPlanModalOpen(false);
+            return true;
+          }}
+          onClose={() => setDraftPlanModalOpen(false)}
+        />
+      ) : null}
       {planDe ? (
         <PlanPagoModal
           visible
