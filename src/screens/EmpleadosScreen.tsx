@@ -9,6 +9,7 @@ import { useTable } from '../hooks/useTable';
 import { supabase } from '../lib/supabase';
 import { norm, cmpText, onlyDecimal } from '../lib/text';
 import { coincideEmpleado } from '../lib/empleadosBuscar';
+import { validarCuentaBancaria20Digitos } from '../lib/empleadoFormularioValidacion';
 import { canonicalCargo } from '../lib/cargos';
 import { coincideGrupo, grupoApartado, pasaFiltroEstado, toggleFiltroEstado, etiquetaFiltrosEstado, esInactivoEstado, GrupoApartadoConfig, DEFAULT_GRUPOS_APARTADOS } from '../lib/nominaGrupos';
 import { leerGruposApartados, guardarGruposApartados } from '../lib/nominaGruposStorage';
@@ -146,7 +147,7 @@ const FIELDS: Field[] = [
   { key: '__sec_emergencia', label: '🚑 Contactos de emergencia', type: 'section' },
   { key: 'emergency_contacts', label: 'Se pueden agregar varios (el primero es el principal)', type: 'contactos' },
   { key: 'hire_date', label: 'Fecha de ingreso', type: 'date' },
-  { key: 'fecha_egreso', label: 'Fecha hasta cuando trabajó (si está inactivo)', type: 'date' },
+  { key: 'fecha_egreso', label: 'Fecha hasta cuando trabajó (si está inactivo)', type: 'date', defaultValue: '' },
   { key: 'status', label: 'Estado', type: 'select', options: STATUS_OPTS },
   // Datos bancarios y Salario Semanal / Turnos (para pagos).
   { key: '__sec_banco', label: '🏦 Datos bancarios', type: 'section' },
@@ -154,7 +155,13 @@ const FIELDS: Field[] = [
   { key: 'precio_dia', label: '☀️ Turno Diurno (Por Día $)', type: 'number' },
   { key: 'precio_noche', label: '🌙 Turno Nocturno (Por Noche $)', type: 'number' },
   { key: 'bank_name', label: 'Banco', type: 'select', options: BANCOS_VE, dropdown: true, placeholder: 'Elegir banco…' },
-  { key: 'bank_account', label: 'N° de cuenta', type: 'text' },
+  {
+    key: 'bank_account',
+    label: 'N° de cuenta',
+    type: 'text',
+    placeholder: '20 dígitos (ej. 01020000000000000000)',
+    inlineError: (v) => validarCuentaBancaria20Digitos(v),
+  },
   { key: 'bank_holder', label: 'Titular (nombre del trabajador o del tercero autorizado)', type: 'text' },
   { key: 'bank_cedula', label: 'Cédula del titular (C.I. del trabajador o del tercero)', type: 'text' },
   { key: 'notes', label: 'Notas', type: 'text' },

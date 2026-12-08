@@ -47,7 +47,17 @@ export type Field =
   | { key: string; label: string; type: 'habilidades'; required?: boolean; placeholder?: string; showIf?: ShowIf }
   /** Interruptor No/Sí + lista repetible de hijos o carga familiar del trabajador. */
   | { key: string; label: string; type: 'carga_familiar'; required?: boolean; showIf?: ShowIf }
-  | { key: string; label: string; type: 'text' | 'textarea' | 'number' | 'date'; required?: boolean; placeholder?: string; showIf?: ShowIf; defaultValue?: string } // 'textarea' = texto multilínea
+  | {
+      key: string;
+      label: string;
+      type: 'text' | 'textarea' | 'number' | 'date';
+      required?: boolean;
+      placeholder?: string;
+      showIf?: ShowIf;
+      defaultValue?: string;
+      /** Validación en vivo debajo del campo (letras rojas) que además impide guardar mientras devuelva texto. */
+      inlineError?: (value: string, values: Record<string, string>) => string | null | undefined;
+    } // 'textarea' = texto multilínea
   | { key: string; label: string; type: 'switch'; required?: boolean; showIf?: ShowIf; defaultValue?: boolean } // check Sí/No (booleano)
   | { key: string; label: string; type: 'select'; options: { label: string; value: string }[]; required?: boolean; showIf?: ShowIf; dropdown?: boolean; placeholder?: string }
   | {
@@ -208,7 +218,7 @@ export function RecordForm({
   const fieldDefaults = useMemo(() => {
     const o: Record<string, string> = {};
     fields.forEach((f) => {
-      if (f.type === 'date') o[f.key] = todayISO();
+      if (f.type === 'date') o[f.key] = f.defaultValue !== undefined ? f.defaultValue : todayISO();
       else if (f.type === 'contactos') o[f.key] = '[]';
       else if (f.type === 'habilidades') o[f.key] = '[]';
       else if (f.type === 'carga_familiar') o[f.key] = '[]';
@@ -388,6 +398,13 @@ export function RecordForm({
       if (f.required && !effectiveValues[f.key]) {
         setError(`El campo "${f.label}" es obligatorio.`);
         return;
+      }
+      if ('inlineError' in f && typeof f.inlineError === 'function') {
+        const inlineMsg = f.inlineError(effectiveValues[f.key] ?? '', effectiveValues);
+        if (inlineMsg) {
+          setError(inlineMsg);
+          return;
+        }
       }
     }
     // Validación EXTRA de grupo (p. ej. "placa O serial", "marca O modelo").
@@ -671,31 +688,48 @@ export function RecordForm({
                     <Text style={{ color: colors.text, fontWeight: '700' }}>{values[f.key] === 'true' ? 'Sí' : 'No'}</Text>
                   </TouchableOpacity>
                 ) : (
-                  <TextInput
-                    style={f.type === 'textarea' ? [styles.input, styles.textarea] : styles.input}
-                    value={values[f.key] ?? ''}
-                    // Un 'textarea' es multilínea (varias líneas de texto libre, p. ej.
-                    // la descripción del trabajo); el resto es de una sola línea.
-                    multiline={f.type === 'textarea'}
-                    numberOfLines={f.type === 'textarea' ? 4 : undefined}
-                    textAlignVertical={f.type === 'textarea' ? 'top' : undefined}
-                    // Los campos de cédula solo aceptan dígitos; los numéricos (dinero,
-                    // horas, litros…) solo un decimal. El resto del texto se guarda en
-                    // MAYÚSCULA, salvo correos/URLs que se dañarían si se transforman.
-                    onChangeText={(t) => {
-                      if (/cedula|cédula/i.test(f.key)) { set(f.key, onlyDigits(t)); return; }
-                      if (f.type === 'number') { set(f.key, onlyDecimal(t)); return; }
-                      // Texto → MAYÚSCULA, salvo correos/URLs y N° de cuenta (se dañarían).
-                      const upper = (f.type === 'text' || f.type === 'textarea') && !/mail|correo|url|http|account|cuenta/i.test(f.key);
-                      set(f.key, upper ? t.toUpperCase() : t);
-                    }}
-                    placeholder={('placeholder' in f && f.placeholder) || ''}
-                    placeholderTextColor={colors.muted}
-                    // 01-nov-2026: 'decimal-pad' — en iPhone 'numeric' no trae punto ni coma.
-                    keyboardType={f.type === 'number' ? 'decimal-pad' : /cedula|cédula/i.test(f.key) ? 'numeric' : 'default'}
-                    inputMode={f.type === 'number' ? 'decimal' : /cedula|cédula/i.test(f.key) ? 'numeric' : undefined}
-                    autoCapitalize={(f.type === 'text' || f.type === 'textarea') && !/cedula|cédula|mail|correo|url|http|account|cuenta/i.test(f.key) ? 'characters' : 'none'}
-                  />
+                  (() => {
+                    const inlineMsg = 'inlineError' in f && typeof f.inlineError === 'function'
+                      ? f.inlineError(values[f.key] ?? '', values)
+                      : null;
+                    return (
+                      <>
+                        <TextInput
+                          style={[
+                            f.type === 'textarea' ? [styles.input, styles.textarea] : styles.input,
+                            inlineMsg ? { borderColor: colors.danger, borderWidth: 1.5 } : null,
+                          ]}
+                          value={values[f.key] ?? ''}
+                          // Un 'textarea' es multilínea (varias líneas de texto libre, p. ej.
+                          // la descripción del trabajo); el resto es de una sola línea.
+                          multiline={f.type === 'textarea'}
+                          numberOfLines={f.type === 'textarea' ? 4 : undefined}
+                          textAlignVertical={f.type === 'textarea' ? 'top' : undefined}
+                          // Los campos de cédula solo aceptan dígitos; los numéricos (dinero,
+                          // horas, litros…) solo un decimal. El resto del texto se guarda en
+                          // MAYÚSCULA, salvo correos/URLs que se dañarían si se transforman.
+                          onChangeText={(t) => {
+                            if (/cedula|cédula/i.test(f.key)) { set(f.key, onlyDigits(t)); return; }
+                            if (f.type === 'number') { set(f.key, onlyDecimal(t)); return; }
+                            // Texto → MAYÚSCULA, salvo correos/URLs y N° de cuenta (se dañarían).
+                            const upper = (f.type === 'text' || f.type === 'textarea') && !/mail|correo|url|http|account|cuenta/i.test(f.key);
+                            set(f.key, upper ? t.toUpperCase() : t);
+                          }}
+                          placeholder={('placeholder' in f && f.placeholder) || ''}
+                          placeholderTextColor={colors.muted}
+                          // 01-nov-2026: 'decimal-pad' — en iPhone 'numeric' no trae punto ni coma.
+                          keyboardType={f.type === 'number' ? 'decimal-pad' : /cedula|cédula/i.test(f.key) ? 'numeric' : 'default'}
+                          inputMode={f.type === 'number' ? 'decimal' : /cedula|cédula/i.test(f.key) ? 'numeric' : undefined}
+                          autoCapitalize={(f.type === 'text' || f.type === 'textarea') && !/cedula|cédula|mail|correo|url|http|account|cuenta/i.test(f.key) ? 'characters' : 'none'}
+                        />
+                        {inlineMsg ? (
+                          <Text style={{ color: colors.danger, fontSize: 12, fontWeight: '700', marginTop: 4 }}>
+                            ⚠️ {inlineMsg}
+                          </Text>
+                        ) : null}
+                      </>
+                    );
+                  })()
                 )}
               </View>
               )
