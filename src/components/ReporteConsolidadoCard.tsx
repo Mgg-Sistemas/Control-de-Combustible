@@ -37,7 +37,7 @@ import { cargarHistorialPrecios } from '../lib/precioHistorialDb';
 import { montosJornadaPorMaquina, desgloseTurnosJornadaPorDia, weekStartISO, addDaysISO, periodStartISO, periodEndISO, type RondaJornada } from '../lib/pagoJornadas';
 import { filasPagoHorometro, coberturaTurnosHorometro } from '../lib/pagoHorometro';
 import { cargarMaquinasPagoHorometro, cargarPreciosHorometro, cargarAjustesHorometro, cargarCierresHorometro, cargarCambiosHorometro } from '../lib/pagoHorometroDb';
-import { cargarLecturasHorometro } from '../lib/horometroTrabajoDb';
+import { cargarLecturasHorometro, cargarDetalleHorometrosRango } from '../lib/horometroTrabajoDb';
 import { calcularPagoViajes, viajesEnRango, indexarModos, indexarMarcas } from '../lib/pagoViajes';
 import { cargarDatosPagoViajes, } from '../lib/pagoViajesDb';
 import { calcularPagoPeso, viajesPesoEnRango, indexarMarcasPeso, renglonesPorCamionPeso } from '../lib/pagoPeso';
@@ -502,6 +502,7 @@ export function ReporteConsolidadoCard() {
     }
     setExcelBusy(true);
     try {
+      const detalleHorometros = await cargarDetalleHorometrosRango(d1, d2);
       // mapa por día/máquina con lo que el consolidado calculó
       const porDiaMap = new Map<string, { cantHoro: number; cantJornada: number; turnos: any }>();
       for (const dia of porDia) {
@@ -555,6 +556,7 @@ export function ReporteConsolidadoCard() {
         });
         const totalHoras = diasRow.reduce((s, x) => s + (Number(x.dia) || 0) + (Number(x.noche) || 0), 0);
         return {
+          machineryId: f.id,
           identificador: '',
           numero: idx + 1,
           status: '',
@@ -586,6 +588,7 @@ export function ReporteConsolidadoCard() {
         filas: rows,
         fechas,
         nombreArchivo: `Consolidado Maquinaria ${rng}${op.rellenoAutomaticoDia ? ' con relleno jornada' : ''}`,
+        detalleHorometros,
       });
       if (!ok) toast.error('La exportación a Excel está disponible en la versión web.');
     } catch (e: any) {

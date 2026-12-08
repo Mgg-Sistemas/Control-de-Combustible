@@ -23,7 +23,18 @@ function downloadWorkbook(wb: XLSX.WorkBook, fileName: string): boolean {
 
 export type DiaJornadaExcel = { fecha: string; dia: number; noche: number };
 
+export type TurnoExcel = 'day' | 'night';
+
+export type DetalleHorometroTurno = {
+  horometroInicial: number | null;
+  horometroFinal: number | null;
+  horaInicioIso: string | null;
+  horaFinalIso: string | null;
+  valida?: boolean;
+};
+
 export type FilaControlExcel = {
+  machineryId?: string | null;
   identificador?: string | null;
   numero?: number | string | null;
   status?: string | null;
@@ -48,6 +59,7 @@ export type ExportControlMaquinariaExcelInput = {
   filas: FilaControlExcel[];
   fechas: string[]; // ISO yyyy-mm-dd en orden
   nombreArchivo: string;
+  detalleHorometros?: Record<string, DetalleHorometroTurno> | null;
 };
 
 const borderThin = {
@@ -251,12 +263,239 @@ function buildResumen(input: ExportControlMaquinariaExcelInput): XLSX.WorkSheet 
   return ws;
 }
 
+export function claveDetalleHorometroTurno(machineryId: string, fecha: string, shift: TurnoExcel): string {
+  return `${machineryId}|${String(fecha || '').slice(0, 10)}|${shift}`;
+}
+
+/** Formatea un instante ISO en hora de Caracas ("hh:mm a. m./p. m.") o "—" si falta. */
+export function formatearHoraCaracasExcel(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '—';
+    return new Intl.DateTimeFormat('es-VE', {
+      timeZone: 'America/Caracas',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }).format(d);
+  } catch {
+    return '—';
+  }
+}
+
+/**
+ * Combina lecturas de `lecturas_horometro_trabajo`, tramos cerrados de
+ * `machine_work_segments` (primer inicio y último cierre por turno) y
+ * jornadas abiertas de `machine_rounds` en un diccionario indexado por
+ * `claveDetalleHorometroTurno(machineryId, fecha, shift)`.
+ */
+export function armarDetalleHorometrosRango(params: {
+  lecturas: Array<{
+    machineryId: string;
+    roundDate: string;
+    shift: TurnoExcel;
+    inicial: number | null;
+    final: number | null;
+    valida?: boolean;
+  }>;
+  segmentos: Array<{
+    machinery_id: string;
+    round_date: string;
+    shift?: string | null;
+    started_at?: string | null;
+    ended_at?: string | null;
+  }>;
+  rondasAbiertas: Array<{
+    machinery_id: string;
+    round_date: string;
+    jornada_start_at?: string | null;
+    jornada_shift?: string | null;
+  }>;
+}): Record<string, DetalleHorometroTurno> {
+  const out: Record<string, DetalleHorometroTurno> = {};
+  const ensure = (machineryId: string, fecha: string, shift: TurnoExcel): DetalleHorometroTurno => {
+    const k = claveDetalleHorometroTurno(machineryId, fecha, shift);
+    if (!out[k]) {
+      out[k] = {
+        horometroInicial: null,
+        horometroFinal: null,
+        horaInicioIso: null,
+        horaFinalIso: null,
+        valida: true,
+      };
+    }
+    return out[k];
+  };
+
+  for (const l of params.lecturas || []) {
+    if (!l.machineryId || !l.roundDate) continue;
+    const shift: TurnoExcel = l.shift === 'night' ? 'night' : 'day';
+    const cur = ensure(String(l.machineryId), String(l.roundDate), shift);
+    cur.horometroInicial = l.inicial != null && Number.isFinite(l.inicial) ? l.inicial : null;
+    cur.horometroFinal = l.final != null && Number.isFinite(l.final) ? l.final : null;
+    cur.valida = l.valida !== false;
+  }
+
+  const tramos = new Map<string, { iniMs: number; finMs: number }>();
+  for (const s of params.segmentos || []) {
+    if (!s.machinery_id || !s.round_date) continue;
+    const st = s.started_at ? new Date(s.started_at).getTime() : NaN;
+    const en = s.ended_at ? new Date(s.ended_at).getTime() : NaN;
+    if (Number.isNaN(st) || Number.isNaN(en)) continue;
+    const shift: TurnoExcel = s.shift === 'night' ? 'night' : 'day';
+    const k = claveDetalleHorometroTurno(String(s.machinery_id), String(s.round_date), shift);
+    const prev = tramos.get(k);
+    tramos.set(k, {
+      iniMs: prev ? Math.min(prev.iniMs, st) : st,
+      finMs: prev ? Math.max(prev.finMs, en) : en,
+    });
+  }
+
+  tramos.forEach((t, k) => {
+    const [machineryId, fecha, shift] = k.split('|') as [string, string, TurnoExcel];
+    const cur = ensure(machineryId, fecha, shift);
+    cur.horaInicioIso = new Date(t.iniMs).toISOString();
+    cur.horaFinalIso = new Date(t.finMs).toISOString();
+  });
+
+  for (const r of params.rondasAbiertas || []) {
+    if (!r.machinery_id || !r.round_date || !r.jornada_start_at) continue;
+    const shift: TurnoExcel = r.jornada_shift === 'night' ? 'night' : 'day';
+    const cur = ensure(String(r.machinery_id), String(r.round_date), shift);
+    if (!cur.horaInicioIso) {
+      cur.horaInicioIso = String(r.jornada_start_at);
+    }
+  }
+
+  return out;
+}
+
+function buildHorometrosHorarios(input: ExportControlMaquinariaExcelInput): XLSX.WorkSheet {
+  const { filas, fechas, titulo, rangoLabel } = input;
+  const detalle = input.detalleHorometros ?? {};
+  const headers = [
+    'N°',
+    'FECHA',
+    'TURNO',
+    'EQUIPO',
+    'SERIAL / PLACA',
+    'EMPRESA',
+    'HORÓMETRO INICIAL',
+    'HORÓMETRO FINAL',
+    'HORA INICIO',
+    'HORA FINAL',
+    'TOTAL HORAS',
+  ];
+  const totalCols = headers.length;
+  const aoa: any[][] = [];
+  aoa.push([`${titulo} · Horómetros y Horarios ${rangoLabel}`.trim()]);
+  aoa.push(headers);
+
+  let rowNum = 0;
+  let sumTotalHoras = 0;
+
+  for (const fila of filas) {
+    const byDate = new Map<string, DiaJornadaExcel>();
+    for (const d of fila.dias || []) byDate.set(String(d.fecha).slice(0, 10), d);
+    const machId = fila.machineryId ? String(fila.machineryId) : '';
+
+    for (const f of fechas) {
+      const d = byDate.get(f);
+      for (const shift of ['day', 'night'] as TurnoExcel[]) {
+        const horasTurno = shift === 'day' ? num(d?.dia ?? 0) : num(d?.noche ?? 0);
+        const det = machId ? detalle[claveDetalleHorometroTurno(machId, f, shift)] : undefined;
+        const tieneHoro = det != null && (det.horometroInicial != null || det.horometroFinal != null);
+        const tieneHorario = det != null && (det.horaInicioIso != null || det.horaFinalIso != null);
+        if (horasTurno <= 0 && !tieneHoro && !tieneHorario) continue;
+
+        let totalHorasCell: number | string = '—';
+        if (horasTurno > 0) {
+          totalHorasCell = horasTurno;
+          sumTotalHoras += horasTurno;
+        } else if (
+          det &&
+          det.valida !== false &&
+          det.horometroInicial != null &&
+          det.horometroFinal != null &&
+          det.horometroFinal >= det.horometroInicial
+        ) {
+          const diff = num(det.horometroFinal - det.horometroInicial);
+          totalHorasCell = diff;
+          sumTotalHoras += diff;
+        }
+
+        rowNum += 1;
+        aoa.push([
+          rowNum,
+          dmy(f),
+          shift === 'day' ? '☀️ Día' : '🌙 Noche',
+          fila.equipo ?? '',
+          fila.serialPlaca || '—',
+          fila.empresa || '—',
+          det?.horometroInicial != null ? num(det.horometroInicial) : '—',
+          det?.horometroFinal != null ? num(det.horometroFinal) : '—',
+          formatearHoraCaracasExcel(det?.horaInicioIso),
+          formatearHoraCaracasExcel(det?.horaFinalIso),
+          totalHorasCell,
+        ]);
+      }
+    }
+  }
+
+  const tieneRegistros = rowNum > 0;
+  if (!tieneRegistros) {
+    aoa.push(['', '', '', 'Sin registros de horómetros ni horarios en este rango.', '', '', '', '', '', '', '']);
+  }
+  aoa.push(['', '', '', 'TOTALES', '', '', '', '', '', '', num(sumTotalHoras)]);
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: totalCols - 1 } },
+  ];
+  setCell(ws, 0, 0, aoa[0][0], stTitle);
+  for (let c = 0; c < totalCols; c++) setCell(ws, 1, c, aoa[1][c], stHeader);
+
+  const lastDataRow = aoa.length - 1;
+  for (let r = 2; r < lastDataRow; r++) {
+    for (let c = 0; c < totalCols; c++) {
+      const v = aoa[r][c];
+      const isNum = typeof v === 'number' && (c === 6 || c === 7 || c === 10);
+      const style = isNum ? stNum : (c <= 2 || c === 4 || c >= 6 ? stCenter : stCell);
+      setCell(ws, r, c, v, style);
+    }
+  }
+  for (let c = 0; c < totalCols; c++) {
+    setCell(ws, lastDataRow, c, aoa[lastDataRow][c], c < totalCols - 1 ? stTotalLabel : stTotal);
+  }
+
+  ws['!cols'] = [
+    { wch: 6 },
+    { wch: 11 },
+    { wch: 11 },
+    { wch: 24 },
+    { wch: 18 },
+    { wch: 26 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 13 },
+  ];
+  ws['!freeze'] = { xSplit: 4, ySplit: 2 };
+  return ws;
+}
+
 export function buildControlMaquinariaWorkbook(input: ExportControlMaquinariaExcelInput): XLSX.WorkBook {
   const wb = XLSX.utils.book_new();
   const wsDetalle = buildDetalle(input);
   const wsResumen = buildResumen(input);
   XLSX.utils.book_append_sheet(wb, wsDetalle, 'Detalle Jornada');
   XLSX.utils.book_append_sheet(wb, wsResumen, 'Resumen');
+  if (input.detalleHorometros != null) {
+    const wsHorometros = buildHorometrosHorarios(input);
+    XLSX.utils.book_append_sheet(wb, wsHorometros, 'Horómetros y Horarios');
+  }
   return wb;
 }
 

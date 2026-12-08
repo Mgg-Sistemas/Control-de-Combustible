@@ -7,6 +7,7 @@ import { supabase, selectAllRows } from '../lib/supabase';
 import { nextRtInstanceId } from '../hooks/useRealtime';
 import { exportPdf, pdfDocument, dateRangeLabel } from '../lib/pdf';
 import { exportControlMaquinariaExcel } from '../lib/controlMaquinariaExcel';
+import { cargarDetalleHorometrosRango } from '../lib/horometroTrabajoDb';
 import { elapsedSince } from '../lib/time';
 import { turnoH, workedFromShifts, horasTurnoDelDia } from '../lib/hours';
 import { norm, onlyDecimal, onlyDigits, cmpText } from '../lib/text';
@@ -1226,7 +1227,10 @@ export default function ControlMaquinariaScreen({ navigation, route }: any) {
   const exportarExcelJornada = async (scope: string, fromArg: string = sumFrom, toArg: string = sumTo, machineId?: string | null) => {
     const from = fromArg <= toArg ? fromArg : toArg;
     const to = fromArg <= toArg ? toArg : fromArg;
-    const allRounds = await selectAllRows('machine_rounds', 'machinery_id, round_date, day_hours, night_hours, hours_stopped, overtime_hours, frozen_price, jornada_start_at, jornada_shift', (q) => q.gte('round_date', from).lte('round_date', to));
+    const [allRounds, detalleHorometros] = await Promise.all([
+      selectAllRows('machine_rounds', 'machinery_id, round_date, day_hours, night_hours, hours_stopped, overtime_hours, frozen_price, jornada_start_at, jornada_shift', (q) => q.gte('round_date', from).lte('round_date', to)),
+      cargarDetalleHorometrosRango(from, to),
+    ]);
     const byMD = new Map<string, any>();
     (allRounds ?? []).forEach((b: any) => { byMD.set(`${b.machinery_id}|${b.round_date}`, b); });
 
@@ -1257,6 +1261,7 @@ export default function ControlMaquinariaScreen({ navigation, route }: any) {
       const precioJornada = m.price_per_hour != null ? Number(m.price_per_hour) : 0;
       const precioHora = precioJornada ? precioJornada / 12 : null;
       return {
+        machineryId: m.id,
         identificador: (m as any).identifier ?? (m as any).identificador ?? '',
         numero: idx + 1,
         status: (m as any).status ?? (m as any).estado ?? '',
@@ -1289,6 +1294,7 @@ export default function ControlMaquinariaScreen({ navigation, route }: any) {
       filas: rows,
       fechas: dates,
       nombreArchivo: `Control Jornada ${empresaNombre} ${rng}`,
+      detalleHorometros,
     });
     if (!ok) {
       setNotice('La exportación a Excel está disponible en la versión web.');

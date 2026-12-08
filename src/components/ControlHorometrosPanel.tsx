@@ -29,7 +29,7 @@ import { caracasBusinessToday } from '../lib/caracasDay';
 import { exportPdf, pdfDocument } from '../lib/pdf';
 import { exportControlMaquinariaExcel } from '../lib/controlMaquinariaExcel';
 import { LecturaTrabajo } from '../lib/horometroTrabajo';
-import { cargarLecturasHorometro } from '../lib/horometroTrabajoDb';
+import { cargarLecturasHorometro, cargarDetalleHorometrosRango } from '../lib/horometroTrabajoDb';
 import {
   AjusteHorometro, AgruparPagoHorometro, COLUMNAS_PAGO_HOROMETRO, CSS_PAGO_HOROMETRO, OPCIONES_PAGO_HOROMETRO, OpcionesPagoHorometro, PASTILLAS_PAGO_HOROMETRO,
   PrecioHorometro, CambioHorometro, MaquinaPago, cuerpoPagoHorometro, filasPagoHorometro, fmtHoras, gruposPagoHorometro, motivoAlertaDia, pagoPorEmpresa,
@@ -326,8 +326,10 @@ export function ControlHorometrosPanel({ visible, onClose, canEdit, puedeCorregi
     if (excelBusy || !filas.length) return;
     setExcelBusy(true);
     try {
+      const detalleHorometros = await cargarDetalleHorometrosRango(desde, hasta);
       const fechas = Array.from(new Set(filas.flatMap((f) => (f.dias || []).map((d: any) => String(d.fecha).slice(0, 10))))).sort();
       const rows = filas.map((f, idx) => ({
+        machineryId: f.maquina.id,
         identificador: (f.maquina as any).identificador ?? '',
         numero: idx + 1,
         status: '',
@@ -351,6 +353,7 @@ export function ControlHorometrosPanel({ visible, onClose, canEdit, puedeCorregi
         filas: rows,
         fechas,
         nombreArchivo: nombre,
+        detalleHorometros,
       });
       if (!ok) toast.error('La exportación a Excel está disponible en la versión web.');
     } catch (e: any) {

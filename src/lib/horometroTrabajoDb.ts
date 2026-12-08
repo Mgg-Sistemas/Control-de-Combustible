@@ -10,6 +10,7 @@
 //    Desktop\SQL-PENDIENTES\sql-horometro-trabajo-2026-09-23.sql (fuera del git).
 import { supabase, selectAllRows } from './supabase';
 import { LecturaTrabajo, OrigenLectura, Turno } from './horometroTrabajo';
+import { armarDetalleHorometrosRango, type DetalleHorometroTurno } from './controlMaquinariaExcel';
 
 const limpio = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim();
 const numONull = (v: unknown): number | null => { if (v == null || v === '') return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
@@ -173,4 +174,35 @@ export async function ultimaFotoHorometro(machineryId: string): Promise<UltimaFo
   if (!candidatos.length) return null;
   // Orden estable: a igual jornada queda el primero que entró (la lectura).
   return candidatos.slice().sort((a, b) => (a.roundDate < b.roundDate ? 1 : a.roundDate > b.roundDate ? -1 : 0))[0];
+}
+
+/**
+ * Carga en paralelo el detalle de horómetros iniciales/finales (`lecturas_horometro_trabajo`)
+ * y horarios reales de inicio/cierre (`machine_work_segments` + `machine_rounds` abiertos)
+ * para un rango de fechas `desde..hasta` (yyyy-mm-dd). Nunca lanza: si alguna consulta falla,
+ * devuelve lo disponible para no bloquear la exportación a Excel.
+ */
+export async function cargarDetalleHorometrosRango(
+  desde: string,
+  hasta: string,
+): Promise<Record<string, DetalleHorometroTurno>> {
+  const [lecturas, segmentos, rondasAbiertas] = await Promise.all([
+    cargarLecturasHorometro(desde, hasta),
+    selectAllRows(
+      'machine_work_segments',
+      'machinery_id, round_date, shift, started_at, ended_at',
+      (q: any) => q.gte('round_date', desde).lte('round_date', hasta),
+    ).catch(() => [] as any[]),
+    selectAllRows(
+      'machine_rounds',
+      'machinery_id, round_date, jornada_start_at, jornada_shift',
+      (q: any) => q.gte('round_date', desde).lte('round_date', hasta).not('jornada_start_at', 'is', null),
+    ).catch(() => [] as any[]),
+  ]);
+
+  return armarDetalleHorometrosRango({
+    lecturas,
+    segmentos: (segmentos ?? []) as any[],
+    rondasAbiertas: (rondasAbiertas ?? []) as any[],
+  });
 }
