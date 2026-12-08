@@ -84,6 +84,7 @@ const LOGOS: { k: keyof Logos; label: string }[] = [
 ];
 
 const MAX_PASTILLAS_CATALOGO = 40;
+const MAX_FILAS_PAPEL = 20;
 
 export function ReporteMaquinariaPersonalizadoCard() {
   const { colors } = useTheme();
@@ -136,8 +137,10 @@ export function ReporteMaquinariaPersonalizadoCard() {
   const [empresaUnifBusca, setEmpresaUnifBusca] = useState('');
   const [empresasMaestras, setEmpresasMaestras] = useState<string[]>([]);
   const [catalogoAbierto, setCatalogoAbierto] = useState(true);
-  const [filasListaAbierta, setFilasListaAbierta] = useState(true);
+  const [filasListaAbierta, setFilasListaAbierta] = useState(false);
   const [filaEditandoId, setFilaEditandoId] = useState<string | null>(null);
+  const [buscaFilasPapel, setBuscaFilasPapel] = useState('');
+  const [mostrarTodasFilasPapel, setMostrarTodasFilasPapel] = useState(false);
   const [mostrarTodasPastillas, setMostrarTodasPastillas] = useState(false);
   const [manuales, setManuales] = useState(0);
   const [confirmaVaciar, setConfirmaVaciar] = useState(false);
@@ -460,12 +463,14 @@ export function ReporteMaquinariaPersonalizadoCard() {
     editados.current = new Set(Array.from(editados.current).filter((k) => !fuera.has(k.slice(0, k.lastIndexOf('|')))));
   };
   const agregar = (m: FilaPersonalizada) => setFilas((prev) => (prev.some((f) => f.id === m.id) ? prev : [...prev, conRangoAplicado(m)]));
-  const agregarVarias = (lista: FilaPersonalizada[]) =>
+  const agregarVarias = (lista: FilaPersonalizada[]) => {
+    if (lista.length > 10) setFilasListaAbierta(false);
     setFilas((prev) => {
       const ya = new Set(prev.map((f) => f.id));
       const nuevas = lista.filter((m) => !ya.has(m.id)).map(conRangoAplicado);
       return nuevas.length === 0 ? prev : [...prev, ...nuevas];
     });
+  };
   const quitar = (id: string) => { olvidarEditados([id]); setFilas((prev) => prev.filter((f) => f.id !== id)); };
   const quitarVarias = (lista: FilaPersonalizada[]) => {
     const idsQuitar = new Set(lista.map((m) => m.id));
@@ -1801,52 +1806,86 @@ export function ReporteMaquinariaPersonalizadoCard() {
           </TouchableOpacity>
         </View>
       ) : null}
-      {filasListaAbierta ? filasEfectivas.map((f, i) => {
-        const editandoEsta = filaEditandoId === f.id;
+      {filasListaAbierta && filasEfectivas.length > 0 ? (() => {
+        const qPapel = norm(buscaFilasPapel);
+        const filtradasPapel = filasEfectivas
+          .map((f, realIdx) => ({ f, realIdx }))
+          .filter(({ f }) => !qPapel || norm(`${f.code} ${f.plate} ${f.serial} ${f.empresa} ${f.frente ?? ''} ${f.encargado} ${f.estado}`).includes(qPapel));
+        const visiblesPapel = mostrarTodasFilasPapel ? filtradasPapel : filtradasPapel.slice(0, MAX_FILAS_PAPEL);
         return (
-        <View key={f.id} style={{ borderWidth: 1, borderColor: editandoEsta ? colors.brand : colors.border, borderRadius: radius.md, padding: spacing.sm, marginTop: spacing.xs, backgroundColor: colors.surfaceAlt }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, flex: 1 }}>
-              {i + 1}. {esVehiculo(f.id) ? '🚗 ' : ''}{f.code || '(sin código)'} · Placa: {f.plate || 'S/P'}{f.empresa ? ` · ${f.empresa}` : ''}{f.frente ? ` · ⛏️ ${f.frente}` : ''}{f.estado ? ` [${f.estado}]` : ''}
-            </Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
-              {pastilla(`up${f.id}`, '↑', false, () => mover(i, -1))}
-              {pastilla(`dn${f.id}`, '↓', false, () => mover(i, 1))}
-              {pastilla(`ed${f.id}`, editandoEsta ? '▲ Cerrar' : '✎ Editar', editandoEsta, () => setFilaEditandoId(editandoEsta ? null : f.id))}
-              {pastilla(`rm${f.id}`, '✕ Quitar', false, () => quitar(f.id))}
-            </View>
-          </View>
-          {editandoEsta ? (
-            <>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs }}>
-                {campo(f, 'code', 'Código')}
-                {campo(f, 'marca', 'Marca')}
-                {campo(f, 'modelo', 'Modelo')}
-                {campo(f, 'clasificacion', 'Clasificación')}
-                {campo(f, 'serial', 'Serial')}
-                {campo(f, 'plate', 'Placa')}
-                {campo(f, 'empresa', 'Empresa')}
-                {campo(f, 'zona', 'Zona / ubicación')}
-                {campo(f, 'frente', '⛏️ Frente')}
-                {!opciones.sinCardinal ? campo(f, 'cardinal', '🧭 Este / Oeste') : null}
-                {!opciones.sinConsumo ? campo(f, 'litros', '⛽ Combustible (L)') : null}
-                {campo(f, 'encargado', 'Encargado')}
-                {campo(f, 'horometro', 'Horómetro')}
-                {campo(f, 'peso', 'Peso')}
-                {campo(f, 'medidas', 'Medidas')}
-                {campo(f, 'nota', 'Nota de la fila', 2)}
+          <>
+            {filasEfectivas.length > 8 ? (
+              <TextInput
+                value={buscaFilasPapel}
+                onChangeText={setBuscaFilasPapel}
+                placeholder={`🔎 Buscar en las ${filasEfectivas.length} filas del papel (código, placa, empresa, frente)…`}
+                placeholderTextColor={colors.muted}
+                style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 8, paddingVertical: 5, color: colors.text, fontSize: 12, backgroundColor: colors.surface, marginBottom: spacing.xs }}
+              />
+            ) : null}
+            {visiblesPapel.map(({ f, realIdx: i }) => {
+              const editandoEsta = filaEditandoId === f.id;
+              return (
+              <View key={f.id} style={{ borderWidth: 1, borderColor: editandoEsta ? colors.brand : colors.border, borderRadius: radius.md, padding: spacing.sm, marginTop: spacing.xs, backgroundColor: colors.surfaceAlt }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, flex: 1 }}>
+                    {i + 1}. {esVehiculo(f.id) ? '🚗 ' : ''}{f.code || '(sin código)'} · Placa: {f.plate || 'S/P'}{f.empresa ? ` · ${f.empresa}` : ''}{f.frente ? ` · ⛏️ ${f.frente}` : ''}{f.estado ? ` [${f.estado}]` : ''}
+                  </Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                    {pastilla(`up${f.id}`, '↑', false, () => mover(i, -1))}
+                    {pastilla(`dn${f.id}`, '↓', false, () => mover(i, 1))}
+                    {pastilla(`ed${f.id}`, editandoEsta ? '▲ Cerrar' : '✎ Editar', editandoEsta, () => setFilaEditandoId(editandoEsta ? null : f.id))}
+                    {pastilla(`rm${f.id}`, '✕ Quitar', false, () => quitar(f.id))}
+                  </View>
+                </View>
+                {editandoEsta ? (
+                  <>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs }}>
+                      {campo(f, 'code', 'Código')}
+                      {campo(f, 'marca', 'Marca')}
+                      {campo(f, 'modelo', 'Modelo')}
+                      {campo(f, 'clasificacion', 'Clasificación')}
+                      {campo(f, 'serial', 'Serial')}
+                      {campo(f, 'plate', 'Placa')}
+                      {campo(f, 'empresa', 'Empresa')}
+                      {campo(f, 'zona', 'Zona / ubicación')}
+                      {campo(f, 'frente', '⛏️ Frente')}
+                      {!opciones.sinCardinal ? campo(f, 'cardinal', '🧭 Este / Oeste') : null}
+                      {!opciones.sinConsumo ? campo(f, 'litros', '⛽ Combustible (L)') : null}
+                      {campo(f, 'encargado', 'Encargado')}
+                      {campo(f, 'horometro', 'Horómetro')}
+                      {campo(f, 'peso', 'Peso')}
+                      {campo(f, 'medidas', 'Medidas')}
+                      {campo(f, 'nota', 'Nota de la fila', 2)}
+                    </View>
+                    <Text style={{ color: colors.muted, fontSize: 10, fontWeight: '700', marginTop: spacing.xs }}>Estado (toca uno o escribe el tuyo)</Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: 2 }}>
+                      {ESTADOS_PERSONALIZADO.map((e) => pastilla(`${f.id}-${e}`, e, f.estado === e, () => editar(f.id, 'estado', e)))}
+                    </View>
+                    <TextInput value={f.estado} onChangeText={(v) => editar(f.id, 'estado', v)} placeholder="Estado libre…" placeholderTextColor={colors.muted}
+                      style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 8, paddingVertical: 5, color: colors.text, fontSize: 12, backgroundColor: colors.surface, marginTop: 4 }} />
+                  </>
+                ) : null}
               </View>
-              <Text style={{ color: colors.muted, fontSize: 10, fontWeight: '700', marginTop: spacing.xs }}>Estado (toca uno o escribe el tuyo)</Text>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: 2 }}>
-                {ESTADOS_PERSONALIZADO.map((e) => pastilla(`${f.id}-${e}`, e, f.estado === e, () => editar(f.id, 'estado', e)))}
+              );
+            })}
+            {filtradasPapel.length > MAX_FILAS_PAPEL ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.xs, flexWrap: 'wrap' }}>
+                <Text style={{ color: colors.muted, fontSize: 11.5 }}>
+                  {mostrarTodasFilasPapel
+                    ? `Mostrando las ${filtradasPapel.length} filas del papel.`
+                    : `Mostrando ${MAX_FILAS_PAPEL} de ${filtradasPapel.length} filas del papel.`}
+                </Text>
+                <TouchableOpacity onPress={() => setMostrarTodasFilasPapel((v) => !v)}>
+                  <Text style={{ color: colors.brandText, fontSize: 11.5, fontWeight: '800' }}>
+                    {mostrarTodasFilasPapel ? `▲ Mostrar solo ${MAX_FILAS_PAPEL}` : `▼ Ver todas las ${filtradasPapel.length} filas`}
+                  </Text>
+                </TouchableOpacity>
               </View>
-              <TextInput value={f.estado} onChangeText={(v) => editar(f.id, 'estado', v)} placeholder="Estado libre…" placeholderTextColor={colors.muted}
-                style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 8, paddingVertical: 5, color: colors.text, fontSize: 12, backgroundColor: colors.surface, marginTop: 4 }} />
-            </>
-          ) : null}
-        </View>
-      );
-      }) : null}
+            ) : null}
+          </>
+        );
+      })() : null}
 
       {rotulo('🗂️ ¿CÓMO QUIERES AGRUPAR EL REPORTE EN EL PDF?')}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
