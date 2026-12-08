@@ -117,7 +117,7 @@ const TABLE_LABEL: Record<string, string> = {
   attendance: 'Asistencia', uniform_deliveries: 'Uniforme',
   operator_assignments: 'Jornada de operador', module_permissions: 'Permiso', purchase_orders: 'Compra',
   purchase_requests: 'Requisición', staff_pay_payments: 'Pago a personal',
-  staff_pay_periods: 'Período de nómina', staff_pay_items: 'Renglón de nómina', staff_pay_abonos: 'Abono de nómina',
+  staff_pay_periods: 'Período de nómina', staff_pay_folders: 'Carpeta de nómina', staff_pay_items: 'Renglón de nómina', staff_pay_abonos: 'Abono de nómina',
   vehicles: 'Vehículo', fletes: 'Flete',
   machine_operators: 'Operador asignado a máquina', machine_inspectors: 'Inspector asignado a máquina',
   service_intervention_types: 'Tipo de intervención (taller)',

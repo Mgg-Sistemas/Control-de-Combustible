@@ -195,7 +195,7 @@ const TABLA_A_MODULO: Record<string, string> = {
   machinery_repairs: 'mantenimiento', machine_services: 'mantenimiento',
   // 🧾 Nómina
   employees: 'nomina', payroll_companies: 'nomina', uniform_deliveries: 'nomina',
-  staff_pay_payments: 'nomina', staff_pay_periods: 'nomina', staff_pay_items: 'nomina',
+  staff_pay_payments: 'nomina', staff_pay_periods: 'nomina', staff_pay_folders: 'nomina', staff_pay_items: 'nomina',
   staff_cargo_tariffs: 'nomina', staff_pay_config: 'nomina', staff_pay_item_docs: 'nomina', staff_payments: 'nomina',
   employee_commitment_acts: 'nomina',
   payroll_periods: 'nomina', payroll_items: 'nomina', dias_libres_cargo: 'nomina',

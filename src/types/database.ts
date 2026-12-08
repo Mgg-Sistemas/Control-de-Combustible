@@ -504,10 +504,25 @@ export interface StaffPayLine {
   amount: number;
 }
 
+/** Carpeta o grupo personalizado para organizar períodos en Pago a personal. */
+export interface StaffPayFolder {
+  id: string;
+  name: string;
+  color?: string | null;
+  sort_order: number;
+  archived: boolean;
+  created_by: string | null;
+  created_by_name?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 /** Período de pago a personal (borrador → aprobada → pagada). */
 export interface StaffPayPeriod {
   id: string;
   company_id: string | null;
+  /** Carpeta opcional donde está agrupado el período (null = período suelto). */
+  folder_id?: string | null;
   name: string;
   period_type: 'dia' | 'semana' | 'quincena'; // rango de fechas del período
   date_from: string;

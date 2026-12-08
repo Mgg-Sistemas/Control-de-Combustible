@@ -27,7 +27,15 @@ import {
   fmtMontoVes,
   fmtTasaCambio,
 } from '../lib/nominaBimonetario';
-import { Company, Employee, StaffPayPeriod, StaffPayItem, StaffPayPayment, StaffPayLine } from '../types/database';
+import { Company, Employee, StaffPayFolder, StaffPayPeriod, StaffPayItem, StaffPayPayment, StaffPayLine } from '../types/database';
+import {
+  COLORES_CARPETA,
+  FiltroVistaCarpetas,
+  agruparPeriodosPorCarpetas,
+  limpioNombreCarpeta,
+  ordenarCarpetasActivas,
+  validarNombreCarpeta,
+} from '../lib/nominaCarpetas';
 import { useTable } from '../hooks/useTable';
 import { useRealtimeRefresh } from '../hooks/useRealtime';
 import { TabuladorCargos } from '../components/TabuladorCargos';
@@ -212,6 +220,7 @@ export default function PagoPersonalScreen() {
   };
 
   const { data: periods, loading, refetch } = useTable<StaffPayPeriod>('staff_pay_periods', { orderBy: 'created_at', ascending: false });
+  const { data: folders, refetch: refetchFolders } = useTable<StaffPayFolder>('staff_pay_folders', { orderBy: 'created_at', ascending: false });
   const { data: companies } = useTable<Company>('companies', { orderBy: 'name' });
   const { data: payrollCompanies } = useTable<{ id: string; name: string; active?: boolean }>('payroll_companies', { orderBy: 'name' });
   // Sin empresa (id null) = personal de la organización → se rotula SOS LA GUAIRA.
@@ -227,6 +236,32 @@ export default function PagoPersonalScreen() {
   // Buscador de la LISTA DE NÓMINAS (pestaña "Por período"). Con decenas de nóminas
   // cargadas, encontrar la del mes pasado era bajar a ojo por toda la lista.
   const [periodQuery, setPeriodQuery] = useState('');
+  const [filtroVistaCarpetas, setFiltroVistaCarpetas] = useState<FiltroVistaCarpetas>('todos');
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
+  const [sueltosExpanded, setSueltosExpanded] = useState(true);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedPeriodIds, setSelectedPeriodIds] = useState<Set<string>>(new Set());
+
+  // Crear / editar / archivar carpetas de períodos
+  const [folderModalOpen, setFolderModalOpen] = useState(false);
+  const [editingFolder, setEditingFolder] = useState<StaffPayFolder | null>(null);
+  const [fName, setFName] = useState('');
+  const [fColor, setFColor] = useState<string>(COLORES_CARPETA[0].hex);
+  const [savingFolder, setSavingFolder] = useState(false);
+  const [archivedFoldersOpen, setArchivedFoldersOpen] = useState(false);
+
+  // Asignar / mover períodos a carpetas
+  const [assignModalOpen, setAssignModalOpen] = useState(false);
+  const [assignMode, setAssignMode] = useState<'incluir' | 'mover'>('mover');
+  const [assignTargetFolder, setAssignTargetFolder] = useState<StaffPayFolder | null>(null);
+  const [assignSelectedPeriodIds, setAssignSelectedPeriodIds] = useState<Set<string>>(new Set());
+  const [assignQuery, setAssignQuery] = useState('');
+  const [movePeriodIds, setMovePeriodIds] = useState<string[]>([]);
+  const [moveTargetFolderId, setMoveTargetFolderId] = useState<string>('');
+  const [assignNewFolderOpen, setAssignNewFolderOpen] = useState(false);
+  const [assignNewFolderName, setAssignNewFolderName] = useState('');
+  const [assignBusy, setAssignBusy] = useState(false);
+  const [selFolderPickerOpen, setSelFolderPickerOpen] = useState(false);
 
   // Filtro/agrupado por CARGO (el cargo está en cada empleado). Normaliza a MAYÚSCULAS.
   // CARGO de un renglón, escrito COMO LO ESCRIBE EL TABULADOR. Pasa por el mapa a
@@ -290,6 +325,10 @@ export default function PagoPersonalScreen() {
   const [cTo, setCTo] = useState(todayISO());
   const [cMode, setCMode] = useState<Mode>('dia');
   const [cValid, setCValid] = useState(true);
+  const [cFolderId, setCFolderId] = useState<string>('');
+  const [cNewFolderOpen, setCNewFolderOpen] = useState(false);
+  const [cNewFolderName, setCNewFolderName] = useState('');
+  const [cCreatingFolder, setCCreatingFolder] = useState(false);
   const [creating, setCreating] = useState(false);
 
   // Tabulador de sueldos por cargo (lista desplegable, editable, sincroniza a empleados)
@@ -552,7 +591,7 @@ export default function PagoPersonalScreen() {
     setStatusLoaded(true);
     setItemsLoading(false);
   };
-  const openDetail = (p: StaffPayPeriod) => { setSel(p); setItems([]); setPays([]); setItemEmployeeStatus(new Map()); setItemEmployeeGrupo(new Map()); setItemEmployeeDepto(new Map()); setItemEmployeeEmpresaNomina(new Map()); setStatusLoaded(false); setEstadoSel(p.status === 'borrador' ? 'activos' : 'todos'); setCargoSel(new Set()); setCargoOpen(false); setDeptoSel(new Set()); setDeptoOpen(false); setFiltroCargaPer('todos'); setFiltroHijosPer('todos'); setFamiliaPerOpen(false); setItemSelIds(new Set()); loadDetail(p); };
+  const openDetail = (p: StaffPayPeriod) => { setSel(p); setSelFolderPickerOpen(false); setItems([]); setPays([]); setItemEmployeeStatus(new Map()); setItemEmployeeGrupo(new Map()); setItemEmployeeDepto(new Map()); setItemEmployeeEmpresaNomina(new Map()); setStatusLoaded(false); setEstadoSel(p.status === 'borrador' ? 'activos' : 'todos'); setCargoSel(new Set()); setCargoOpen(false); setDeptoSel(new Set()); setDeptoOpen(false); setFiltroCargaPer('todos'); setFiltroHijosPer('todos'); setFamiliaPerOpen(false); setItemSelIds(new Set()); loadDetail(p); };
   // El detalle (renglones, abonos y estado de empleados) se carga aparte con
   // supabase.from() directo (no useTable), así que se sincroniza en vivo aquí.
   useRealtimeRefresh(['staff_pay_items', 'staff_pay_payments', 'employees', 'payroll_companies'], () => { if (sel) loadDetail(sel); });
@@ -601,7 +640,7 @@ export default function PagoPersonalScreen() {
     setCreating(true);
     // Empleador = SOS LA GUAIRA (company_id null): el personal no se separa por contratista.
     const { data: per, error } = await supabase.from('staff_pay_periods').insert({
-      company_id: null, name: cName.trim(), period_type: cType, date_from: cFrom, date_to: cTo,
+      company_id: null, folder_id: cFolderId || null, name: cName.trim(), period_type: cType, date_from: cFrom, date_to: cTo,
       mode: cMode, only_validated: cValid, status: 'borrador', exchange_rate: tasaInicial,
       created_by: session?.user?.id ?? null,
     }).select().single();
@@ -616,7 +655,10 @@ export default function PagoPersonalScreen() {
     if (rows.length) await supabase.from('staff_pay_items').insert(rows);
     const total = round2(rows.reduce((s, r) => s + r.total, 0));
     await supabase.from('staff_pay_periods').update({ total_amount: total }).eq('id', per.id);
-    setCreating(false); setCreateOpen(false); setCName(''); setCRate('');
+    if (cFolderId) {
+      setExpandedFolders((prev) => new Set([...prev, cFolderId]));
+    }
+    setCreating(false); setCreateOpen(false); setCName(''); setCRate(''); setCFolderId(''); setCNewFolderOpen(false); setCNewFolderName('');
     refetch();
     openDetail({ ...(per as StaffPayPeriod), total_amount: total, exchange_rate: tasaInicial });
   };
@@ -1301,30 +1343,315 @@ export default function PagoPersonalScreen() {
     if (!ok) toast.error('No se pudo generar el Excel.');
   };
 
-  // Buscar una nómina por su nombre, por sus fechas o por su estado. Se busca contra
-  // el mismo texto que la tarjeta muestra —nombre, tipo, rango en dd/mm/aaaa, modo y
-  // estado—, para que valga escribir lo que se está viendo: "quincena", "agosto",
-  // "carbozulia", "pagada" o "29/08/2026".
-  const periodsShown = useMemo(() => {
-    const nq = norm(periodQuery);
-    if (!nq) return periods;
-    return periods.filter((p) => norm([
-      p.name, TYPE_LABEL[p.period_type], fmtDMY(p.date_from), fmtDMY(p.date_to),
-      MODE_LABEL[p.mode], PAGO_STATUS_META[p.status]?.label ?? p.status, companyName(p.company_id),
-    ].join(' ')).includes(nq));
-  }, [periods, periodQuery, companies]);
+  // Carpetas activas y archivadas
+  const activeFolders = useMemo(() => ordenarCarpetasActivas(folders), [folders]);
+  const archivedFolders = useMemo(() => folders.filter((f) => f.archived), [folders]);
+  const folderById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
 
-  // Agrupar períodos por empresa.
-  const byCompany = useMemo(() => {
-    const m = new Map<string, { key: string; name: string; items: StaffPayPeriod[] }>();
-    periodsShown.forEach((p) => {
-      const k = p.company_id ?? '__none__';
-      const g = m.get(k) ?? { key: k, name: companyName(p.company_id), items: [] };
-      g.items.push(p);
-      m.set(k, g);
+  const agrupadoCarpetas = useMemo(
+    () =>
+      agruparPeriodosPorCarpetas({
+        periods,
+        folders,
+        query: periodQuery,
+        filtroVista: filtroVistaCarpetas,
+        resolverTasa: tasaDePeriodo,
+        companyName,
+      }),
+    [periods, folders, periodQuery, filtroVistaCarpetas, tasaDePeriodo, companies],
+  );
+
+  const toggleExpandFolder = (id: string) => {
+    setExpandedFolders((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
     });
-    return Array.from(m.values()).sort((a, b) => cmpText(a.name, b.name));
-  }, [periodsShown, companies]);
+  };
+
+  const toggleSelectPeriod = (id: string) => {
+    setSelectedPeriodIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const abrirCrearCarpeta = () => {
+    setEditingFolder(null);
+    setFName('');
+    setFColor(COLORES_CARPETA[0].hex);
+    setFolderModalOpen(true);
+  };
+
+  const abrirEditarCarpeta = (folder: StaffPayFolder) => {
+    setEditingFolder(folder);
+    setFName(folder.name);
+    setFColor(folder.color || COLORES_CARPETA[0].hex);
+    setFolderModalOpen(true);
+  };
+
+  const crearCarpetaEnBase = async (nombreRaw: string, colorHex: string): Promise<StaffPayFolder | null> => {
+    const errMsg = validarNombreCarpeta(nombreRaw, folders);
+    if (errMsg) {
+      toast.error(errMsg);
+      return null;
+    }
+    const nombreLimpio = limpioNombreCarpeta(nombreRaw);
+    const { data, error } = await supabase
+      .from('staff_pay_folders')
+      .insert({
+        name: nombreLimpio,
+        color: colorHex,
+        archived: false,
+        sort_order: 0,
+        created_by: session?.user?.id ?? null,
+        created_by_name: fullName || null,
+      })
+      .select('*');
+    if (error) {
+      toast.error('No se pudo crear la carpeta: ' + error.message);
+      return null;
+    }
+    if (!data || data.length === 0) {
+      toast.error('No tienes permiso para crear carpetas de nómina.');
+      return null;
+    }
+    const creada = data[0] as StaffPayFolder;
+    await refetchFolders();
+    setExpandedFolders((prev) => new Set([...prev, creada.id]));
+    return creada;
+  };
+
+  const guardarCarpeta = async () => {
+    const errMsg = validarNombreCarpeta(fName, folders, editingFolder?.id ?? null);
+    if (errMsg) { toast.error(errMsg); return; }
+    const nombreLimpio = limpioNombreCarpeta(fName);
+    setSavingFolder(true);
+    if (editingFolder) {
+      const { data, error } = await supabase
+        .from('staff_pay_folders')
+        .update({ name: nombreLimpio, color: fColor, updated_at: new Date().toISOString() })
+        .eq('id', editingFolder.id)
+        .select('id');
+      setSavingFolder(false);
+      if (error) return toast.error('No se pudo actualizar la carpeta: ' + error.message);
+      if (!data || data.length === 0) return toast.error('No tienes permiso para editar esta carpeta.');
+      setFolderModalOpen(false);
+      await refetchFolders();
+      toast.success(`Carpeta "${nombreLimpio}" actualizada.`);
+    } else {
+      const creada = await crearCarpetaEnBase(nombreLimpio, fColor);
+      setSavingFolder(false);
+      if (creada) {
+        setFolderModalOpen(false);
+        toast.success(`📁 Carpeta "${creada.name}" creada.`);
+      }
+    }
+  };
+
+  const archivarCarpeta = async (folder: StaffPayFolder) => {
+    const ok = await confirm({
+      title: 'Archivar carpeta',
+      message: `¿Archivar la carpeta "${folder.name}"? Ningún período de nómina se borra: todos pasarán a "Períodos sueltos".`,
+      confirmText: 'Archivar carpeta',
+      cancelText: 'Cancelar',
+    });
+    if (!ok) return;
+    setSavingFolder(true);
+    const { error: errDetach } = await supabase
+      .from('staff_pay_periods')
+      .update({ folder_id: null })
+      .eq('folder_id', folder.id);
+    if (errDetach) {
+      setSavingFolder(false);
+      return toast.error('No se pudieron soltar los períodos de la carpeta: ' + errDetach.message);
+    }
+    const { data, error } = await supabase
+      .from('staff_pay_folders')
+      .update({ archived: true, updated_at: new Date().toISOString() })
+      .eq('id', folder.id)
+      .select('id');
+    setSavingFolder(false);
+    if (error) return toast.error('No se pudo archivar la carpeta: ' + error.message);
+    if (!data || data.length === 0) return toast.error('No tienes permiso para archivar carpetas.');
+    setFolderModalOpen(false);
+    await Promise.all([refetchFolders(), refetch()]);
+    toast.success(`Carpeta "${folder.name}" archivada. Sus períodos siguen intactos en Períodos sueltos.`);
+  };
+
+  const restaurarCarpeta = async (folder: StaffPayFolder) => {
+    setSavingFolder(true);
+    const { data, error } = await supabase
+      .from('staff_pay_folders')
+      .update({ archived: false, updated_at: new Date().toISOString() })
+      .eq('id', folder.id)
+      .select('id');
+    setSavingFolder(false);
+    if (error) return toast.error('No se pudo restaurar la carpeta: ' + error.message);
+    if (!data || data.length === 0) return toast.error('No tienes permiso para restaurar esta carpeta.');
+    await refetchFolders();
+    setExpandedFolders((prev) => new Set([...prev, folder.id]));
+    toast.success(`📁 Carpeta "${folder.name}" restaurada.`);
+  };
+
+  const abrirIncluirEnCarpeta = (folder: StaffPayFolder) => {
+    const actuales = new Set(periods.filter((p) => p.folder_id === folder.id).map((p) => p.id));
+    setAssignMode('incluir');
+    setAssignTargetFolder(folder);
+    setAssignSelectedPeriodIds(actuales);
+    setAssignQuery('');
+    setAssignNewFolderOpen(false);
+    setAssignNewFolderName('');
+    setAssignModalOpen(true);
+  };
+
+  const abrirMoverPeriodos = (ids: string[]) => {
+    if (ids.length === 0) {
+      toast.info('Selecciona al menos un período para moverlo o agruparlo.');
+      return;
+    }
+    const firstPeriod = periods.find((p) => p.id === ids[0]);
+    const sameFolder = ids.every((id) => (periods.find((p) => p.id === id)?.folder_id ?? '') === (firstPeriod?.folder_id ?? ''));
+    setAssignMode('mover');
+    setAssignTargetFolder(null);
+    setMovePeriodIds(ids);
+    setMoveTargetFolderId(sameFolder ? (firstPeriod?.folder_id ?? '') : '');
+    setAssignQuery('');
+    setAssignNewFolderOpen(false);
+    setAssignNewFolderName('');
+    setAssignModalOpen(true);
+  };
+
+  const moverPeriodoIndividual = async (periodId: string, targetFolderId: string | null) => {
+    setAssignBusy(true);
+    const { data, error } = await supabase
+      .from('staff_pay_periods')
+      .update({ folder_id: targetFolderId })
+      .eq('id', periodId)
+      .select('id, folder_id');
+    setAssignBusy(false);
+    if (error) return toast.error('No se pudo mover el período: ' + error.message);
+    if (!data || data.length === 0) return toast.error('No tienes permiso para mover este período.');
+    if (sel && sel.id === periodId) setSel({ ...sel, folder_id: targetFolderId });
+    if (targetFolderId) setExpandedFolders((prev) => new Set([...prev, targetFolderId]));
+    setSelFolderPickerOpen(false);
+    await refetch();
+    const fNameDest = targetFolderId ? folderById.get(targetFolderId)?.name : null;
+    toast.success(fNameDest ? `📁 Período movido a "${fNameDest}".` : '📤 Período sacado a Períodos sueltos.');
+  };
+
+  const guardarAsignacionCarpeta = async () => {
+    setAssignBusy(true);
+    if (assignMode === 'incluir' && assignTargetFolder) {
+      const targetId = assignTargetFolder.id;
+      const antes = new Set(periods.filter((p) => p.folder_id === targetId).map((p) => p.id));
+      const agregar = [...assignSelectedPeriodIds].filter((id) => !antes.has(id));
+      const quitar = [...antes].filter((id) => !assignSelectedPeriodIds.has(id));
+      if (agregar.length > 0) {
+        const { data, error } = await supabase
+          .from('staff_pay_periods')
+          .update({ folder_id: targetId })
+          .in('id', agregar)
+          .select('id');
+        if (error) { setAssignBusy(false); return toast.error('No se pudieron agregar períodos: ' + error.message); }
+        if (!data || data.length === 0) { setAssignBusy(false); return toast.error('No tienes permiso para mover estos períodos.'); }
+      }
+      if (quitar.length > 0) {
+        const { data, error } = await supabase
+          .from('staff_pay_periods')
+          .update({ folder_id: null })
+          .in('id', quitar)
+          .select('id');
+        if (error) { setAssignBusy(false); return toast.error('No se pudieron sacar períodos: ' + error.message); }
+        if (!data || data.length === 0) { setAssignBusy(false); return toast.error('No tienes permiso para mover estos períodos.'); }
+      }
+      setAssignBusy(false);
+      setAssignModalOpen(false);
+      setExpandedFolders((prev) => new Set([...prev, targetId]));
+      await refetch();
+      toast.success(`📁 Carpeta "${assignTargetFolder.name}" actualizada (${assignSelectedPeriodIds.size} período(s)).`);
+      return;
+    }
+
+    if (assignMode === 'mover' && movePeriodIds.length > 0) {
+      const destId = moveTargetFolderId || null;
+      const { data, error } = await supabase
+        .from('staff_pay_periods')
+        .update({ folder_id: destId })
+        .in('id', movePeriodIds)
+        .select('id');
+      setAssignBusy(false);
+      if (error) return toast.error('No se pudieron mover los períodos: ' + error.message);
+      if (!data || data.length === 0) return toast.error('No tienes permiso para mover estos períodos.');
+      setAssignModalOpen(false);
+      setSelectMode(false);
+      setSelectedPeriodIds(new Set());
+      if (destId) setExpandedFolders((prev) => new Set([...prev, destId]));
+      await refetch();
+      const destNombre = destId ? folderById.get(destId)?.name : null;
+      toast.success(
+        destNombre
+          ? `📁 ${movePeriodIds.length} período(s) agrupado(s) en "${destNombre}".`
+          : `📤 ${movePeriodIds.length} período(s) movido(s) a Períodos sueltos.`,
+      );
+      return;
+    }
+    setAssignBusy(false);
+  };
+
+  const sacarSeleccionadosDeCarpeta = async () => {
+    const ids = [...selectedPeriodIds];
+    if (ids.length === 0) return;
+    setAssignBusy(true);
+    const { data, error } = await supabase
+      .from('staff_pay_periods')
+      .update({ folder_id: null })
+      .in('id', ids)
+      .select('id');
+    setAssignBusy(false);
+    if (error) return toast.error('No se pudieron sacar los períodos: ' + error.message);
+    if (!data || data.length === 0) return toast.error('No tienes permiso para mover estos períodos.');
+    setSelectMode(false);
+    setSelectedPeriodIds(new Set());
+    await refetch();
+    toast.success(`📤 ${ids.length} período(s) pasado(s) a Períodos sueltos.`);
+  };
+
+  const periodCandidatesAssign = useMemo(() => {
+    const nq = norm(assignQuery);
+    if (!nq) return periods;
+    return periods.filter((p) => {
+      const fNameCur = p.folder_id ? folderById.get(p.folder_id)?.name : '';
+      return norm(`${p.name} ${fmtDMY(p.date_from)} ${fmtDMY(p.date_to)} ${PAGO_STATUS_META[p.status]?.label ?? p.status} ${fNameCur ?? ''}`).includes(nq);
+    });
+  }, [periods, assignQuery, folderById]);
+
+  const crearCarpetaInlineEnNuevoPeriodo = async () => {
+    setCCreatingFolder(true);
+    const creada = await crearCarpetaEnBase(cNewFolderName, COLORES_CARPETA[0].hex);
+    setCCreatingFolder(false);
+    if (creada) {
+      setCFolderId(creada.id);
+      setCNewFolderName('');
+      setCNewFolderOpen(false);
+      toast.success(`📁 Carpeta "${creada.name}" creada y seleccionada.`);
+    }
+  };
+
+  const crearCarpetaInlineEnMover = async () => {
+    setAssignBusy(true);
+    const creada = await crearCarpetaEnBase(assignNewFolderName, COLORES_CARPETA[0].hex);
+    setAssignBusy(false);
+    if (creada) {
+      setMoveTargetFolderId(creada.id);
+      setAssignNewFolderName('');
+      setAssignNewFolderOpen(false);
+      toast.success(`📁 Carpeta "${creada.name}" creada y seleccionada.`);
+    }
+  };
 
   const totalPagado = useMemo(() => (sel ? round2(items.reduce((s, it) => s + paidOf(it.id), 0)) : 0), [items, pays, sel]);
   const totalSaldo = useMemo(() => (sel ? round2(items.reduce((s, it) => s + saldoOf(it), 0)) : 0), [items, pays, sel]);
@@ -1496,6 +1823,92 @@ export default function PagoPersonalScreen() {
     dias: parseNum(eDias), dias_noche: parseNum(eDiasNoche), horas: parseNum(eHoras), semanas: parseNum(eSemanas), bonos: eBonos, deducciones: eDed,
   } : null;
 
+  // Renderiza una tarjeta de período (tanto dentro de una carpeta como en "Períodos sueltos").
+  // Se llama como función `{renderPeriodCard(p)}` (no como `<PeriodCard/>`) para evitar remontar al escribir.
+  const renderPeriodCard = (p: StaffPayPeriod) => {
+    const st = PAGO_STATUS_META[p.status] ?? PAGO_STATUS_META.borrador;
+    const tasaP = tasaDePeriodo(p);
+    const isSel = selectedPeriodIds.has(p.id);
+    const fActual = p.folder_id ? folderById.get(p.folder_id) : null;
+    const enCarpetaActiva = Boolean(fActual && !fActual.archived);
+    return (
+      <TouchableOpacity
+        key={p.id}
+        activeOpacity={0.7}
+        onPress={() => (selectMode ? toggleSelectPeriod(p.id) : openDetail(p))}
+      >
+        <Card style={selectMode && isSel ? { borderWidth: 2, borderColor: colors.primary } : undefined}>
+          <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm }}>
+            {selectMode ? (
+              <View
+                style={{
+                  width: 24,
+                  height: 24,
+                  borderRadius: 6,
+                  borderWidth: 2,
+                  borderColor: isSel ? colors.primary : colors.border,
+                  backgroundColor: isSel ? colors.primary : 'transparent',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  marginTop: 2,
+                }}
+              >
+                {isSel ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 14 }}>✓</Text> : null}
+              </View>
+            ) : null}
+            <View style={{ flex: 1 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15, flex: 1 }}>{p.name}</Text>
+                <Badge label={st.label} tone={st.tone} />
+              </View>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 2, gap: 8 }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: colors.muted, fontSize: 12 }}>
+                    {TYPE_LABEL[p.period_type]} · {fmtDMY(p.date_from)} → {fmtDMY(p.date_to)} · {MODE_LABEL[p.mode]}
+                  </Text>
+                  {tasaP ? (
+                    <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '700', marginTop: 1 }}>
+                      💱 Tasa: {fmtTasaCambio(tasaP)}/US$ {p.exchange_rate ? '(fijada en período)' : '(BCV)'}
+                    </Text>
+                  ) : null}
+                </View>
+                <View style={{ alignItems: 'flex-end' }}>
+                  <Text style={{ color: colors.success, fontWeight: '800', fontSize: 15, fontVariant: ['tabular-nums'] as any }}>
+                    {usd(p.total_amount)}
+                  </Text>
+                  {tasaP ? (
+                    <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 12, fontVariant: ['tabular-nums'] as any }}>
+                      {fmtMontoVes(calcularVesDesdeUsd(p.total_amount, tasaP))}
+                    </Text>
+                  ) : null}
+                </View>
+              </View>
+              {puedeTarifa && !selectMode ? (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                  <TouchableOpacity
+                    onPress={() => abrirMoverPeriodos([p.id])}
+                    style={{
+                      paddingHorizontal: 9,
+                      paddingVertical: 4,
+                      borderRadius: radius.pill,
+                      backgroundColor: colors.surfaceAlt,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                    }}
+                  >
+                    <Text style={{ color: colors.brandText, fontWeight: '700', fontSize: 11 }}>
+                      {enCarpetaActiva ? `📁 ${fActual!.name} · Mover` : '📁 Mover a carpeta'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+            </View>
+          </View>
+        </Card>
+      </TouchableOpacity>
+    );
+  };
+
   return (
     <Screen>
       <ConfigBanner />
@@ -1506,7 +1919,7 @@ export default function PagoPersonalScreen() {
             <Text style={{ color: colors.primary, fontWeight: '800' }}>🏷️ Tabulador</Text>
           </TouchableOpacity>
           {vista === 'periodo' ? (
-            <TouchableOpacity onPress={() => { setCCompany(''); setCName(''); setCType('semana'); const r = rangeFor('semana', cRef); setCFrom(r.from); setCTo(r.to); setCMode('dia'); setCValid(true); setCRate(bcvRate ? String(bcvRate) : ''); setCreateOpen(true); }} style={{ backgroundColor: colors.accent, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderRadius: radius.pill }}>
+            <TouchableOpacity onPress={() => { setCCompany(''); setCName(''); setCType('semana'); const r = rangeFor('semana', cRef); setCFrom(r.from); setCTo(r.to); setCMode('dia'); setCValid(true); setCRate(bcvRate ? String(bcvRate) : ''); setCFolderId(''); setCNewFolderOpen(false); setCNewFolderName(''); setCreateOpen(true); }} style={{ backgroundColor: colors.accent, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderRadius: radius.pill }}>
               <Text style={{ color: colors.accentContrast, fontWeight: '800' }}>+ Nuevo</Text>
             </TouchableOpacity>
           ) : null}
@@ -1586,64 +1999,325 @@ export default function PagoPersonalScreen() {
             Paga por precio por hora, día o semana, definido por trabajador. Se precarga a TODO el personal activo; los operadores cargan sus jornadas solos y al resto se le ajusta a mano.
           </Text>
 
-          {/* Buscador de nóminas. Solo aparece cuando hay más de una: con una sola
-              lista corta estorba más de lo que sirve. */}
-          {periods.length > 1 ? (
+          {/* Buscador de nóminas y carpetas. */}
+          {periods.length > 1 || activeFolders.length > 0 ? (
             <TextInput
               value={periodQuery}
               onChangeText={setPeriodQuery}
-              placeholder="🔎 Buscar nómina por nombre, fecha o estado…"
+              placeholder="🔎 Buscar nómina, carpeta, fecha o estado…"
               placeholderTextColor={colors.muted}
-              style={{ ...input, marginBottom: spacing.sm }}
+              style={{ ...input, marginBottom: spacing.xs }}
             />
+          ) : null}
+
+          {/* Barra de carpetas, filtros rápidos y selección múltiple */}
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm, alignItems: 'center' }}>
+            {(
+              [
+                ['todos', `Todo (${periods.length})`],
+                ['carpetas', `📁 Carpetas (${agrupadoCarpetas.totalCarpetasActivas})`],
+                ['sueltos', `📄 Sueltos (${agrupadoCarpetas.totalPeriodosSueltos})`],
+              ] as const
+            ).map(([k, t]) => (
+              <TouchableOpacity key={k} onPress={() => setFiltroVistaCarpetas(k)} style={chip(filtroVistaCarpetas === k)}>
+                <Text style={chipTxt(filtroVistaCarpetas === k)}>{t}</Text>
+              </TouchableOpacity>
+            ))}
+
+            {agrupadoCarpetas.carpetas.length > 0 ? (
+              <TouchableOpacity
+                onPress={() => {
+                  const todasAbiertas = agrupadoCarpetas.carpetas.every((g) => expandedFolders.has(g.folder.id));
+                  setExpandedFolders(todasAbiertas ? new Set() : new Set(agrupadoCarpetas.carpetas.map((g) => g.folder.id)));
+                }}
+                style={{
+                  paddingHorizontal: spacing.sm,
+                  paddingVertical: spacing.xs,
+                  borderRadius: radius.pill,
+                  backgroundColor: colors.surfaceAlt,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                }}
+              >
+                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>
+                  {agrupadoCarpetas.carpetas.every((g) => expandedFolders.has(g.folder.id)) ? '▲ Colapsar carpetas' : '▼ Expandir carpetas'}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+
+            {puedeTarifa ? (
+              <>
+                <TouchableOpacity
+                  onPress={abrirCrearCarpeta}
+                  style={{
+                    paddingHorizontal: spacing.md,
+                    paddingVertical: spacing.xs,
+                    borderRadius: radius.pill,
+                    backgroundColor: colors.primary + '1F',
+                    borderWidth: 1,
+                    borderColor: colors.primary,
+                  }}
+                >
+                  <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12.5 }}>＋ 📁 Nueva carpeta</Text>
+                </TouchableOpacity>
+                {periods.length > 0 ? (
+                  <TouchableOpacity
+                    onPress={() => {
+                      if (selectMode) {
+                        setSelectMode(false);
+                        setSelectedPeriodIds(new Set());
+                      } else {
+                        setSelectMode(true);
+                        setExpandedFolders(new Set(activeFolders.map((f) => f.id)));
+                        setSueltosExpanded(true);
+                      }
+                    }}
+                    style={{
+                      paddingHorizontal: spacing.md,
+                      paddingVertical: spacing.xs,
+                      borderRadius: radius.pill,
+                      backgroundColor: selectMode ? colors.warningSoftBg : colors.surfaceAlt,
+                      borderWidth: 1,
+                      borderColor: selectMode ? colors.warningSoftBorder : colors.border,
+                    }}
+                  >
+                    <Text style={{ color: selectMode ? colors.warningSoftText : colors.text, fontWeight: '800', fontSize: 12.5 }}>
+                      {selectMode ? '✕ Cancelar selección' : '☑️ Agrupar períodos'}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+                {archivedFolders.length > 0 ? (
+                  <TouchableOpacity
+                    onPress={() => setArchivedFoldersOpen(true)}
+                    style={{
+                      paddingHorizontal: spacing.sm,
+                      paddingVertical: spacing.xs,
+                      borderRadius: radius.pill,
+                      backgroundColor: colors.surfaceAlt,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                    }}
+                  >
+                    <Text style={{ color: colors.muted, fontWeight: '700', fontSize: 12 }}>📦 Archivadas ({archivedFolders.length})</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </>
+            ) : null}
+          </View>
+
+          {/* Barra activa de selección múltiple */}
+          {selectMode ? (
+            <View
+              style={{
+                backgroundColor: colors.primary + '16',
+                borderWidth: 1,
+                borderColor: colors.primary,
+                borderRadius: radius.md,
+                padding: spacing.sm,
+                marginBottom: spacing.sm,
+                gap: spacing.xs,
+              }}
+            >
+              <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>
+                ☑️ Toca uno o varios períodos para agruparlos ({selectedPeriodIds.size} seleccionado(s))
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                <TouchableOpacity
+                  disabled={selectedPeriodIds.size === 0 || assignBusy}
+                  onPress={() => abrirMoverPeriodos([...selectedPeriodIds])}
+                  style={{
+                    backgroundColor: selectedPeriodIds.size > 0 ? colors.primary : colors.border,
+                    paddingHorizontal: spacing.md,
+                    paddingVertical: spacing.xs,
+                    borderRadius: radius.md,
+                  }}
+                >
+                  <Text style={{ color: colors.primaryContrast, fontWeight: '800', fontSize: 12.5 }}>
+                    📁 Mover a carpeta ({selectedPeriodIds.size})
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  disabled={selectedPeriodIds.size === 0 || assignBusy}
+                  onPress={sacarSeleccionadosDeCarpeta}
+                  style={{
+                    backgroundColor: colors.surface,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    paddingHorizontal: spacing.md,
+                    paddingVertical: spacing.xs,
+                    borderRadius: radius.md,
+                    opacity: selectedPeriodIds.size > 0 ? 1 : 0.5,
+                  }}
+                >
+                  <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12.5 }}>📤 Sacar de carpeta</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
           ) : null}
 
           {loading && periods.length === 0 ? (
             <Loading />
-          ) : periods.length === 0 ? (
+          ) : periods.length === 0 && activeFolders.length === 0 ? (
             <EmptyState title="Sin períodos" subtitle="Toca “+ Nuevo” para crear el primer pago a personal." />
-          ) : periodsShown.length === 0 ? (
-            /* Hay nóminas, pero ninguna coincide. Decirlo así —y no "sin períodos"—
-               evita el susto de creer que se borraron. */
-            <EmptyState title="Ninguna nómina coincide" subtitle={`No hay nóminas que digan "${periodQuery.trim()}". Borra la búsqueda para verlas todas.`} />
+          ) : agrupadoCarpetas.carpetas.length === 0 && agrupadoCarpetas.sueltos.length === 0 ? (
+            /* Hay nóminas, pero ninguna coincide con la búsqueda o filtro. */
+            <EmptyState
+              title={periodQuery.trim() ? 'Ninguna nómina coincide' : 'Sin elementos en esta vista'}
+              subtitle={
+                periodQuery.trim()
+                  ? `No hay nóminas ni carpetas que digan "${periodQuery.trim()}". Borra la búsqueda para verlas todas.`
+                  : filtroVistaCarpetas === 'carpetas'
+                    ? 'Aún no hay carpetas creadas. Toca «＋ 📁 Nueva carpeta» para crear una.'
+                    : 'Todos los períodos están agrupados dentro de carpetas.'
+              }
+            />
           ) : (
-            byCompany.map((g) => (
-              <View key={g.key} style={{ marginBottom: spacing.sm }}>
-                <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 15, marginBottom: spacing.xs }}>🏢 {g.name}</Text>
-                {g.items.map((p) => {
-                  const st = PAGO_STATUS_META[p.status] ?? PAGO_STATUS_META.borrador;
-                  const tasaP = tasaDePeriodo(p);
-                  return (
-                    <TouchableOpacity key={p.id} activeOpacity={0.7} onPress={() => openDetail(p)}>
-                      <Card>
-                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15, flex: 1 }}>{p.name}</Text>
-                          <Badge label={st.label} tone={st.tone} />
-                        </View>
-                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 2 }}>
-                          <View style={{ flex: 1 }}>
-                            <Text style={{ color: colors.muted, fontSize: 12 }}>{TYPE_LABEL[p.period_type]} · {fmtDMY(p.date_from)} → {fmtDMY(p.date_to)} · {MODE_LABEL[p.mode]}</Text>
-                            {tasaP ? (
-                              <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '700', marginTop: 1 }}>
-                                💱 Tasa: {fmtTasaCambio(tasaP)}/US$ {p.exchange_rate ? '(fijada en período)' : '(BCV)'}
-                              </Text>
-                            ) : null}
+            <View style={{ marginBottom: spacing.sm }}>
+              <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 15, marginBottom: spacing.xs }}>
+                🏢 {EMPLEADOR}
+              </Text>
+
+              {/* ── Carpetas personalizadas expandibles/colapsables ── */}
+              {agrupadoCarpetas.carpetas.map((g) => {
+                const f = g.folder;
+                const tot = g.totales;
+                const buscando = Boolean(periodQuery.trim());
+                const abierta = buscando || expandedFolders.has(f.id);
+                const acento = f.color || colors.primary;
+                const statusPartes = [
+                  tot.pagadas ? `${tot.pagadas} pagada(s)` : '',
+                  tot.aprobadas ? `${tot.aprobadas} aprobada(s)` : '',
+                  tot.borradores ? `${tot.borradores} borrador(es)` : '',
+                ].filter(Boolean).join(' · ');
+
+                return (
+                  <Card key={f.id} style={{ borderLeftWidth: 5, borderLeftColor: acento, padding: spacing.md }}>
+                    <TouchableOpacity
+                      activeOpacity={0.75}
+                      onPress={() => toggleExpandFolder(f.id)}
+                      style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: spacing.sm }}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                          <Text style={{ color: acento, fontWeight: '900', fontSize: 14 }}>{abierta ? '▼' : '▶'}</Text>
+                          <Text style={{ color: colors.text, fontWeight: '900', fontSize: 15.5 }}>📁 {f.name}</Text>
+                          <View style={{ backgroundColor: acento + '1E', borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}>
+                            <Text style={{ color: acento, fontWeight: '800', fontSize: 11.5 }}>
+                              {tot.cantidad} {tot.cantidad === 1 ? 'período' : 'períodos'}
+                              {buscando && tot.cantidad !== g.totalEnCarpeta ? ` de ${g.totalEnCarpeta}` : ''}
+                            </Text>
                           </View>
-                          <View style={{ alignItems: 'flex-end' }}>
-                            <Text style={{ color: colors.success, fontWeight: '800', fontSize: 15, fontVariant: ['tabular-nums'] as any }}>{usd(p.total_amount)}</Text>
-                            {tasaP ? (
-                              <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 12, fontVariant: ['tabular-nums'] as any }}>
-                                {fmtMontoVes(calcularVesDesdeUsd(p.total_amount, tasaP))}
-                              </Text>
-                            ) : null}
-                          </View>
                         </View>
-                      </Card>
+                        <Text style={{ color: colors.muted, fontSize: 11.5, marginTop: 3 }}>
+                          {tot.dateFrom && tot.dateTo
+                            ? `${fmtDMY(tot.dateFrom)} → ${fmtDMY(tot.dateTo)}${statusPartes ? ` · ${statusPartes}` : ''}`
+                            : 'Carpeta vacía · Toca «＋ Incluir períodos» para agrupar nóminas'}
+                        </Text>
+                      </View>
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text style={{ color: colors.success, fontWeight: '900', fontSize: 16.5, fontVariant: ['tabular-nums'] as any }}>
+                          {usd(tot.totalUsd)}
+                        </Text>
+                        {tot.conTasaCount > 0 ? (
+                          <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 12, fontVariant: ['tabular-nums'] as any }}>
+                            {fmtMontoVes(tot.totalVes)}
+                          </Text>
+                        ) : null}
+                        {tot.sinTasaCount > 0 && tot.conTasaCount > 0 ? (
+                          <Text style={{ color: colors.muted, fontSize: 10 }}>({tot.sinTasaCount} sin tasa)</Text>
+                        ) : null}
+                      </View>
                     </TouchableOpacity>
-                  );
-                })}
-              </View>
-            ))
+
+                    {puedeTarifa ? (
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs, paddingTop: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border }}>
+                        <TouchableOpacity
+                          onPress={() => abrirIncluirEnCarpeta(f)}
+                          style={{
+                            paddingHorizontal: spacing.sm,
+                            paddingVertical: 5,
+                            borderRadius: radius.pill,
+                            backgroundColor: acento + '18',
+                            borderWidth: 1,
+                            borderColor: acento,
+                          }}
+                        >
+                          <Text style={{ color: acento, fontWeight: '800', fontSize: 11.5 }}>＋ Incluir períodos</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => abrirEditarCarpeta(f)}
+                          style={{
+                            paddingHorizontal: spacing.sm,
+                            paddingVertical: 5,
+                            borderRadius: radius.pill,
+                            backgroundColor: colors.surfaceAlt,
+                            borderWidth: 1,
+                            borderColor: colors.border,
+                          }}
+                        >
+                          <Text style={{ color: colors.text, fontWeight: '700', fontSize: 11.5 }}>✏️ Editar carpeta</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : null}
+
+                    {abierta ? (
+                      <View style={{ marginTop: spacing.sm }}>
+                        {g.items.length === 0 ? (
+                          <Text style={{ color: colors.muted, fontSize: 12.5, fontStyle: 'italic', paddingVertical: spacing.xs }}>
+                            No hay períodos dentro de esta carpeta todavía.
+                          </Text>
+                        ) : (
+                          g.items.map((p) => renderPeriodCard(p))
+                        )}
+                      </View>
+                    ) : null}
+                  </Card>
+                );
+              })}
+
+              {/* ── Períodos sueltos sin carpeta (siempre visibles y accesibles) ── */}
+              {agrupadoCarpetas.sueltos.length > 0 ? (
+                <View style={{ marginTop: agrupadoCarpetas.carpetas.length > 0 ? spacing.sm : 0 }}>
+                  {agrupadoCarpetas.carpetas.length > 0 ? (
+                    <TouchableOpacity
+                      activeOpacity={0.75}
+                      onPress={() => setSueltosExpanded((v) => !v)}
+                      style={{
+                        flexDirection: 'row',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        backgroundColor: colors.surfaceAlt,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        borderRadius: radius.md,
+                        paddingHorizontal: spacing.md,
+                        paddingVertical: spacing.sm,
+                        marginBottom: spacing.xs,
+                      }}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13.5 }}>
+                          {sueltosExpanded || periodQuery.trim() ? '▼' : '▶'} 📄 Períodos sueltos sin carpeta ({agrupadoCarpetas.sueltos.length})
+                        </Text>
+                      </View>
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text style={{ color: colors.success, fontWeight: '800', fontSize: 13.5, fontVariant: ['tabular-nums'] as any }}>
+                          {usd(agrupadoCarpetas.totalesSueltos.totalUsd)}
+                        </Text>
+                        {agrupadoCarpetas.totalesSueltos.conTasaCount > 0 ? (
+                          <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 11, fontVariant: ['tabular-nums'] as any }}>
+                            {fmtMontoVes(agrupadoCarpetas.totalesSueltos.totalVes)}
+                          </Text>
+                        ) : null}
+                      </View>
+                    </TouchableOpacity>
+                  ) : null}
+                  {sueltosExpanded || Boolean(periodQuery.trim()) || agrupadoCarpetas.carpetas.length === 0
+                    ? agrupadoCarpetas.sueltos.map((p) => renderPeriodCard(p))
+                    : null}
+                </View>
+              ) : null}
+            </View>
           )}
         </>
       )}
@@ -1662,6 +2336,56 @@ export default function PagoPersonalScreen() {
 
               <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm }}>Nombre (ej. "Semana 1 - julio")</Text>
               <TextInput value={cName} onChangeText={setCName} placeholder="Nombre del período" placeholderTextColor={colors.muted} style={input} />
+
+              <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm }}>📁 Carpeta / Grupo (opcional)</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs }}>
+                <TouchableOpacity onPress={() => setCFolderId('')} style={chip(!cFolderId)}>
+                  <Text style={chipTxt(!cFolderId)}>📄 Sin carpeta (suelto)</Text>
+                </TouchableOpacity>
+                {activeFolders.map((f) => {
+                  const on = cFolderId === f.id;
+                  return (
+                    <TouchableOpacity key={f.id} onPress={() => setCFolderId(f.id)} style={chip(on)}>
+                      <Text style={chipTxt(on)}>📁 {f.name}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+                {puedeTarifa ? (
+                  <TouchableOpacity
+                    onPress={() => setCNewFolderOpen((v) => !v)}
+                    style={{
+                      borderRadius: radius.pill,
+                      borderWidth: 1,
+                      borderStyle: 'dashed',
+                      borderColor: colors.primary,
+                      paddingHorizontal: spacing.md,
+                      paddingVertical: spacing.xs,
+                    }}
+                  >
+                    <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12.5 }}>＋ Crear carpeta</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+              {cNewFolderOpen ? (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs, alignItems: 'center' }}>
+                  <TextInput
+                    value={cNewFolderName}
+                    onChangeText={setCNewFolderName}
+                    placeholder="Ej. 1era Semana de Diciembre"
+                    placeholderTextColor={colors.muted}
+                    style={{ ...input, flex: 1, minWidth: 180, paddingVertical: 6 }}
+                  />
+                  <TouchableOpacity
+                    disabled={cCreatingFolder}
+                    onPress={crearCarpetaInlineEnNuevoPeriodo}
+                    style={{ backgroundColor: colors.primary, paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.md }}
+                  >
+                    <Text style={{ color: colors.primaryContrast, fontWeight: '800', fontSize: 12 }}>
+                      {cCreatingFolder ? 'Creando…' : 'Crear y elegir'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
 
               <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm }}>💱 Tasa de cambio aplicable al período (Bs/US$)</Text>
               <TextInput
@@ -1738,6 +2462,60 @@ export default function PagoPersonalScreen() {
               <Card>
                 <Text style={{ color: colors.text, fontWeight: '700' }}>🏢 {companyName(sel.company_id)}</Text>
                 <Text style={{ color: colors.muted, fontSize: 12 }}>{TYPE_LABEL[sel.period_type]} · {fmtDMY(sel.date_from)} → {fmtDMY(sel.date_to)} · {MODE_LABEL[sel.mode]}{sel.only_validated ? ' · solo validadas' : ''}</Text>
+                {(() => {
+                  const fActual = sel.folder_id ? folderById.get(sel.folder_id) : null;
+                  const nombreCarpetaActual = fActual && !fActual.archived ? fActual.name : null;
+                  return (
+                    <View style={{ marginTop: 4 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                        <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '700' }}>
+                          📁 Carpeta: {nombreCarpetaActual ?? 'Sin carpeta (suelto)'}
+                        </Text>
+                        {puedeTarifa ? (
+                          <TouchableOpacity
+                            onPress={() => setSelFolderPickerOpen((v) => !v)}
+                            style={{
+                              paddingHorizontal: 8,
+                              paddingVertical: 3,
+                              borderRadius: radius.pill,
+                              backgroundColor: colors.surfaceAlt,
+                              borderWidth: 1,
+                              borderColor: colors.border,
+                            }}
+                          >
+                            <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '800' }}>
+                              {selFolderPickerOpen ? '▲ Cerrar' : '✏️ Cambiar carpeta'}
+                            </Text>
+                          </TouchableOpacity>
+                        ) : null}
+                      </View>
+                      {selFolderPickerOpen ? (
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: 6, padding: spacing.xs, backgroundColor: colors.surfaceAlt, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border }}>
+                          <TouchableOpacity
+                            disabled={assignBusy}
+                            onPress={() => moverPeriodoIndividual(sel.id, null)}
+                            style={chip(!nombreCarpetaActual)}
+                          >
+                            <Text style={chipTxt(!nombreCarpetaActual)}>📄 Sin carpeta (suelto)</Text>
+                          </TouchableOpacity>
+                          {activeFolders.map((f) => {
+                            const on = sel.folder_id === f.id;
+                            return (
+                              <TouchableOpacity
+                                key={f.id}
+                                disabled={assignBusy}
+                                onPress={() => moverPeriodoIndividual(sel.id, f.id)}
+                                style={chip(on)}
+                              >
+                                <Text style={chipTxt(on)}>📁 {f.name}</Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+                      ) : null}
+                    </View>
+                  );
+                })()}
                 {/* ⭐ QUIÉN LE MOVIÓ LAS FECHAS, a la vista y no enterrado en la
                     bitácora. Sale solo cuando alguien lo editó de verdad: en un
                     período recién creado esta línea no existe, en vez de decir
@@ -2659,6 +3437,277 @@ export default function PagoPersonalScreen() {
                 </View>
               </>
             ) : null}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal: crear o editar carpeta de períodos */}
+      <Modal visible={folderModalOpen} transparent animationType="slide" onRequestClose={() => setFolderModalOpen(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'flex-end' }}>
+          <View style={{ backgroundColor: colors.background, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, padding: spacing.lg, maxHeight: '88%' }}>
+            <ScrollView keyboardShouldPersistTaps="handled">
+              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 18, marginBottom: spacing.xs }}>
+                {editingFolder ? '✏️ Editar carpeta de nómina' : '📁 Nueva carpeta de períodos'}
+              </Text>
+              <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.sm }}>
+                Agrupa varias nóminas semanales o cortes relacionados (ej. «1era Semana de Diciembre», «Cierre Noviembre») para ver su total acumulado en US$ y Bs.
+              </Text>
+
+              <Text style={{ color: colors.muted, fontSize: 12 }}>Nombre de la carpeta *</Text>
+              <TextInput
+                value={fName}
+                onChangeText={setFName}
+                placeholder="Ej. 1era Semana de Diciembre"
+                placeholderTextColor={colors.muted}
+                style={{ ...input, marginTop: 4 }}
+              />
+
+              <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.md }}>Color de identificación</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs }}>
+                {COLORES_CARPETA.map((c) => {
+                  const on = fColor === c.hex;
+                  return (
+                    <TouchableOpacity
+                      key={c.hex}
+                      onPress={() => setFColor(c.hex)}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        paddingHorizontal: spacing.sm,
+                        paddingVertical: 6,
+                        borderRadius: radius.pill,
+                        borderWidth: 2,
+                        borderColor: on ? c.hex : colors.border,
+                        backgroundColor: on ? c.hex + '1C' : colors.surfaceAlt,
+                      }}
+                    >
+                      <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: c.hex }} />
+                      <Text style={{ color: on ? c.hex : colors.text, fontWeight: '700', fontSize: 12 }}>{c.label}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.lg }}>
+                <TouchableOpacity
+                  onPress={() => setFolderModalOpen(false)}
+                  disabled={savingFolder}
+                  style={{ flex: 1, padding: spacing.md, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surfaceAlt }}
+                >
+                  <Text style={{ color: colors.text, fontWeight: '700' }}>Cancelar</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={guardarCarpeta}
+                  disabled={savingFolder}
+                  style={{ flex: 2, padding: spacing.md, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.primary, opacity: savingFolder ? 0.6 : 1 }}
+                >
+                  <Text style={{ color: colors.primaryContrast, fontWeight: '800' }}>
+                    {savingFolder ? 'Guardando…' : editingFolder ? '💾 Guardar cambios' : '📁 Crear carpeta'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {editingFolder ? (
+                <TouchableOpacity
+                  onPress={() => archivarCarpeta(editingFolder)}
+                  disabled={savingFolder}
+                  style={{ marginTop: spacing.md, padding: spacing.sm, borderRadius: radius.md, alignItems: 'center', borderWidth: 1, borderColor: colors.danger }}
+                >
+                  <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 12.5 }}>
+                    📦 Archivar carpeta (suelta sus períodos sin borrarlos)
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+              <View style={{ height: spacing.md }} />
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal: incluir períodos en carpeta o mover selección a carpeta */}
+      <Modal visible={assignModalOpen} transparent animationType="slide" onRequestClose={() => setAssignModalOpen(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'flex-end' }}>
+          <View style={{ backgroundColor: colors.background, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, padding: spacing.lg, maxHeight: '88%' }}>
+            {assignMode === 'incluir' && assignTargetFolder ? (
+              <>
+                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 17 }}>
+                  📁 Incluir períodos en «{assignTargetFolder.name}»
+                </Text>
+                <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2, marginBottom: spacing.sm }}>
+                  Marca los períodos que pertenecen a esta carpeta ({assignSelectedPeriodIds.size} seleccionado(s)). Desmarcar uno lo devuelve a Períodos sueltos.
+                </Text>
+                <TextInput
+                  value={assignQuery}
+                  onChangeText={setAssignQuery}
+                  placeholder="🔎 Buscar período por nombre, fecha o carpeta actual…"
+                  placeholderTextColor={colors.muted}
+                  style={{ ...input, marginBottom: spacing.sm }}
+                />
+                <ScrollView style={{ maxHeight: 380 }} keyboardShouldPersistTaps="handled">
+                  {periodCandidatesAssign.length === 0 ? (
+                    <Text style={{ color: colors.muted, paddingVertical: spacing.md }}>No hay períodos que coincidan.</Text>
+                  ) : (
+                    periodCandidatesAssign.map((p) => {
+                      const checked = assignSelectedPeriodIds.has(p.id);
+                      const otraCarpeta = p.folder_id && p.folder_id !== assignTargetFolder.id ? folderById.get(p.folder_id) : null;
+                      return (
+                        <TouchableOpacity
+                          key={p.id}
+                          onPress={() =>
+                            setAssignSelectedPeriodIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(p.id)) next.delete(p.id);
+                              else next.add(p.id);
+                              return next;
+                            })
+                          }
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: spacing.sm,
+                            paddingVertical: spacing.sm,
+                            borderBottomWidth: 1,
+                            borderBottomColor: colors.border,
+                          }}
+                        >
+                          <View
+                            style={{
+                              width: 22,
+                              height: 22,
+                              borderRadius: 5,
+                              borderWidth: 2,
+                              borderColor: checked ? colors.primary : colors.border,
+                              backgroundColor: checked ? colors.primary : 'transparent',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            {checked ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 13 }}>✓</Text> : null}
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13.5 }}>{p.name}</Text>
+                            <Text style={{ color: colors.muted, fontSize: 11.5 }}>
+                              {fmtDMY(p.date_from)} → {fmtDMY(p.date_to)} · {usd(p.total_amount)}
+                              {otraCarpeta && !otraCarpeta.archived ? ` · actualmente en 📁 ${otraCarpeta.name}` : ''}
+                            </Text>
+                          </View>
+                        </TouchableOpacity>
+                      );
+                    })
+                  )}
+                </ScrollView>
+              </>
+            ) : (
+              <ScrollView keyboardShouldPersistTaps="handled">
+                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 17 }}>
+                  📁 Mover {movePeriodIds.length} período(s) a carpeta
+                </Text>
+                <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2, marginBottom: spacing.sm }}>
+                  Elige la carpeta destino o selecciona «Sin carpeta» para dejarlo suelto. No se alteran empleados ni montos.
+                </Text>
+
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm }}>
+                  <TouchableOpacity
+                    onPress={() => setMoveTargetFolderId('')}
+                    style={chip(moveTargetFolderId === '')}
+                  >
+                    <Text style={chipTxt(moveTargetFolderId === '')}>📤 Sin carpeta (suelto)</Text>
+                  </TouchableOpacity>
+                  {activeFolders.map((f) => {
+                    const on = moveTargetFolderId === f.id;
+                    return (
+                      <TouchableOpacity key={f.id} onPress={() => setMoveTargetFolderId(f.id)} style={chip(on)}>
+                        <Text style={chipTxt(on)}>📁 {f.name}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <TouchableOpacity
+                  onPress={() => setAssignNewFolderOpen((v) => !v)}
+                  style={{
+                    alignSelf: 'flex-start',
+                    paddingHorizontal: spacing.md,
+                    paddingVertical: spacing.xs,
+                    borderRadius: radius.pill,
+                    borderWidth: 1,
+                    borderStyle: 'dashed',
+                    borderColor: colors.primary,
+                    marginBottom: spacing.xs,
+                  }}
+                >
+                  <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12.5 }}>＋ Crear nueva carpeta aquí</Text>
+                </TouchableOpacity>
+
+                {assignNewFolderOpen ? (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, alignItems: 'center', marginBottom: spacing.sm }}>
+                    <TextInput
+                      value={assignNewFolderName}
+                      onChangeText={setAssignNewFolderName}
+                      placeholder="Ej. Cierre Noviembre"
+                      placeholderTextColor={colors.muted}
+                      style={{ ...input, flex: 1, minWidth: 180, paddingVertical: 6 }}
+                    />
+                    <TouchableOpacity
+                      disabled={assignBusy}
+                      onPress={crearCarpetaInlineEnMover}
+                      style={{ backgroundColor: colors.primary, paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.md }}
+                    >
+                      <Text style={{ color: colors.primaryContrast, fontWeight: '800', fontSize: 12 }}>Crear y elegir</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+              </ScrollView>
+            )}
+
+            <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md }}>
+              <TouchableOpacity
+                onPress={() => setAssignModalOpen(false)}
+                disabled={assignBusy}
+                style={{ flex: 1, padding: spacing.md, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surfaceAlt }}
+              >
+                <Text style={{ color: colors.text, fontWeight: '700' }}>Cancelar</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={guardarAsignacionCarpeta}
+                disabled={assignBusy}
+                style={{ flex: 2, padding: spacing.md, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.primary, opacity: assignBusy ? 0.6 : 1 }}
+              >
+                <Text style={{ color: colors.primaryContrast, fontWeight: '800' }}>
+                  {assignBusy ? 'Guardando…' : '💾 Aplicar agrupación'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal: carpetas archivadas */}
+      <Modal visible={archivedFoldersOpen} transparent animationType="slide" onRequestClose={() => setArchivedFoldersOpen(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'flex-end' }}>
+          <View style={{ backgroundColor: colors.background, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, padding: spacing.lg, maxHeight: '75%' }}>
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 17, marginBottom: spacing.xs }}>📦 Carpetas archivadas</Text>
+            <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.sm }}>
+              Las carpetas archivadas conservan su historial sin borrar ningún período. Puedes restaurarlas cuando quieras.
+            </Text>
+            <ScrollView style={{ maxHeight: 300 }}>
+              {archivedFolders.map((f) => (
+                <View key={f.id} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: spacing.sm, borderBottomWidth: 1, borderBottomColor: colors.border, gap: spacing.sm }}>
+                  <Text style={{ color: colors.text, fontWeight: '700', flex: 1 }}>📁 {f.name}</Text>
+                  <TouchableOpacity
+                    disabled={savingFolder}
+                    onPress={() => restaurarCarpeta(f)}
+                    style={{ backgroundColor: colors.primary, paddingHorizontal: 12, paddingVertical: 6, borderRadius: radius.md }}
+                  >
+                    <Text style={{ color: colors.primaryContrast, fontWeight: '800', fontSize: 12 }}>↺ Restaurar</Text>
+                  </TouchableOpacity>
+                </View>
+              ))}
+            </ScrollView>
+            <TouchableOpacity onPress={() => setArchivedFoldersOpen(false)} style={{ marginTop: spacing.md, padding: spacing.md, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surfaceAlt }}>
+              <Text style={{ color: colors.text, fontWeight: '700' }}>Cerrar</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>
