@@ -530,8 +530,20 @@ export function construirConceptoCxpDeServicio(
   );
   const facTxt = numeroFactura && String(numeroFactura).trim() ? ` · FACT. ${String(numeroFactura).trim().toUpperCase()}` : '';
   const eqTxt = equipos.length > 0 ? ` [${equipos.slice(0, 2).join('; ')}${equipos.length > 2 ? ` +${equipos.length - 2}` : ''}]` : '';
+  let moTot = 0;
+  let repTot = 0;
+  for (const it of items) {
+    const m = (Number(it.qty) || 0) * (Number(it.price) || 0);
+    if (it.tipo_gasto === 'repuesto') repTot += m;
+    else moTot += m;
+  }
+  const desgloseGasto = moTot > 0 && repTot > 0
+    ? ` (MO $${Math.round(moTot * 100) / 100} + Rep. Prov. $${Math.round(repTot * 100) / 100})`
+    : repTot > 0 && moTot === 0
+      ? ' (Rep. Proveedor)'
+      : '';
   const trTxt = trabajos.length > 0 ? ` · ${trabajos.slice(0, 3).join(', ')}` : '';
-  return `SERVICIO ${srvCode}${facTxt}${eqTxt}${trTxt}`.slice(0, 240);
+  return `SERVICIO ${srvCode}${facTxt}${eqTxt}${desgloseGasto}${trTxt}`.slice(0, 240);
 }
 
 /**

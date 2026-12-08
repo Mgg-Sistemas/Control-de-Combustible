@@ -94,6 +94,39 @@ check(
   'MantenimientoMaquinariaScreen envuelve sus pestañas con flexWrap y oculta bloques de averías en Servicios Externos',
 );
 
+// ── 7) Desglose separado de Mano de Obra vs. Repuestos del Proveedor y PDF ──
+const itemsMix = [
+  { qty: 1, price: 600, tipo_gasto: 'mano_obra', sistema: 'MOTOR', tipo: 'MANO DE OBRA MECANICA', categoria: 'MANTENIMIENTO DE MAQUINARIA', machine_label: 'PAYLOADER XCMG · Serial 1422', detalle: 'Cambio de empacadura de cámara' },
+  { qty: 1, price: 1320, tipo_gasto: 'repuesto', sistema: 'MOTOR', tipo: 'REPUESTO EXTERNO (PROVEEDOR)', categoria: 'MANTENIMIENTO DE MAQUINARIA', machine_label: 'PAYLOADER XCMG · Serial 1422', detalle: 'Kit de empacaduras de cámara <script>alert(1)</script>' },
+];
+const desg = F.desglosarTotalesServicio(itemsMix, 16);
+eq(desg.subtotalManoObra, 600, 'desglosarTotalesServicio separa $600 de Mano de Obra');
+eq(desg.subtotalRepuestos, 1320, 'desglosarTotalesServicio separa $1.320 de Repuestos del Proveedor');
+eq(desg.subtotal, 1920, 'subtotal combina mano de obra + repuestos ($1.920)');
+eq(desg.cantManoObra, 1, 'cuenta 1 renglón de mano de obra');
+eq(desg.cantRepuestos, 1, 'cuenta 1 renglón de repuesto');
+eq(desg.ivaMonto, 307.2, 'calcula IVA 16% sobre el total ($307,20)');
+eq(desg.totalConIva, 2227.2, 'total general con IVA ($2.227,20)');
+
+const htmlOrd = F.generarCuerpoHtmlOrdenServicio({
+  servicio: {
+    id: 's1', code: 'SRV-0045', company_id: 'c1', supplier_id: 'p1', service_date: '2026-12-08',
+    items: itemsMix, total: 2227.2, alicuota_iva: 16, factura_url: null, factura_type: null, factura_name: null,
+    note: null, created_by: null, created_at: '2026-12-08T12:00:00Z',
+  },
+  empresaNombre: 'Construcciones Liccione',
+  proveedorNombre: 'Sr. Emilio',
+  estadoLabel: '⏳ Por Revisión de Jefa de Compras',
+  notaLimpia: 'Nota con <script>xss</script>',
+});
+check(htmlOrd.includes('MANO DE OBRA / SERVICIOS') && htmlOrd.includes('REPUESTOS / INSUMOS SUMINISTRADOS POR EL PROVEEDOR'), 'PDF de orden separa ambas tablas');
+check(htmlOrd.includes('Subtotal Mano de Obra') && htmlOrd.includes('Subtotal Repuestos del Proveedor') && htmlOrd.includes('TOTAL GENERAL'), 'PDF incluye subtotales diferenciados y total general');
+check(!htmlOrd.includes('<script>'), 'PDF escapa etiquetas peligrosas en detalles y notas');
+check(
+  srv.includes('Agregar Repuesto del Proveedor') && srv.includes('PDF Orden / Desglose') && srv.includes('desglosarTotalesServicio'),
+  'ServiciosTab incluye botón de agregar repuesto del proveedor, cálculo separado y exportación PDF',
+);
+
 console.log(`test-servicios-flujo: ${ok} checks ok${fallas.length ? `, ${fallas.length} fallas` : ''}`);
 if (fallas.length) {
   console.error(fallas.join('\n'));

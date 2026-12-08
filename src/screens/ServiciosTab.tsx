@@ -69,11 +69,15 @@ import { ComprasViewToggle, useComprasVista } from '../components/compras/Compra
 import { PlanPagoModal } from '../components/PlanPagoModal';
 import { PLAN_PAGO_ACTIVO, PlanPago, normalizarPlan, lineaParte } from '../lib/planPago';
 import { ComprasListaTable } from '../components/compras/ComprasListaTable';
+import { exportPdf, pdfDocument } from '../lib/pdf';
 import {
+  CSS_ORDEN_SERVICIO,
+  desglosarTotalesServicio,
   esOrigenOperaciones,
   esPendienteRevisionCompras,
   estadoFlujoEfectivo,
   etiquetaBadgeFlujoServicio,
+  generarCuerpoHtmlOrdenServicio,
   puedeAprobarServiciosAPorPagar,
   puedeOperacionesEditarServicio,
   puedeSincronizarServicioACxp,
@@ -382,7 +386,7 @@ export function ServiciosTab({
     setCrudo((r) => ({ ...r, [claveCrudo(i, f)]: limpio }));
     setItem(i, { [f]: parseNum(limpio) } as Partial<ServicioItem>);
   };
-  const addLine = () => {
+  const addLine = (tipoGastoInicial: TipoGastoServicio = 'mano_obra') => {
     const ultimo = items[items.length - 1];
     setItems((prev) => [
       ...prev,
@@ -390,6 +394,9 @@ export function ServiciosTab({
         ...BLANK,
         destino_tipo: ultimo?.destino_tipo ?? 'maquinaria',
         categoria: ultimo?.categoria || 'MANTENIMIENTO DE MAQUINARIA',
+        sistema: ultimo?.sistema || 'MOTOR',
+        tipo_gasto: tipoGastoInicial,
+        tipo: tipoGastoInicial === 'repuesto' ? 'REPUESTO EXTERNO (PROVEEDOR)' : 'MANO DE OBRA MECANICA',
         machinery_id: ultimo?.machinery_id ?? null,
         vehicle_id: ultimo?.vehicle_id ?? null,
         area_obra: ultimo?.area_obra ?? null,
@@ -403,15 +410,10 @@ export function ServiciosTab({
     setItems((prev) => (prev.length <= 1 ? prev : prev.filter((_, k) => k !== i)));
   };
 
-  const subtotalForm = useMemo(() => itemsSubtotal(items), [items]);
-  const ivaMontoForm = useMemo(
-    () => (alicuotaIva > 0 ? Math.round(subtotalForm * (alicuotaIva / 100) * 100) / 100 : 0),
-    [subtotalForm, alicuotaIva],
-  );
-  const totalConIvaForm = useMemo(
-    () => Math.round((subtotalForm + ivaMontoForm) * 100) / 100,
-    [subtotalForm, ivaMontoForm],
-  );
+  const desgloseForm = useMemo(() => desglosarTotalesServicio(items, alicuotaIva), [items, alicuotaIva]);
+  const subtotalForm = desgloseForm.subtotal;
+  const ivaMontoForm = desgloseForm.ivaMonto;
+  const totalConIvaForm = desgloseForm.totalConIva;
 
   const resetForm = () => {
     setOpen(false);
@@ -1664,6 +1666,30 @@ export function ServiciosTab({
           const equiposResumen = Array.from(
             new Set((s.items || []).map((l) => l.machine_label || (l.area_obra ? `OBRA: ${l.area_obra}` : '')).filter(Boolean)),
           );
+          const desgloseSrv = desglosarTotalesServicio(s.items || [], s.alicuota_iva);
+
+          const imprimirOrdenServicio = async () => {
+            const body = generarCuerpoHtmlOrdenServicio({
+              servicio: s,
+              empresaNombre: companyName(s.company_id),
+              proveedorNombre: supplierName(s.supplier_id),
+              estadoLabel: badgeCxp.label,
+              condicionesPago: condSrv || null,
+              notaLimpia: notaSrv || null,
+            });
+            const html = pdfDocument({
+              title: `Orden de Servicio · ${s.code || 'SRV'}`,
+              subtitle: `${companyName(s.company_id)} · ${supplierName(s.supplier_id)} · ${String(s.service_date || '').slice(0, 10)}`,
+              body,
+              extraCss: CSS_ORDEN_SERVICIO,
+              marcaTexto: false,
+            });
+            try {
+              await exportPdf(html, `Orden Servicio ${s.code || 'SRV'} - ${String(s.service_date || '').slice(0, 10)}`);
+            } catch (e: any) {
+              toast.error(e?.message || 'No se pudo generar el PDF.');
+            }
+          };
 
           return (
             <ExpandableCard
@@ -1678,8 +1704,13 @@ export function ServiciosTab({
                     <Text style={{ color: colors.brandText, fontSize: 15, fontWeight: '900' }}>{usd(s.total)}</Text>
                   </View>
                   <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>
-                    🏭 {supplierName(s.supplier_id)} · 📅 {String(s.service_date).slice(0, 10)} · {(s.items || []).length} trabajo(s)
+                    🏭 {supplierName(s.supplier_id)} · 📅 {String(s.service_date).slice(0, 10)} · {(s.items || []).length} renglón(es)
                   </Text>
+                  {desgloseSrv.cantRepuestos > 0 ? (
+                    <Text style={{ color: colors.brandText, fontSize: 11.5, fontWeight: '800', marginTop: 2 }}>
+                      👷 Mano de obra: {usd(desgloseSrv.subtotalManoObra)}  ·  🔩 Repuestos proveedor ({desgloseSrv.cantRepuestos}): {usd(desgloseSrv.subtotalRepuestos)}
+                    </Text>
+                  ) : null}
                   {equiposResumen.length > 0 ? (
                     <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700', marginTop: 3 }} numberOfLines={2}>
                       🚜 {equiposResumen.join('  |  ')}
@@ -1882,12 +1913,24 @@ export function ServiciosTab({
                       </View>
                     );
                   })}
+                  {desgloseSrv.cantRepuestos > 0 && desgloseSrv.cantManoObra > 0 ? (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, paddingVertical: 5, paddingHorizontal: 8, marginTop: 4, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt }}>
+                      <Text style={{ color: colors.text, fontSize: 11.5, fontWeight: '800' }}>👷 Subtotal Mano de Obra: {usd(desgloseSrv.subtotalManoObra)}</Text>
+                      <Text style={{ color: colors.brandText, fontSize: 11.5, fontWeight: '800' }}>🔩 Subtotal Repuestos Proveedor: {usd(desgloseSrv.subtotalRepuestos)}</Text>
+                    </View>
+                  ) : null}
                   {Number(s.alicuota_iva) > 0 ? (
                     <Text style={{ color: colors.muted, fontSize: 11.5, marginTop: 4 }}>
                       🧾 Incluye IVA ({s.alicuota_iva}%) · Total facturado: {usd(s.total)}
                     </Text>
                   ) : null}
                   <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: spacing.sm, flexWrap: 'wrap' }}>
+                    <TouchableOpacity
+                      onPress={imprimirOrdenServicio}
+                      style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.md, alignItems: 'center' }}
+                    >
+                      <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>🖨️ PDF Orden / Desglose</Text>
+                    </TouchableOpacity>
                     {docsFactura.map((df, dIdx) => (
                       <TouchableOpacity
                         key={`${df.url}-${dIdx}`}
@@ -2228,7 +2271,15 @@ export function ServiciosTab({
                       return (
                         <TouchableOpacity
                           key={r.k}
-                          onPress={() => setItem(i, { tipo_gasto: r.k })}
+                          onPress={() => {
+                            const patch: Partial<ServicioItem> = { tipo_gasto: r.k };
+                            if (r.k === 'repuesto' && (!it.tipo || it.tipo === 'MANO DE OBRA MECANICA')) {
+                              patch.tipo = 'REPUESTO EXTERNO (PROVEEDOR)';
+                            } else if (r.k === 'mano_obra' && it.tipo === 'REPUESTO EXTERNO (PROVEEDOR)') {
+                              patch.tipo = 'MANO DE OBRA MECANICA';
+                            }
+                            setItem(i, patch);
+                          }}
                           style={{
                             flex: 1,
                             minWidth: 150,
@@ -2309,7 +2360,9 @@ export function ServiciosTab({
                       </TouchableOpacity>
                     </View>
                     <View style={{ flex: 1, minWidth: 155 }}>
-                      <Text style={{ color: colors.muted, fontSize: 11.5, marginBottom: 3 }}>Subtipo / Trabajo</Text>
+                      <Text style={{ color: colors.muted, fontSize: 11.5, marginBottom: 3 }}>
+                        {rubroActual === 'repuesto' ? 'Tipo de repuesto / rectificación' : 'Subtipo / Trabajo'}
+                      </Text>
                       <TouchableOpacity
                         onPress={() => {
                           setCatQ('');
@@ -2334,9 +2387,19 @@ export function ServiciosTab({
                     </View>
                   </View>
 
+                  {rubroActual === 'repuesto' ? (
+                    <View style={{ marginTop: spacing.sm, padding: 8, borderRadius: radius.sm, backgroundColor: colors.infoSoftBg, borderWidth: 1, borderColor: colors.infoSoftBorder }}>
+                      <Text style={{ color: colors.infoSoftText, fontSize: 11.5, fontWeight: '800' }}>
+                        🔩 Repuesto / insumo suministrado por el mecánico o proveedor (se suma en su propio subtotal aparte de la mano de obra)
+                      </Text>
+                    </View>
+                  ) : null}
+
                   <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
                     <View style={{ flex: 1 }}>
-                      <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 3 }}>Cantidad</Text>
+                      <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 3 }}>
+                        {rubroActual === 'repuesto' ? 'Cantidad (CANT.)' : 'Cantidad'}
+                      </Text>
                       {input(
                         textoDeCampo(crudo[claveCrudo(i, 'qty')], it.qty),
                         (t) => onNumero(i, 'qty', t),
@@ -2345,7 +2408,9 @@ export function ServiciosTab({
                       )}
                     </View>
                     <View style={{ flex: 1 }}>
-                      <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 3 }}>Precio unitario (US$)</Text>
+                      <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 3 }}>
+                        {rubroActual === 'repuesto' ? 'Monto unitario repuesto (US$)' : 'Precio unitario (US$)'}
+                      </Text>
                       {input(
                         textoDeCampo(crudo[claveCrudo(i, 'price')], it.price),
                         (t) => onNumero(i, 'price', t),
@@ -2354,14 +2419,21 @@ export function ServiciosTab({
                       )}
                     </View>
                   </View>
+                  <Text style={{ color: colors.brandText, fontSize: 11.5, fontWeight: '800', marginTop: 4, textAlign: 'right' }}>
+                    Subtotal renglón: {usd((Number(it.qty) || 0) * (Number(it.price) || 0))}
+                  </Text>
 
-                  <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 3, marginTop: spacing.sm }}>
-                    ¿Qué se le reparó o hizo exactamente? (detalle para el reporte)
+                  <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 3, marginTop: spacing.xs }}>
+                    {rubroActual === 'repuesto'
+                      ? 'Descripción del repuesto suministrado por el proveedor *'
+                      : '¿Qué se le reparó o hizo exactamente? (detalle para el reporte)'}
                   </Text>
                   {input(
                     it.detalle,
                     (t) => setItem(i, { detalle: t }),
-                    'Ej. Reparación de cajetín de dirección, cambio de estopera y ajuste…',
+                    rubroActual === 'repuesto'
+                      ? 'Ej. Kit de empacaduras de cámara para motor Payloader XCMG…'
+                      : 'Ej. Reparación de cajetín de dirección, cambio de estopera y ajuste…',
                     { autoCapitalize: 'sentences' },
                   )}
 
@@ -2406,24 +2478,46 @@ export function ServiciosTab({
               );
             })}
 
-            <TouchableOpacity
-              onPress={addLine}
-              style={{
-                backgroundColor: colors.surfaceAlt,
-                borderWidth: 1,
-                borderColor: colors.border,
-                borderRadius: radius.md,
-                paddingVertical: spacing.md,
-                alignItems: 'center',
-                marginBottom: spacing.sm,
-              }}
-            >
-              <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>
-                ＋ Agregar otro arreglo o máquina en la misma factura
-              </Text>
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm }}>
+              <TouchableOpacity
+                onPress={() => addLine('mano_obra')}
+                style={{
+                  flexGrow: 1,
+                  minWidth: 180,
+                  backgroundColor: colors.surfaceAlt,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  borderRadius: radius.md,
+                  paddingVertical: spacing.md,
+                  paddingHorizontal: spacing.sm,
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12.5 }}>
+                  ＋ 👷 Agregar Mano de Obra / Trabajo
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => addLine('repuesto')}
+                style={{
+                  flexGrow: 1,
+                  minWidth: 180,
+                  backgroundColor: colors.infoSoftBg,
+                  borderWidth: 1,
+                  borderColor: colors.infoSoftBorder,
+                  borderRadius: radius.md,
+                  paddingVertical: spacing.md,
+                  paddingHorizontal: spacing.sm,
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ color: colors.infoSoftText, fontWeight: '900', fontSize: 12.5 }}>
+                  ＋ 🔩 Agregar Repuesto del Proveedor
+                </Text>
+              </TouchableOpacity>
+            </View>
 
-            {/* IVA y Totales */}
+            {/* IVA y Totales diferenciados */}
             <Card>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                 <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700' }}>🧾 Impuesto (IVA)</Text>
@@ -2452,14 +2546,22 @@ export function ServiciosTab({
                   })}
                 </View>
               </View>
-              <View style={{ marginTop: 8, alignItems: 'flex-end' }}>
+              <View style={{ marginTop: 8, alignItems: 'flex-end', gap: 2 }}>
+                <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>
+                  👷 Mano de Obra / Servicios ({desgloseForm.cantManoObra}): {usd(desgloseForm.subtotalManoObra)}
+                </Text>
+                {desgloseForm.cantRepuestos > 0 || desgloseForm.subtotalRepuestos > 0 ? (
+                  <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '800' }}>
+                    🔩 Repuestos del Proveedor ({desgloseForm.cantRepuestos}): {usd(desgloseForm.subtotalRepuestos)}
+                  </Text>
+                ) : null}
                 {alicuotaIva > 0 ? (
                   <Text style={{ color: colors.muted, fontSize: 12 }}>
                     Subtotal: {usd(subtotalForm)} · IVA ({alicuotaIva}%): {usd(ivaMontoForm)}
                   </Text>
                 ) : null}
                 <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 16, marginTop: 2 }}>
-                  Total Servicio: {usd(totalConIvaForm)}
+                  Total General: {usd(totalConIvaForm)}
                 </Text>
               </View>
             </Card>
