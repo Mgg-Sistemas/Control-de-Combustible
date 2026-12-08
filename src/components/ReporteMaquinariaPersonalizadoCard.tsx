@@ -40,11 +40,17 @@ import {
   ESTADO_CONTEO_INFO, estadoConteoDe, fetchAveriaCat, fetchInspByShift, fetchJornadaCat, makeLiveStatusOf, type AveriaEntry,
 } from '../lib/machineLiveStatus';
 import {
+  FRENTES_MAQUINARIA,
+  listAsignacionesHasta,
+  listFrentes,
+} from '../lib/camionViajes';
+import { vigentesAlDia } from '../lib/frentesReporte';
+import {
   AgruparPorPersonalizado, CSS_REPORTE_PERSONALIZADO, ESTADOS_PERSONALIZADO, FilaPersonalizada, OpcionesPersonalizado,
-  OPCIONES_PERSONALIZADO_INICIAL, PASTILLAS_PERSONALIZADO, RegistroHistorialPersonalizado, SIN_ENCARGADO_PERSONALIZADO,
-  alternarPersonalizado, cuerpoReportePersonalizado, diasDelRangoPersonalizado, dmyPersonalizado, emitidaTexto, filaVacia, promedioDeTotal,
+  OPCIONES_PERSONALIZADO_INICIAL, PASTILLAS_PERSONALIZADO, RegistroHistorialPersonalizado, SIN_ENCARGADO_PERSONALIZADO, SIN_FRENTE_PERSONALIZADO,
+  alternarPersonalizado, aplicarEmpresaUnificadaPersonalizado, cuerpoReportePersonalizado, diasDelRangoPersonalizado, dmyPersonalizado, emitidaTexto, filaVacia, promedioDeTotal,
   ocultosPersonalizadoEnPalabras, sufijoArchivoPersonalizado,
-  empresasCatalogoPersonalizado, encargadosCatalogoPersonalizado, categoriasCatalogoPersonalizado, estadosCatalogoPersonalizado, filtrarCatalogoPersonalizado,
+  empresasCatalogoPersonalizado, encargadosCatalogoPersonalizado, categoriasCatalogoPersonalizado, estadosCatalogoPersonalizado, frentesCatalogoPersonalizado, filtrarCatalogoPersonalizado,
   aplicarDatosDelRango, cardinalTexto, litrosTexto, rangoOrdenado, totalLitrosPersonalizado, usaRangoPersonalizado,
   crearRegistroHistorialPersonalizado, etiquetaEquipoHistorial, filtrarHistorialPersonalizado,
 } from '../lib/reporteMaquinariaPersonalizado';
@@ -120,9 +126,14 @@ export function ReporteMaquinariaPersonalizadoCard() {
   const [encargadosSel, setEncargadosSel] = useState<string[]>([]);
   const [categoriasSel, setCategoriasSel] = useState<string[]>([]);
   const [estadosSel, setEstadosSel] = useState<string[]>([]);
+  const [frentesSel, setFrentesSel] = useState<string[]>([]);
   const [empresaBusca, setEmpresaBusca] = useState('');
   const [encargadoBusca, setEncargadoBusca] = useState('');
   const [categoriaBusca, setCategoriaBusca] = useState('');
+  const [frenteBusca, setFrenteBusca] = useState('');
+  const [empresaUnificada, setEmpresaUnificada] = useState('');
+  const [empresaUnifBusca, setEmpresaUnifBusca] = useState('');
+  const [empresasMaestras, setEmpresasMaestras] = useState<string[]>([]);
   const [mostrarTodasPastillas, setMostrarTodasPastillas] = useState(false);
   const [manuales, setManuales] = useState(0);
   const [confirmaVaciar, setConfirmaVaciar] = useState(false);
@@ -157,7 +168,7 @@ export function ReporteMaquinariaPersonalizadoCard() {
   const cargar = useCallback(async () => {
     setCargando(true); setError(null);
     try {
-      const [maqs, averias, averiaCatVivo, jornadaCat, inspByShift, vehs] = await Promise.all([
+      const [maqs, averias, averiaCatVivo, jornadaCat, inspByShift, vehs, frentesCat, frentesAsigs, empresasCat] = await Promise.all([
         selectAllRows(
           'machinery',
           'id, code, marca, modelo, clasificacion, serial, plate, zona, location, encargado, operational, en_espera, active, transferida, weight_ton, length_m, width_m, height_m, last_horometro, company:company_id(name)',
@@ -179,7 +190,21 @@ export function ReporteMaquinariaPersonalizadoCard() {
         //    eso se puede leer, el taller sigue solo con la maquinaria.
         selectAllRows('vehicles', 'id, plate, name, brand, model, vehicle_type, clasificacion, serial, encargado, en_espera, active, company:company_id(name)')
           .catch(() => selectAllRows('vehicles', 'id, plate, brand, model, vehicle_type, active').catch(() => [] as any[])),
+        listFrentes(FRENTES_MAQUINARIA).catch(() => ({ frentes: [] as any[], missing: true })),
+        listAsignacionesHasta(caracasToday(), FRENTES_MAQUINARIA).catch(() => ({ asignaciones: [] as any[], missing: true })),
+        selectAllRows('companies', 'id, name').catch(() => [] as any[]),
       ]);
+      const frentesPorId = new Map<string, string>((frentesCat?.frentes || []).map((fr) => [fr.id, limpio(fr.name)]));
+      const asigsVigentes = vigentesAlDia(frentesAsigs?.asignaciones || [], caracasToday());
+      const frentePorMaquina = new Map<string, string>();
+      asigsVigentes.forEach((asig) => {
+        const nomFr = frentesPorId.get(asig.frente_id);
+        if (nomFr) frentePorMaquina.set(String(asig.truck_id), nomFr);
+      });
+      const nombresEmpMaestras = Array.from(
+        new Set(((empresasCat as any[]) ?? []).map((e) => limpio(e.name)).filter(Boolean)),
+      ).sort((a, b) => a.localeCompare(b, 'es'));
+      setEmpresasMaestras(nombresEmpMaestras);
       // Respaldo si fetchAveriaCat no estuvo disponible:
       const averiaCatRespaldo: Record<string, AveriaEntry> = {};
       (averias as any[]).forEach((a) => {
@@ -228,6 +253,7 @@ export function ReporteMaquinariaPersonalizadoCard() {
         // Los pone el rango (al agregar la fila o al cambiar las fechas).
         litros: '',
         cardinal: '',
+        frente: frentePorMaquina.get(String(m.id)) ?? '',
       })) as FilaPersonalizada[]).sort((a, b) => a.code.localeCompare(b.code, 'es', { numeric: true }));
       // El vehículo entra con el prefijo «veh-» en su clave local: así la
       // tarjeta sabe pintarle el 🚗 sin agregarle campos a la fila (que sigue
@@ -252,6 +278,7 @@ export function ReporteMaquinariaPersonalizadoCard() {
         // Los despachos son de maquinaria: el vehículo no trae litros ni cardinal (se escriben a mano).
         litros: '',
         cardinal: '',
+        frente: '',
       })) as FilaPersonalizada[])).sort((a, b) => a.code.localeCompare(b.code, 'es', { numeric: true }));
       setCatalogo([...filasMaq, ...filasVeh]);
     } catch (e: any) {
@@ -312,7 +339,22 @@ export function ReporteMaquinariaPersonalizadoCard() {
       return cambio ? next : prev;
     });
   }, [datosRango]);
-  const totalLitros = useMemo(() => totalLitrosPersonalizado(filas), [filas]);
+  const filasEfectivas = useMemo(
+    () => aplicarEmpresaUnificadaPersonalizado(filas, empresaUnificada),
+    [filas, empresaUnificada],
+  );
+  const totalLitros = useMemo(() => totalLitrosPersonalizado(filasEfectivas), [filasEfectivas]);
+
+  const empresasParaUnificar = useMemo(() => {
+    const s = new Set<string>(empresasMaestras);
+    catalogo.forEach((c) => {
+      const e = limpio(c.empresa);
+      if (e) s.add(e);
+    });
+    const arr = Array.from(s).sort((a, b) => a.localeCompare(b, 'es'));
+    const q = norm(empresaUnifBusca);
+    return q ? arr.filter((e) => norm(e).includes(q)) : arr;
+  }, [empresasMaestras, catalogo, empresaUnifBusca]);
 
   const enPapel = useMemo(() => new Set(filas.map((f) => f.id)), [filas]);
   const esVehiculo = (id: string) => id.startsWith('veh-');
@@ -352,10 +394,23 @@ export function ReporteMaquinariaPersonalizadoCard() {
     [catalogo, fuente, empresasSel, categoriasSel, encargadosSel],
   );
 
-  const coincidentes = useMemo(
-    () => filtrarCatalogoPersonalizado({ catalogo, fuente, empresasSel, categoriasSel, estadosSel, encargadosSel, busca }),
-    [catalogo, fuente, empresasSel, categoriasSel, estadosSel, encargadosSel, busca],
+  const frentesDisponibles = useMemo(
+    () => frentesCatalogoPersonalizado(catalogo, fuente, empresasSel, encargadosSel, categoriasSel),
+    [catalogo, fuente, empresasSel, encargadosSel, categoriasSel],
   );
+  const frentesVisibles = useMemo(() => {
+    const qFr = norm(frenteBusca);
+    if (!qFr) return frentesDisponibles;
+    return frentesDisponibles.filter((f) => norm(f.nombre).includes(qFr));
+  }, [frentesDisponibles, frenteBusca]);
+
+  const coincidentes = useMemo(
+    () => filtrarCatalogoPersonalizado({ catalogo, fuente, empresasSel, categoriasSel, estadosSel, encargadosSel, frentesSel, busca }),
+    [catalogo, fuente, empresasSel, categoriasSel, estadosSel, encargadosSel, frentesSel, busca],
+  );
+
+  const toggleFrenteFiltro = (nombre: string) =>
+    setFrentesSel((prev) => (prev.includes(nombre) ? prev.filter((x) => x !== nombre) : [...prev, nombre]));
 
   const toggleEmpresaFiltro = (nombre: string) =>
     setEmpresasSel((prev) => (prev.includes(nombre) ? prev.filter((x) => x !== nombre) : [...prev, nombre]));
@@ -422,14 +477,22 @@ export function ReporteMaquinariaPersonalizadoCard() {
       : agruparPor === 'encargado'
         ? 'Por encargado'
         : '';
+    const etiquetaEmpUnif = limpio(empresaUnificada);
+    const etiquetaFrente = frentesSel.length === 1
+      ? `Frente: ${frentesSel[0]}`
+      : frentesSel.length > 1
+        ? `${frentesSel.length} frentes`
+        : '';
     const partes = [
       rangoEnPapel ? `Del ${dmyPersonalizado(rango.desde)} al ${dmyPersonalizado(rango.hasta)}` : '',
       subLimpio,
+      etiquetaEmpUnif && !subLower.includes(etiquetaEmpUnif.toLowerCase()) ? `Empresa: ${etiquetaEmpUnif}` : '',
+      etiquetaFrente && !subLower.includes((frentesSel[0] || '').toLowerCase()) ? etiquetaFrente : '',
       etiquetaEnc && !subLower.includes((encargadosSel[0] || '').toLowerCase()) ? etiquetaEnc : '',
       etiquetaAgrupar && !subLower.includes(etiquetaAgrupar.toLowerCase()) ? etiquetaAgrupar : '',
     ].filter(Boolean);
     return partes.join(' · ');
-  }, [rangoEnPapel, rango.desde, rango.hasta, subtitulo, encargadosSel, agruparPor]);
+  }, [rangoEnPapel, rango.desde, rango.hasta, subtitulo, empresaUnificada, frentesSel, encargadosSel, agruparPor]);
 
   useEffect(() => {
     cargarHistorialReportePersonalizado(usuarioActual)
@@ -466,7 +529,7 @@ export function ReporteMaquinariaPersonalizadoCard() {
       agruparPor,
       logos,
       marcaTexto,
-      filas,
+      filas: filasEfectivas,
       filtros: {
         fuente,
         empresasSel,
@@ -497,7 +560,7 @@ export function ReporteMaquinariaPersonalizadoCard() {
         marcaTexto,
         // 📅 La fecha de emisión que eligió el usuario; si no sirve, la real.
         emitida: emitidaTexto(fechaEmision) || undefined,
-        body: cuerpoReportePersonalizado({ filas, opciones, nota, dias: diasDelRangoPersonalizado(desde, hasta), agruparPor }),
+        body: cuerpoReportePersonalizado({ filas: filasEfectivas, opciones, nota, dias: diasDelRangoPersonalizado(desde, hasta), agruparPor }),
       });
       await guardarActualEnHistorico('impresion', nombreArchivo);
       await exportPdf(html, nombreArchivo);
@@ -1216,6 +1279,48 @@ export function ReporteMaquinariaPersonalizadoCard() {
           <DateField value={fechaEmision} onChange={setFechaEmision} />
         </View>
       </View>
+
+      {/* 🏢 Empresa unificada opcional para el reporte personalizado */}
+      <View style={{ borderWidth: 1, borderColor: empresaUnificada.trim() ? colors.brand : colors.border, borderRadius: radius.md, padding: spacing.sm, marginTop: spacing.xs, backgroundColor: colors.surfaceAlt }}>
+        <Text style={{ color: colors.text, fontSize: 12, fontWeight: '800', marginBottom: 4 }}>
+          🏢 Mostrar todas las máquinas a nombre de (opcional):
+        </Text>
+        <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 6 }}>
+          Reemplaza visualmente la empresa de todas las unidades en la vista previa y el PDF, sin tocar los datos reales del catálogo.
+        </Text>
+        {empresasMaestras.length > 6 ? (
+          <TextInput
+            value={empresaUnifBusca}
+            onChangeText={setEmpresaUnifBusca}
+            placeholder="🔎 Buscar empresa para unificar…"
+            placeholderTextColor={colors.muted}
+            style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 8, paddingVertical: 4, color: colors.text, fontSize: 12, backgroundColor: colors.surface, marginBottom: 6 }}
+          />
+        ) : null}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: 6 }}>
+          {pastilla(
+            'emp-unif-original',
+            '🔄 Mantener empresa original de cada máquina',
+            !empresaUnificada.trim(),
+            () => setEmpresaUnificada(''),
+          )}
+          {empresasParaUnificar.map((emp) =>
+            pastilla(
+              `emp-unif-${emp}`,
+              `${empresaUnificada.trim().toLowerCase() === emp.toLowerCase() ? '✓ ' : ''}${emp}`,
+              empresaUnificada.trim().toLowerCase() === emp.toLowerCase(),
+              () => setEmpresaUnificada(emp),
+            ),
+          )}
+        </View>
+        <TextInput
+          value={empresaUnificada}
+          onChangeText={setEmpresaUnificada}
+          placeholder="O escribe aquí el nombre de la empresa / cliente (vacío = mantener original)…"
+          placeholderTextColor={colors.muted}
+          style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 8, paddingVertical: 5, color: colors.text, fontSize: 12, backgroundColor: colors.surface }}
+        />
+      </View>
       {rotulo('📅 RANGO DE FECHAS Y DATOS DEL RANGO')}
       {/* ⛽🧭 Atajos: las mismas llaves que las pastillas de «¿Qué se oculta?». */}
       <Toggle on={!opciones.sinConsumo} label="⛽ Traer el consumo de combustible del rango (litros por máquina)"
@@ -1303,6 +1408,67 @@ export function ReporteMaquinariaPersonalizadoCard() {
               ? 'Toca una o varias empresas para ver y seleccionar solo sus máquinas.'
               : `Mostrando máquinas de: ${empresasSel.join(' · ')}. Puedes seleccionarlas todas o escoger una por una abajo.`}
           </Text>
+        </View>
+      ) : null}
+
+      {/* ⛏️ Filtro por uno o varios Frentes de trabajo */}
+      {frentesDisponibles.length > 0 ? (
+        <View style={{ borderWidth: 1, borderColor: frentesSel.length > 0 ? colors.brand : colors.border, borderRadius: radius.md, padding: spacing.sm, marginBottom: spacing.xs, backgroundColor: colors.surfaceAlt }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+            <Text style={{ color: colors.text, fontSize: 12, fontWeight: '800' }}>
+              ⛏️ Filtrar por frente ({frentesSel.length === 0 ? `Todos · ${frentesDisponibles.length}` : `${frentesSel.length} seleccionado(s)`})
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              {frentesSel.length < frentesDisponibles.length ? (
+                <TouchableOpacity onPress={() => setFrentesSel(frentesDisponibles.map((f) => f.nombre))}>
+                  <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '800' }}>☑ Marcar todos</Text>
+                </TouchableOpacity>
+              ) : null}
+              {frentesSel.length > 0 ? (
+                <TouchableOpacity onPress={() => setFrentesSel([])}>
+                  <Text style={{ color: colors.danger, fontSize: 11, fontWeight: '800' }}>✕ Limpiar frentes ({frentesSel.length})</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          </View>
+          {frentesDisponibles.length > 4 || frenteBusca.trim().length > 0 ? (
+            <TextInput
+              value={frenteBusca}
+              onChangeText={setFrenteBusca}
+              placeholder="🔎 Buscar frente de trabajo…"
+              placeholderTextColor={colors.muted}
+              style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 8, paddingVertical: 4, color: colors.text, fontSize: 12, backgroundColor: colors.surface, marginBottom: 6 }}
+            />
+          ) : null}
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+            {pastilla('fr-todos', `⛏️ Todos (${frentesDisponibles.reduce((acc, f) => acc + f.count, 0)})`, frentesSel.length === 0, () => setFrentesSel([]))}
+            {frentesVisibles.map((fr) => {
+              const activo = frentesSel.includes(fr.nombre);
+              return pastilla(
+                `fr-${fr.nombre}`,
+                `${activo ? '✓ ' : ''}${fr.nombre} · ${fr.count}`,
+                activo,
+                () => toggleFrenteFiltro(fr.nombre),
+              );
+            })}
+          </View>
+          {frentesSel.length > 0 ? (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: 6, alignItems: 'center' }}>
+              <TouchableOpacity
+                onPress={() => agregarVarias(coincidentes)}
+                style={{
+                  paddingHorizontal: spacing.sm,
+                  paddingVertical: 6,
+                  borderRadius: radius.pill,
+                  backgroundColor: colors.brand,
+                }}
+              >
+                <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 11 }}>
+                  ➕ Seleccionar los {coincidentes.length} equipo(s) de {frentesSel.length === 1 ? frentesSel[0] : `estos ${frentesSel.length} frentes`}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
         </View>
       ) : null}
 
@@ -1534,8 +1700,8 @@ export function ReporteMaquinariaPersonalizadoCard() {
         </View>
       ) : null}
 
-      {filas.length > 0 ? rotulo(`✏️ LAS ${filas.length} FILA(S) DEL PAPEL (toca cualquier celda y corrígela)`) : null}
-      {filas.map((f, i) => (
+      {filasEfectivas.length > 0 ? rotulo(`✏️ LAS ${filasEfectivas.length} FILA(S) DEL PAPEL (toca cualquier celda y corrígela)`) : null}
+      {filasEfectivas.map((f, i) => (
         <View key={f.id} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, marginTop: spacing.xs, backgroundColor: colors.surfaceAlt }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 }}>
             <Text style={{ color: colors.text, fontWeight: '900', fontSize: 13, flex: 1 }}>

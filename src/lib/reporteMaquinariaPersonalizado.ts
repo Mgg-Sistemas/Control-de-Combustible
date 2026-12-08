@@ -39,6 +39,8 @@ export type FilaPersonalizada = {
   litros: string;
   /** 🧭 Este / Oeste (con el área: «Este · Macuto»), según el rango. Editable. */
   cardinal: string;
+  /** ⛏️ Frente de trabajo vigente en maquinaria (opcional, para filtrar en el taller). */
+  frente?: string;
 };
 
 /** Estados sugeridos (los mismos 6 cubos reales del Catálogo). El campo acepta
@@ -353,6 +355,59 @@ export function nombreEmpresaCatalogo(empresa?: string | null): string {
 }
 
 export const SIN_ENCARGADO_PERSONALIZADO = 'Sin encargado';
+export const SIN_FRENTE_PERSONALIZADO = 'Sin frente';
+
+export function nombreFrenteCatalogo(v: unknown): string {
+  const t = String(v ?? '').trim();
+  return t || SIN_FRENTE_PERSONALIZADO;
+}
+
+/** Aplica opcionalmente una empresa unificada a todas las filas para vista previa y PDF sin mutar el arreglo original. */
+export function aplicarEmpresaUnificadaPersonalizado(
+  filas: ReadonlyArray<FilaPersonalizada>,
+  empresaUnificada?: string | null,
+): FilaPersonalizada[] {
+  const emp = String(empresaUnificada ?? '').replace(/\s+/g, ' ').trim();
+  if (!emp) return filas as FilaPersonalizada[];
+  return filas.map((f) => ({ ...f, empresa: emp }));
+}
+
+/** Lista ordenada de frentes de trabajo únicos del catálogo con su cantidad de equipos. */
+export function frentesCatalogoPersonalizado(
+  catalogo: FilaPersonalizada[],
+  fuente: 'todos' | 'maq' | 'veh' = 'todos',
+  empresasSel?: ReadonlySet<string> | readonly string[],
+  encargadosSel?: ReadonlySet<string> | readonly string[],
+  categoriasSel?: ReadonlySet<string> | readonly string[],
+): { nombre: string; count: number }[] {
+  const empSet = empresasSel
+    ? new Set(Array.from(empresasSel).map((e) => String(e).trim().toLowerCase()).filter(Boolean))
+    : null;
+  const encSet = encargadosSel
+    ? new Set(Array.from(encargadosSel).map((e) => claveEncargadoCatalogo(e)).filter(Boolean))
+    : null;
+  const catSet = categoriasSel
+    ? new Set(Array.from(categoriasSel).map((c) => String(c).trim().toLowerCase()).filter(Boolean))
+    : null;
+  const m = new Map<string, { nombre: string; count: number }>();
+  catalogo.forEach((f) => {
+    const esVeh = String(f.id ?? '').startsWith('veh-');
+    if (fuente !== 'todos' && (fuente === 'veh') !== esVeh) return;
+    if (empSet && empSet.size > 0 && !empSet.has(nombreEmpresaCatalogo(f.empresa).toLowerCase())) return;
+    if (encSet && encSet.size > 0 && !encSet.has(claveEncargadoCatalogo(f.encargado))) return;
+    if (catSet && catSet.size > 0 && !catSet.has(nombreCategoriaCatalogo(f.clasificacion).toLowerCase())) return;
+    const nombre = nombreFrenteCatalogo(f.frente);
+    const k = nombre.toLowerCase();
+    const prev = m.get(k);
+    if (prev) prev.count += 1;
+    else m.set(k, { nombre, count: 1 });
+  });
+  return Array.from(m.values()).sort((a, b) => {
+    if (a.nombre === SIN_FRENTE_PERSONALIZADO) return 1;
+    if (b.nombre === SIN_FRENTE_PERSONALIZADO) return -1;
+    return a.nombre.localeCompare(b.nombre, 'es');
+  });
+}
 
 /** Clave canónica de encargado para agrupar/filtrar: ignora mayúsculas, tildes y espacios dobles,
  *  respetando la Ñ (PEÑA ≠ PENA), y usa el centinela '__sin_encargado__' cuando está vacío. */
@@ -569,6 +624,7 @@ export function filtrarCatalogoPersonalizado(params: {
   encargadosSel?: ReadonlySet<string> | readonly string[];
   categoriasSel?: ReadonlySet<string> | readonly string[];
   estadosSel?: ReadonlySet<string> | readonly string[];
+  frentesSel?: ReadonlySet<string> | readonly string[];
   busca?: string;
 }): FilaPersonalizada[] {
   const fuente = params.fuente ?? 'todos';
@@ -583,6 +639,9 @@ export function filtrarCatalogoPersonalizado(params: {
     : null;
   const estSet = params.estadosSel
     ? new Set(Array.from(params.estadosSel).map((e) => String(e).trim().toLowerCase()).filter(Boolean))
+    : null;
+  const frSet = params.frentesSel
+    ? new Set(Array.from(params.frentesSel).map((f) => String(f).trim().toLowerCase()).filter(Boolean))
     : null;
   const q = String(params.busca ?? '')
     .replace(/ñ/gi, '\u0001')
@@ -611,8 +670,12 @@ export function filtrarCatalogoPersonalizado(params: {
       const estKey = nombreEstadoCatalogo(m.estado).toLowerCase();
       if (!estSet.has(estKey)) return false;
     }
+    if (frSet && frSet.size > 0) {
+      const frKey = nombreFrenteCatalogo(m.frente).toLowerCase();
+      if (!frSet.has(frKey)) return false;
+    }
     if (q) {
-      const haystack = `${m.code} ${m.plate} ${m.serial} ${m.marca} ${m.modelo} ${m.clasificacion} ${m.empresa} ${m.encargado} ${m.estado}`
+      const haystack = `${m.code} ${m.plate} ${m.serial} ${m.marca} ${m.modelo} ${m.clasificacion} ${m.empresa} ${m.encargado} ${m.estado} ${m.frente ?? ''}`
         .replace(/ñ/gi, '\u0001')
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
