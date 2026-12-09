@@ -3,16 +3,14 @@ import { View, Text, TouchableOpacity, TextInput, Modal, ScrollView } from 'reac
 import { supabase } from '../lib/supabase';
 import { useTable } from '../hooks/useTable';
 import { norm, cmpText, onlyDecimal } from '../lib/text';
+import { leerNumero } from '../lib/numeros';
 import { claveCargo } from '../lib/personal';
 import { StaffCargoTariff } from '../types/database';
 import { spacing, radius } from '../theme';
 import { useTheme } from '../theme/ThemeContext';
 
 const usd = (n: any) => `$${(Math.round((Number(n) || 0) * 100) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-// `onlyDecimal` (lib/text.ts) ya deja como mucho UN separador decimal (. o ,,
-// el primero que se tipeó) — acá solo hace falta pasar la coma a punto, NUNCA
-// borrar puntos (si no, "35.71" se leía como 3571: el monto quedaba 100x inflado).
-const parseNum = (t: string): number => { const n = Number(String(t ?? '').replace(',', '.').replace(/[^0-9.\-]/g, '')); return isFinite(n) ? n : 0; };
+const parseNum = (t: string): number => leerNumero(t);
 
 type Draft = { hora: string; dia: string; noche: string; semana: string; quincena: string; mes: string; depto: string };
 const emptyDraft: Draft = { hora: '', dia: '', noche: '', semana: '', quincena: '', mes: '', depto: '' };
@@ -203,7 +201,7 @@ export function TabuladorCargos({ visible, onClose, canEdit, onSynced }: {
       {([['semana', 'Sueldo semana ($)'], ['quincena', 'Sueldo quincena ($)'], ['mes', 'Sueldo mes ($)'], ['dia', '☀️ Precio día ($)'], ['noche', '🌙 Precio noche ($)'], ['hora', '⏱️ Precio hora / extra ($)']] as const).map(([k, label]) => (
         <View key={k} style={{ flexGrow: 1, flexBasis: '47%' }}>
           <Text style={{ color: colors.muted, fontSize: 11 }}>{label}</Text>
-          <TextInput value={(d as any)[k]} onChangeText={(t) => set({ ...d, [k]: onlyDecimal(t) })} keyboardType="numeric" editable={canEdit} placeholder="0" placeholderTextColor={colors.muted} style={{ ...input, opacity: canEdit ? 1 : 0.6 }} />
+          <TextInput value={(d as any)[k]} onChangeText={(t) => set({ ...d, [k]: onlyDecimal(t) })} keyboardType="decimal-pad" inputMode="decimal" editable={canEdit} placeholder="0" placeholderTextColor={colors.muted} style={{ ...input, opacity: canEdit ? 1 : 0.6 }} />
         </View>
       ))}
     </View>

@@ -1,4 +1,5 @@
-import { leerNumero } from './numeros';
+import { leerNumero, textoDeCampo } from './numeros';
+import { onlyDecimal } from './text';
 
 /**
  * ⏱️ HORAS EXTRAS EN CONTROL DE PAGO A PERSONAL (28-nov-2026).
@@ -206,4 +207,111 @@ export function desgloseDevengadoTexto(
     return `${baseTxt} · ⏱️ ${hExt} h ext. × ${fmtUsd(pExt)} (${fmtUsd(mExt)})`;
   }
   return baseTxt;
+}
+
+/**
+ * 💵 TEXTO CRUDO EN BONOS, ASIGNACIONES Y DEDUCCIONES (09-dic-2026).
+ *
+ * Si un TextInput de monto se pinta con `String(l.amount)` y guarda `parseNum(t)` en
+ * cada tecla, al escribir «767,» o «767.» el número vale 767, el campo se repinta «767»
+ * y el separador desaparece (terminando pegado como «76700»). Estas funciones puras
+ * mantienen en paralelo el texto crudo de cada fila mientras se escribe y el monto
+ * numérico redondeado a céntimos para los totales, conversiones US$/Bs y PDFs.
+ */
+export function textosInicialesLineasNomina(
+  lines?: ReadonlyArray<LineaMontoNomina> | null,
+): string[] {
+  return (lines || []).map((l) => {
+    const n = r2(pos(l?.amount));
+    return n > 0 ? String(n) : '';
+  });
+}
+
+export function valorCampoLineaNomina(
+  raws: ReadonlyArray<string> | undefined,
+  index: number,
+  amount: unknown,
+): string {
+  const crudo = raws && index >= 0 && index < raws.length ? raws[index] : undefined;
+  const n = r2(pos(amount));
+  return textoDeCampo(crudo, n > 0 ? n : '');
+}
+
+export function editarMontoLineaNomina<T extends { label: string; amount: number }>(
+  lines: ReadonlyArray<T>,
+  raws: ReadonlyArray<string>,
+  index: number,
+  input: string,
+): { lines: T[]; raws: string[] } {
+  const limpio = onlyDecimal(input);
+  const monto = r2(pos(limpio));
+  const nextLines = lines.map((x, j) => (j === index ? { ...x, amount: monto } : x));
+  const nextRaws = lines.map((x, j) => {
+    if (j === index) return limpio;
+    if (raws[j] !== undefined) return raws[j];
+    const n = r2(pos(x.amount));
+    return n > 0 ? String(n) : '';
+  });
+  return { lines: nextLines, raws: nextRaws };
+}
+
+export function agregarLineaMontoNomina(
+  lines: ReadonlyArray<{ label: string; amount: number }>,
+  raws: ReadonlyArray<string>,
+): { lines: { label: string; amount: number }[]; raws: string[] } {
+  const baseRaws = lines.map((x, j) => {
+    if (raws[j] !== undefined) return raws[j];
+    const n = r2(pos(x.amount));
+    return n > 0 ? String(n) : '';
+  });
+  return {
+    lines: [...lines, { label: '', amount: 0 }],
+    raws: [...baseRaws, ''],
+  };
+}
+
+export function quitarLineaMontoNomina<T extends { label: string; amount: number }>(
+  lines: ReadonlyArray<T>,
+  raws: ReadonlyArray<string>,
+  index: number,
+): { lines: T[]; raws: string[] } {
+  const baseRaws = lines.map((x, j) => {
+    if (raws[j] !== undefined) return raws[j];
+    const n = r2(pos(x.amount));
+    return n > 0 ? String(n) : '';
+  });
+  return {
+    lines: lines.filter((_, j) => j !== index),
+    raws: baseRaws.filter((_, j) => j !== index),
+  };
+}
+
+/**
+ * Normaliza las líneas antes de guardar en BD: redondea cada monto a céntimos exactos
+ * y descarta filas completamente vacías (sin concepto y con monto 0).
+ */
+export function normalizarLineasParaGuardar<T extends { label: string; amount: number }>(
+  lines: ReadonlyArray<T>,
+): T[] {
+  return lines
+    .map((l) => ({ ...l, amount: r2(pos(l.amount)) }))
+    .filter((l) => Boolean(l.label?.trim()) || l.amount > 0);
+}
+
+/**
+ * Limita la cantidad de jornadas (día/noche en PagoPorPersona) al tope del rango
+ * SIN borrar la coma o el punto decimal mientras el usuario está escribiendo (ej. «1,» o «1,5»).
+ */
+export function ajustarCantidadJornadaConTope(
+  input: string,
+  max: number,
+): { texto: string; valor: number } {
+  const limpio = onlyDecimal(input);
+  if (!limpio) return { texto: '', valor: 0 };
+  const tope = Math.max(0, r2(pos(max)));
+  const valor = r2(pos(limpio));
+  if (valor > tope) {
+    return { texto: String(tope), valor: tope };
+  }
+  return { texto: limpio, valor };
 }

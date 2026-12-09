@@ -47,16 +47,23 @@ import {
   filtrarRecibosImprimibles,
   type RecibosPorHoja,
 } from '../lib/nominaRecibosLote';
+import { leerNumero } from '../lib/numeros';
+import {
+  sumarLineasNomina,
+  textosInicialesLineasNomina,
+  valorCampoLineaNomina,
+  editarMontoLineaNomina,
+  agregarLineaMontoNomina,
+  quitarLineaMontoNomina,
+  normalizarLineasParaGuardar,
+} from '../lib/horasExtrasNomina';
 
-const usd = (n: number) => `$${(Math.round((Number(n) || 0) * 100) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-// `onlyDecimal` (lib/text.ts) ya deja como mucho UN separador decimal (. o ,,
-// el primero que se tipeó) — acá solo hace falta pasar la coma a punto, NUNCA
-// borrar puntos (si no, "450.50" se leía como 45050: el sueldo quedaba 100x
-// inflado).
-function parseNum(t: string): number { const n = Number(String(t ?? '').replace(',', '.').replace(/[^0-9.\-]/g, '')); return isFinite(n) ? n : 0; }
+const round2 = (n: number) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+const usd = (n: number) => `$${round2(Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const parseNum = (t: string): number => leerNumero(t);
 function todayISO(): string { return caracasParts(new Date()).iso; }
-const sumLines = (l: PayrollLine[]) => (l || []).reduce((s, x) => s + (Number(x.amount) || 0), 0);
-const netOf = (base: number, add: PayrollLine[], ded: PayrollLine[]) => Math.round((base + sumLines(add) - sumLines(ded)) * 100) / 100;
+const sumLines = (l: PayrollLine[]) => sumarLineasNomina(l);
+const netOf = (base: number, add: PayrollLine[], ded: PayrollLine[]) => round2(base + sumLines(add) - sumLines(ded));
 const fmtDMY = (iso?: string | null) => { const [y, m, d] = String(iso || '').split('-'); return y && m && d ? `${d}/${m}/${y}` : (iso || '—'); };
 
 export default function NominaScreen({ navigation }: any) {
@@ -142,7 +149,9 @@ export default function NominaScreen({ navigation }: any) {
   const [editItem, setEditItem] = useState<PayrollItem | null>(null);
   const [eBase, setEBase] = useState('');
   const [eAdd, setEAdd] = useState<PayrollLine[]>([]);
+  const [eAddRaw, setEAddRaw] = useState<string[]>([]);
   const [eDed, setEDed] = useState<PayrollLine[]>([]);
+  const [eDedRaw, setEDedRaw] = useState<string[]>([]);
   const [eNote, setENote] = useState('');
 
   const readOnly = sel?.status !== 'borrador';
@@ -309,15 +318,23 @@ export default function NominaScreen({ navigation }: any) {
   const openItem = (it: PayrollItem) => {
     setEditItem(it);
     setEBase(String(it.base_amount ?? 0));
-    setEAdd(Array.isArray(it.additions) ? it.additions : []);
-    setEDed(Array.isArray(it.deductions) ? it.deductions : []);
+    const addInit = Array.isArray(it.additions)
+      ? it.additions.map((l) => ({ label: l.label ?? '', amount: round2(Math.max(0, leerNumero(l.amount))) }))
+      : [];
+    const dedInit = Array.isArray(it.deductions)
+      ? it.deductions.map((l) => ({ label: l.label ?? '', amount: round2(Math.max(0, leerNumero(l.amount))) }))
+      : [];
+    setEAdd(addInit);
+    setEAddRaw(textosInicialesLineasNomina(addInit));
+    setEDed(dedInit);
+    setEDedRaw(textosInicialesLineasNomina(dedInit));
     setENote(it.note ?? '');
   };
   const guardarItem = async () => {
     if (!editItem || !sel) return;
     const base = parseNum(eBase);
-    const add = eAdd.filter((l) => l.label?.trim() || l.amount);
-    const ded = eDed.filter((l) => l.label?.trim() || l.amount);
+    const add = normalizarLineasParaGuardar(eAdd);
+    const ded = normalizarLineasParaGuardar(eDed);
     const net = netOf(base, add, ded);
     const { error } = await supabase.from('payroll_items')
       .update({ base_amount: base, additions: add, deductions: ded, net_amount: net, note: eNote.trim() || null })
@@ -469,21 +486,65 @@ export default function NominaScreen({ navigation }: any) {
   //    definida dentro del componente, montarla como etiqueta la volvía un tipo
   //    nuevo en cada render, remontaba el TextInput y el campo perdía el foco a
   //    cada letra (15-oct-2026). Lo vigila scripts/test-inputs-no-pierden-foco.mjs.
-  const lineEditor = ({ title, lines, setLines, color }: { title: string; lines: PayrollLine[]; setLines: (l: PayrollLine[]) => void; color: string }) => (
+  const lineEditor = ({
+    title,
+    lines,
+    setLines,
+    raws,
+    setRaws,
+    color,
+  }: {
+    title: string;
+    lines: PayrollLine[];
+    setLines: (l: PayrollLine[]) => void;
+    raws: string[];
+    setRaws: (r: string[]) => void;
+    color: string;
+  }) => (
     <View style={{ marginTop: spacing.sm }}>
       <Text style={{ color, fontWeight: '800', fontSize: 13, marginBottom: 4 }}>{title}</Text>
       {lines.map((l, i) => (
         <View key={i} style={{ flexDirection: 'row', gap: spacing.xs, marginBottom: 4, alignItems: 'center' }}>
-          <TextInput value={l.label} onChangeText={(t) => setLines(lines.map((x, j) => (j === i ? { ...x, label: t } : x)))} placeholder="Concepto" placeholderTextColor={colors.muted} style={{ ...input, flex: 2 }} />
-          <TextInput value={l.amount ? String(l.amount) : ''} onChangeText={(t) => setLines(lines.map((x, j) => (j === i ? { ...x, amount: parseNum(onlyDecimal(t)) } : x)))} keyboardType="numeric" placeholder="0" placeholderTextColor={colors.muted} style={{ ...input, flex: 1, textAlign: 'right' }} />
-          <TouchableOpacity onPress={() => setLines(lines.filter((_, j) => j !== i))} style={{ padding: spacing.xs }}>
+          <TextInput value={l.label} onChangeText={(t) => setLines(lines.map((x, j) => (j === i ? { ...x, label: t } : x)))} editable={!readOnly} placeholder="Concepto" placeholderTextColor={colors.muted} style={{ ...input, flex: 2 }} />
+          <TextInput
+            value={valorCampoLineaNomina(raws, i, l.amount)}
+            onChangeText={(t) => {
+              const next = editarMontoLineaNomina(lines, raws, i, t);
+              setLines(next.lines);
+              setRaws(next.raws);
+            }}
+            editable={!readOnly}
+            keyboardType="decimal-pad"
+            inputMode="decimal"
+            placeholder="0"
+            placeholderTextColor={colors.muted}
+            style={{ ...input, flex: 1, textAlign: 'right' }}
+          />
+          <TouchableOpacity
+            onPress={() => {
+              const next = quitarLineaMontoNomina(lines, raws, i);
+              setLines(next.lines);
+              setRaws(next.raws);
+            }}
+            disabled={readOnly}
+            style={{ padding: spacing.xs }}
+          >
             <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 16 }}>✕</Text>
           </TouchableOpacity>
         </View>
       ))}
-      <TouchableOpacity onPress={() => setLines([...lines, { label: '', amount: 0 }])} style={{ paddingVertical: spacing.xs, alignItems: 'center', borderWidth: 1, borderStyle: 'dashed', borderColor: color, borderRadius: radius.md }}>
-        <Text style={{ color, fontWeight: '700', fontSize: 12 }}>+ Agregar {title.toLowerCase()}</Text>
-      </TouchableOpacity>
+      {!readOnly ? (
+        <TouchableOpacity
+          onPress={() => {
+            const next = agregarLineaMontoNomina(lines, raws);
+            setLines(next.lines);
+            setRaws(next.raws);
+          }}
+          style={{ paddingVertical: spacing.xs, alignItems: 'center', borderWidth: 1, borderStyle: 'dashed', borderColor: color, borderRadius: radius.md }}
+        >
+          <Text style={{ color, fontWeight: '700', fontSize: 12 }}>+ Agregar {title.toLowerCase()}</Text>
+        </TouchableOpacity>
+      ) : null}
     </View>
   );
 
@@ -1123,10 +1184,10 @@ export default function NominaScreen({ navigation }: any) {
                 <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.sm }}>{editItem.hire_date ? `📅 Ingreso: ${fmtDMY(editItem.hire_date)}` : ''}</Text>
 
                 <Text style={{ color: colors.muted, fontSize: 12 }}>Salario Semanal / Base ($)</Text>
-                <TextInput value={eBase} onChangeText={(t) => setEBase(onlyDecimal(t))} keyboardType="numeric" inputMode="decimal" editable={!readOnly} placeholder="0" placeholderTextColor={colors.muted} style={input} />
+                <TextInput value={eBase} onChangeText={(t) => setEBase(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly} placeholder="0" placeholderTextColor={colors.muted} style={input} />
 
-                {lineEditor({ title: 'Asignaciones', lines: eAdd, setLines: setEAdd, color: colors.success })}
-                {lineEditor({ title: 'Deducciones', lines: eDed, setLines: setEDed, color: colors.danger })}
+                {lineEditor({ title: 'Asignaciones', lines: eAdd, setLines: setEAdd, raws: eAddRaw, setRaws: setEAddRaw, color: colors.success })}
+                {lineEditor({ title: 'Deducciones', lines: eDed, setLines: setEDed, raws: eDedRaw, setRaws: setEDedRaw, color: colors.danger })}
 
                 <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm }}>Nota (opcional)</Text>
                 <TextInput value={eNote} onChangeText={setENote} editable={!readOnly} placeholder="Observación…" placeholderTextColor={colors.muted} style={input} />

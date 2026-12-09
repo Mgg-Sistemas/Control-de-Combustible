@@ -39,24 +39,13 @@ import {
   type EntradaReciboPorPersona,
   type RecibosPorHoja,
 } from '../lib/nominaRecibosLote';
+import { leerNumero } from '../lib/numeros';
+import { ajustarCantidadJornadaConTope } from '../lib/horasExtrasNomina';
 
 // ── Utilidades ────────────────────────────────────────────────────────────────
 const round2 = (n: number) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const usd = (n: number) => `$${round2(Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-// Convierte texto a número aceptando AMBOS formatos: "199.99" (punto decimal, como
-// lo genera el monto sugerido) y "28,57" o "19.999,00" (coma decimal estilo VE). Toma
-// el ÚLTIMO separador (. o ,) como decimal y el resto como miles. Antes borraba todos
-// los puntos y "199.99" se guardaba como 19999 (monto ×100 mal).
-const parseNum = (t: string): number => {
-  const s = String(t ?? '').trim().replace(/[^0-9.,\-]/g, '');
-  if (!s) return 0;
-  const dec = Math.max(s.lastIndexOf(','), s.lastIndexOf('.'));
-  if (dec === -1) { const n = Number(s); return isFinite(n) ? n : 0; }
-  const intPart = s.slice(0, dec).replace(/[.,]/g, '');
-  const fracPart = s.slice(dec + 1).replace(/[.,]/g, '');
-  const n = Number(`${intPart}.${fracPart}`);
-  return isFinite(n) ? n : 0;
-};
+const parseNum = (t: string): number => leerNumero(t);
 const fmtDMY = (iso?: string | null) => { const [y, m, d] = String(iso || '').split('-'); return y && m && d ? `${d}/${m}/${y}` : (iso || '—'); };
 // Fecha de hoy en Caracas, independiente de la zona horaria del dispositivo.
 const todayISO = () => caracasParts(new Date()).iso;
@@ -273,20 +262,20 @@ export function PagoPorPersona({ canEdit }: { canEdit: boolean }) {
     if (!isFinite(a) || !isFinite(b) || b < a) return 1;
     return Math.round((b - a) / 86400000) + 1;
   }, [fFecha, fHasta]);
-  // Fija la cantidad de día/noche respetando el tope (día+noche ≤ díasRango).
+  // Fija la cantidad de día/noche respetando el tope (día+noche ≤ díasRango) sin borrar el separador decimal al escribir.
   const setDiaCant = (raw: string) => {
     const otras = parseNum(fNocheCant);
-    let v = parseNum(onlyDecimal(raw));
     const max = Math.max(0, diasRango - otras);
-    if (v > max) v = max;
-    const s = String(v); setFDiaCant(s); recalcDiario(s, fDiaPrecio, fNocheCant, fNochePrecio);
+    const { texto: s } = ajustarCantidadJornadaConTope(raw, max);
+    setFDiaCant(s);
+    recalcDiario(s, fDiaPrecio, fNocheCant, fNochePrecio);
   };
   const setNocheCant = (raw: string) => {
     const otras = parseNum(fDiaCant);
-    let v = parseNum(onlyDecimal(raw));
     const max = Math.max(0, diasRango - otras);
-    if (v > max) v = max;
-    const s = String(v); setFNocheCant(s); recalcDiario(fDiaCant, fDiaPrecio, s, fNochePrecio);
+    const { texto: s } = ajustarCantidadJornadaConTope(raw, max);
+    setFNocheCant(s);
+    recalcDiario(fDiaCant, fDiaPrecio, s, fNochePrecio);
   };
   // Aplica un rango Desde→Hasta y recorta día/noche para que no pasen del total de días.
   const aplicarRango = (desde: string, hasta: string) => {
@@ -808,15 +797,15 @@ export function PagoPorPersona({ canEdit }: { canEdit: boolean }) {
                     <View style={{ flexDirection: 'row', gap: spacing.sm }}>
                       <View style={{ flex: 1 }}>
                         <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700', marginBottom: 2 }}>☀️ Días</Text>
-                        <TextInput value={fDiaCant} onChangeText={setDiaCant} keyboardType="decimal-pad" style={input} />
+                        <TextInput value={fDiaCant} onChangeText={setDiaCant} keyboardType="decimal-pad" inputMode="decimal" style={input} />
                         <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2, marginBottom: 2 }}>Precio día</Text>
-                        <TextInput value={fDiaPrecio} onChangeText={(t) => { const v = onlyDecimal(t); setFDiaPrecio(v); recalcDiario(fDiaCant, v, fNocheCant, fNochePrecio); }} keyboardType="decimal-pad" style={input} />
+                        <TextInput value={fDiaPrecio} onChangeText={(t) => { const v = onlyDecimal(t); setFDiaPrecio(v); recalcDiario(fDiaCant, v, fNocheCant, fNochePrecio); }} keyboardType="decimal-pad" inputMode="decimal" style={input} />
                       </View>
                       <View style={{ flex: 1 }}>
                         <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700', marginBottom: 2 }}>🌙 Noches</Text>
-                        <TextInput value={fNocheCant} onChangeText={setNocheCant} keyboardType="decimal-pad" style={input} />
+                        <TextInput value={fNocheCant} onChangeText={setNocheCant} keyboardType="decimal-pad" inputMode="decimal" style={input} />
                         <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2, marginBottom: 2 }}>Precio noche</Text>
-                        <TextInput value={fNochePrecio} onChangeText={(t) => { const v = onlyDecimal(t); setFNochePrecio(v); recalcDiario(fDiaCant, fDiaPrecio, fNocheCant, v); }} keyboardType="decimal-pad" style={input} />
+                        <TextInput value={fNochePrecio} onChangeText={(t) => { const v = onlyDecimal(t); setFNochePrecio(v); recalcDiario(fDiaCant, fDiaPrecio, fNocheCant, v); }} keyboardType="decimal-pad" inputMode="decimal" style={input} />
                       </View>
                     </View>
                     <Text style={{ color: (parseNum(fDiaCant) + parseNum(fNocheCant)) >= diasRango ? colors.warning : colors.muted, fontSize: 11, marginTop: 4, fontWeight: '700' }}>
@@ -829,7 +818,7 @@ export function PagoPorPersona({ canEdit }: { canEdit: boolean }) {
                           <Text style={{ color: colors.primaryContrast, fontWeight: '800', fontSize: 11 }}>{montoCur === 'USD' ? '$→Bs' : 'Bs→$'}</Text>
                         </TouchableOpacity>
                       </View>
-                      <TextInput value={fMonto} onChangeText={(t) => { setMontoTocado(true); setFMonto(onlyDecimal(t)); }} keyboardType="decimal-pad" style={{ ...input, fontWeight: '800' }} />
+                      <TextInput value={fMonto} onChangeText={(t) => { setMontoTocado(true); setFMonto(onlyDecimal(t)); }} keyboardType="decimal-pad" inputMode="decimal" style={{ ...input, fontWeight: '800' }} />
                       {bcvRate ? <Text style={{ color: '#0F766E', fontSize: 11, marginTop: 2 }}>≈ {montoCur === 'USD' ? bsTxt(parseNum(fMonto)) : usd(usdFromBs(parseNum(fMonto), bcvRate))}</Text> : null}
                     </View>
                     <Text style={{ color: colors.muted, fontSize: 11, marginTop: 4 }}>Monto sugerido = (días × precio día) + (noches × precio noche). Editable. Las cantidades quedan guardadas para el próximo pago.</Text>
@@ -839,11 +828,11 @@ export function PagoPorPersona({ canEdit }: { canEdit: boolean }) {
                     <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
                       <View style={{ flex: 1 }}>
                         <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 2 }}>Cantidad</Text>
-                        <TextInput value={fCant} onChangeText={(t) => { const v = onlyDecimal(t); setFCant(v); recalcSimple(v, fPrecio); }} keyboardType="decimal-pad" style={input} />
+                        <TextInput value={fCant} onChangeText={(t) => { const v = onlyDecimal(t); setFCant(v); recalcSimple(v, fPrecio); }} keyboardType="decimal-pad" inputMode="decimal" style={input} />
                       </View>
                       <View style={{ flex: 1 }}>
                         <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 2 }}>Precio unit.</Text>
-                        <TextInput value={fPrecio} onChangeText={(t) => { const v = onlyDecimal(t); setFPrecio(v); recalcSimple(fCant, v); }} keyboardType="decimal-pad" style={input} />
+                        <TextInput value={fPrecio} onChangeText={(t) => { const v = onlyDecimal(t); setFPrecio(v); recalcSimple(fCant, v); }} keyboardType="decimal-pad" inputMode="decimal" style={input} />
                       </View>
                       <View style={{ flex: 1 }}>
                         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}>
@@ -852,7 +841,7 @@ export function PagoPorPersona({ canEdit }: { canEdit: boolean }) {
                             <Text style={{ color: colors.primaryContrast, fontWeight: '800', fontSize: 11 }}>{montoCur === 'USD' ? '$→Bs' : 'Bs→$'}</Text>
                           </TouchableOpacity>
                         </View>
-                        <TextInput value={fMonto} onChangeText={(t) => { setMontoTocado(true); setFMonto(onlyDecimal(t)); }} keyboardType="decimal-pad" style={{ ...input, fontWeight: '800' }} />
+                        <TextInput value={fMonto} onChangeText={(t) => { setMontoTocado(true); setFMonto(onlyDecimal(t)); }} keyboardType="decimal-pad" inputMode="decimal" style={{ ...input, fontWeight: '800' }} />
                         {bcvRate ? <Text style={{ color: '#0F766E', fontSize: 11, marginTop: 2 }}>≈ {montoCur === 'USD' ? bsTxt(parseNum(fMonto)) : usd(usdFromBs(parseNum(fMonto), bcvRate))}</Text> : null}
                       </View>
                     </View>

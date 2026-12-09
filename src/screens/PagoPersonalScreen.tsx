@@ -81,6 +81,7 @@ import {
   devengadoBaseOf,
   devengadoTotalOf,
   totalRenglonOf,
+  sumarLineasNomina,
   horasExtrasEfectivas,
   precioHoraExtraOf,
   montoHorasExtrasOf,
@@ -89,6 +90,12 @@ import {
   desgloseBaseTexto,
   desgloseDevengadoTexto,
   escHtmlNomina,
+  textosInicialesLineasNomina,
+  valorCampoLineaNomina,
+  editarMontoLineaNomina,
+  agregarLineaMontoNomina,
+  quitarLineaMontoNomina,
+  normalizarLineasParaGuardar,
   type StatusPeriodoNomina,
 } from '../lib/horasExtrasNomina';
 
@@ -96,7 +103,7 @@ import {
 const round2 = (n: number) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const usd = (n: number) => `$${round2(Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const parseNum = (t: string): number => leerNumero(t);
-const sumLines = (l: StaffPayLine[]) => (l || []).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+const sumLines = (l: StaffPayLine[]) => sumarLineasNomina(l);
 const fmtDMY = (iso?: string | null) => { const [y, m, d] = String(iso || '').split('-'); return y && m && d ? `${d}/${m}/${y}` : (iso || '—'); };
 /** Fecha y hora de un timestamp, en hora de acá. Para el «editado por X el …». */
 const fmtFechaHora = (iso?: string | null) => {
@@ -389,7 +396,9 @@ export default function PagoPersonalScreen() {
   const [eHoras, setEHoras] = useState('');
   const [eSemanas, setESemanas] = useState('');
   const [eBonos, setEBonos] = useState<StaffPayLine[]>([]);
+  const [eBonosRaw, setEBonosRaw] = useState<string[]>([]);
   const [eDed, setEDed] = useState<StaffPayLine[]>([]);
+  const [eDedRaw, setEDedRaw] = useState<string[]>([]);
   const [eNote, setENote] = useState('');
 
   // Abono
@@ -838,8 +847,16 @@ export default function PagoPersonalScreen() {
     setEDiasNoche(String(it.dias_noche ?? 0));
     setEHoras(String(sel ? horasInicialesEditor(it, sel.mode, sel.status) : (it.horas ?? 0)));
     setESemanas(String(it.semanas ?? 0));
-    setEBonos(Array.isArray(it.bonos) ? it.bonos : []);
-    setEDed(Array.isArray(it.deducciones) ? it.deducciones : []);
+    const bonosInit = Array.isArray(it.bonos)
+      ? it.bonos.map((l) => ({ label: l.label ?? '', amount: round2(Math.max(0, leerNumero(l.amount))) }))
+      : [];
+    const dedInit = Array.isArray(it.deducciones)
+      ? it.deducciones.map((l) => ({ label: l.label ?? '', amount: round2(Math.max(0, leerNumero(l.amount))) }))
+      : [];
+    setEBonos(bonosInit);
+    setEBonosRaw(textosInicialesLineasNomina(bonosInit));
+    setEDed(dedInit);
+    setEDedRaw(textosInicialesLineasNomina(dedInit));
     setENote(it.nota ?? '');
   };
   const guardarItem = async () => {
@@ -849,8 +866,8 @@ export default function PagoPersonalScreen() {
     const precio_noche = puedeTarifa ? parseNum(ePNoche) : Number(editItem.precio_noche) || 0;
     const precio_semana = puedeTarifa ? parseNum(ePSemana) : Number(editItem.precio_semana) || 0;
     const dias = parseNum(eDias); const dias_noche = parseNum(eDiasNoche); const horas = parseNum(eHoras); const semanas = parseNum(eSemanas);
-    const bonos = eBonos.filter((l) => l.label?.trim() || l.amount);
-    const ded = eDed.filter((l) => l.label?.trim() || l.amount);
+    const bonos = normalizarLineasParaGuardar(eBonos);
+    const ded = normalizarLineasParaGuardar(eDed);
     const overridden = editItem.overridden || dias !== Number(editItem.dias) || dias_noche !== Number(editItem.dias_noche) || (sel.mode !== 'hora' && horas > 0) || horas !== Number(editItem.horas) || semanas !== Number(editItem.semanas);
     const merged: StaffPayItem = { ...editItem, overridden, precio_hora, precio_dia, precio_noche, precio_semana, dias, dias_noche, horas, semanas, bonos, deducciones: ded };
     const dev = devengadoOf(merged, sel.mode, 'borrador');
@@ -1851,20 +1868,62 @@ export default function PagoPersonalScreen() {
   //    recién nacido pierde el foco, así que solo entraba una letra por campo.
   //    Llamándola, su JSX entra en el árbol del padre y se reconcilia por
   //    posición, sin remontar. Lo vigila scripts/test-inputs-no-pierden-foco.mjs.
-  const lineEditor = ({ title, lines, setLines, color }: { title: string; lines: StaffPayLine[]; setLines: (l: StaffPayLine[]) => void; color: string }) => (
+  const lineEditor = ({
+    title,
+    lines,
+    setLines,
+    raws,
+    setRaws,
+    color,
+  }: {
+    title: string;
+    lines: StaffPayLine[];
+    setLines: (l: StaffPayLine[]) => void;
+    raws: string[];
+    setRaws: (r: string[]) => void;
+    color: string;
+  }) => (
     <View style={{ marginTop: spacing.sm }}>
       <Text style={{ color, fontWeight: '800', fontSize: 13, marginBottom: 4 }}>{title}</Text>
       {lines.map((l, i) => (
         <View key={i} style={{ flexDirection: 'row', gap: spacing.xs, marginBottom: 4, alignItems: 'center' }}>
           <TextInput value={l.label} onChangeText={(t) => setLines(lines.map((x, j) => (j === i ? { ...x, label: t } : x)))} editable={!readOnly} placeholder="Concepto" placeholderTextColor={colors.muted} style={{ ...input, flex: 2 }} />
-          <TextInput value={l.amount ? String(l.amount) : ''} onChangeText={(t) => setLines(lines.map((x, j) => (j === i ? { ...x, amount: parseNum(onlyDecimal(t)) } : x)))} editable={!readOnly} keyboardType="numeric" placeholder="0" placeholderTextColor={colors.muted} style={{ ...input, flex: 1, textAlign: 'right' }} />
-          <TouchableOpacity onPress={() => setLines(lines.filter((_, j) => j !== i))} disabled={readOnly} style={{ padding: spacing.xs }}>
+          <TextInput
+            value={valorCampoLineaNomina(raws, i, l.amount)}
+            onChangeText={(t) => {
+              const next = editarMontoLineaNomina(lines, raws, i, t);
+              setLines(next.lines);
+              setRaws(next.raws);
+            }}
+            editable={!readOnly}
+            keyboardType="decimal-pad"
+            inputMode="decimal"
+            placeholder="0"
+            placeholderTextColor={colors.muted}
+            style={{ ...input, flex: 1, textAlign: 'right' }}
+          />
+          <TouchableOpacity
+            onPress={() => {
+              const next = quitarLineaMontoNomina(lines, raws, i);
+              setLines(next.lines);
+              setRaws(next.raws);
+            }}
+            disabled={readOnly}
+            style={{ padding: spacing.xs }}
+          >
             <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 16 }}>✕</Text>
           </TouchableOpacity>
         </View>
       ))}
       {!readOnly ? (
-        <TouchableOpacity onPress={() => setLines([...lines, { label: '', amount: 0 }])} style={{ paddingVertical: spacing.xs, alignItems: 'center', borderWidth: 1, borderStyle: 'dashed', borderColor: color, borderRadius: radius.md }}>
+        <TouchableOpacity
+          onPress={() => {
+            const next = agregarLineaMontoNomina(lines, raws);
+            setLines(next.lines);
+            setRaws(next.raws);
+          }}
+          style={{ paddingVertical: spacing.xs, alignItems: 'center', borderWidth: 1, borderStyle: 'dashed', borderColor: color, borderRadius: radius.md }}
+        >
           <Text style={{ color, fontWeight: '700', fontSize: 12 }}>+ Agregar {title.toLowerCase()}</Text>
         </TouchableOpacity>
       ) : null}
@@ -3403,19 +3462,19 @@ export default function PagoPersonalScreen() {
                         ? 'Precio hora ($) ✓'
                         : `⏱️ Precio hora extra ($)${parseNum(ePHora) > 0 && parseNum(eHoras) > 0 ? ' ✓' : ''}`}
                     </Text>
-                    <TextInput value={ePHora} onChangeText={(t) => setEPHora(onlyDecimal(t))} keyboardType="numeric" editable={!readOnly && puedeTarifa} style={{ ...input, opacity: puedeTarifa ? 1 : 0.6 }} />
+                    <TextInput value={ePHora} onChangeText={(t) => setEPHora(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly && puedeTarifa} style={{ ...input, opacity: puedeTarifa ? 1 : 0.6 }} />
                   </View>
                   <View style={{ flexGrow: 1, flexBasis: '47%' }}>
                     <Text style={{ color: colors.muted, fontSize: 11 }}>Precio semana ($){sel.mode === 'semana' ? ' ✓' : ''}</Text>
-                    <TextInput value={ePSemana} onChangeText={(t) => setEPSemana(onlyDecimal(t))} keyboardType="numeric" editable={!readOnly && puedeTarifa} style={{ ...input, opacity: puedeTarifa ? 1 : 0.6 }} />
+                    <TextInput value={ePSemana} onChangeText={(t) => setEPSemana(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly && puedeTarifa} style={{ ...input, opacity: puedeTarifa ? 1 : 0.6 }} />
                   </View>
                   <View style={{ flexGrow: 1, flexBasis: '47%' }}>
                     <Text style={{ color: colors.muted, fontSize: 11 }}>☀️ Precio día ($){sel.mode === 'dia' ? ' ✓' : ''}</Text>
-                    <TextInput value={ePDia} onChangeText={(t) => setEPDia(onlyDecimal(t))} keyboardType="numeric" editable={!readOnly && puedeTarifa} style={{ ...input, opacity: puedeTarifa ? 1 : 0.6 }} />
+                    <TextInput value={ePDia} onChangeText={(t) => setEPDia(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly && puedeTarifa} style={{ ...input, opacity: puedeTarifa ? 1 : 0.6 }} />
                   </View>
                   <View style={{ flexGrow: 1, flexBasis: '47%' }}>
                     <Text style={{ color: colors.muted, fontSize: 11 }}>🌙 Precio noche ($){sel.mode === 'dia' ? ' ✓' : ''}</Text>
-                    <TextInput value={ePNoche} onChangeText={(t) => setEPNoche(onlyDecimal(t))} keyboardType="numeric" editable={!readOnly && puedeTarifa} style={{ ...input, opacity: puedeTarifa ? 1 : 0.6 }} />
+                    <TextInput value={ePNoche} onChangeText={(t) => setEPNoche(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly && puedeTarifa} style={{ ...input, opacity: puedeTarifa ? 1 : 0.6 }} />
                   </View>
                 </View>
                 <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>Los precios se guardan en la ficha del trabajador para el próximo período.</Text>
@@ -3428,19 +3487,19 @@ export default function PagoPersonalScreen() {
                         ? 'Horas ✓'
                         : `⏱️ Horas extras${parseNum(eHoras) > 0 ? ' ✓' : ''}`}
                     </Text>
-                    <TextInput value={eHoras} onChangeText={(t) => setEHoras(onlyDecimal(t))} keyboardType="numeric" editable={!readOnly} style={input} />
+                    <TextInput value={eHoras} onChangeText={(t) => setEHoras(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly} style={input} />
                   </View>
                   <View style={{ flexGrow: 1, flexBasis: '47%' }}>
                     <Text style={{ color: colors.muted, fontSize: 11 }}>Semanas{sel.mode === 'semana' ? ' ✓' : ''}</Text>
-                    <TextInput value={eSemanas} onChangeText={(t) => setESemanas(onlyDecimal(t))} keyboardType="numeric" editable={!readOnly} style={input} />
+                    <TextInput value={eSemanas} onChangeText={(t) => setESemanas(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly} style={input} />
                   </View>
                   <View style={{ flexGrow: 1, flexBasis: '47%' }}>
                     <Text style={{ color: colors.muted, fontSize: 11 }}>☀️ Jornadas día{sel.mode === 'dia' ? ' ✓' : ''}</Text>
-                    <TextInput value={eDias} onChangeText={(t) => setEDias(onlyDecimal(t))} keyboardType="numeric" editable={!readOnly} style={input} />
+                    <TextInput value={eDias} onChangeText={(t) => setEDias(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly} style={input} />
                   </View>
                   <View style={{ flexGrow: 1, flexBasis: '47%' }}>
                     <Text style={{ color: colors.muted, fontSize: 11 }}>🌙 Jornadas noche{sel.mode === 'dia' ? ' ✓' : ''}</Text>
-                    <TextInput value={eDiasNoche} onChangeText={(t) => setEDiasNoche(onlyDecimal(t))} keyboardType="numeric" editable={!readOnly} style={input} />
+                    <TextInput value={eDiasNoche} onChangeText={(t) => setEDiasNoche(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly} style={input} />
                   </View>
                 </View>
                 {sel.mode !== 'hora' && parseNum(eHoras) > 0 && parseNum(ePHora) <= 0 ? (
@@ -3457,8 +3516,8 @@ export default function PagoPersonalScreen() {
                   <Text style={{ color: colors.muted, fontSize: 11, marginTop: 4 }}>Auto: {editItem.jornadas_validadas} validada(s) · {editItem.jornadas_pendientes} pendiente(s). Si editas la cantidad, queda como ajuste manual.</Text>
                 ) : null}
 
-                {lineEditor({ title: 'Bonos', lines: eBonos, setLines: setEBonos, color: colors.success })}
-                {lineEditor({ title: 'Deducciones', lines: eDed, setLines: setEDed, color: colors.danger })}
+                {lineEditor({ title: 'Bonos', lines: eBonos, setLines: setEBonos, raws: eBonosRaw, setRaws: setEBonosRaw, color: colors.success })}
+                {lineEditor({ title: 'Deducciones', lines: eDed, setLines: setEDed, raws: eDedRaw, setRaws: setEDedRaw, color: colors.danger })}
 
                 <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm }}>Nota (opcional)</Text>
                 <TextInput value={eNote} onChangeText={setENote} editable={!readOnly} placeholder="Observación…" placeholderTextColor={colors.muted} style={input} />
@@ -3622,7 +3681,7 @@ export default function PagoPersonalScreen() {
                 <Text style={{ color: colors.text, fontWeight: '800', fontSize: 17 }}>Abonar a {payFor.person_name}</Text>
                 <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.sm }}>Total {usd(payFor.total)} · saldo {usd(saldoOf(payFor))}</Text>
                 <Text style={{ color: colors.muted, fontSize: 12 }}>Monto del abono ($)</Text>
-                <TextInput value={pMonto} onChangeText={(t) => setPMonto(onlyDecimal(t))} keyboardType="numeric" placeholder="0" placeholderTextColor={colors.muted} style={input} />
+                <TextInput value={pMonto} onChangeText={(t) => setPMonto(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" placeholder="0" placeholderTextColor={colors.muted} style={input} />
                 <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm }}>Método</Text>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs }}>
                   {METODOS.map((m) => (
