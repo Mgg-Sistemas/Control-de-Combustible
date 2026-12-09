@@ -412,7 +412,7 @@ export default function AjustesScreen() {
                 }}
               >
                 <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 13 }}>
-                  {autoRunning ? '⏳ Generando respaldo…' : '📧 Generar y enviar prueba ahora'}
+                  {autoRunning ? '⏳ Generando respaldo…' : '📧 Generar y enviar respaldo ahora'}
                 </Text>
               </TouchableOpacity>
             </View>

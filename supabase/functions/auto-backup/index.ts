@@ -3,8 +3,8 @@
 // Genera respaldo completo .sql comprimido (.sql.gz) de todas las tablas de
 // negocio, lo guarda en el bucket privado `backups-privados` (conservando los
 // últimos `keep_last` respaldos), genera un enlace firmado de 7 días y lo envía
-// por correo (vía Resend) según la programación en `backup_schedule_config` o
-// bajo demanda desde Ajustes (solo administradores).
+// por correo (vía Gmail SMTP con `GMAIL_USER`/`GMAIL_APP_PASSWORD` o vía Resend)
+// según la programación en `backup_schedule_config` o bajo demanda desde Ajustes.
 // ============================================================================
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
@@ -192,6 +192,123 @@ function fmtBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function b64Utf8(text: string): string {
+  return toBase64(new TextEncoder().encode(text));
+}
+
+function wrapBase64(b64: string, width = 76): string {
+  const out: string[] = [];
+  for (let i = 0; i < b64.length; i += width) {
+    out.push(b64.slice(i, i + width));
+  }
+  return out.join('\r\n');
+}
+
+async function enviarPorGmailSmtp(opts: {
+  user: string;
+  appPassword: string;
+  to: string[];
+  subject: string;
+  html: string;
+  attachment?: { filename: string; content: Uint8Array } | null;
+}): Promise<void> {
+  const conn = await Deno.connectTls({ hostname: 'smtp.gmail.com', port: 465 });
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+  let buf = '';
+
+  const readLine = async (): Promise<string> => {
+    while (true) {
+      const idx = buf.indexOf('\n');
+      if (idx >= 0) {
+        const line = buf.slice(0, idx + 1);
+        buf = buf.slice(idx + 1);
+        return line.replace(/\r?\n$/, '');
+      }
+      const chunk = new Uint8Array(4096);
+      const n = await conn.read(chunk);
+      if (n === null) throw new Error('Conexión SMTP cerrada inesperadamente por Gmail.');
+      buf += dec.decode(chunk.subarray(0, n));
+    }
+  };
+
+  const readReply = async (expectedPrefix: string): Promise<string> => {
+    const lines: string[] = [];
+    while (true) {
+      const line = await readLine();
+      lines.push(line);
+      // En SMTP, las líneas intermedias llevan '-' tras el código de 3 dígitos; la última lleva ' '.
+      if (line.length >= 4 && line[3] === ' ') break;
+    }
+    const last = lines[lines.length - 1] || '';
+    if (!last.startsWith(expectedPrefix)) {
+      throw new Error(`Gmail SMTP respondió: ${lines.join(' | ')}`);
+    }
+    return lines.join('\n');
+  };
+
+  const sendCmd = async (cmd: string, expectedPrefix: string) => {
+    await conn.write(enc.encode(`${cmd}\r\n`));
+    return await readReply(expectedPrefix);
+  };
+
+  try {
+    await readReply('220');
+    await sendCmd('EHLO soslaguaira.com', '250');
+    await sendCmd('AUTH LOGIN', '334');
+    await sendCmd(b64Utf8(opts.user), '334');
+    await sendCmd(b64Utf8(opts.appPassword.replace(/\s+/g, '')), '235');
+    await sendCmd(`MAIL FROM:<${opts.user}>`, '250');
+    for (const rcpt of opts.to) {
+      await sendCmd(`RCPT TO:<${rcpt}>`, '250');
+    }
+    await sendCmd('DATA', '354');
+
+    const boundary = `----=_SOS_Backup_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const headers = [
+      `From: "Respaldos SOS La Guaira" <${opts.user}>`,
+      `To: ${opts.to.join(', ')}`,
+      `Subject: =?UTF-8?B?${b64Utf8(opts.subject)}?=`,
+      'MIME-Version: 1.0',
+      `Content-Type: multipart/mixed; boundary="${boundary}"`,
+      '',
+      `--${boundary}`,
+      'Content-Type: text/html; charset=UTF-8',
+      'Content-Transfer-Encoding: base64',
+      '',
+      wrapBase64(b64Utf8(opts.html)),
+      '',
+    ];
+
+    if (opts.attachment) {
+      headers.push(
+        `--${boundary}`,
+        `Content-Type: application/gzip; name="${opts.attachment.filename}"`,
+        `Content-Disposition: attachment; filename="${opts.attachment.filename}"`,
+        'Content-Transfer-Encoding: base64',
+        '',
+        wrapBase64(toBase64(opts.attachment.content)),
+        '',
+      );
+    }
+
+    headers.push(`--${boundary}--`, '');
+    // Dot-stuffing por si acaso alguna línea empieza con '.'
+    const bodyRaw = headers
+      .join('\r\n')
+      .replace(/\r\n\./g, '\r\n..');
+    await conn.write(enc.encode(`${bodyRaw}\r\n.\r\n`));
+    await readReply('250');
+    await sendCmd('QUIT', '221').catch(() => '');
+  } finally {
+    try {
+      conn.close();
+    } catch {
+      // ignorar
+    }
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
 
@@ -201,6 +318,8 @@ Deno.serve(async (req) => {
   const cronSecret = Deno.env.get('BACKUP_CRON_SECRET') ?? '';
   const resendKey = Deno.env.get('RESEND_API_KEY') ?? '';
   const resendFrom = Deno.env.get('BACKUP_FROM_EMAIL') || 'Respaldos SOS La Guaira <onboarding@resend.dev>';
+  const gmailUser = (Deno.env.get('GMAIL_USER') ?? '').trim();
+  const gmailAppPassword = (Deno.env.get('GMAIL_APP_PASSWORD') ?? '').trim();
 
   const admin = createClient(url, service);
 
@@ -439,14 +558,15 @@ Deno.serve(async (req) => {
 
       if (destinatarios.length === 0) {
         emailNote = 'Respaldo guardado en bóveda privada; no hay correos destinatarios configurados.';
-      } else if (!resendKey) {
-        emailNote = 'Respaldo guardado en bóveda privada; falta configurar RESEND_API_KEY en Supabase para enviar correos.';
+      } else if (!gmailUser && !gmailAppPassword && !resendKey) {
+        emailNote = 'Respaldo guardado en bóveda privada; falta configurar GMAIL_USER + GMAIL_APP_PASSWORD (o RESEND_API_KEY) en Supabase para enviar correos.';
       } else {
         const adjuntoIncluido = bytesGz <= MAX_EMAIL_ATTACHMENT_BYTES;
+        const subjectMail = `${tablasFallidas.length ? '⚠️' : '✅'} Respaldo SOS La Guaira · ${ccs.isoDate} (${totalFilas.toLocaleString('es-VE')} filas)`;
         const htmlBody = `
           <div style="font-family:Segoe UI,Arial,sans-serif;max-width:600px;margin:0 auto;padding:20px;background:#f8fafc;border-radius:10px;border:1px solid #e2e8f0">
             <h2 style="margin:0 0 8px;color:#0f172a">🛡️ Respaldo de Base de Datos — SOS La Guaira</h2>
-            <p style="color:#475569;font-size:14px;margin:0 0 16px">Generado automáticamente el <b>${ccs.human}</b>.</p>
+            <p style="color:#475569;font-size:14px;margin:0 0 16px">Generado el <b>${ccs.human}</b>.</p>
             <div style="background:#fff;padding:14px;border-radius:8px;border:1px solid #cbd5e1;font-size:13px;color:#1e293b">
               <p style="margin:4px 0"><b>Estado:</b> ${tablasFallidas.length ? `⚠️ Parcial (${tablasFallidas.length} tabla(s) con error)` : '✅ Completo (0 fallos)'}</p>
               <p style="margin:4px 0"><b>Tablas respaldadas:</b> ${tablasOk} de ${tablas.length}</p>
@@ -458,38 +578,60 @@ Deno.serve(async (req) => {
           </div>
         `;
 
-        const payloadResend: Record<string, unknown> = {
-          from: resendFrom,
-          to: destinatarios,
-          subject: `${tablasFallidas.length ? '⚠️' : '✅'} Respaldo SOS La Guaira · ${ccs.isoDate} (${totalFilas.toLocaleString('es-VE')} filas)`,
-          html: htmlBody,
-        };
-        if (adjuntoIncluido) {
-          payloadResend.attachments = [
-            {
-              filename,
-              content: toBase64(gzBytes),
+        if (gmailUser && gmailAppPassword) {
+          try {
+            await enviarPorGmailSmtp({
+              user: gmailUser,
+              appPassword: gmailAppPassword,
+              to: destinatarios,
+              subject: subjectMail,
+              html: htmlBody,
+              attachment: adjuntoIncluido ? { filename, content: gzBytes } : null,
+            });
+            finalStatus = tablasFallidas.length > 0 ? 'partial' : 'sent';
+            emailsSentTo.push(...destinatarios);
+            emailNote = `Correo enviado desde ${gmailUser} a ${destinatarios.join(', ')}.`;
+          } catch (eSmtp) {
+            const errTxt = eSmtp instanceof Error ? eSmtp.message : String(eSmtp);
+            finalStatus = 'error';
+            emailNote = `Respaldo guardado en bóveda, pero falló el envío por Gmail (${gmailUser}): ${errTxt}`;
+          }
+        } else if (resendKey) {
+          const payloadResend: Record<string, unknown> = {
+            from: resendFrom,
+            to: destinatarios,
+            subject: subjectMail,
+            html: htmlBody,
+          };
+          if (adjuntoIncluido) {
+            payloadResend.attachments = [
+              {
+                filename,
+                content: toBase64(gzBytes),
+              },
+            ];
+          }
+
+          const respMail = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${resendKey}`,
+              'Content-Type': 'application/json',
             },
-          ];
-        }
+            body: JSON.stringify(payloadResend),
+          });
 
-        const respMail = await fetch('https://api.resend.com/emails', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${resendKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(payloadResend),
-        });
-
-        if (!respMail.ok) {
-          const errTxt = await respMail.text();
-          finalStatus = 'error';
-          emailNote = `Respaldo guardado en bóveda, pero falló el envío de correo: ${errTxt}`;
+          if (!respMail.ok) {
+            const errTxt = await respMail.text();
+            finalStatus = 'error';
+            emailNote = `Respaldo guardado en bóveda, pero falló el envío de correo: ${errTxt}`;
+          } else {
+            finalStatus = tablasFallidas.length > 0 ? 'partial' : 'sent';
+            emailsSentTo.push(...destinatarios);
+            emailNote = `Correo enviado a ${destinatarios.join(', ')}.`;
+          }
         } else {
-          finalStatus = tablasFallidas.length > 0 ? 'partial' : 'sent';
-          emailsSentTo.push(...destinatarios);
-          emailNote = `Correo enviado a ${destinatarios.join(', ')}.`;
+          emailNote = 'Respaldo guardado en bóveda privada; falta configurar GMAIL_APP_PASSWORD para enviar desde sistemamgg2@gmail.com.';
         }
       }
 
