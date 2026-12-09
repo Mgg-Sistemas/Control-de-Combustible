@@ -18,6 +18,7 @@ require.extensions['.ts'] = function loadTsExt(mod, filename) {
 };
 
 const P = require(path.join(ROOT, 'src/lib/reporteMaquinariaPersonalizado.ts'));
+const F = require(path.join(ROOT, 'src/lib/frentesReporte.ts'));
 if (origLoad) require.extensions['.ts'] = origLoad;
 
 let ok = 0;
@@ -77,11 +78,33 @@ const htmlSinFrente = P.cuerpoReportePersonalizado({
 check(!htmlSinFrente.includes('<th>Frente</th>') && !htmlSinFrente.includes('Frente Macuto'), 'ocultar Frente (sinFrente=true) lo quita del PDF');
 check(P.PASTILLAS_PERSONALIZADO.some((p) => p.key === 'sinFrente' && p.chip === '🚫 Frente'), 'existe pastilla 🚫 Frente para ocultarlo');
 
-// 5) Cableado en Card y Manual
+// 5) Cableado en Card, frentesReporte y Manual
+const frentesCatMap = new Map([['cdt playa escondida', 'CDT PLAYA ESCONDIDA']]);
+const mapaFrentes = F.resolverFrentePorMaquinaCombinado({
+  asigMaq: [
+    // m1: tuvo frente el 19/10, pero le quitaron el frente el 11/11 (frenteId vacío)
+    { machineryId: 'm1', frenteId: 'f1', frenteNombre: 'cdt playa escondida', jornada: '2026-10-19', creadoAt: '2026-10-19T10:00:00Z' },
+    { machineryId: 'm1', frenteId: '', frenteNombre: '', jornada: '2026-11-11', creadoAt: '2026-11-11T10:00:00Z' },
+    // m2: sigue vigente en Maquinaria
+    { machineryId: 'm2', frenteId: 'f1', frenteNombre: 'cdt playa escondida', jornada: '2026-10-19', creadoAt: '2026-10-19T10:00:00Z' },
+  ],
+  asigViajes: [
+    // m1 tuvo un viaje el 12/10 en Playa Escondida, pero NO debe revivir porque se retiró explícitamente en Maquinaria
+    { machineryId: 'm1', frenteId: 'fv1', frenteNombre: 'CDT PLAYA ESCONDIDA', jornada: '2026-10-12', creadoAt: '2026-10-12T10:00:00Z' },
+    // m3 nunca estuvo en Maquinaria: sí toma el frente de Viajes
+    { machineryId: 'm3', frenteId: 'fv1', frenteNombre: 'CDT PLAYA ESCONDIDA', jornada: '2026-12-08', creadoAt: '2026-12-08T10:00:00Z' },
+  ],
+  fecha: '2026-12-09',
+  frentesCatMap,
+});
+check(!mapaFrentes.has('m1'), 'retiro explícito en Maquinaria (frenteId vacío) NO cae al respaldo de Viajes');
+check(mapaFrentes.get('m2') === 'CDT PLAYA ESCONDIDA', 'equipo vigente en Maquinaria conserva su frente');
+check(mapaFrentes.get('m3') === 'CDT PLAYA ESCONDIDA', 'equipo sin historial en Maquinaria toma el frente de Viajes');
+
 const card = leer('src/components/ReporteMaquinariaPersonalizadoCard.tsx');
 const manual = leer('src/screens/ManualScreen.tsx');
 check(card.includes('frentesCatalogoPersonalizado') && card.includes('Filtrar por frente'), 'Card integra filtro múltiple por frente');
-check(card.includes('FRENTES_VIAJES') && card.includes('a.machineryId') && card.includes('a.frenteNombre'), 'Card sincroniza frentes desde reporte de frentes y viajes de camiones');
+check(card.includes('FRENTES_VIAJES') && card.includes('resolverFrentePorMaquinaCombinado'), 'Card sincroniza frentes desde reporte de frentes y viajes de camiones respetando retiros');
 check(card.includes('catalogoAbierto') && card.includes('filasListaAbierta') && card.includes('filaEditandoId'), 'Card hace colapsables catálogo y filas del papel (edición individual)');
 check(card.includes('aplicarEmpresaUnificadaPersonalizado') && card.includes('Mostrar todas las máquinas a nombre de'), 'Card integra selector de empresa unificada');
 check(manual.includes('08/12/2026') && manual.includes('EMPRESA UNIFICADA EN REPORTE PERSONALIZADO'), 'ManualScreen documenta el cambio con fecha 08/12/2026');

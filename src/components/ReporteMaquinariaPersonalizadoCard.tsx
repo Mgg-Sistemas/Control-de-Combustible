@@ -45,7 +45,7 @@ import {
   listAsignacionesHasta,
   listFrentes,
 } from '../lib/camionViajes';
-import { vigentesAlDia } from '../lib/frentesReporte';
+import { vigentesAlDia, resolverFrentePorMaquinaCombinado } from '../lib/frentesReporte';
 import {
   AgruparPorPersonalizado, CSS_REPORTE_PERSONALIZADO, ESTADOS_PERSONALIZADO, FilaPersonalizada, OpcionesPersonalizado,
   OPCIONES_PERSONALIZADO_INICIAL, PASTILLAS_PERSONALIZADO, RegistroHistorialPersonalizado, SIN_ENCARGADO_PERSONALIZADO, SIN_FRENTE_PERSONALIZADO,
@@ -211,24 +211,12 @@ export function ReporteMaquinariaPersonalizadoCard() {
           const nom = limpio(fr.nombre);
           if (nom && !frentesCatMap.has(nom.toLowerCase())) frentesCatMap.set(nom.toLowerCase(), nom);
         });
-      const frentePorMaquina = new Map<string, string>();
-      // 1) Frentes de maquinaria (reporte de frentes)
-      for (const a of vigentesAlDia(asigMaqRes?.asignaciones ?? [], hoyFrente)) {
-        const nom = limpio(a.frenteNombre);
-        if (a.machineryId && nom) {
-          const canon = frentesCatMap.get(nom.toLowerCase()) ?? nom;
-          frentePorMaquina.set(String(a.machineryId), canon);
-        }
-      }
-      // 2) Respaldo desde Frentes de viajes de camiones
-      for (const a of vigentesAlDia(asigViajesRes?.asignaciones ?? [], hoyFrente)) {
-        const id = String(a.machineryId ?? '');
-        const nom = limpio(a.frenteNombre);
-        if (id && nom && !frentePorMaquina.has(id)) {
-          const canon = frentesCatMap.get(nom.toLowerCase()) ?? nom;
-          frentePorMaquina.set(id, canon);
-        }
-      }
+      const frentePorMaquina = resolverFrentePorMaquinaCombinado({
+        asigMaq: asigMaqRes?.asignaciones ?? [],
+        asigViajes: asigViajesRes?.asignaciones ?? [],
+        fecha: hoyFrente,
+        frentesCatMap,
+      });
       const nombresEmpMaestras = Array.from(
         new Set(((empresasCat as any[]) ?? []).map((e) => limpio(e.name)).filter(Boolean)),
       ).sort((a, b) => a.localeCompare(b, 'es'));

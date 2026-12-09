@@ -71,7 +71,7 @@ import {
 import { cargarDatosComparativo } from '../lib/horometroComparativoDb';
 import { FrentesReportesCard } from '../components/FrentesReportesCard';
 import { FRENTES_MAQUINARIA, FRENTES_VIAJES, listAsignacionesHasta, listFrentes } from '../lib/camionViajes';
-import { vigentesAlDia } from '../lib/frentesReporte';
+import { vigentesAlDia, resolverFrentePorMaquinaCombinado } from '../lib/frentesReporte';
 import { ReporteMaquinariaPersonalizadoCard } from '../components/ReporteMaquinariaPersonalizadoCard';
 import { ReporteConsolidadoCard } from '../components/ReporteConsolidadoCard';
 import { cargarFotosHorometroRango } from '../lib/horometroFotosDb';
@@ -2200,23 +2200,13 @@ export default function ReportsScreen({ route }: any) {
         const nom = String(f.nombre ?? '').trim();
         if (nom && !frentesCatMap.has(nom.toLowerCase())) frentesCatMap.set(nom.toLowerCase(), nom);
       });
-      for (const a of vigentesAlDia(asigMaq.asignaciones ?? [], hoyFrente)) {
-        const nom = String(a.frenteNombre ?? '').trim();
-        if (a.machineryId && nom) {
-          const canon = frentesCatMap.get(nom.toLowerCase()) ?? nom;
-          frenteByMachine.set(String(a.machineryId), canon);
-          if (!frentesCatMap.has(nom.toLowerCase())) frentesCatMap.set(nom.toLowerCase(), canon);
-        }
-      }
-      for (const a of vigentesAlDia(asigViajes.asignaciones ?? [], hoyFrente)) {
-        const id = String(a.machineryId ?? '');
-        const nom = String(a.frenteNombre ?? '').trim();
-        if (id && nom && !frenteByMachine.has(id)) {
-          const canon = frentesCatMap.get(nom.toLowerCase()) ?? nom;
-          frenteByMachine.set(id, canon);
-          if (!frentesCatMap.has(nom.toLowerCase())) frentesCatMap.set(nom.toLowerCase(), canon);
-        }
-      }
+      const resuelto = resolverFrentePorMaquinaCombinado({
+        asigMaq: asigMaq.asignaciones ?? [],
+        asigViajes: asigViajes.asignaciones ?? [],
+        fecha: hoyFrente,
+        frentesCatMap,
+      });
+      resuelto.forEach((nom, id) => frenteByMachine.set(id, nom));
     } catch { /* sin frentes: todas quedan como 'Sin frente' */ }
     const frenteOf = (m: any) => frenteByMachine.get(String(m.id)) || 'Sin frente';
     const frentesCatalogo = [...frentesCatMap.values()].sort((a, b) => cmpText(a, b));

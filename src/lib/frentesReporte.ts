@@ -260,6 +260,59 @@ export function vigentesAlDia<T extends { machineryId: string; frenteId?: string
   return Array.from(ultima.values()).filter((a) => !!a.frenteId);
 }
 
+/**
+ * Combina asignaciones vigentes de Maquinaria (`FRENTES_MAQUINARIA`) con el
+ * respaldo de Viajes de Camiones (`FRENTES_VIAJES`) respetando retiros explícitos:
+ * si la última anotación de una máquina en Maquinaria es «sin frente» (`!frenteId`),
+ * NO cae al respaldo histórico de Viajes.
+ */
+export function resolverFrentePorMaquinaCombinado<
+  T extends { machineryId: string; frenteId?: string | null; frenteNombre?: string | null; creadoAt?: string | null; jornada?: string }
+>(params: {
+  asigMaq: readonly T[];
+  asigViajes: readonly T[];
+  fecha: string;
+  frentesCatMap?: Map<string, string>;
+}): Map<string, string> {
+  const { asigMaq, asigViajes, fecha, frentesCatMap } = params;
+  const limpio = (s: unknown) => String(s ?? '').replace(/\s+/g, ' ').trim();
+  const rango = (a: T) => `${a.jornada ?? ''}|${String(a.creadoAt ?? '')}`;
+
+  const ultimaMaq = new Map<string, T>();
+  for (const a of asigMaq ?? []) {
+    if (!a.machineryId || !a.jornada || a.jornada > fecha) continue;
+    const prev = ultimaMaq.get(a.machineryId);
+    if (!prev || rango(a) >= rango(prev)) ultimaMaq.set(a.machineryId, a);
+  }
+
+  const frentePorMaquina = new Map<string, string>();
+  const retiradasMaq = new Set<string>();
+  ultimaMaq.forEach((a, id) => {
+    if (!a.frenteId) {
+      retiradasMaq.add(String(id));
+      return;
+    }
+    const nom = limpio(a.frenteNombre);
+    if (nom) {
+      const canon = frentesCatMap?.get(nom.toLowerCase()) ?? nom;
+      frentePorMaquina.set(String(id), canon);
+      if (frentesCatMap && !frentesCatMap.has(nom.toLowerCase())) frentesCatMap.set(nom.toLowerCase(), canon);
+    }
+  });
+
+  for (const a of vigentesAlDia(asigViajes ?? [], fecha)) {
+    const id = String(a.machineryId ?? '');
+    const nom = limpio(a.frenteNombre);
+    if (id && nom && !frentePorMaquina.has(id) && !retiradasMaq.has(id)) {
+      const canon = frentesCatMap?.get(nom.toLowerCase()) ?? nom;
+      frentePorMaquina.set(id, canon);
+      if (frentesCatMap && !frentesCatMap.has(nom.toLowerCase())) frentesCatMap.set(nom.toLowerCase(), canon);
+    }
+  }
+
+  return frentePorMaquina;
+}
+
 export function frentesDelDia(
   asignaciones: { frenteNombre: string; camion: CamionDelFrente }[],
   frentesActivos: string[] = [],
