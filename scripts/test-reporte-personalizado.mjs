@@ -460,6 +460,32 @@ ok('el botón genérico de generar no aplica en la pestaña nueva', srcPantalla.
     srcCard.includes('QR (toca Sí / No o escribe libre)') &&
     srcCard.includes("editar(f.id, 'qr', 'Sí')") &&
     srcCard.includes("editar(f.id, 'qr', 'No')"));
+
+  // Persistencia de QR y Frente en Histórico (09-dic-2026):
+  const regQr = L.crearRegistroHistorialPersonalizado({
+    id: 'hist-qr-1',
+    creadoEn: '2026-12-09T14:00:00.000Z',
+    titulo: 'REPORTE QR',
+    subtitulo: 'CON QR',
+    nota: '',
+    fechaEmision: '2026-12-09',
+    conRango: false,
+    desde: '2026-12-09',
+    hasta: '2026-12-09',
+    opciones: opConQr,
+    filas: [
+      { ...L.filaVacia('q1'), code: 'EXC-01', frente: 'CDT PLAYA ESCONDIDA', qr: 'Sí' },
+      { ...L.filaVacia('q2'), code: 'EXC-02', frente: 'CDT PLAYA ESCONDIDA', qr: 'No' },
+    ],
+  });
+  eq('histórico preserva sinQr=false al guardar y normalizar',
+    [regQr.opciones.sinQr, L.normalizarRegistroHistorialPersonalizado(regQr).opciones.sinQr],
+    [false, false]);
+  eq('histórico preserva qr y frente de cada fila',
+    [regQr.filas[0].qr, regQr.filas[1].qr, regQr.filas[0].frente],
+    ['Sí', 'No', 'CDT PLAYA ESCONDIDA']);
+  ok('la tarjeta precarga y persiste QR por equipo en reportes_personalizados_qr',
+    srcCard.includes('cargarQrPersonalizado') && srcCard.includes('guardarQrPersonalizado'));
 }
 
 // ——— Cierre ———

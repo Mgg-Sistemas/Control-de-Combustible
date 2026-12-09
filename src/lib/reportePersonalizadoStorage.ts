@@ -301,3 +301,59 @@ export async function cargarReporteCompleto(id: string): Promise<RegistroHistori
   if (!reg) throw new Error('Ese reporte no se pudo leer (está vacío o dañado).');
   return reg;
 }
+
+// ── 📷 ESTADO QR PERSISTENTE POR EQUIPO ─────────────────────────────────────
+
+export const TABLA_QR_PERSONALIZADO = 'reportes_personalizados_qr';
+
+/** Lee el mapa `{ [equipoId]: qr }` guardado para máquinas y vehículos. */
+export async function cargarQrPersonalizado(): Promise<Record<string, string>> {
+  try {
+    const { data, error } = await supabase
+      .from(TABLA_QR_PERSONALIZADO)
+      .select('equipo_id, qr')
+      .limit(5000);
+    if (error || !data) return {};
+    const out: Record<string, string> = {};
+    for (const r of data as Array<{ equipo_id?: string | null; qr?: string | null }>) {
+      const id = String(r.equipo_id ?? '').trim();
+      if (id) out[id] = String(r.qr ?? '').trim();
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** Guarda (o actualiza) el estado QR de un equipo en `reportes_personalizados_qr`. */
+export async function guardarQrPersonalizado(params: {
+  equipoId: string;
+  qr: string;
+  userId?: string | null;
+  userName?: string | null;
+}): Promise<{ ok: boolean; error?: string }> {
+  const id = String(params.equipoId ?? '').trim();
+  if (!id || id.startsWith('manual-')) return { ok: true };
+  try {
+    const { data, error } = await supabase
+      .from(TABLA_QR_PERSONALIZADO)
+      .upsert(
+        {
+          equipo_id: id,
+          qr: String(params.qr ?? '').trim(),
+          updated_by: params.userId ?? null,
+          updated_by_nombre: params.userName ?? null,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'equipo_id' },
+      )
+      .select('equipo_id');
+    if (error) return { ok: false, error: error.message };
+    if (!data || data.length === 0) {
+      return { ok: false, error: 'Sin permiso para guardar el estado QR de este equipo.' };
+    }
+    return { ok: true };
+  } catch (e: any) {
+    return { ok: false, error: String(e?.message ?? e) };
+  }
+}

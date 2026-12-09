@@ -1085,6 +1085,8 @@ function clonarFilaSegura(f: FilaPersonalizada): FilaPersonalizada {
     nota: cortarTextoSeguro(f?.nota, 400),
     litros: cortarTextoSeguro(f?.litros, 60),
     cardinal: cortarTextoSeguro(f?.cardinal, 120),
+    frente: cortarTextoSeguro(f?.frente, 140),
+    qr: cortarTextoSeguro(f?.qr, 80),
   };
 }
 

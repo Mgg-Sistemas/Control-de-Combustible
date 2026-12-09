@@ -62,6 +62,8 @@ import {
   quitarRegistroHistorialPersonalizado,
   registrarReimpresionHistorialPersonalizado,
   renombrarHistorialReportePersonalizado,
+  cargarQrPersonalizado,
+  guardarQrPersonalizado,
 } from '../lib/reportePersonalizadoStorage';
 
 const limpio = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim();
@@ -92,16 +94,19 @@ export function ReporteMaquinariaPersonalizadoCard() {
   const esMovil = width < 720;
 
   let usuarioActual = 'Usuario';
+  let usuarioId: string | null = null;
   // 👥 03-nov-2026: el administrador ve además los reportes de TODOS (la base lo exige igual).
   let esAdmin = false;
   try {
     const auth = useAuth();
     esAdmin = auth?.role === 'admin';
+    usuarioId = auth?.session?.user?.id ?? null;
     if (auth?.fullName) usuarioActual = auth.fullName;
     else if (auth?.session?.user?.email) usuarioActual = auth.session.user.email.split('@')[0];
   } catch {
     // Si se monta fuera de AuthProvider en pruebas, usa respaldo neutro
   }
+  const qrTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
   // ⚡ Carga perezosa: este componente solo se monta al elegir la pestaña
   //    «Personalizado», así que Reportes no pide nada de esto al arrancar.
@@ -176,7 +181,7 @@ export function ReporteMaquinariaPersonalizadoCard() {
     setCargando(true); setError(null);
     try {
       const hoyFrente = caracasBusinessToday();
-      const [maqs, averias, averiaCatVivo, jornadaCat, inspByShift, vehs, frentesMaqRes, frentesViajesRes, asigMaqRes, asigViajesRes, empresasCat] = await Promise.all([
+      const [maqs, averias, averiaCatVivo, jornadaCat, inspByShift, vehs, frentesMaqRes, frentesViajesRes, asigMaqRes, asigViajesRes, empresasCat, qrPorEquipo] = await Promise.all([
         selectAllRows(
           'machinery',
           'id, code, marca, modelo, clasificacion, serial, plate, zona, location, encargado, operational, en_espera, active, transferida, weight_ton, length_m, width_m, height_m, last_horometro, company:company_id(name)',
@@ -203,6 +208,7 @@ export function ReporteMaquinariaPersonalizadoCard() {
         listAsignacionesHasta(hoyFrente, FRENTES_MAQUINARIA).catch(() => ({ asignaciones: [], missing: true })),
         listAsignacionesHasta(hoyFrente, FRENTES_VIAJES).catch(() => ({ asignaciones: [], missing: true })),
         selectAllRows('companies', 'id, name').catch(() => [] as any[]),
+        cargarQrPersonalizado().catch(() => ({} as Record<string, string>)),
       ]);
       const frentesCatMap = new Map<string, string>();
       [...(frentesMaqRes?.frentes ?? []), ...(frentesViajesRes?.frentes ?? [])]
@@ -270,6 +276,7 @@ export function ReporteMaquinariaPersonalizadoCard() {
         litros: '',
         cardinal: '',
         frente: frentePorMaquina.get(String(m.id)) ?? '',
+        qr: qrPorEquipo[String(m.id)] ?? '',
       })) as FilaPersonalizada[]).sort((a, b) => a.code.localeCompare(b.code, 'es', { numeric: true }));
       // El vehículo entra con el prefijo «veh-» en su clave local: así la
       // tarjeta sabe pintarle el 🚗 sin agregarle campos a la fila (que sigue
@@ -295,6 +302,7 @@ export function ReporteMaquinariaPersonalizadoCard() {
         litros: '',
         cardinal: '',
         frente: '',
+        qr: qrPorEquipo[`veh-${String(v.id)}`] ?? '',
       })) as FilaPersonalizada[])).sort((a, b) => a.code.localeCompare(b.code, 'es', { numeric: true }));
       setCatalogo([...filasMaq, ...filasVeh]);
     } catch (e: any) {
@@ -475,6 +483,21 @@ export function ReporteMaquinariaPersonalizadoCard() {
   const editar = (id: string, campo: keyof FilaPersonalizada, valor: string) => {
     if (campo === 'litros' || campo === 'cardinal' || campo === 'encargado') editados.current.add(`${id}|${campo}`);
     setFilas((prev) => prev.map((f) => (f.id === id ? { ...f, [campo]: valor } : f)));
+    if (campo === 'qr' && !id.startsWith('manual-')) {
+      setCatalogo((prev) => prev.map((c) => (c.id === id ? { ...c, qr: valor } : c)));
+      if (qrTimers.current[id]) clearTimeout(qrTimers.current[id]);
+      const esRapido = valor === 'Sí' || valor === 'No' || valor === '';
+      qrTimers.current[id] = setTimeout(() => {
+        void guardarQrPersonalizado({
+          equipoId: id,
+          qr: valor,
+          userId: usuarioId,
+          userName: usuarioActual,
+        }).then((r) => {
+          if (!r.ok && r.error) setError(`No se pudo guardar el estado QR: ${r.error}`);
+        });
+      }, esRapido ? 0 : 350);
+    }
   };
   const agregarManual = () => {
     const nueva = filaVacia(`manual-${manuales + 1}`);
