@@ -33,6 +33,8 @@ import { COMPANY_MEALS, MEALS } from '../lib/foodCompanyMeals';
 import { FoodCompanyMeal, FoodDistribution } from '../types/database';
 import { DescuentoComida, PrecioComida, precioComidaEn } from '../lib/cobroComidas';
 import { cargarDescuentosComida } from '../lib/cobroComidasDb';
+import { EntradaHieloAgua, calcularResumenHieloAgua } from '../lib/comidaHieloAgua';
+import { cargarEntradasHieloAgua } from '../lib/comidaHieloAguaDb';
 import { PlatoCatalogo, categoriaDePlato, ordenarPlatos, platoActivo, resolverPlatos } from '../lib/comidaPlatos';
 import { onlyDecimal } from '../lib/text';
 import {
@@ -93,6 +95,9 @@ export function ComidaReporteModal({
   const [encargadoPorContacto, setEncargadoPorContacto] = useState<Map<string, string | null>>(new Map());
   const [encargadoPorEmpleado, setEncargadoPorEmpleado] = useState<Map<string, string>>(new Map());
   const [descuentos, setDescuentos] = useState<DescuentoComida[]>([]);
+  const [entradasHieloAgua, setEntradasHieloAgua] = useState<EntradaHieloAgua[]>([]);
+  const [conHielo, setConHielo] = useState(true);
+  const [conAgua, setConAgua] = useState(true);
   const [encargadosSel, setEncargadosSel] = useState<Set<string>>(new Set());
   const [busqEncargado, setBusqEncargado] = useState('');
   const [busqPersona, setBusqPersona] = useState('');
@@ -128,6 +133,8 @@ export function ComidaReporteModal({
     setBusqPersona('');
     setEditContactoId(null);
     setConMontoPorComida(false);
+    setConHielo(true);
+    setConAgua(true);
     setEditPreciosOpen(false);
     setEditMotivo('');
     setAjustesPrecio({});
@@ -144,13 +151,15 @@ export function ComidaReporteModal({
       supabase.from('comida_contactos').select('id, encargado_id'),
       cargarDescuentosComida().catch(() => ({ descuentos: [] as DescuentoComida[], sinTabla: false })),
       cargarAsignacionesEncargadoEmpleados().catch(() => ({ asignaciones: [], sinTabla: false })),
-    ]).then(([encs, cRes, dRes, asigRes]) => {
+      cargarEntradasHieloAgua(desdeInicial, hastaInicial).catch(() => ({ entradas: [] as EntradaHieloAgua[], sinTabla: false })),
+    ]).then(([encs, cRes, dRes, asigRes, haRes]) => {
       setEncargados(encs);
       const m = new Map<string, string | null>();
       ((cRes.data as any[] | null) ?? []).forEach((r) => m.set(String(r.id), r.encargado_id ? String(r.encargado_id) : null));
       setEncargadoPorContacto(m);
       setDescuentos(dRes.descuentos);
       setEncargadoPorEmpleado(mapaEncargadoPorEmpleado(asigRes.asignaciones));
+      setEntradasHieloAgua(haRes.entradas);
     }).catch(() => {});
   }, [visible, desdeInicial, hastaInicial, empresaInicial]);
 
@@ -368,6 +377,28 @@ export function ComidaReporteModal({
     poner(n);
   };
 
+  const resumenHieloAgua = useMemo(() => {
+    const d1 = filtro.desde;
+    const d2 = filtro.hasta;
+    const empRango = entregasEmpresa.filter((r) => {
+      const f = String(r.meal_date ?? '').slice(0, 10);
+      return (!d1 || f >= d1) && (!d2 || f <= d2);
+    });
+    const perRango = entregasPersona.filter((r) => {
+      const f = String(r.distribution_date ?? '').slice(0, 10);
+      return (!d1 || f >= d1) && (!d2 || f <= d2);
+    });
+    const entRango = entradasHieloAgua.filter((e) => {
+      const f = String(e.fecha ?? '').slice(0, 10);
+      return (!d1 || f >= d1) && (!d2 || f <= d2);
+    });
+    return calcularResumenHieloAgua({
+      entradas: entRango,
+      entregasEmpresa: empRango,
+      entregasPersona: perRango,
+    });
+  }, [entradasHieloAgua, entregasEmpresa, entregasPersona, filtro.desde, filtro.hasta]);
+
   const generar = async () => {
     setOcupado(true);
     setAviso(null);
@@ -408,6 +439,9 @@ export function ComidaReporteModal({
         totales: previo.totales,
         nombres,
         cuentaContacto,
+        resumenHieloAgua: conHielo || conAgua ? resumenHieloAgua : null,
+        conHielo,
+        conAgua,
       });
       const html = pdfDocument({
         title: tituloReporteComida(previo.cuenta),
@@ -735,6 +769,12 @@ export function ComidaReporteModal({
               {ocultosComidaEnPalabras(opcionesReales)}
               {puedeVerMontos ? '' : ' Los montos no salen porque no tienes permiso completo de Comida.'}
             </Text>
+
+            {rotulo('🧊 Cuadro de Hielo y 💧 Agua en el PDF')}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+              {casilla('ha-hielo', '🧊 Incluir Hielo (bolsas)', conHielo, () => setConHielo((v) => !v))}
+              {casilla('ha-agua', '💧 Incluir Agua (botellones)', conAgua, () => setConAgua((v) => !v))}
+            </View>
 
             {puedeVerMontos ? (
               <View style={{ marginTop: spacing.sm, gap: 4 }}>

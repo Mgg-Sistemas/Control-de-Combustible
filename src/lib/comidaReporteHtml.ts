@@ -22,6 +22,7 @@ import {
 } from './comidaReporteOpciones';
 import { CuentaDeContacto, FiltroComida, GrupoComida, LineaDetalle, TotalesComida, alcanceEnPalabras } from './comidaReporte';
 import { COMIDA_OTROS, nombreDeOpcion } from './comidaPlatos';
+import { ResumenHieloAgua } from './comidaHieloAgua';
 
 export const escapar = (v: unknown): string =>
   String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -279,7 +280,43 @@ export type DatosReporteComida = {
   nombres?: Parameters<typeof alcanceEnPalabras>[1];
   /** El papel es de UN contacto de cocina: se encabeza con sus datos (ver `cuentaDeContacto`). */
   cuentaContacto?: CuentaDeContacto | null;
+  /** Cuadro de control de Hielo y Agua (llegaron vs. despachado). */
+  resumenHieloAgua?: ResumenHieloAgua | null;
+  conHielo?: boolean;
+  conAgua?: boolean;
 };
+
+function cuadroHieloAgua(r: ResumenHieloAgua, conHielo: boolean, conAgua: boolean): string {
+  if (!conHielo && !conAgua) return '';
+  const filas: Celda[][] = [];
+  if (conHielo) {
+    const h = r.hielo;
+    filas.push([
+      { txt: '🧊 Bolsas de hielo' },
+      { txt: String(h.llegaron) },
+      { txt: String(h.despachadoEmpresa) },
+      { txt: String(h.despachadoPersona) },
+      { txt: `<b>${h.despachado}</b>` },
+      { txt: `<b>${h.saldo > 0 ? `+${h.saldo}` : h.saldo}</b>` },
+    ]);
+  }
+  if (conAgua) {
+    const a = r.agua;
+    filas.push([
+      { txt: '💧 Botellones de agua' },
+      { txt: String(a.llegaron) },
+      { txt: String(a.despachadoEmpresa) },
+      { txt: String(a.despachadoPersona) },
+      { txt: `<b>${a.despachado}</b>` },
+      { txt: `<b>${a.saldo > 0 ? `+${a.saldo}` : a.saldo}</b>` },
+    ]);
+  }
+  return `<h2>🧊 Control de Hielo y 💧 Agua</h2>${tabla(
+    ['Concepto', 'Llegaron', 'Empresa', 'Persona', 'Total despachado', 'Saldo'],
+    [false, true, true, true, true, true],
+    filas,
+  )}`;
+}
 
 /**
  * El recuadro que abre el papel de UN contacto: quién es, y —si aplica— cuánto de lo
@@ -310,6 +347,9 @@ export function cuerpoReporteComida(d: DatosReporteComida): string {
   </div>`);
 
   if (!o.sinComidas) partes.push(cuadroPorComida(t, d.comidas, d.lineas, d.montoPorComida, d.precioUnitPorComida, !!d.conMontoPorComida && !o.sinMontos));
+  if (d.resumenHieloAgua && (d.conHielo || d.conAgua)) {
+    partes.push(cuadroHieloAgua(d.resumenHieloAgua, !!d.conHielo, !!d.conAgua));
+  }
   if (!o.sinEmpresas) partes.push(cuadroGrupos(d.gruposEmpresas, o, d.comidas, 'empresa'));
   if (!o.sinPersonas) partes.push(cuadroGrupos(d.gruposPersonas, o, d.comidas, 'persona', d.cedulas, d.encargados));
   if (!o.sinDetalle) partes.push(cuadroDetalle(d.lineas, o, d.comidas));

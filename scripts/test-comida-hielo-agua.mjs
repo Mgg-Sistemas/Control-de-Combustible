@@ -5,7 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import ts from 'typescript';
 
-function loadTs(relPath) {
+function loadTs(relPath, mocks = {}) {
   const full = path.resolve(relPath);
   const src = fs.readFileSync(full, 'utf8');
   const out = ts.transpileModule(src, {
@@ -13,11 +13,19 @@ function loadTs(relPath) {
     fileName: full,
   }).outputText;
   const mod = { exports: {} };
-  vm.runInNewContext(out, { module: mod, exports: mod.exports, console, Intl, Date, Map, Set, Number, Math, String, Array, Object, Boolean });
+  const req = (spec) => {
+    if (spec in mocks) return mocks[spec];
+    const resolved = path.resolve(path.dirname(full), spec.endsWith('.ts') ? spec : spec + '.ts');
+    return loadTs(resolved, mocks);
+  };
+  vm.runInNewContext(out, { module: mod, exports: mod.exports, require: req, console, Intl, Date, Map, Set, Number, Math, String, Array, Object, Boolean });
   return mod.exports;
 }
 
 const ha = loadTs('src/lib/comidaHieloAgua.ts');
+const htmlLib = loadTs('src/lib/comidaReporteHtml.ts');
+const opLib = loadTs('src/lib/comidaReporteOpciones.ts');
+const repLib = loadTs('src/lib/comidaReporte.ts');
 
 let ok = 0;
 let fail = 0;
@@ -72,6 +80,27 @@ check('Validación rechaza cantidad <= 0', Boolean(ha.validarEntradaHieloAgua({ 
 check('Validación rechaza decimal', Boolean(ha.validarEntradaHieloAgua({ tipo: 'agua', cantidad: '2.5', fecha: '2026-12-08' })));
 check('Validación rechaza tipo inválido', Boolean(ha.validarEntradaHieloAgua({ tipo: 'otro', cantidad: '5', fecha: '2026-12-08' })));
 check('Validación acepta llegada válida', ha.validarEntradaHieloAgua({ tipo: 'hielo', cantidad: '25', fecha: '2026-12-08' }) === null);
+
+// 5. Cuadro en PDF del reporte (conHielo / conAgua)
+const baseDatosPdf = {
+  filtro: { ...repLib.FILTRO_COMIDA_TODO, desde: '2026-12-08', hasta: '2026-12-08' },
+  opciones: opLib.OPCIONES_COMIDA_COMO_ANTES,
+  comidas: [{ key: 'almuerzo', label: 'Almuerzo' }],
+  gruposEmpresas: [],
+  gruposPersonas: [],
+  lineas: [],
+  totales: { porComida: {}, total: 0, empresas: 0, personas: 0, monto: 0, sinPrecio: 0 },
+  resumenHieloAgua: resDia,
+};
+
+const pdfAmbos = htmlLib.cuerpoReporteComida({ ...baseDatosPdf, conHielo: true, conAgua: true });
+check('PDF con ambos incluye cuadro Hielo y Agua con sus dos filas', pdfAmbos.includes('Control de Hielo') && pdfAmbos.includes('Bolsas de hielo') && pdfAmbos.includes('Botellones de agua'));
+
+const pdfSoloHielo = htmlLib.cuerpoReporteComida({ ...baseDatosPdf, conHielo: true, conAgua: false });
+check('PDF solo Hielo incluye Hielo y omite Agua', pdfSoloHielo.includes('Bolsas de hielo') && !pdfSoloHielo.includes('Botellones de agua'));
+
+const pdfNinguno = htmlLib.cuerpoReporteComida({ ...baseDatosPdf, conHielo: false, conAgua: false });
+check('PDF sin ninguno omite el cuadro de Hielo y Agua', !pdfNinguno.includes('Control de Hielo'));
 
 console.log(`test-comida-hielo-agua: ${ok} ok, ${fail} fail`);
 if (fail > 0) process.exit(1);
