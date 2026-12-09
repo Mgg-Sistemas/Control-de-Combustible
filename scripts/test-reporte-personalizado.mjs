@@ -488,6 +488,103 @@ ok('el botón genérico de generar no aplica en la pestaña nueva', srcPantalla.
     srcCard.includes('cargarQrPersonalizado') && srcCard.includes('guardarQrPersonalizado'));
 }
 
+// ——— Subtítulo editable/ocultable y renombrado de columnas (09-dic-2026) ———
+{
+  const subAuto = L.armarSubtituloPapelPersonalizado({
+    subtitulo: 'Reporte personalizado',
+    rangoEnPapel: false,
+    desde: '2026-12-09',
+    hasta: '2026-12-09',
+    frentesSel: ['CDT PLAYA ESCONDIDA'],
+  });
+  eq('subtítulo por defecto incluye etiqueta automática de frente',
+    [subAuto.etiquetaAuto, subAuto.subtituloPapel],
+    ['Frente: CDT PLAYA ESCONDIDA', 'Reporte personalizado · Frente: CDT PLAYA ESCONDIDA']);
+
+  const subOculto = L.armarSubtituloPapelPersonalizado({
+    subtitulo: 'Reporte personalizado',
+    rangoEnPapel: false,
+    desde: '2026-12-09',
+    hasta: '2026-12-09',
+    frentesSel: ['CDT PLAYA ESCONDIDA'],
+    ocultarEtiquetaSubtitulo: true,
+  });
+  eq('ocultarEtiquetaSubtitulo quita Frente: ... del subtítulo',
+    subOculto.subtituloPapel,
+    'Reporte personalizado');
+
+  const subVacioTotal = L.armarSubtituloPapelPersonalizado({
+    subtitulo: '',
+    rangoEnPapel: false,
+    desde: '2026-12-09',
+    hasta: '2026-12-09',
+    frentesSel: ['CDT PLAYA ESCONDIDA'],
+    ocultarEtiquetaSubtitulo: true,
+  });
+  eq('subtítulo vacío + etiqueta oculta deja el subtítulo completamente limpio',
+    subVacioTotal.subtituloPapel,
+    '');
+
+  const subCustom = L.armarSubtituloPapelPersonalizado({
+    subtitulo: 'Reporte personalizado',
+    rangoEnPapel: false,
+    desde: '2026-12-09',
+    hasta: '2026-12-09',
+    frentesSel: ['CDT PLAYA ESCONDIDA'],
+    etiquetaSubtitulo: 'Zona Costera Lote 1',
+  });
+  eq('etiquetaSubtitulo reemplaza el Frente automático',
+    subCustom.subtituloPapel,
+    'Reporte personalizado · Zona Costera Lote 1');
+
+  const filasCol = [{ ...L.filaVacia('c1'), code: 'VOL-01', clasificacion: 'Transporte', qr: 'Sí' }];
+  const opCol = { ...L.OPCIONES_PERSONALIZADO_INICIAL, sinQr: false };
+  const htmlRenom = L.cuerpoReportePersonalizado({
+    filas: filasCol,
+    opciones: opCol,
+    titulosColumnas: {
+      code: 'Equipo',
+      clasificacion: 'Actividad <script>x</script>',
+      placa: '   ', // vacío cae a 'Placa'
+      qr: 'Etiqueta QR',
+    },
+  });
+  ok('renombra encabezados de columnas, escapa HTML y restaura vacíos al original',
+    htmlRenom.includes('<th>Equipo</th>') &&
+    !htmlRenom.includes('<th>Código</th>') &&
+    htmlRenom.includes('<th>Actividad &lt;script&gt;x&lt;/script&gt;</th>') &&
+    !htmlRenom.includes('<script>') &&
+    htmlRenom.includes('<th>Placa</th>') &&
+    htmlRenom.includes('<th>Etiqueta QR</th>'));
+
+  const regCol = L.crearRegistroHistorialPersonalizado({
+    id: 'hist-col-1',
+    createdAt: '2026-12-09T19:00:00.000Z',
+    titulo: 'REPORTE DE MAQUINARIA',
+    subtitulo: '',
+    subtituloPapel: '',
+    ocultarEtiquetaSubtitulo: true,
+    etiquetaSubtitulo: 'Lote A',
+    titulosColumnas: { code: 'Equipo', qr: 'Tiene QR', placa: 'Placa' },
+    nota: '',
+    fechaEmision: '2026-12-09',
+    conRango: false,
+    desde: '2026-12-09',
+    hasta: '2026-12-09',
+    opciones: opCol,
+    filas: filasCol,
+  });
+  const normCol = L.normalizarRegistroHistorialPersonalizado(regCol);
+  eq('histórico guarda y restaura subtítulo oculto/vacío y solo los títulos de columna renombrados',
+    [normCol.subtituloPapel, normCol.ocultarEtiquetaSubtitulo, normCol.etiquetaSubtitulo, normCol.titulosColumnas],
+    ['', true, 'Lote A', { code: 'Equipo', qr: 'Tiene QR' }]);
+
+  ok('la tarjeta incluye controles de etiqueta de subtítulo y editor de títulos de columnas',
+    srcCard.includes('Ocultar etiqueta de Frente / filtros') &&
+    srcCard.includes('CAMBIAR NOMBRE / TÍTULO DE LAS COLUMNAS') &&
+    srcCard.includes('Restaurar nombres originales'));
+}
+
 // ——— Cierre ———
 console.log(`\n🛠️ Reporte personalizado: ${pass} OK · ${fail} FALLO(S)`);
 if (fail) {

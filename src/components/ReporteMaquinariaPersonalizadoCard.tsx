@@ -47,10 +47,12 @@ import {
 } from '../lib/camionViajes';
 import { vigentesAlDia, resolverFrentePorMaquinaCombinado } from '../lib/frentesReporte';
 import {
-  AgruparPorPersonalizado, CSS_REPORTE_PERSONALIZADO, ESTADOS_PERSONALIZADO, FilaPersonalizada, OpcionesPersonalizado,
-  OPCIONES_PERSONALIZADO_INICIAL, PASTILLAS_PERSONALIZADO, RegistroHistorialPersonalizado, SIN_ENCARGADO_PERSONALIZADO, SIN_FRENTE_PERSONALIZADO,
-  alternarPersonalizado, aplicarEmpresaUnificadaPersonalizado, cuerpoReportePersonalizado, diasDelRangoPersonalizado, dmyPersonalizado, emitidaTexto, filaVacia, promedioDeTotal,
-  ocultosPersonalizadoEnPalabras, sufijoArchivoPersonalizado,
+  AgruparPorPersonalizado, ClaveColumnaPersonalizado, COLUMNAS_EDITABLES_PERSONALIZADO, CSS_REPORTE_PERSONALIZADO,
+  ESTADOS_PERSONALIZADO, FilaPersonalizada, OpcionesPersonalizado, OPCIONES_PERSONALIZADO_INICIAL, PASTILLAS_PERSONALIZADO,
+  RegistroHistorialPersonalizado, SIN_ENCARGADO_PERSONALIZADO, SIN_FRENTE_PERSONALIZADO, TITULOS_COLUMNAS_PERSONALIZADO_INICIAL,
+  TitulosColumnasPersonalizado, alternarPersonalizado, aplicarEmpresaUnificadaPersonalizado, armarSubtituloPapelPersonalizado,
+  cuerpoReportePersonalizado, diasDelRangoPersonalizado, dmyPersonalizado, emitidaTexto, filaVacia, limpiarTitulosColumnasPersonalizado,
+  promedioDeTotal, ocultosPersonalizadoEnPalabras, resolverTitulosColumnasPersonalizado, sufijoArchivoPersonalizado,
   empresasCatalogoPersonalizado, encargadosCatalogoPersonalizado, categoriasCatalogoPersonalizado, estadosCatalogoPersonalizado, frentesCatalogoPersonalizado, filtrarCatalogoPersonalizado,
   aplicarDatosDelRango, cardinalTexto, litrosTexto, rangoOrdenado, totalLitrosPersonalizado, usaRangoPersonalizado,
   crearRegistroHistorialPersonalizado, etiquetaEquipoHistorial, filtrarHistorialPersonalizado,
@@ -118,6 +120,10 @@ export function ReporteMaquinariaPersonalizadoCard() {
   const [filas, setFilas] = useState<FilaPersonalizada[]>([]);
   const [titulo, setTitulo] = useState('Reporte de maquinaria');
   const [subtitulo, setSubtitulo] = useState('Reporte personalizado');
+  const [ocultarEtiquetaSubtitulo, setOcultarEtiquetaSubtitulo] = useState(false);
+  const [etiquetaSubtitulo, setEtiquetaSubtitulo] = useState('');
+  const [titulosColumnas, setTitulosColumnas] = useState<Partial<TitulosColumnasPersonalizado>>({});
+  const [editarTitulosColAbierto, setEditarTitulosColAbierto] = useState(false);
   const [nota, setNota] = useState('');
   const [fechaEmision, setFechaEmision] = useState(caracasToday());
   const [conRango, setConRango] = useState(false);
@@ -511,35 +517,27 @@ export function ReporteMaquinariaPersonalizadoCard() {
     setConfirmaVaciar(false); editados.current.clear(); setFilas([]);
   };
 
-  const subtituloPapel = useMemo(() => {
-    const subLimpio = limpio(subtitulo);
-    const subLower = subLimpio.toLowerCase();
-    const etiquetaEnc = encargadosSel.length === 1
-      ? `Encargado: ${encargadosSel[0]}`
-      : encargadosSel.length > 1
-        ? `${encargadosSel.length} encargados`
-        : '';
-    const etiquetaAgrupar = agruparPor === 'empresa'
-      ? 'Por empresa'
-      : agruparPor === 'encargado'
-        ? 'Por encargado'
-        : '';
-    const etiquetaEmpUnif = limpio(empresaUnificada);
-    const etiquetaFrente = frentesSel.length === 1
-      ? `Frente: ${frentesSel[0]}`
-      : frentesSel.length > 1
-        ? `${frentesSel.length} frentes`
-        : '';
-    const partes = [
-      rangoEnPapel ? `Del ${dmyPersonalizado(rango.desde)} al ${dmyPersonalizado(rango.hasta)}` : '',
-      subLimpio,
-      etiquetaEmpUnif && !subLower.includes(etiquetaEmpUnif.toLowerCase()) ? `Empresa: ${etiquetaEmpUnif}` : '',
-      etiquetaFrente && !subLower.includes((frentesSel[0] || '').toLowerCase()) ? etiquetaFrente : '',
-      etiquetaEnc && !subLower.includes((encargadosSel[0] || '').toLowerCase()) ? etiquetaEnc : '',
-      etiquetaAgrupar && !subLower.includes(etiquetaAgrupar.toLowerCase()) ? etiquetaAgrupar : '',
-    ].filter(Boolean);
-    return partes.join(' · ');
-  }, [rangoEnPapel, rango.desde, rango.hasta, subtitulo, empresaUnificada, frentesSel, encargadosSel, agruparPor]);
+  const { etiquetaAuto: etiquetaAutoSubtitulo, subtituloPapel } = useMemo(
+    () =>
+      armarSubtituloPapelPersonalizado({
+        subtitulo,
+        rangoEnPapel,
+        desde: rango.desde,
+        hasta: rango.hasta,
+        empresaUnificada,
+        frentesSel,
+        encargadosSel,
+        agruparPor,
+        ocultarEtiquetaSubtitulo,
+        etiquetaSubtitulo,
+      }),
+    [subtitulo, rangoEnPapel, rango.desde, rango.hasta, empresaUnificada, frentesSel, encargadosSel, agruparPor, ocultarEtiquetaSubtitulo, etiquetaSubtitulo],
+  );
+  const titulosColumnasLimpios = useMemo(
+    () => limpiarTitulosColumnasPersonalizado(titulosColumnas),
+    [titulosColumnas],
+  );
+  const cantColumnasRenombradas = Object.keys(titulosColumnasLimpios).length;
 
   useEffect(() => {
     cargarHistorialReportePersonalizado(usuarioActual)
@@ -566,6 +564,9 @@ export function ReporteMaquinariaPersonalizadoCard() {
       titulo: limpio(titulo) || 'Reporte de maquinaria',
       subtitulo: limpio(subtitulo),
       subtituloPapel,
+      ocultarEtiquetaSubtitulo,
+      etiquetaSubtitulo: limpio(etiquetaSubtitulo),
+      titulosColumnas: titulosColumnasLimpios,
       nota,
       fechaEmision,
       emitida: emitidaTexto(fechaEmision) || undefined,
@@ -607,7 +608,14 @@ export function ReporteMaquinariaPersonalizadoCard() {
         marcaTexto,
         // 📅 La fecha de emisión que eligió el usuario; si no sirve, la real.
         emitida: emitidaTexto(fechaEmision) || undefined,
-        body: cuerpoReportePersonalizado({ filas: filasEfectivas, opciones, nota, dias: diasDelRangoPersonalizado(desde, hasta), agruparPor }),
+        body: cuerpoReportePersonalizado({
+          filas: filasEfectivas,
+          opciones,
+          nota,
+          dias: diasDelRangoPersonalizado(desde, hasta),
+          agruparPor,
+          titulosColumnas: titulosColumnasLimpios,
+        }),
       });
       await guardarActualEnHistorico('impresion', nombreArchivo);
       await exportPdf(html, nombreArchivo);
@@ -622,12 +630,19 @@ export function ReporteMaquinariaPersonalizadoCard() {
     try {
       const html = pdfDocument({
         title: limpio(item.titulo) || 'Reporte de maquinaria',
-        subtitle: item.subtituloPapel || limpio(item.subtitulo),
+        subtitle: item.subtituloPapel !== undefined ? item.subtituloPapel : limpio(item.subtitulo),
         extraCss: CSS_REPORTE_PERSONALIZADO,
         logos: item.logos,
         marcaTexto: item.marcaTexto,
         emitida: item.emitida || emitidaTexto(item.fechaEmision) || undefined,
-        body: cuerpoReportePersonalizado({ filas: item.filas, opciones: item.opciones, nota: item.nota, dias: diasDelRangoPersonalizado(item.desde, item.hasta), agruparPor: item.agruparPor }),
+        body: cuerpoReportePersonalizado({
+          filas: item.filas,
+          opciones: item.opciones,
+          nota: item.nota,
+          dias: diasDelRangoPersonalizado(item.desde, item.hasta),
+          agruparPor: item.agruparPor,
+          titulosColumnas: item.titulosColumnas,
+        }),
       });
       const nombreArch = (item.nombreArchivo || `Reporte personalizado ${sufijoArchivoPersonalizado(item.fechaEmision, item.opciones, item.agruparPor)}`).replace(/\//g, '-');
       await exportPdf(html, nombreArch);
@@ -652,7 +667,10 @@ export function ReporteMaquinariaPersonalizadoCard() {
     editados.current = new Set(item.editadosManual || []);
     setFilas((item.filas || []).map((f) => ({ ...f })));
     setTitulo(item.titulo || 'Reporte de maquinaria');
-    setSubtitulo(item.subtitulo || 'Reporte personalizado');
+    setSubtitulo(item.subtitulo !== undefined ? item.subtitulo : 'Reporte personalizado');
+    setOcultarEtiquetaSubtitulo(Boolean(item.ocultarEtiquetaSubtitulo));
+    setEtiquetaSubtitulo(item.etiquetaSubtitulo || '');
+    setTitulosColumnas({ ...(item.titulosColumnas || {}) });
     setNota(item.nota || '');
     setFechaEmision(item.fechaEmision || caracasToday());
     setConRango(Boolean(item.conRango));
@@ -1313,9 +1331,49 @@ export function ReporteMaquinariaPersonalizadoCard() {
         </View>
         <View style={{ flexGrow: 1, flexBasis: '45%', minWidth: 160 }}>
           <Text style={{ color: colors.muted, fontSize: 10, fontWeight: '700' }}>Subtítulo</Text>
-          <TextInput value={subtitulo} onChangeText={setSubtitulo} placeholder="Reporte personalizado" placeholderTextColor={colors.muted}
+          <TextInput value={subtitulo} onChangeText={setSubtitulo} placeholder="Reporte personalizado (vacío = ocultar)" placeholderTextColor={colors.muted}
             style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 8, paddingVertical: 6, color: colors.text, fontSize: 13, backgroundColor: colors.surface }} />
         </View>
+      </View>
+      <View style={{ borderWidth: 1, borderColor: (ocultarEtiquetaSubtitulo || etiquetaSubtitulo.trim()) ? colors.brand : colors.border, borderRadius: radius.md, padding: spacing.sm, marginTop: spacing.xs, backgroundColor: colors.surfaceAlt }}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: spacing.xs }}>
+          <Text style={{ color: colors.text, fontSize: 11.5, fontWeight: '800', flexShrink: 1 }}>
+            🏷️ Etiqueta secundaria junto al subtítulo (ej. «Frente: …»)
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+            {pastilla(
+              'sub-ocultar-etiq',
+              ocultarEtiquetaSubtitulo ? '🚫 Etiqueta oculta (toca para mostrar)' : '🚫 Ocultar etiqueta de Frente / filtros',
+              ocultarEtiquetaSubtitulo,
+              () => setOcultarEtiquetaSubtitulo((v) => !v),
+            )}
+            {!ocultarEtiquetaSubtitulo && etiquetaAutoSubtitulo && !etiquetaSubtitulo.trim()
+              ? pastilla('sub-copiar-auto', '✏️ Editar texto actual', false, () => setEtiquetaSubtitulo(etiquetaAutoSubtitulo))
+              : null}
+            {!ocultarEtiquetaSubtitulo && etiquetaSubtitulo.trim()
+              ? pastilla('sub-reset-auto', '↺ Volver al automático', false, () => setEtiquetaSubtitulo(''))
+              : null}
+          </View>
+        </View>
+        {!ocultarEtiquetaSubtitulo ? (
+          <TextInput
+            value={etiquetaSubtitulo}
+            onChangeText={setEtiquetaSubtitulo}
+            placeholder={
+              etiquetaAutoSubtitulo
+                ? `Automático: «${etiquetaAutoSubtitulo}» — escribe aquí para reemplazarlo…`
+                : 'Opcional: escribe una leyenda extra junto al subtítulo…'
+            }
+            placeholderTextColor={colors.muted}
+            style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 8, paddingVertical: 5, color: colors.text, fontSize: 12, backgroundColor: colors.surface, marginTop: 6 }}
+          />
+        ) : null}
+        <Text style={{ color: colors.muted, fontSize: 11, marginTop: 5 }}>
+          👁️ Subtítulo que saldrá en el PDF:{' '}
+          <Text style={{ color: colors.text, fontWeight: '800' }}>
+            {subtituloPapel ? subtituloPapel.toUpperCase() : '(ninguno — saldrá sin línea de subtítulo)'}
+          </Text>
+        </Text>
       </View>
       <Text style={{ color: colors.muted, fontSize: 10, fontWeight: '700', marginTop: spacing.xs }}>Nota (sale debajo del resumen; vacía no sale)</Text>
       <TextInput value={nota} onChangeText={setNota} multiline placeholder="Ej.: Inventario levantado con el encargado de patio." placeholderTextColor={colors.muted}
@@ -1948,6 +2006,94 @@ export function ReporteMaquinariaPersonalizadoCard() {
       <Text style={{ color: colors.muted, fontSize: 11, marginTop: 4 }}>
         Encendida = NO sale (encargado, horómetro, peso, medidas, notas, consumo de combustible, Este / Oeste y los cuadros por empresa / encargado nacen ocultos: tócalos para INCLUIRLOS). {ocultosPersonalizadoEnPalabras(opciones)}
       </Text>
+
+      <View style={{ borderWidth: 1, borderColor: cantColumnasRenombradas > 0 ? colors.brand : colors.border, borderRadius: radius.md, padding: spacing.sm, marginTop: spacing.sm, backgroundColor: colors.surfaceAlt }}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: spacing.xs }}>
+          <TouchableOpacity onPress={() => setEditarTitulosColAbierto((v) => !v)} style={{ flexShrink: 1 }}>
+            <Text style={{ color: colors.text, fontSize: 12, fontWeight: '800' }}>
+              ✏️ CAMBIAR NOMBRE / TÍTULO DE LAS COLUMNAS{cantColumnasRenombradas > 0 ? ` (${cantColumnasRenombradas} cambiada${cantColumnasRenombradas === 1 ? '' : 's'})` : ''} {editarTitulosColAbierto ? '▲' : '▼'}
+            </Text>
+          </TouchableOpacity>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+            {cantColumnasRenombradas > 0
+              ? pastilla('col-reset-all', '↺ Restaurar nombres originales', false, () => setTitulosColumnas({}))
+              : null}
+            {pastilla(
+              'col-toggle-open',
+              editarTitulosColAbierto ? '▲ Ocultar' : '✎ Personalizar títulos',
+              editarTitulosColAbierto,
+              () => setEditarTitulosColAbierto((v) => !v),
+            )}
+          </View>
+        </View>
+        <Text style={{ color: colors.muted, fontSize: 11, marginTop: 3 }}>
+          Cambia el encabezado de cualquier columna activa del PDF (ej. «Código» por «Equipo» o «Clasificación» por «Actividad»). Vacío = usa su nombre original.
+        </Text>
+        {editarTitulosColAbierto ? (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs }}>
+            {COLUMNAS_EDITABLES_PERSONALIZADO.filter((col) => col.activa(opciones)).map((col) => {
+              const valorActual = titulosColumnas[col.key] ?? '';
+              const cambiado = Boolean(valorActual.trim() && valorActual.trim() !== col.defaultLabel);
+              return (
+                <View
+                  key={col.key}
+                  style={{
+                    flexGrow: 1,
+                    flexBasis: esMovil ? '47%' : '30%',
+                    minWidth: 155,
+                    borderWidth: 1,
+                    borderColor: cambiado ? colors.brand : colors.border,
+                    borderRadius: radius.sm,
+                    padding: 6,
+                    backgroundColor: colors.surface,
+                  }}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                    <Text style={{ color: colors.muted, fontSize: 10, fontWeight: '700', flexShrink: 1 }}>
+                      {col.defaultLabel}
+                    </Text>
+                    {cambiado ? (
+                      <TouchableOpacity
+                        onPress={() =>
+                          setTitulosColumnas((prev) => {
+                            const next = { ...prev };
+                            delete next[col.key];
+                            return next;
+                          })
+                        }
+                      >
+                        <Text style={{ color: colors.brandText, fontSize: 10, fontWeight: '800' }}>↺ Original</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                  <TextInput
+                    value={valorActual}
+                    onChangeText={(txt) =>
+                      setTitulosColumnas((prev) => ({
+                        ...prev,
+                        [col.key]: txt,
+                      }))
+                    }
+                    placeholder={col.defaultLabel}
+                    placeholderTextColor={colors.muted}
+                    style={{
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                      borderRadius: radius.sm,
+                      paddingHorizontal: 7,
+                      paddingVertical: 4,
+                      color: colors.text,
+                      fontSize: 12,
+                      backgroundColor: colors.surfaceAlt,
+                      marginTop: 3,
+                    }}
+                  />
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
+      </View>
 
       {rotulo('🏷️ QUÉ LOGOS LLEVA EL MEMBRETE')}
       {LOGOS.map((l) => (

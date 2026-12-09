@@ -150,6 +150,168 @@ export const PASTILLAS_PERSONALIZADO: { key: keyof OpcionesPersonalizado; chip: 
   { key: 'sinCardinal', chip: '🚫 Este / Oeste', largo: 'Este / Oeste', archivo: 'con este-oeste' },
 ];
 
+/** Claves de todas las columnas de la tabla principal cuyos títulos pueden renombrarse. */
+export type ClaveColumnaPersonalizado =
+  | 'code'
+  | 'marcaModelo'
+  | 'clasificacion'
+  | 'serial'
+  | 'placa'
+  | 'empresa'
+  | 'zona'
+  | 'frente'
+  | 'cardinal'
+  | 'encargado'
+  | 'estado'
+  | 'horometro'
+  | 'peso'
+  | 'medidas'
+  | 'consumo'
+  | 'promedioDia'
+  | 'notas'
+  | 'qr';
+
+export type TitulosColumnasPersonalizado = Record<ClaveColumnaPersonalizado, string>;
+
+export const TITULOS_COLUMNAS_PERSONALIZADO_INICIAL: TitulosColumnasPersonalizado = {
+  code: 'Código',
+  marcaModelo: 'Marca / modelo',
+  clasificacion: 'Clasificación',
+  serial: 'Serial',
+  placa: 'Placa',
+  empresa: 'Empresa',
+  zona: 'Zona / ubicación',
+  frente: 'Frente',
+  cardinal: 'Este / Oeste',
+  encargado: 'Encargado',
+  estado: 'Estado',
+  horometro: 'Horómetro',
+  peso: 'Peso',
+  medidas: 'Medidas',
+  consumo: 'Combustible (L)',
+  promedioDia: 'Promedio por día (L)',
+  notas: 'Notas',
+  qr: 'QR',
+};
+
+export const COLUMNAS_EDITABLES_PERSONALIZADO: {
+  key: ClaveColumnaPersonalizado;
+  defaultLabel: string;
+  activa: (o: OpcionesPersonalizado) => boolean;
+}[] = [
+  { key: 'code', defaultLabel: TITULOS_COLUMNAS_PERSONALIZADO_INICIAL.code, activa: () => true },
+  { key: 'marcaModelo', defaultLabel: TITULOS_COLUMNAS_PERSONALIZADO_INICIAL.marcaModelo, activa: (o) => !o.sinMarcaModelo },
+  { key: 'clasificacion', defaultLabel: TITULOS_COLUMNAS_PERSONALIZADO_INICIAL.clasificacion, activa: (o) => !o.sinClasificacion },
+  { key: 'serial', defaultLabel: TITULOS_COLUMNAS_PERSONALIZADO_INICIAL.serial, activa: (o) => !o.sinSerial },
+  { key: 'placa', defaultLabel: TITULOS_COLUMNAS_PERSONALIZADO_INICIAL.placa, activa: (o) => !o.sinPlaca },
+  { key: 'empresa', defaultLabel: TITULOS_COLUMNAS_PERSONALIZADO_INICIAL.empresa, activa: (o) => !o.sinEmpresa },
+  { key: 'zona', defaultLabel: TITULOS_COLUMNAS_PERSONALIZADO_INICIAL.zona, activa: (o) => !o.sinZona },
+  { key: 'frente', defaultLabel: TITULOS_COLUMNAS_PERSONALIZADO_INICIAL.frente, activa: (o) => !o.sinFrente },
+  { key: 'cardinal', defaultLabel: TITULOS_COLUMNAS_PERSONALIZADO_INICIAL.cardinal, activa: (o) => !o.sinCardinal },
+  { key: 'encargado', defaultLabel: TITULOS_COLUMNAS_PERSONALIZADO_INICIAL.encargado, activa: (o) => !o.sinEncargado },
+  { key: 'estado', defaultLabel: TITULOS_COLUMNAS_PERSONALIZADO_INICIAL.estado, activa: (o) => !o.sinEstado },
+  { key: 'horometro', defaultLabel: TITULOS_COLUMNAS_PERSONALIZADO_INICIAL.horometro, activa: (o) => !o.sinHorometro },
+  { key: 'peso', defaultLabel: TITULOS_COLUMNAS_PERSONALIZADO_INICIAL.peso, activa: (o) => !o.sinPeso },
+  { key: 'medidas', defaultLabel: TITULOS_COLUMNAS_PERSONALIZADO_INICIAL.medidas, activa: (o) => !o.sinMedidas },
+  { key: 'consumo', defaultLabel: TITULOS_COLUMNAS_PERSONALIZADO_INICIAL.consumo, activa: (o) => !o.sinConsumo },
+  { key: 'promedioDia', defaultLabel: TITULOS_COLUMNAS_PERSONALIZADO_INICIAL.promedioDia, activa: (o) => !o.sinConsumo && !o.sinPromedioDia },
+  { key: 'notas', defaultLabel: TITULOS_COLUMNAS_PERSONALIZADO_INICIAL.notas, activa: (o) => !o.sinNotas },
+  { key: 'qr', defaultLabel: TITULOS_COLUMNAS_PERSONALIZADO_INICIAL.qr, activa: (o) => !o.sinQr },
+];
+
+/** Devuelve los 18 títulos efectivos de columna (vacío o ausente cae al nombre original). */
+export function resolverTitulosColumnasPersonalizado(
+  custom?: Partial<TitulosColumnasPersonalizado> | null,
+): TitulosColumnasPersonalizado {
+  const out: TitulosColumnasPersonalizado = { ...TITULOS_COLUMNAS_PERSONALIZADO_INICIAL };
+  if (!custom || typeof custom !== 'object') return out;
+  (Object.keys(TITULOS_COLUMNAS_PERSONALIZADO_INICIAL) as ClaveColumnaPersonalizado[]).forEach((k) => {
+    const raw = String((custom as Record<string, unknown>)[k] ?? '').replace(/\s+/g, ' ').trim();
+    if (raw) out[k] = raw.slice(0, 80);
+  });
+  return out;
+}
+
+/** Extrae únicamente las columnas cuyo título difiere del original (para guardar liviano en histórico). */
+export function limpiarTitulosColumnasPersonalizado(
+  custom?: Partial<TitulosColumnasPersonalizado> | null,
+): Partial<TitulosColumnasPersonalizado> {
+  const out: Partial<TitulosColumnasPersonalizado> = {};
+  if (!custom || typeof custom !== 'object') return out;
+  (Object.keys(TITULOS_COLUMNAS_PERSONALIZADO_INICIAL) as ClaveColumnaPersonalizado[]).forEach((k) => {
+    const raw = String((custom as Record<string, unknown>)[k] ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (raw && raw !== TITULOS_COLUMNAS_PERSONALIZADO_INICIAL[k]) {
+      out[k] = raw;
+    }
+  });
+  return out;
+}
+
+/**
+ * Construye la etiqueta secundaria automática de filtros (ej. «Frente: CDT PLAYA ESCONDIDA»)
+ * y la línea final del subtítulo del PDF, respetando si el usuario decidió ocultarla o
+ * reemplazarla por un texto libre (`etiquetaSubtitulo`).
+ */
+export function armarSubtituloPapelPersonalizado(params: {
+  subtitulo: string;
+  rangoEnPapel: boolean;
+  desde: string;
+  hasta: string;
+  empresaUnificada?: string;
+  frentesSel?: readonly string[];
+  encargadosSel?: readonly string[];
+  agruparPor?: AgruparPorPersonalizado;
+  ocultarEtiquetaSubtitulo?: boolean;
+  etiquetaSubtitulo?: string;
+}): { etiquetaAuto: string; subtituloPapel: string } {
+  const limpioLocal = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim();
+  const subLimpio = limpioLocal(params.subtitulo);
+  const subLower = subLimpio.toLowerCase();
+  const encSel = params.encargadosSel ?? [];
+  const frSel = params.frentesSel ?? [];
+
+  const etiquetaEnc = encSel.length === 1
+    ? `Encargado: ${limpioLocal(encSel[0])}`
+    : encSel.length > 1
+      ? `${encSel.length} encargados`
+      : '';
+  const etiquetaAgrupar = params.agruparPor === 'empresa'
+    ? 'Por empresa'
+    : params.agruparPor === 'encargado'
+      ? 'Por encargado'
+      : '';
+  const etiquetaEmpUnif = limpioLocal(params.empresaUnificada);
+  const etiquetaFrente = frSel.length === 1
+    ? `Frente: ${limpioLocal(frSel[0])}`
+    : frSel.length > 1
+      ? `${frSel.length} frentes`
+      : '';
+
+  const autoPartes = [
+    etiquetaEmpUnif && !subLower.includes(etiquetaEmpUnif.toLowerCase()) ? `Empresa: ${etiquetaEmpUnif}` : '',
+    etiquetaFrente && !subLower.includes(limpioLocal(frSel[0] || '').toLowerCase()) ? etiquetaFrente : '',
+    etiquetaEnc && !subLower.includes(limpioLocal(encSel[0] || '').toLowerCase()) ? etiquetaEnc : '',
+    etiquetaAgrupar && !subLower.includes(etiquetaAgrupar.toLowerCase()) ? etiquetaAgrupar : '',
+  ].filter(Boolean);
+  const etiquetaAuto = autoPartes.join(' · ');
+
+  const r = rangoOrdenado(params.desde, params.hasta);
+  const rangoTxt = params.rangoEnPapel && r.desde
+    ? `Del ${dmyPersonalizado(r.desde)} al ${dmyPersonalizado(r.hasta)}`
+    : '';
+
+  const customEtiq = limpioLocal(params.etiquetaSubtitulo);
+  const secundaria = params.ocultarEtiquetaSubtitulo
+    ? ''
+    : (customEtiq || etiquetaAuto);
+
+  const partes = [rangoTxt, subLimpio, secundaria].filter(Boolean);
+  return {
+    etiquetaAuto,
+    subtituloPapel: partes.join(' · '),
+  };
+}
+
 /** ¿Alguna columna depende del rango de fechas? Entonces el rango tiene que salir
  *  en el subtítulo: unos litros sin su período no dicen nada. */
 export function usaRangoPersonalizado(o: OpcionesPersonalizado): boolean {
@@ -765,6 +927,8 @@ export type DatosPapelPersonalizado = {
   dias?: number;
   /** 🗂️ Cómo agrupar las máquinas en el PDF ('ninguno' por defecto = lista única). */
   agruparPor?: AgruparPorPersonalizado;
+  /** ✏️ Títulos personalizados por columna (opcional; vacío usa el nombre original). */
+  titulosColumnas?: Partial<TitulosColumnasPersonalizado> | null;
 };
 
 /** El cuerpo del PDF. Solo arma HTML: no lee ni escribe nada. */
@@ -808,27 +972,28 @@ export function cuerpoReportePersonalizado(d: DatosPapelPersonalizado): string {
   if (nota) partes.push(`<p class="n">${esc(nota)}</p>`);
 
   if (!o.sinTabla) {
-    const cab: string[] = ['<th>Código</th>'];
-    if (!o.sinMarcaModelo) cab.push('<th>Marca / modelo</th>');
-    if (!o.sinClasificacion) cab.push('<th>Clasificación</th>');
-    if (!o.sinSerial) cab.push('<th>Serial</th>');
-    if (!o.sinPlaca) cab.push('<th>Placa</th>');
-    if (!o.sinEmpresa) cab.push('<th>Empresa</th>');
-    if (!o.sinZona) cab.push('<th>Zona / ubicación</th>');
-    if (!o.sinFrente) cab.push('<th>Frente</th>');
-    if (!o.sinCardinal) cab.push('<th>Este / Oeste</th>');
-    if (!o.sinEncargado) cab.push('<th>Encargado</th>');
-    if (!o.sinEstado) cab.push('<th>Estado</th>');
-    if (!o.sinHorometro) cab.push('<th>Horómetro</th>');
-    if (!o.sinPeso) cab.push('<th>Peso</th>');
-    if (!o.sinMedidas) cab.push('<th>Medidas</th>');
+    const tc = resolverTitulosColumnasPersonalizado(d.titulosColumnas);
+    const cab: string[] = [`<th>${esc(tc.code)}</th>`];
+    if (!o.sinMarcaModelo) cab.push(`<th>${esc(tc.marcaModelo)}</th>`);
+    if (!o.sinClasificacion) cab.push(`<th>${esc(tc.clasificacion)}</th>`);
+    if (!o.sinSerial) cab.push(`<th>${esc(tc.serial)}</th>`);
+    if (!o.sinPlaca) cab.push(`<th>${esc(tc.placa)}</th>`);
+    if (!o.sinEmpresa) cab.push(`<th>${esc(tc.empresa)}</th>`);
+    if (!o.sinZona) cab.push(`<th>${esc(tc.zona)}</th>`);
+    if (!o.sinFrente) cab.push(`<th>${esc(tc.frente)}</th>`);
+    if (!o.sinCardinal) cab.push(`<th>${esc(tc.cardinal)}</th>`);
+    if (!o.sinEncargado) cab.push(`<th>${esc(tc.encargado)}</th>`);
+    if (!o.sinEstado) cab.push(`<th>${esc(tc.estado)}</th>`);
+    if (!o.sinHorometro) cab.push(`<th>${esc(tc.horometro)}</th>`);
+    if (!o.sinPeso) cab.push(`<th>${esc(tc.peso)}</th>`);
+    if (!o.sinMedidas) cab.push(`<th>${esc(tc.medidas)}</th>`);
     // Dónde cae la columna de litros (para poner el total justo debajo).
     const colLitros = o.sinConsumo ? -1 : cab.length;
-    if (!o.sinConsumo) cab.push('<th>Combustible (L)</th>');
+    if (!o.sinConsumo) cab.push(`<th>${esc(tc.consumo)}</th>`);
     const colPromedio = conPromedio ? cab.length : -1;
-    if (conPromedio) cab.push('<th>Promedio por día (L)</th>');
-    if (!o.sinNotas) cab.push('<th>Notas</th>');
-    if (!o.sinQr) cab.push('<th>QR</th>');
+    if (conPromedio) cab.push(`<th>${esc(tc.promedioDia)}</th>`);
+    if (!o.sinNotas) cab.push(`<th>${esc(tc.notas)}</th>`);
+    if (!o.sinQr) cab.push(`<th>${esc(tc.qr)}</th>`);
 
     const armarFilasHtml = (lista: readonly FilaPersonalizada[]) =>
       lista.map((f) => {
@@ -997,6 +1162,9 @@ export type RegistroHistorialPersonalizado = {
   titulo: string;
   subtitulo: string;
   subtituloPapel: string;
+  ocultarEtiquetaSubtitulo?: boolean;
+  etiquetaSubtitulo?: string;
+  titulosColumnas?: Partial<TitulosColumnasPersonalizado>;
   nota: string;
   fechaEmision: string;
   emitida: string;
@@ -1104,10 +1272,14 @@ export function huellaReportePersonalizado(params: {
   logos: LogosPersonalizado;
   marcaTexto: boolean;
   filas: FilaPersonalizada[];
+  subtituloPapel?: string;
+  titulosColumnas?: Partial<TitulosColumnasPersonalizado> | null;
 }): string {
+  const tcLimpios = limpiarTitulosColumnasPersonalizado(params.titulosColumnas);
   const payload = {
     t: cortarTextoSeguro(params.titulo, 160),
     s: cortarTextoSeguro(params.subtitulo, 200),
+    ...(params.subtituloPapel !== undefined ? { sp: cortarTextoSeguro(params.subtituloPapel, 260) } : {}),
     n: cortarTextoSeguro(params.nota, 500),
     fe: cortarTextoSeguro(params.fechaEmision, 20),
     cr: Boolean(params.conRango),
@@ -1115,12 +1287,13 @@ export function huellaReportePersonalizado(params: {
     h: cortarTextoSeguro(params.hasta, 20),
     o: { ...OPCIONES_PERSONALIZADO_INICIAL, ...(params.opciones || {}) },
     ...(params.agruparPor && params.agruparPor !== 'ninguno' ? { ag: params.agruparPor } : {}),
+    ...(Object.keys(tcLimpios).length > 0 ? { tc: tcLimpios } : {}),
     l: { ...LOGOS_PERSONALIZADO_INICIAL, ...(params.logos || {}) },
     m: Boolean(params.marcaTexto),
     f: (params.filas || []).map((f) => [
       f.id, f.code, f.marca, f.modelo, f.clasificacion, f.serial, f.plate,
       f.empresa, f.zona, f.encargado, f.estado, f.horometro, f.peso,
-      f.medidas, f.nota, f.litros, f.cardinal,
+      f.medidas, f.nota, f.litros, f.cardinal, f.frente ?? '', f.qr ?? '',
     ]),
   };
   return JSON.stringify(payload);
@@ -1289,6 +1462,9 @@ export function crearRegistroHistorialPersonalizado(params: {
   titulo: string;
   subtitulo: string;
   subtituloPapel?: string;
+  ocultarEtiquetaSubtitulo?: boolean;
+  etiquetaSubtitulo?: string;
+  titulosColumnas?: Partial<TitulosColumnasPersonalizado> | null;
   nota: string;
   fechaEmision: string;
   emitida?: string;
@@ -1338,10 +1514,12 @@ export function crearRegistroHistorialPersonalizado(params: {
       ? `Día ${dmyPersonalizado(desde)}`
       : `Del ${dmyPersonalizado(desde)} al ${dmyPersonalizado(hasta)}`)
     : '';
-  const subtituloPapel = cortarTextoSeguro(
-    params.subtituloPapel ?? ([subtitulo, rangoStr].filter(Boolean).join(' · ') || 'Reporte personalizado'),
-    260,
-  );
+  const subtituloPapel = params.subtituloPapel !== undefined
+    ? cortarTextoSeguro(params.subtituloPapel, 260)
+    : cortarTextoSeguro([subtitulo, rangoStr].filter(Boolean).join(' · ') || 'Reporte personalizado', 260);
+  const ocultarEtiquetaSubtitulo = Boolean(params.ocultarEtiquetaSubtitulo);
+  const etiquetaSubtitulo = cortarTextoSeguro(params.etiquetaSubtitulo, 160);
+  const titulosColumnas = limpiarTitulosColumnasPersonalizado(params.titulosColumnas);
   const emitida = cortarTextoSeguro(params.emitida ?? (emitidaTexto(fechaEmision) || fechaHoraCaracasHistorial(ahora)), 80);
   const nombreArchivo = cortarTextoSeguro(
     params.nombreArchivo ?? `${titulo} · ${sufijoArchivoPersonalizado(fechaEmision, opciones, agruparPor)}`,
@@ -1383,6 +1561,7 @@ export function crearRegistroHistorialPersonalizado(params: {
   const fingerprint = huellaReportePersonalizado({
     titulo,
     subtitulo,
+    subtituloPapel,
     nota,
     fechaEmision,
     conRango,
@@ -1393,6 +1572,7 @@ export function crearRegistroHistorialPersonalizado(params: {
     logos,
     marcaTexto,
     filas,
+    titulosColumnas,
   });
 
   return {
@@ -1409,6 +1589,9 @@ export function crearRegistroHistorialPersonalizado(params: {
     titulo,
     subtitulo,
     subtituloPapel,
+    ...(ocultarEtiquetaSubtitulo ? { ocultarEtiquetaSubtitulo: true } : {}),
+    ...(etiquetaSubtitulo ? { etiquetaSubtitulo } : {}),
+    ...(Object.keys(titulosColumnas).length > 0 ? { titulosColumnas } : {}),
     nota,
     fechaEmision,
     emitida,
@@ -1441,6 +1624,9 @@ export function normalizarRegistroHistorialPersonalizado(raw: any): RegistroHist
     titulo: raw.titulo,
     subtitulo: raw.subtitulo,
     subtituloPapel: raw.subtituloPapel,
+    ocultarEtiquetaSubtitulo: raw.ocultarEtiquetaSubtitulo,
+    etiquetaSubtitulo: raw.etiquetaSubtitulo,
+    titulosColumnas: raw.titulosColumnas,
     nota: raw.nota,
     fechaEmision: raw.fechaEmision,
     emitida: raw.emitida,
