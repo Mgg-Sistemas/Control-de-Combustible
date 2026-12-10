@@ -170,6 +170,8 @@ import {
   guardarConfigAprobacionMonto,
   precioUnitarioUsdLinea,
   totalUsdLinea,
+  sincronizarTituloRequerimientoEditado,
+  sincronizarConceptoCuentaConRequerimiento,
   type ReglaAprobacionMonto,
 } from '../lib/requerimientoFlujo';
 import { ReporteCuentasModal } from '../components/ReporteCuentasModal';
@@ -916,6 +918,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     item_id: string | null;
     supplier_id?: string | null;
     supplier_name?: string | null;
+    orig?: RequirementLine | null;
   };
   const [editItemsCuenta, setEditItemsCuenta] = useState<CuentaCalc | null>(null);
   const [editItemsDraft, setEditItemsDraft] = useState<DraftItemCxp[]>([]);
@@ -966,6 +969,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         item_id: (it as any).item_id ?? it.product_id ?? null,
         supplier_id: it.supplier_id ?? null,
         supplier_name: it.supplier_name ?? null,
+        orig: it,
       }))
     );
     setEditItemsMotivo('');
@@ -978,7 +982,9 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         const qVal = parseNum(l.qty);
         const pVal = parseNum(l.unitUsd);
         const unitUsd = pVal > 0 ? pVal : 0;
+        const orig = l.orig || null;
         return {
+          ...(orig || {}),
           product_id: l.item_id ?? null,
           name: l.name.trim(),
           qty: qVal,
@@ -992,6 +998,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           exento: Boolean(l.exento),
           supplier_id: l.supplier_id ?? editItemsCuenta.supplier_id ?? null,
           supplier_name: l.supplier_name ?? editItemsCuenta.contraparte ?? null,
+          ...(editItemsCuenta.traza.reqVinculado?.status === 'recibido' ? { received: true } : {}),
         };
       })
       .filter((l) => l.name && l.qty > 0);
@@ -1045,43 +1052,63 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       // 1. Si hay requerimiento vinculado, actualizar primero inventory_requirements
       //    El trigger `trg_req_sync_compra` actualizará purchase_orders y cuentas.monto / concepto automáticamente.
       const reqId = editItemsCuenta.inventory_requirement_id || reqVinc?.id || null;
+      let tituloReqSync: string | null = nuevoConcepto;
       if (reqId) {
         const { data: rRow } = await supabase
           .from('inventory_requirements')
-          .select('id, observaciones')
+          .select('id, title, observaciones')
           .eq('id', reqId)
           .maybeSingle();
         const obsBase = rRow?.observaciones ?? reqVinc?.observaciones ?? null;
+        const tituloPrev = rRow?.title ?? reqVinc?.title ?? null;
+        tituloReqSync =
+          sincronizarTituloRequerimientoEditado({
+            tituloFormulario: tituloPrev,
+            tituloAnterior: tituloPrev,
+            itemsAntes,
+            itemsDespues: validos,
+          }) || nuevoConcepto;
         const obsConHist = anexarEventoHistorial(obsBase, eventoHist);
         const { error: errReq } = await supabase
           .from('inventory_requirements')
           .update({
             items: validos,
-            title: nuevoConcepto,
+            title: tituloReqSync,
             observaciones: obsConHist,
           })
           .eq('id', reqId);
         if (errReq) throw errReq;
       }
 
-      // 2. Actualizar la nota de la cuenta con el evento en el historial y monto con IVA
+      // 2. Actualizar la nota y concepto de la cuenta con el evento en el historial y monto con IVA
       const notaConHist = anexarEventoHistorial(
         inyectarIvaEnCuentaNota(editItemsCuenta.nota, alicuota),
         eventoHist
       );
-      const patchCuenta: Record<string, any> = {
+      const conceptoCtaSync = editItemsCuenta.inventory_requirement_id
+        ? sincronizarConceptoCuentaConRequerimiento({
+            conceptoActual: editItemsCuenta.concepto,
+            reqCode: editItemsCuenta.traza.reqCode,
+            tituloEfectivo: tituloReqSync,
+            items: validos,
+          })
+        : nuevoConcepto;
+      const patchCuentaBase: Record<string, any> = {
         nota: notaConHist,
+        concepto: conceptoCtaSync,
         alicuota_iva: alicuota,
-        monto: nuevoMontoTotal,
         updated_at: nowISO(),
       };
-      if (!editItemsCuenta.inventory_requirement_id) {
-        patchCuenta.concepto = nuevoConcepto;
-      }
-      const { error: errCta } = await supabase
+      let { error: errCta } = await supabase
         .from('cuentas')
-        .update(patchCuenta)
+        .update({ ...patchCuentaBase, monto: nuevoMontoTotal })
         .eq('id', editItemsCuenta.id);
+      if (errCta) {
+        ({ error: errCta } = await supabase
+          .from('cuentas')
+          .update(patchCuentaBase)
+          .eq('id', editItemsCuenta.id));
+      }
       if (errCta) throw errCta;
 
       // Si había orden de compra vinculada sin trigger directo, sincronizarla también

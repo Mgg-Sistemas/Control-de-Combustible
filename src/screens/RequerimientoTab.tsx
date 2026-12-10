@@ -126,6 +126,10 @@ import {
   esEntregaDirecta,
   extraerEntregaDirecta,
   inyectarEntregaDirectaEnObservaciones,
+  puedeEditarRequerimientoCompra,
+  preservarMarcasExpedienteAlEditarReq,
+  sincronizarTituloRequerimientoEditado,
+  sincronizarConceptoCuentaConRequerimiento,
   preservarMarcadoresSolicitudEnObservaciones,
   limpiarMarcadoresSolicitudDeTexto,
   calcularTotalesReqBs,
@@ -242,6 +246,7 @@ type ReqRow = {
   tasa_manual?: string;   // Texto editable cuando el usuario escribe la tasa del ítem directamente
   tasa_abierta?: boolean; // true cuando está desplegado el editor rápido de tasa del ítem
   presupuesto_original?: PresupuestoOriginalItem | null; // 26-nov-2026: histórico, nunca se pisa
+  orig?: RequirementLine | null; // Línea original al editar para no perder metadatos (received, equipo, etc.)
 };
 const REQ_STATUS: Record<string, { label: string; color: string; short: string }> = {
   pendiente: { label: '⏳ Pendiente', color: '#D97706', short: 'Pendiente' },
@@ -3154,6 +3159,11 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
         : (pBs > 0 ? Math.round(pBs * q * 100) / 100 : (rate && rate > 0 ? Math.round(totUsd * rate * 100) / 100 : 0));
 
       return {
+        ...(x.orig?.machinery_id ? { machinery_id: x.orig.machinery_id } : {}),
+        ...(x.orig?.vehicle_id ? { vehicle_id: x.orig.vehicle_id } : {}),
+        ...(x.orig?.machine_label ? { machine_label: x.orig.machine_label } : {}),
+        ...(x.orig?.sistema ? { sistema: x.orig.sistema } : {}),
+        ...(x.orig?.received ? { received: true } : {}),
         product_id: x.product_id,
         name: x.name.trim().toUpperCase(),
         unit: x.unit.trim().toUpperCase() || null,
@@ -3208,21 +3218,55 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     setBusy(true);
 
     const primerFmt = formatos[0] || null;
-    const reqAnterior = editId ? (allReqs || []).find((x) => x.id === editId) : null;
+    // Releer el requerimiento fresco de la base al editar para no pisar facturas, comprobantes
+    // ni entregas directas que otra persona haya subido mientras el modal estaba abierto.
+    let reqAnterior: InventoryRequirement | null = editId ? ((allReqs || []).find((x) => x.id === editId) ?? null) : null;
+    if (editId) {
+      try {
+        const { data: frescoReq } = await supabase
+          .from('inventory_requirements')
+          .select('*')
+          .eq('id', editId)
+          .maybeSingle();
+        if (frescoReq) reqAnterior = frescoReq as InventoryRequirement;
+      } catch {
+        // Respaldo a memoria si falla la lectura puntual
+      }
+    }
+    const itemsFinales: RequirementLine[] =
+      editId && reqAnterior?.status === 'recibido'
+        ? items.map((it) => ({ ...it, received: true }))
+        : items;
+
+    const tituloEfectivo =
+      editId && reqAnterior
+        ? sincronizarTituloRequerimientoEditado({
+            tituloFormulario: title,
+            tituloAnterior: reqAnterior.title,
+            itemsAntes: reqAnterior.items || [],
+            itemsDespues: itemsFinales,
+          })
+        : (title.trim() || null);
+
+    const respComprasEfectivo = respComprasNombre?.trim() || respComprasLibre.trim() || null;
     const obsBaseTexto = editId
       ? preservarMarcadoresSolicitudEnObservaciones(reqAnterior?.observaciones, observaciones.trim() || null)
       : (observaciones.trim() || null);
     let obsCompuesta = inyectarCondicionesPagoEnNota(obsBaseTexto, condicionesPago.trim() || null) ?? '';
     obsCompuesta = inyectarIvaEnCuentaNota(obsCompuesta, alicNum) ?? obsCompuesta;
-    obsCompuesta = inyectarResponsableCompras(
-      obsCompuesta,
-      respComprasNombre?.trim() || respComprasLibre.trim() || null,
-    ) ?? obsCompuesta;
+    obsCompuesta = inyectarResponsableCompras(obsCompuesta, respComprasEfectivo) ?? obsCompuesta;
+
+    const ahoraEdit = nowISO();
+    let eventoItemsHist: any = null;
+    let eventoCabHist: any = null;
+
     if (editId && reqAnterior) {
       const facPrev = extraerFactura(reqAnterior);
       if (facPrev) obsCompuesta = inyectarFacturaEnObservaciones(obsCompuesta, facPrev);
       const recPrev = extraerReciboPago(reqAnterior);
       if (recPrev) obsCompuesta = inyectarReciboPagoEnObservaciones(obsCompuesta, recPrev);
+      const edPrev = extraerEntregaDirecta(reqAnterior);
+      if (edPrev) obsCompuesta = inyectarEntregaDirectaEnObservaciones(obsCompuesta, edPrev);
       const despPrev = extraerDespacho(reqAnterior);
       if (despPrev && despPrev.estado === 'retirado') obsCompuesta = inyectarDespachoEnObservaciones(obsCompuesta, despPrev);
       const apPrev = extraerAprobacionCxp(reqAnterior.observaciones);
@@ -3230,22 +3274,30 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       const cotPrev = extraerCotizacionesDeTexto(reqAnterior.observaciones);
       if (cotPrev.length > 0) obsCompuesta = empaquetarCotizacionesEnTexto(obsCompuesta, cotPrev);
       obsCompuesta = preservarHistorialYEnvioEnTexto(reqAnterior.observaciones, obsCompuesta) ?? obsCompuesta;
+      obsCompuesta = preservarMarcasExpedienteAlEditarReq(reqAnterior.observaciones, obsCompuesta);
 
-      const autorEdicion = await perfilNombre();
+      const autorEdicion =
+        (await perfilNombre()) ||
+        miPerfil?.full_name ||
+        fullName ||
+        session?.user?.email ||
+        'Compras';
       const diffItems = calcularDiffItemsCompra({
         itemsAntes: reqAnterior.items || [],
-        itemsDespues: items,
+        itemsDespues: itemsFinales,
         autor: autorEdicion,
         modulo: 'Requerimientos',
         ivaAntes: resolverAlicuotaIvaRequerimiento(reqAnterior),
         ivaDespues: alicNum,
       });
       if (diffItems.hayCambios) {
-        obsCompuesta = anexarEventoHistorial(obsCompuesta, {
+        eventoItemsHist = {
+          id: `ev-req-items-${Date.now()}`,
+          at: ahoraEdit,
           by: autorEdicion,
           byId: uid,
-          modulo: 'Requerimientos',
-          tipo: 'items_modificados',
+          modulo: 'Requerimientos' as const,
+          tipo: 'items_modificados' as const,
           titulo: 'Modificación de ítems / precios en Requerimiento',
           detalle: diffItems.resumenDetalle,
           montoAntesUsd: diffItems.montoAntesUsd,
@@ -3253,9 +3305,10 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
           cambiosItems: diffItems.cambiosItems,
           reqId: reqAnterior.id,
           reqCode: reqAnterior.code,
-        });
+        };
+        obsCompuesta = anexarEventoHistorial(obsCompuesta, eventoItemsHist);
       }
-      // 📜 31-oct-2026: cambios de cabecera (título, nota, empresa, proveedor…) también quedan en el
+      // 📜 31-oct-2026: cambios de cabecera (título, motivo/nota, empresa, proveedor…) también quedan en el
       //    Histórico; antes solo se anotaba cuando cambiaban los renglones.
       const provNombreDe = (id?: string | null) => (id ? suppliers.find((sp) => sp.id === id)?.name || '' : '');
       const empReqAntes = resolverEmpresaRequerimiento(reqAnterior, companies);
@@ -3263,27 +3316,49 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       const empNombreDespues = companyId
         ? companies.find((c) => c.id === companyId)?.name || 'Empresa'
         : 'Sin empresa asignada';
+      const equipoTextoDe = (tipoDest?: string | null, maqId?: string | null, vehId?: string | null) => {
+        if (tipoDest === 'maquinaria' && maqId) {
+          const m = machines.find((x) => x.id === maqId);
+          return m ? etiquetaMaquinariaConPlaca(m) : 'Maquinaria';
+        }
+        if (tipoDest === 'vehiculo' && vehId) {
+          const v = vehicles.find((x) => x.id === vehId);
+          return v ? etiquetaVehiculoConPlaca(v) : 'Vehículo';
+        }
+        return tipoDest || '';
+      };
+      const tituloCompararAntes = reqAnterior.title;
+      const tituloCompararDespues =
+        title.trim() !== String(reqAnterior.title ?? '').trim() ? title : (tituloEfectivo ?? '');
       const cambiosCab = resumirCambiosCabeceraCompra([
         { etiqueta: 'Empresa', antes: empNombreAntes, despues: empNombreDespues },
-        { etiqueta: 'Título', antes: reqAnterior.title, despues: title },
-        { etiqueta: 'Nota', antes: reqAnterior.note, despues: note },
-        { etiqueta: 'Proveedor', antes: provNombreDe(reqAnterior.supplier_id), despues: provNombreDe(supplierId || items.find((it) => it.supplier_id)?.supplier_id || null) },
+        { etiqueta: 'Título', antes: tituloCompararAntes, despues: tituloCompararDespues },
+        { etiqueta: 'Motivo / Nota', antes: limpiarBoilerplateNotaSolicitud(reqAnterior.note), despues: limpiarBoilerplateNotaSolicitud(note) },
+        { etiqueta: 'Proveedor', antes: provNombreDe(reqAnterior.supplier_id), despues: provNombreDe(supplierId || itemsFinales.find((it) => it.supplier_id)?.supplier_id || null) },
         { etiqueta: 'Empresa pagadora', antes: reqAnterior.empresa_pagadora_nombre, despues: empresaPagadoraNombre },
         { etiqueta: 'Solicitante', antes: reqAnterior.solicitante_nombre, despues: solicitante.nombre },
         { etiqueta: 'Autorizado por', antes: reqAnterior.autorizado_nombre, despues: autorizado.nombre },
         { etiqueta: 'Responsable', antes: reqAnterior.responsable_nombre, despues: respNombre },
+        { etiqueta: 'Responsable Compras', antes: extraerResponsableCompras(reqAnterior.observaciones), despues: respComprasEfectivo },
         { etiqueta: 'Motorizado / Comprador', antes: reqAnterior.motorizado_nombre, despues: motoNombre },
         { etiqueta: 'Prioridad', antes: (reqAnterior as any).prioridad || 'normal', despues: prioridadReq || 'normal' },
+        {
+          etiqueta: 'Destino / Equipo',
+          antes: equipoTextoDe(reqAnterior.destino_tipo, reqAnterior.machinery_id, reqAnterior.vehicle_id),
+          despues: equipoTextoDe(destino, destino === 'maquinaria' ? reqMachineryId : null, destino === 'vehiculo' ? reqVehicleId : null),
+        },
         { etiqueta: 'Área', antes: reqAnterior.area, despues: area },
         { etiqueta: 'Condiciones de pago', antes: extraerCondicionesPago(reqAnterior.observaciones), despues: condicionesPago },
         { etiqueta: 'Observaciones', antes: limpiarObservacionesUsuario(reqAnterior.observaciones), despues: observaciones },
       ]);
       if (cambiosCab.length > 0) {
-        obsCompuesta = anexarEventoHistorial(obsCompuesta, {
+        eventoCabHist = {
+          id: `ev-req-cab-${Date.now() + 1}`,
+          at: ahoraEdit,
           by: autorEdicion,
           byId: uid,
-          modulo: 'Requerimientos',
-          tipo: 'solicitud_editada',
+          modulo: 'Requerimientos' as const,
+          tipo: 'solicitud_editada' as const,
           titulo: cambiosCab.some((c) => c.startsWith('Empresa:') && c.includes('Sin empresa asignada'))
             ? 'Empresa quitada del requerimiento'
             : cambiosCab.some((c) => c.startsWith('Empresa:'))
@@ -3292,7 +3367,8 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
           detalle: `${autorEdicion || 'Compras'} desde Requerimientos: ${cambiosCab.join(' · ')}`,
           reqId: reqAnterior.id,
           reqCode: reqAnterior.code,
-        });
+        };
+        obsCompuesta = anexarEventoHistorial(obsCompuesta, eventoCabHist);
       }
     }
     const conFormatos = empaquetarFormatosEnObservaciones(obsCompuesta, formatos);
@@ -3327,13 +3403,13 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       }
       return '';
     };
-    const supplierIdEfectivo = supplierId || items.find((it) => it.supplier_id)?.supplier_id || null;
+    const supplierIdEfectivo = supplierId || itemsFinales.find((it) => it.supplier_id)?.supplier_id || null;
     if (editId) {
       const base = {
-        title: title.trim() || null, note: note.trim() || null, company_id: companyId, supplier_id: supplierIdEfectivo,
+        title: tituloEfectivo, note: note.trim() || null, company_id: companyId, supplier_id: supplierIdEfectivo,
         empresa_pagadora_id: empresaPagadoraId, empresa_pagadora_nombre: empresaPagadoraNombre,
         iva_alicuota: alicNum,
-        items, ...adj
+        items: itemsFinales, ...adj
       };
       // 👤 Solicitante, autorizado, destino, área y observaciones (20-oct-2026).
       const conResp = { ...base, responsable_id: respId, responsable_nombre: respNombre };
@@ -3344,68 +3420,119 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       };
       let respGuardado = true;
       let nuevosGuardados = true;
-      let { error } = await supabase.from('inventory_requirements').update({ ...conResp, ...nuevos, ...equipoReqPatch }).eq('id', editId);
+      let { data: upReqRows, error } = await supabase.from('inventory_requirements').update({ ...conResp, ...nuevos, ...equipoReqPatch }).eq('id', editId).select('id');
       if (error && /(machinery_id|vehicle_id)/i.test(error.message)) {
-        ({ error } = await supabase.from('inventory_requirements').update({ ...conResp, ...nuevos }).eq('id', editId));
+        ({ data: upReqRows, error } = await supabase.from('inventory_requirements').update({ ...conResp, ...nuevos }).eq('id', editId).select('id'));
       }
       // Si el SQL de iva_alicuota aún no se corrió, reintenta sin ella
       if (error && /iva_alicuota/i.test(error.message)) {
         delete (conResp as any).iva_alicuota;
         delete (base as any).iva_alicuota;
-        ({ error } = await supabase.from('inventory_requirements').update({ ...conResp, ...nuevos }).eq('id', editId));
+        ({ data: upReqRows, error } = await supabase.from('inventory_requirements').update({ ...conResp, ...nuevos }).eq('id', editId).select('id'));
       }
       // Si el SQL de empresa pagadora aún no se corrió, reintenta sin ella
       if (error && /empresa_pagadora/i.test(error.message)) {
         delete (conResp as any).empresa_pagadora_id;
         delete (conResp as any).empresa_pagadora_nombre;
-        ({ error } = await supabase.from('inventory_requirements').update({ ...conResp, ...nuevos }).eq('id', editId));
+        ({ data: upReqRows, error } = await supabase.from('inventory_requirements').update({ ...conResp, ...nuevos }).eq('id', editId).select('id'));
       }
       // Si el SQL del 20-oct todavía no se corrió, se guarda SIN esos campos en vez
       // de perder la edición entera (mismo trato que tuvo el responsable el 17-oct).
       if (error && faltaColumnaNueva(error.message)) {
         nuevosGuardados = false;
-        ({ error } = await supabase.from('inventory_requirements').update(conResp).eq('id', editId));
+        ({ data: upReqRows, error } = await supabase.from('inventory_requirements').update(conResp).eq('id', editId).select('id'));
       }
       if (error && faltaColResp(error.message)) {
         respGuardado = false;
-        ({ error } = await supabase.from('inventory_requirements').update(base).eq('id', editId));
+        ({ data: upReqRows, error } = await supabase.from('inventory_requirements').update(base).eq('id', editId).select('id'));
       }
-      // Sincronizar condiciones de pago, empresa, IVA e historial hacia la cuenta por pagar vinculada (si existe)
-      try {
-        const montoEditConIva = calcularTotalReqUsd(items, rate, alicNum);
-        const { data: cxpRows } = await supabase
-          .from('cuentas')
-          .select('id, nota')
-          .or(`inventory_requirement_id.eq.${editId},order_id.eq.${editId}`);
-        if (cxpRows && cxpRows.length > 0) {
-          const compObj = companyId ? companies.find((c) => c.id === companyId) : null;
-          for (const cxp of cxpRows) {
-            let nuevaNotaCxp = inyectarCondicionesPagoEnNota(cxp.nota, condicionesPago.trim() || null);
-            nuevaNotaCxp = inyectarIvaEnCuentaNota(nuevaNotaCxp, alicNum);
-            nuevaNotaCxp = inyectarEmpresaEnNota(nuevaNotaCxp, companyId, compObj?.name || null);
-            nuevaNotaCxp = preservarHistorialYEnvioEnTexto(obsCompuesta, nuevaNotaCxp);
-            const patchCxpEdit: Record<string, any> = {
-              nota: nuevaNotaCxp,
-              alicuota_iva: alicNum,
-              machinery_id: destino === 'maquinaria' ? reqMachineryId : null,
-              vehicle_id: destino === 'vehiculo' ? reqVehicleId : null,
-              updated_at: nowISO(),
-            };
-            if (montoEditConIva > 0) patchCxpEdit.monto = montoEditConIva;
-            await supabase.from('cuentas').update(patchCxpEdit).eq('id', cxp.id);
-          }
-          refetchCuentas();
-        }
-      } catch { }
+      if (!error && (!upReqRows || upReqRows.length === 0)) {
+        setBusy(false);
+        const msgRls = 'No se guardaron los cambios: tu usuario no tiene permiso de escritura sobre este requerimiento.';
+        setFormErr(msgRls);
+        return toast.error(msgRls);
+      }
       if (error) {
         setBusy(false);
         const esTriggerIva = /record\s+"new"\s+has\s+no\s+field\s+"iva_alicuota"/i.test(error.message);
         const msgError = esTriggerIva
-          ? 'Falta agregar la columna iva_alicuota en inventory_requirements en Supabase: ALTER TABLE public.inventory_requirements ADD COLUMN IF NOT EXISTS iva_alicuota numeric(5,2) DEFAULT 16; (La cuenta por pagar vinculada sí se actualizó con el IVA).'
+          ? 'Falta agregar la columna iva_alicuota en inventory_requirements en Supabase: ALTER TABLE public.inventory_requirements ADD COLUMN IF NOT EXISTS iva_alicuota numeric(5,2) DEFAULT 16;'
           : error.message;
         setFormErr(msgError);
         return toast.error(msgError);
       }
+      // 🔗 Sincronizar descripción/concepto, monto, proveedor, condiciones de pago, empresa, IVA e historial
+      //    hacia la cuenta por pagar vinculada en Por Pagar (sin borrar facturas ni comprobantes ya cargados).
+      try {
+        const montoEditConIva = calcularTotalReqUsd(itemsFinales, rate, alicNum);
+        const { data: cxpRows } = await supabase
+          .from('cuentas')
+          .select('id, nota, concepto, estado, supplier_id')
+          .or(`inventory_requirement_id.eq.${editId},order_id.eq.${editId}`);
+        if (cxpRows && cxpRows.length > 0) {
+          const empCxpId = empresaPagadoraId || companyId || null;
+          const empCxpNombre =
+            empresaPagadoraNombre ||
+            (empCxpId ? companies.find((c) => c.id === empCxpId)?.name || null : null);
+          for (const cxp of cxpRows as any[]) {
+            let nuevaNotaCxp = inyectarCondicionesPagoEnNota(cxp.nota, condicionesPago.trim() || null);
+            nuevaNotaCxp = inyectarIvaEnCuentaNota(nuevaNotaCxp, alicNum);
+            nuevaNotaCxp = inyectarEmpresaEnNota(nuevaNotaCxp, empCxpId, empCxpNombre);
+            nuevaNotaCxp = preservarHistorialYEnvioEnTexto(obsCompuesta, nuevaNotaCxp);
+            if (eventoItemsHist) {
+              nuevaNotaCxp = anexarEventoHistorial(nuevaNotaCxp, { ...eventoItemsHist, cuentaId: cxp.id });
+            }
+            if (eventoCabHist) {
+              nuevaNotaCxp = anexarEventoHistorial(nuevaNotaCxp, { ...eventoCabHist, cuentaId: cxp.id });
+            }
+            const nuevoConceptoCxp = sincronizarConceptoCuentaConRequerimiento({
+              conceptoActual: cxp.concepto,
+              reqCode: reqAnterior?.code,
+              tituloEfectivo,
+              items: itemsFinales,
+            });
+            const patchCxpBase: Record<string, any> = {
+              nota: nuevaNotaCxp,
+              concepto: nuevoConceptoCxp,
+              alicuota_iva: alicNum,
+              machinery_id: destino === 'maquinaria' ? reqMachineryId : null,
+              vehicle_id: destino === 'vehiculo' ? reqVehicleId : null,
+              updated_at: ahoraEdit,
+            };
+            const patchCxpFull: Record<string, any> = {
+              ...patchCxpBase,
+              ...(montoEditConIva > 0 ? { monto: montoEditConIva } : {}),
+              ...(supplierIdEfectivo && cxp.estado !== 'pagada' ? { supplier_id: supplierIdEfectivo } : {}),
+            };
+            const { error: cxpErr } = await supabase.from('cuentas').update(patchCxpFull).eq('id', cxp.id);
+            if (cxpErr) {
+              // Si trg_cxp_req_guardia protege monto o proveedor en cuentas atadas/pagadas,
+              // guardar igualmente concepto, nota con histórico, IVA y destino.
+              await supabase.from('cuentas').update(patchCxpBase).eq('id', cxp.id);
+            }
+          }
+          refetchCuentas();
+        }
+        // Sincronizar también la orden de compra espejo si existe (sin romper órdenes cerradas)
+        await supabase
+          .from('purchase_orders')
+          .update({
+            items: itemsFinales.map((it) => ({
+              description: it.name,
+              qty: it.qty,
+              unit: it.unit,
+              price: Number(it.price_usd ?? it.est_price) || 0,
+              item_id: it.product_id,
+              exento: Boolean(it.exento),
+              image_url: it.image_url || null,
+            })),
+            ...(montoEditConIva > 0 ? { total: montoEditConIva } : {}),
+            ...(supplierIdEfectivo ? { supplier_id: supplierIdEfectivo } : {}),
+            company_id: companyId,
+            note: note.trim() || null,
+          })
+          .eq('inventory_requirement_id', editId);
+      } catch { }
       const extrasFalta = [await guardarExtras(editId, extrasAntes), await guardarPlanForm(editId)].filter(Boolean).join(' ni ');
       setBusy(false);
       setCreateOpen(false); limpiarForm();
@@ -3414,7 +3541,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
         .filter(Boolean).join(' ni ');
       toast.success(faltas
         ? `Requerimiento actualizado (no se guardó ${faltas}: falta correr el SQL).`
-        : 'Requerimiento actualizado.');
+        : 'Requerimiento actualizado y sincronizado con Por Pagar.');
       return;
     }
     // CREAR: código correlativo (REQ-000N). Se lee el máximo actual; si la lectura
@@ -3593,6 +3720,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
         tasa_propia: !bsHoy && tieneTasaPropia ? tasaImpl : undefined,
         tasa_manual: !bsHoy && tieneTasaPropia ? fmtClean(tasaImpl) : undefined,
         presupuesto_original: presupuestoOriginal,
+        orig: it,
         presupuestos: Array.isArray(it.cotizaciones) ? it.cotizaciones.map((c: any, ci: number) => {
           const cUnitUsd = Number(c.precio_usd ?? c.price ?? 0);
           const cUnitBs = Number(c.precio_bs && Number(c.precio_bs) > 0 ? c.precio_bs : (rate && rate > 0 ? Math.round(cUnitUsd * rate * 100) / 100 : 0));
@@ -6024,10 +6152,10 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                     <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12 }}>↩ Volver a pendiente</Text>
                                   </TouchableOpacity>
                                 ) : null}
-                                {/* Editar todo el requerimiento (no si ya se recibió en inventario). */}
-                                {canWrite && r.status !== 'recibido' ? (
-                                  <TouchableOpacity onPress={() => abrirEditar(r)} style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
-                                    <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>✏️ Editar</Text>
+                                {/* Editar todo el requerimiento (incluso con factura, comprobante o entrega directa cargada). */}
+                                {puedeEditarRequerimientoCompra(r, canWrite) ? (
+                                  <TouchableOpacity onPress={() => abrirEditar(r)} style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
+                                    <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>✏️ Editar</Text>
                                   </TouchableOpacity>
                                 ) : null}
                                 {/* Eliminar todo el requerimiento. */}
@@ -6103,6 +6231,26 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
         <Screen>
           <ScrollView keyboardShouldPersistTaps="handled">
             <SectionTitle>{editId ? 'Editar requerimiento' : 'Nuevo requerimiento'}</SectionTitle>
+            {editId ? (() => {
+              const reqEditRef = (allReqs || []).find((x) => x.id === editId);
+              if (!reqEditRef) return null;
+              const tieneFacEdit = resolverFacturaDeReqYCuenta(reqEditRef).tiene;
+              const tieneEdEdit = esEntregaDirecta(reqEditRef);
+              const tieneCxpEdit = cuentaPorReqId.has(reqEditRef.id) || reqEditRef.status === 'aprobado' || reqEditRef.status === 'esperando_recepcion' || (reqEditRef.status as string) === 'pagado';
+              const fueRecibidoAlmacen = reqEditRef.status === 'recibido' && !tieneEdEdit;
+              if (!tieneFacEdit && !tieneEdEdit && !tieneCxpEdit && !fueRecibidoAlmacen) return null;
+              return (
+                <Card style={{ backgroundColor: colors.infoSoftBg, borderColor: colors.infoSoftBorder, borderWidth: 1, marginBottom: spacing.xs }}>
+                  <Text style={{ color: colors.infoSoftText, fontWeight: '800', fontSize: 12.5 }}>
+                    🔗 Edición sincronizada con Por Pagar e Histórico ({reqEditRef.code || 'REQ'})
+                  </Text>
+                  <Text style={{ color: colors.text, fontSize: 11.5, marginTop: 2, lineHeight: 17 }}>
+                    Al guardar se actualizarán los ítems, cantidades, descripciones, proveedor y motivo en este requerimiento y en 💸 Por Pagar, dejando constancia en el 📜 Histórico de movimientos y conservando intactas las facturas, comprobantes o entrega directa ya cargados.
+                    {fueRecibidoAlmacen ? ' (Nota: las entradas previas de stock en almacén no se alteran).' : ''}
+                  </Text>
+                </Card>
+              );
+            })() : null}
             <Card>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Título (opcional)</Text>
               <TextInput value={title} onChangeText={setTitle} placeholder="EJ. REPUESTOS EXCAVADORA 320" placeholderTextColor={colors.muted} style={inp} />
@@ -6540,6 +6688,14 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                         <Text style={{ color: colors.brandContrast, fontWeight: '900', fontSize: 12 }}>{i + 1}</Text>
                       </View>
                       <Text style={{ color: x.product_id ? colors.muted : colors.success, fontSize: 11, fontWeight: '700' }}>{x.product_id ? 'Del inventario' : 'Producto NUEVO'}</Text>
+                      {x.product_id ? (
+                        <TouchableOpacity
+                          onPress={() => upd(x.key, 'product_id', null)}
+                          style={{ borderWidth: 1, borderColor: colors.brand, borderRadius: radius.pill, paddingHorizontal: 7, paddingVertical: 1, backgroundColor: colors.surfaceAlt }}
+                        >
+                          <Text style={{ color: colors.brandText, fontSize: 10.5, fontWeight: '800' }}>✏️ Editar nombre</Text>
+                        </TouchableOpacity>
+                      ) : null}
                     </View>
                     <TouchableOpacity onPress={() => rm(x.key)}><Text style={{ color: colors.danger, fontWeight: '800' }}>🗑 Quitar</Text></TouchableOpacity>
                   </View>

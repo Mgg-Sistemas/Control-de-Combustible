@@ -402,18 +402,30 @@ export function limpiarTextoCompraSinEtiquetas(texto?: string | null): string {
     .replace(/\[\[FORMATOS_ADJUNTOS:[\s\S]*?:FIN_FORMATOS\]\]/gi, '')
     .replace(/\[\[COTIZACIONES_COMPLETAS:[\s\S]*?:FIN_COTIZACIONES\]\]/gi, '')
     .replace(/\[RECIBO_PAGO:[^\]]*\]/gi, '')
+    .replace(/\[RECIBO PAGO:[^\]]*\]/gi, '')
     .replace(/\[FACTURA_CUENTA:[^\]]*\]/gi, '')
     .replace(/\[FACTURA_REQ:[^\]]*\]/gi, '')
+    .replace(/\[FACTURA PROVEEDOR:[^\]]*\]/gi, '')
+    .replace(/\[ENTREGA_DIRECTA:[^\]]*\]/gi, '')
+    .replace(/\[RECEPCIÓN ALMACÉN:[^\]]*\]/gi, '')
     .replace(/\[APROBADO_CXP:[^\]]*\]/gi, '')
+    .replace(/\[REVISION_CONTADO_CXP:[^\]]*\]/gi, '')
     .replace(/\[ENVIADO_CXP:[^\]]*\]/gi, '')
     .replace(/\[PRESUPUESTO_CUENTA:[^\]]*\]/gi, '')
     .replace(/\[IVA_CUENTA:[^\]]*\]/gi, '')
     .replace(/\[COMPROBANTE_ABONO:[^\]]*\]/gi, '')
     .replace(/\[EMPRESA:[^\]]*\]/gi, '')
     .replace(/\[SIN_EMPRESA_REQ\]/gi, '')
+    .replace(/\[ORIGEN:SOLICITUD\]/gi, '')
+    .replace(/\[CONVERTIDO_EN_REQ\]/gi, '')
     .replace(/\[CONVERTIDA_REQ\]/gi, '')
     .replace(/\[CONDICIONES_PAGO:[^\]]*\]/gi, '')
     .replace(/\[DESPACHO_ALMACEN:[^\]]*\]/gi, '')
+    .replace(/\[DESPACHO ALMACEN:[^\]]*\]/gi, '')
+    .replace(/\[DESTINO_MAQUINA:[^\]]*\]/gi, '')
+    .replace(/\[DESTINO_DETALLE:[^\]]*\]/gi, '')
+    .replace(/\[TIEMPO_ENTREGA:[^\]]*\]/gi, '')
+    .replace(/\[COMPRAS_RESPONSABLE:[^\]]*\]/gi, '')
     .replace(/\[PROVEEDOR SUGERIDO[^\]]*\]/gi, '')
     .replace(/Generada automáticamente desde Requerimiento REQ-\d+\. El monto se sincroniza con los ítems aprobados\.?/gi, '')
     .replace(/\s+/g, ' ')
@@ -737,13 +749,21 @@ export function calcularDiffItemsCompra(
       const qtyCambio = Math.abs(qA - qD) > 0.0001 || uA !== uD;
       const priceCambio = Math.abs(pA - pD) > 0.005 || Math.abs(subA - subD) > 0.005;
       const supCambio = normKey(itA.supplier_name) !== normKey(itD.supplier_name) && Boolean(itA.supplier_name || itD.supplier_name);
+      const notaCambio = normKey(itA.note) !== normKey(itD.note) && Boolean(textoCampoCabecera(itA.note) || textoCampoCabecera(itD.note));
+      const exentoCambio = Boolean(itA.exento) !== Boolean(itD.exento);
 
-      if (nombreCambio || qtyCambio || priceCambio || supCambio) {
+      if (nombreCambio || qtyCambio || priceCambio || supCambio || notaCambio || exentoCambio) {
         const partes: string[] = [];
         if (nombreCambio) partes.push(`nombre «${itA.name}» → «${itD.name}»`);
         if (qtyCambio) partes.push(`cantidad ${qA} ${uA} → ${qD} ${uD}`);
         if (priceCambio) partes.push(`precio ${fmtUsd(pA)} → ${fmtUsd(pD)} c/u (subtotal ${fmtUsd(subA)} → ${fmtUsd(subD)})`);
         if (supCambio) partes.push(`proveedor «${itA.supplier_name || 'Sin asignar'}» → «${itD.supplier_name || 'Sin asignar'}»`);
+        if (notaCambio) {
+          partes.push(
+            `descripción/nota «${recortarCampoCabecera(textoCampoCabecera(itA.note))}» → «${recortarCampoCabecera(textoCampoCabecera(itD.note))}»`,
+          );
+        }
+        if (exentoCambio) partes.push(itD.exento ? 'marcado Exento de IVA' : 'marcado Gravado con IVA');
 
         cambios.push({
           accion: 'modificado',
@@ -911,14 +931,20 @@ export function extraerDestinoDeRequerimiento(
   if (!r) return null;
   let dest = '';
   const despacho = extraerDespacho(r as InventoryRequirement);
+  const extraerDespuesDeUltimoPara = (txt: string): string => {
+    const idx = txt.toLowerCase().lastIndexOf(' para ');
+    if (idx >= 0) return txt.slice(idx + 6).trim();
+    if (txt.toLowerCase().startsWith('para ')) return txt.slice(5).trim();
+    return '';
+  };
   if (despacho?.maquinariaCodigo) {
     dest = `${despacho.maquinariaCodigo}${despacho.maquinariaPlaca ? ` [Placa: ${despacho.maquinariaPlaca}]` : ''}`;
-  } else if (r.title && r.title.includes('para ')) {
-    dest = r.title.split('para ').slice(1).join('para ').trim();
-  } else if (r.observaciones && r.observaciones.includes('para ')) {
+  } else if (r.title && /\bpara\s+/i.test(r.title)) {
+    dest = extraerDespuesDeUltimoPara(r.title);
+  } else if (r.observaciones && /\bpara\s+/i.test(r.observaciones)) {
     const primeraLinea = r.observaciones.split('\n')[0] || '';
-    if (primeraLinea.includes('para ')) {
-      dest = primeraLinea.split('para ').slice(1).join('para ').trim();
+    if (/\bpara\s+/i.test(primeraLinea)) {
+      dest = extraerDespuesDeUltimoPara(primeraLinea);
     }
   } else if (r.destino_tipo === 'maquinaria') {
     dest = 'Maquinaria';

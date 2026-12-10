@@ -573,6 +573,167 @@ export function esRequerimientoDespachado(r?: Partial<InventoryRequirement> | nu
   return /\[DESPACHO ALMACEN:\s*Estado:\s*retirado\b/i.test(obs);
 }
 
+/**
+ * Determina si el usuario con permiso de escritura en Compras puede abrir «✏️ Editar»
+ * sobre un requerimiento. Se permite en TODOS los estados (incluso con factura cargada,
+ * comprobante de pago, enviado a Por Pagar, entrega directa consumida o recibido) para
+ * poder corregir ítems, cantidades, descripciones, proveedor o motivo sin borrar ni rehacer.
+ */
+export function puedeEditarRequerimientoCompra(
+  r: Partial<InventoryRequirement> | null | undefined,
+  canWrite: boolean
+): boolean {
+  return Boolean(r && canWrite);
+}
+
+/**
+ * Preserva en `observaciones` todas las etiquetas de expediente que NO se editan en el
+ * formulario principal de «✏️ Editar requerimiento» (factura fiscal, comprobante/recibo,
+ * entrega directa en campo, despacho/recepción de almacén, aprobación CxP, envío CxP,
+ * proveedor sugerido, cotizaciones, origen de solicitud e historial), sin revivir marcas
+ * controladas explícitamente por el formulario (`[CONDICIONES_PAGO]`, `[COMPRAS_RESPONSABLE]`,
+ * `[IVA_CUENTA]`, `[[FORMATOS_ADJUNTOS]]`).
+ */
+export function preservarMarcasExpedienteAlEditarReq(
+  observacionesOriginal?: string | null,
+  observacionesCompuesta?: string | null
+): string {
+  const orig = String(observacionesOriginal ?? '');
+  let res = String(observacionesCompuesta ?? '').trim();
+
+  // Si la entrega directa existía en el original y no quedó en el texto compuesto, re-inyectarla intacta
+  const edOrig = extraerEntregaDirecta({ observaciones: orig });
+  if (edOrig && !esEntregaDirecta({ observaciones: res })) {
+    res = inyectarEntregaDirectaEnObservaciones(res, edOrig);
+  }
+
+  // Preservar cualquier otra marca interna del expediente que no sea controlada por el formulario
+  const esControladaPorFormulario = (marca: string): boolean =>
+    /^\[CONDICIONES_PAGO\b/i.test(marca) ||
+    /^\[COMPRAS_RESPONSABLE\b/i.test(marca) ||
+    /^\[IVA_CUENTA\b/i.test(marca) ||
+    /^\[\[FORMATOS_ADJUNTOS:/i.test(marca);
+
+  const yaTieneMismaClave = (texto: string, marca: string): boolean => {
+    if (texto.includes(marca)) return true;
+    const mBloque = marca.match(/^\[\[([A-Z_]+):/i);
+    if (mBloque) {
+      return new RegExp(`\\[\\[${mBloque[1]}:`, 'i').test(texto);
+    }
+    const mClave = marca.match(/^\[([A-ZÁÉÍÓÚÑ0-9_ ]+?)(?::|\])/i);
+    if (mClave) {
+      const claveEsc = mClave[1].trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`\\[${claveEsc}(?:\\s*:|\\])`, 'i').test(texto);
+    }
+    return false;
+  };
+
+  for (const marca of extraerTodasLasMarcas(orig)) {
+    if (esControladaPorFormulario(marca)) continue;
+    if (!yaTieneMismaClave(res, marca)) {
+      res = res ? `${res}\n${marca}` : marca;
+    }
+  }
+
+  return res.trim();
+}
+
+/**
+ * Si el usuario NO cambió manualmente el campo Título al editar un requerimiento, pero SÍ
+ * modificó los ítems (quitó, agregó o renombró renglones), actualiza automáticamente los
+ * títulos autogenerados («Pedido técnico: A, B, C para DESTINO» o «A (10 UND), B (1 UND)»)
+ * para que no sigan mencionando ítems eliminados ni en Requerimientos ni en Por Pagar.
+ * Si el usuario escribió un título propio o lo modificó a mano, respeta exactamente lo escrito.
+ */
+export function sincronizarTituloRequerimientoEditado(params: {
+  tituloFormulario?: string | null;
+  tituloAnterior?: string | null;
+  itemsAntes?: readonly RequirementLine[] | null;
+  itemsDespues?: readonly RequirementLine[] | null;
+}): string | null {
+  const formTrim = String(params.tituloFormulario ?? '').trim();
+  const antTrim = String(params.tituloAnterior ?? '').trim();
+  const antes = Array.isArray(params.itemsAntes) ? params.itemsAntes : [];
+  const despues = Array.isArray(params.itemsDespues) ? params.itemsDespues : [];
+
+  // Si el usuario editó manualmente el título en el formulario, manda lo que escribió
+  if (formTrim !== antTrim) {
+    return formTrim || null;
+  }
+  if (!antTrim || despues.length === 0) {
+    return formTrim || null;
+  }
+
+  const firmaItems = (arr: readonly RequirementLine[]) =>
+    arr.map((it) => `${String(it.name || '').trim().toUpperCase()}|${Number(it.qty) || 0}|${String(it.unit || 'UND').trim().toUpperCase()}`).join(';;');
+  if (firmaItems(antes) === firmaItems(despues)) {
+    return formTrim || null;
+  }
+
+  // Caso 1: «Pedido técnico: ITEM1, ITEM2 para DESTINO» (generado desde Pedir Material)
+  const mPedido = antTrim.match(/^(Pedido\s+t[eé]cnico:\s*)(.+)$/i);
+  if (mPedido) {
+    const prefijo = mPedido[1];
+    const resto = mPedido[2].trim();
+    const esTodoMayus = antTrim === antTrim.toUpperCase();
+    let sufijoPara = '';
+    const idxLastPara = resto.toLowerCase().lastIndexOf(' para ');
+    if (idxLastPara > 0) {
+      const candidatoCola = resto.slice(idxLastPara); // ej. " para CDT PLAYA ESCONDIDA"
+      const colaNorm = candidatoCola.trim().toLowerCase();
+      // Verificar que ese "para X" final no sea parte del nombre de ningún ítem (ej. "MESAS PARA EXTERIORES")
+      const esParteDeItem = [...antes, ...despues].some((it) =>
+        String(it.name || '').trim().toLowerCase().endsWith(colaNorm)
+      );
+      if (!esParteDeItem) {
+        sufijoPara = candidatoCola;
+      }
+    }
+    const listaNombres = despues.map((it) => String(it.name || '').trim()).filter(Boolean).join(', ');
+    if (!listaNombres) return formTrim || null;
+    const reconstruido = `${prefijo}${listaNombres}${sufijoPara}`.trim();
+    return esTodoMayus ? reconstruido.toUpperCase() : reconstruido;
+  }
+
+  // Caso 2: Lista «ITEM1 (10 UND), ITEM2 (1 UND)» (generada al modificar ítems desde Por Pagar)
+  const resumenAntes = antes
+    .map((it) => `${String(it.name || '').trim()} (${Number(it.qty) || 0} ${String(it.unit || 'und').trim()})`)
+    .join(', ');
+  if (resumenAntes && antTrim.toLowerCase() === resumenAntes.toLowerCase()) {
+    return despues
+      .map((it) => `${String(it.name || '').trim()} (${Number(it.qty) || 0} ${String(it.unit || 'UND').trim()})`)
+      .join(', ');
+  }
+
+  return formTrim || null;
+}
+
+/**
+ * Construye el `concepto` sincronizado para la Cuenta por Pagar (`public.cuentas`) vinculada
+ * a un requerimiento cuando se editan sus ítems o título, conservando el prefijo del flujo
+ * («Compra aprobada:», «Entrega directa en campo:», «Compra recibida en almacén:»).
+ */
+export function sincronizarConceptoCuentaConRequerimiento(params: {
+  conceptoActual?: string | null;
+  reqCode?: string | null;
+  tituloEfectivo?: string | null;
+  items?: readonly RequirementLine[] | null;
+}): string {
+  const actual = String(params.conceptoActual ?? '').trim();
+  const items = Array.isArray(params.items) ? params.items : [];
+  const resumenItems = items
+    .map((it) => `${String(it.name || '').trim()} (${Number(it.qty) || 0} ${String(it.unit || 'UND').trim()})`)
+    .filter(Boolean)
+    .join(', ');
+  const base = String(params.tituloEfectivo ?? '').trim() || resumenItems || String(params.reqCode ?? '').trim() || 'Requerimiento';
+
+  const mPrefijo = actual.match(/^(Entrega directa en campo|Compra recibida en almac[eé]n|Compra aprobada)\s*:\s*/i);
+  if (mPrefijo) {
+    return `${mPrefijo[1]}: ${base}`;
+  }
+  return base;
+}
+
 export interface InfoEstadoRequerimiento {
   codigo: CodigoEstadoDinamico;
   label: string;
