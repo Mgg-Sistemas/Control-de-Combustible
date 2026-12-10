@@ -182,13 +182,21 @@ export function TimelineExpedienteBox({
   eventos,
   defaultOpen = false,
   titulo,
+  onOpen,
+  cargandoExtra = false,
 }: {
   eventos: EventoHistorialCompra[];
   defaultOpen?: boolean;
   titulo?: string;
+  onOpen?: () => void;
+  cargandoExtra?: boolean;
 }) {
   const { colors } = useTheme();
   const [open, setOpen] = useState(defaultOpen);
+
+  useEffect(() => {
+    if (defaultOpen && onOpen) onOpen();
+  }, [defaultOpen]);
 
   if (!eventos || eventos.length === 0) return null;
 
@@ -216,7 +224,13 @@ export function TimelineExpedienteBox({
       }}
     >
       <TouchableOpacity
-        onPress={() => setOpen((v) => !v)}
+        onPress={() => {
+          setOpen((v) => {
+            const next = !v;
+            if (next && onOpen) onOpen();
+            return next;
+          });
+        }}
         activeOpacity={0.75}
         style={{
           flexDirection: 'row',
@@ -230,8 +244,13 @@ export function TimelineExpedienteBox({
       >
         <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
           <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 12 }}>
-            📜 Histórico de movimientos ({eventos.length})
+            {titulo || '📜 Histórico de movimientos'} ({eventos.length})
           </Text>
+          {cargandoExtra ? (
+            <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '700' }}>
+              ⏳ Verificando bitácora…
+            </Text>
+          ) : null}
           {modsCount > 0 ? (
             <View
               style={{

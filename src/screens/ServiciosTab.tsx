@@ -1911,7 +1911,7 @@ export function ServiciosTab({
                   })()}
                 </View>
               }
-              detail={
+              detail={() => (
                 <>
                   {(s.items || []).map((l, i) => {
                     const rubroIcon = l.tipo_gasto === 'repuesto' ? '🔩 Repuesto' : '👷 Mano de Obra';
@@ -2001,7 +2001,7 @@ export function ServiciosTab({
                     ) : null}
                   </View>
                 </>
-              }
+              )}
             />
           );
         };

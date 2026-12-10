@@ -35,65 +35,104 @@ export async function upsertRate(rate_date: string, rate: number, source: string
   await supabase.from('bcv_rates').upsert({ rate_date, rate, source }, { onConflict: 'rate_date' });
 }
 
+let cachedTasasHoy: { date: string; tasas: BcvTasaDiaria[] } | null = null;
+let inFlightTasasHoy: Promise<{ tasas: BcvTasaDiaria[]; error: string | null }> | null = null;
+let cachedRateHoy: BcvRate | null = null;
+let inFlightEnsureRate: Promise<BcvRate | null> | null = null;
+
 /**
  * 26-nov-2026: lee las 5 tasas del BCV guardadas para hoy. Si aún no están y
  * nadie fijó una tasa manual, manda a la función de la base a consultar el BCV.
  * Si falla, devuelve el error en texto para que la pantalla lo diga, sin inventar.
  */
-async function cargarTasasBcvHoy(): Promise<{ tasas: BcvTasaDiaria[]; error: string | null }> {
+async function cargarTasasBcvHoy(force = false): Promise<{ tasas: BcvTasaDiaria[]; error: string | null }> {
   const hoy = todayIsoVE();
-  const { data: manual, error: errManual } = await supabase
-    .from('bcv_rates').select('source').eq('rate_date', hoy).limit(1);
-  if (errManual) return { tasas: [], error: errManual.message };
-
-  const leer = () => supabase
-    .from('bcv_tasas_diarias')
-    .select('rate_date, moneda, tasa, fecha_valor, source')
-    .eq('rate_date', hoy)
-    .order('moneda');
-
-  let { data, error } = await leer();
-  if (!error && (!data || data.length === 0) && manual?.[0]?.source !== 'manual') {
-    const rpc = await supabase.rpc('actualizar_tasas_bcv');
-    if (rpc.error) return { tasas: [], error: rpc.error.message };
-    ({ data, error } = await leer());
+  if (!force && cachedTasasHoy && cachedTasasHoy.date === hoy && cachedTasasHoy.tasas.length > 0) {
+    return { tasas: cachedTasasHoy.tasas, error: null };
   }
-  if (error) return { tasas: [], error: error.message };
-  return { tasas: (data ?? []) as BcvTasaDiaria[], error: null };
+  if (!force && inFlightTasasHoy) return inFlightTasasHoy;
+
+  const p = (async () => {
+    const { data: manual, error: errManual } = await supabase
+      .from('bcv_rates').select('source').eq('rate_date', hoy).limit(1);
+    if (errManual) return { tasas: [], error: errManual.message };
+
+    const leer = () => supabase
+      .from('bcv_tasas_diarias')
+      .select('rate_date, moneda, tasa, fecha_valor, source')
+      .eq('rate_date', hoy)
+      .order('moneda');
+
+    let { data, error } = await leer();
+    if (!error && (!data || data.length === 0) && manual?.[0]?.source !== 'manual') {
+      const rpc = await supabase.rpc('actualizar_tasas_bcv');
+      if (rpc.error) return { tasas: [], error: rpc.error.message };
+      ({ data, error } = await leer());
+    }
+    if (error) return { tasas: [], error: error.message };
+    const list = (data ?? []) as BcvTasaDiaria[];
+    if (list.length > 0) cachedTasasHoy = { date: hoy, tasas: list };
+    return { tasas: list, error: null };
+  })().finally(() => {
+    inFlightTasasHoy = null;
+  });
+
+  inFlightTasasHoy = p;
+  return p;
 }
 
 /** Hook de las 5 tasas BCV del día, para mostrarlas como referencia. */
 export function useTasasBcv() {
-  const [tasas, setTasas] = useState<BcvTasaDiaria[]>([]);
-  const [loading, setLoading] = useState(true);
+  const hoy = todayIsoVE();
+  const inicial = cachedTasasHoy && cachedTasasHoy.date === hoy ? cachedTasasHoy.tasas : [];
+  const [tasas, setTasas] = useState<BcvTasaDiaria[]>(inicial);
+  const [loading, setLoading] = useState(inicial.length === 0);
   const [error, setError] = useState<string | null>(null);
 
-  const recargar = useCallback(async () => {
-    setLoading(true);
-    const r = await cargarTasasBcvHoy();
+  const recargar = useCallback(async (force = false) => {
+    if (tasas.length === 0) setLoading(true);
+    const r = await cargarTasasBcvHoy(force);
     setTasas(r.tasas);
     setError(r.error);
     setLoading(false);
   }, []);
 
-  useEffect(() => { void recargar(); }, [recargar]);
-  return { tasas, loading, error, recargar };
+  useEffect(() => { void recargar(false); }, [recargar]);
+  return { tasas, loading, error, recargar: () => recargar(true) };
 }
 
 /** Asegura la tasa de HOY: primero manda a sincronizar el BCV, y si no hay,
  *  usa la guardada / la API intermedia. Nunca deja de avisar si falló. */
-export async function ensureTodayRate(): Promise<BcvRate | null> {
+export async function ensureTodayRate(force = false): Promise<BcvRate | null> {
   const today = todayIsoVE();
-  await cargarTasasBcvHoy();
-  const { data } = await supabase.from('bcv_rates').select('rate_date, rate, source').eq('rate_date', today).limit(1);
-  if (data && data[0]) return data[0] as BcvRate;
-  try {
-    const rate = await fetchOfficialRate();
-    await upsertRate(today, rate, 'BCV');
-    return { rate_date: today, rate, source: 'BCV' };
-  } catch {
-    return await lastStoredRate(); // sin conexión: usa la última conocida
+  if (!force && cachedRateHoy && cachedRateHoy.rate_date === today && Number(cachedRateHoy.rate) > 0) {
+    return cachedRateHoy;
   }
+  if (!force && inFlightEnsureRate) return inFlightEnsureRate;
+
+  const p = (async () => {
+    await cargarTasasBcvHoy(force);
+    const { data } = await supabase.from('bcv_rates').select('rate_date, rate, source').eq('rate_date', today).limit(1);
+    if (data && data[0]) {
+      cachedRateHoy = data[0] as BcvRate;
+      return cachedRateHoy;
+    }
+    try {
+      const rate = await fetchOfficialRate();
+      await upsertRate(today, rate, 'BCV');
+      cachedRateHoy = { rate_date: today, rate, source: 'BCV' };
+      return cachedRateHoy;
+    } catch {
+      const last = await lastStoredRate(); // sin conexión: usa la última conocida
+      if (last) cachedRateHoy = last;
+      return last;
+    }
+  })().finally(() => {
+    inFlightEnsureRate = null;
+  });
+
+  inFlightEnsureRate = p;
+  return p;
 }
 
 // ── Conversión y formato ─────────────────────────────────────────────────────
@@ -105,6 +144,7 @@ export const fmtBs = (n: number) => `Bs ${(Math.round((Number(n) || 0) * 100) / 
 type BcvListener = (r: BcvRate) => void;
 const bcvListeners = new Set<BcvListener>();
 function notifyBcvListeners(r: BcvRate) {
+  cachedRateHoy = r;
   bcvListeners.forEach((fn) => {
     try { fn(r); } catch {}
   });
@@ -137,10 +177,12 @@ export async function refreshBcvRate(): Promise<{ rate: number | null; date: str
 
 /** Hook: tasa del día (auto) con opción de refrescar y de fijarla a mano. */
 export function useBcvRate() {
-  const [rate, setRate] = useState<number | null>(null);
-  const [date, setDate] = useState<string | null>(null);
-  const [source, setSource] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const hoy = todayIsoVE();
+  const ini = cachedRateHoy && cachedRateHoy.rate_date === hoy ? cachedRateHoy : null;
+  const [rate, setRate] = useState<number | null>(ini ? Number(ini.rate) : null);
+  const [date, setDate] = useState<string | null>(ini ? ini.rate_date : null);
+  const [source, setSource] = useState<string | null>(ini ? ini.source : null);
+  const [loading, setLoading] = useState(!ini);
 
   useEffect(() => {
     let alive = true;

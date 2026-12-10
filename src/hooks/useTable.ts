@@ -1,6 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { subscribeRealtime } from '../lib/realtimeBus';
+import {
+  buildTableCacheKey,
+  dedupeInFlightTableFetch,
+  getCachedTableRows,
+  setCachedTableRows,
+} from '../lib/tableCache';
 
 // PostgREST/Supabase corta cada respuesta en ~1000 filas por defecto. Sin paginar,
 // las tablas grandes (machine_rounds, attendance, staff_payments, etc.) se leían
@@ -23,13 +29,17 @@ export function useTable<T = any>(
   // alfabético salvo que la pantalla pida explícitamente lo contrario (p. ej. los
   // logs cronológicos usan `ascending: false` para mostrar lo más reciente primero).
   const { select = '*', orderBy, ascending = true, realtimeFrom, enabled = true } = opts;
-  const [data, setData] = useState<T[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cacheKey = useMemo(
+    () => buildTableCacheKey(table, { select, orderBy, ascending }),
+    [table, select, orderBy, ascending],
+  );
+  const [data, setData] = useState<T[]>(() => (enabled ? getCachedTableRows<T>(cacheKey) ?? [] : []));
+  const [loading, setLoading] = useState(() => (enabled ? getCachedTableRows<T>(cacheKey) === null : false));
   const [error, setError] = useState<string | null>(null);
   const lastFetchAt = useRef(0);
 
-  // `silent`: recarga SIN mostrar "Cargando…" (para refrescos en tiempo real y tras
-  //  guardar). Evita que la lista parpadee/re-renderice en cada cambio → app más fluida.
+  // `silent`: recarga SIN mostrar "Cargando…" (para refrescos en tiempo real, tras
+  //  guardar o cuando ya tenemos datos en caché al cambiar de pestaña).
   const fetch = useCallback(async (silent = false) => {
     if (!enabled) {
       setData([]);
@@ -42,33 +52,42 @@ export function useTable<T = any>(
       setError('Supabase no está configurado.');
       return;
     }
+    const cachedNow = getCachedTableRows<T>(cacheKey);
+    if (cachedNow !== null && data.length === 0 && cachedNow.length > 0) {
+      setData(cachedNow);
+    }
+    const effectiveSilent = silent || cachedNow !== null;
     lastFetchAt.current = Date.now();
-    if (!silent) setLoading(true);
+    if (!effectiveSilent) setLoading(true);
     // Paginado con .range(): un solo request de Supabase corta en ~1000 filas, así
     // que encadenamos requests hasta que una página vuelva incompleta (o hasta el
     // tope de seguridad MAX_ROWS). Se agrega 'id' como orden secundario estable
     // (salvo que ya sea el orden pedido) para que el rango no salte/duplique filas
     // entre páginas — mismo patrón que `selectAllRows` en `src/lib/supabase.ts`.
-    const rows: any[] = [];
-    let fetchError: { message: string } | null = null;
-    for (let from = 0; from < MAX_ROWS; from += PAGE_SIZE) {
-      let query = supabase.from(table).select(select);
-      if (orderBy) query = query.order(orderBy, { ascending });
-      if (orderBy !== 'id') query = query.order('id', { ascending: true });
-      query = query.range(from, from + PAGE_SIZE - 1);
-      const { data: page, error } = await query;
-      if (error) { fetchError = error; break; }
-      const pageRows = page ?? [];
-      rows.push(...pageRows);
-      if (pageRows.length < PAGE_SIZE) break;
-    }
+    const { rows, fetchError } = await dedupeInFlightTableFetch(cacheKey, async () => {
+      const acc: any[] = [];
+      let errObj: { message: string } | null = null;
+      for (let from = 0; from < MAX_ROWS; from += PAGE_SIZE) {
+        let query = supabase.from(table).select(select);
+        if (orderBy) query = query.order(orderBy, { ascending });
+        if (orderBy !== 'id') query = query.order('id', { ascending: true });
+        query = query.range(from, from + PAGE_SIZE - 1);
+        const { data: page, error: qErr } = await query;
+        if (qErr) { errObj = qErr; break; }
+        const pageRows = page ?? [];
+        acc.push(...pageRows);
+        if (pageRows.length < PAGE_SIZE) break;
+      }
+      return { rows: acc, fetchError: errObj };
+    });
     if (fetchError) setError(fetchError.message);
     else {
+      setCachedTableRows(cacheKey, rows);
       setData(rows as T[]);
       setError(null);
     }
-    if (!silent) setLoading(false);
-  }, [table, select, orderBy, ascending, enabled]);
+    setLoading(false);
+  }, [table, select, orderBy, ascending, enabled, cacheKey]);
 
   useEffect(() => {
     fetch(); // primera carga: sí muestra "Cargando…"

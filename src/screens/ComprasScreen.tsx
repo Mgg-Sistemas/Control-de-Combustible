@@ -3056,8 +3056,8 @@ export default function ComprasScreen() {
           <ProveedoresTab canWrite={canWrite} />
         )}
       </View>
-      <ReporteComprasModal visible={modalReporte} onClose={() => setModalReporte(false)} />
-      <InteligenciaFlotaModal visible={modalInteligenciaFlota} onClose={() => setModalInteligenciaFlota(false)} />
+      {modalReporte ? <ReporteComprasModal visible={modalReporte} onClose={() => setModalReporte(false)} /> : null}
+      {modalInteligenciaFlota ? <InteligenciaFlotaModal visible={modalInteligenciaFlota} onClose={() => setModalInteligenciaFlota(false)} /> : null}
     </View>
   );
 }

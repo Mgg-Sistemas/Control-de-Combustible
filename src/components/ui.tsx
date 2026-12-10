@@ -241,7 +241,7 @@ export function ExpandableCard({
   style,
 }: {
   summary: React.ReactNode;
-  detail?: React.ReactNode;
+  detail?: React.ReactNode | (() => React.ReactNode);
   defaultOpen?: boolean;
   open?: boolean;
   onToggle?: () => void;
@@ -283,7 +283,7 @@ export function ExpandableCard({
       </TouchableOpacity>
       {hasDetail && open ? (
         <View style={{ marginTop: spacing.sm, paddingTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border, width: '100%', maxWidth: '100%', minWidth: 0 }}>
-          {detail}
+          {typeof detail === 'function' ? detail() : detail}
         </View>
       ) : null}
     </Card>

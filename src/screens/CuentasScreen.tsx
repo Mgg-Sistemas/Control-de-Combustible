@@ -16,7 +16,7 @@
 //
 // El módulo se llama 'cuentas' y NACE CERRADO: nadie lo ve hasta que un
 // administrador le dé el permiso desde Usuarios.
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, TouchableOpacity, TextInput, Modal, ScrollView, Linking } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Screen, Card, SectionTitle, EmptyState, ExpandableCard, SkeletonList } from '../components/ui';
@@ -596,28 +596,48 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     app_role_name?: string | null;
   }>>([]);
   const [auditLogsCompra, setAuditLogsCompra] = useState<AuditLog[]>([]);
+  const auditCargadosCxpRef = useRef<Set<string>>(new Set());
+  const [cargandoAuditCxpKey, setCargandoAuditCxpKey] = useState<string | null>(null);
+
+  const asegurarAuditLogsCxp = async (rowIds: (string | null | undefined)[], keyCard: string) => {
+    const pendientes = Array.from(
+      new Set(rowIds.filter((x): x is string => Boolean(x && !auditCargadosCxpRef.current.has(x)))),
+    );
+    if (pendientes.length === 0) return;
+    pendientes.forEach((id) => auditCargadosCxpRef.current.add(id));
+    setCargandoAuditCxpKey(keyCard);
+    try {
+      const { data: logs } = await supabase
+        .from('audit_log')
+        .select('id, at, user_id, user_name, action, table_name, row_id, changes')
+        .in('row_id', pendientes)
+        .order('at', { ascending: true })
+        .limit(300);
+      if (Array.isArray(logs) && logs.length > 0) {
+        setAuditLogsCompra((prev) => {
+          const vistos = new Set(prev.map((x) => x.id));
+          const nuevos = (logs as AuditLog[]).filter((x) => !vistos.has(x.id));
+          return nuevos.length > 0 ? [...prev, ...nuevos] : prev;
+        });
+      }
+    } catch {
+      pendientes.forEach((id) => auditCargadosCxpRef.current.delete(id));
+    } finally {
+      setCargandoAuditCxpKey((cur) => (cur === keyCard ? null : cur));
+    }
+  };
 
   useEffect(() => {
     if (tipo !== 'por_pagar') return;
     let cancel = false;
     (async () => {
       try {
-        const [{ data: profs }, { data: ft }, { data: tasasHist }, { data: logsAudit }] = await Promise.all([
+        const [{ data: profs }, { data: ft }, { data: tasasHist }] = await Promise.all([
           supabase.from('profiles').select('id, full_name, username, cedula, role, app_role:app_role_id(name)'),
           supabase.from('feature_toggles').select('key, enabled, extra_user_ids').eq('key', 'compras_req_aprobacion').maybeSingle(),
           supabase.from('bcv_rates').select('rate_date, rate').order('rate_date', { ascending: false }).limit(180),
-          supabase
-            .from('audit_log')
-            .select('id, at, user_id, user_name, action, table_name, row_id, changes')
-            .in('table_name', ['inventory_requirements', 'cuentas', 'cuenta_abonos'])
-            .in('action', ['INSERT', 'UPDATE', 'DELETE'])
-            .order('at', { ascending: true })
-            .limit(3000),
         ]);
         if (cancel) return;
-        if (Array.isArray(logsAudit)) {
-          setAuditLogsCompra(logsAudit as AuditLog[]);
-        }
         if (Array.isArray(tasasHist)) {
           const mT = new Map<string, number>();
           tasasHist.forEach((row: any) => {
@@ -841,6 +861,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     permitidosVistaCuentas,
   );
   const [detalleModalId, setDetalleModalId] = useState<string | null>(null);
+  const PAGE_CARDS_CXP = 50;
+  const [limiteTarjetasCxp, setLimiteTarjetasCxp] = useState<number>(PAGE_CARDS_CXP);
 
   // Tarjetas desplegadas (plegable / desplegable individual y en lote)
   const [tarjetasAbiertasIds, setTarjetasAbiertasIds] = useState<Set<string>>(new Set());
@@ -1212,6 +1234,10 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
 
   const [q, setQ] = useState('');
   const [verPagadas, setVerPagadas] = useState(false);
+
+  useEffect(() => {
+    setLimiteTarjetasCxp(PAGE_CARDS_CXP);
+  }, [tipo, q, verPagadas, filtroEstadoCxp, modoFechaCxp, campoFechaCxp, fechaDesdeCxp, fechaHastaCxp, monedaFiltroCxp, filtroFactura, empresaSel]);
 
   // 📄 Reporte (28-oct-2026): cuentas MARCADAS por id. La marca sobrevive a
   // filtrar y buscar; el reporte puede salir de ellas o de toda la lista.
@@ -5577,7 +5603,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                   </View>
                 </View>
               }
-              detail={
+              detail={() => (
                 <>
                   {/* 📋 Ficha de Trazabilidad Completa en Por Pagar (visible al desplegar la tarjeta) */}
                   {tipo === 'por_pagar' ? (
@@ -6307,26 +6333,36 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
 
                   {/* 📜 Línea de Tiempo / Histórico del Expediente (Requerimiento + Por Pagar) */}
                   {tipo === 'por_pagar' ? (
-                    <TimelineExpedienteBox
-                      eventos={construirTimelineExpediente({
-                        req: c.traza.reqVinculado,
-                        cuenta: c,
-                        abonos: abonos.filter((a) => a.cuenta_id === c.id),
-                        companies,
-                        suppliers,
-                        machinery,
-                        vehicles,
-                        usuariosMap: usuariosMapCxp,
-                        auditLogs: [
-                          ...(c.traza.reqVinculado ? logsPorRowIdCxp.get(c.traza.reqVinculado.id) || [] : []),
-                          ...(logsPorRowIdCxp.get(c.id) || []),
-                          ...abonos
-                            .filter((a) => a.cuenta_id === c.id)
-                            .flatMap((a) => logsPorRowIdCxp.get(a.id) || []),
-                        ],
-                      })}
-                      titulo="📜 Histórico de movimientos de esta compra"
-                    />
+                    (() => {
+                      const abonosDeCta = abonos.filter((a) => a.cuenta_id === c.id);
+                      return (
+                        <TimelineExpedienteBox
+                          eventos={construirTimelineExpediente({
+                            req: c.traza.reqVinculado,
+                            cuenta: c,
+                            abonos: abonosDeCta,
+                            companies,
+                            suppliers,
+                            machinery,
+                            vehicles,
+                            usuariosMap: usuariosMapCxp,
+                            auditLogs: [
+                              ...(c.traza.reqVinculado ? logsPorRowIdCxp.get(c.traza.reqVinculado.id) || [] : []),
+                              ...(logsPorRowIdCxp.get(c.id) || []),
+                              ...abonosDeCta.flatMap((a) => logsPorRowIdCxp.get(a.id) || []),
+                            ],
+                          })}
+                          titulo="📜 Histórico de movimientos de esta compra"
+                          onOpen={() =>
+                            void asegurarAuditLogsCxp(
+                              [c.id, c.traza.reqVinculado?.id, ...abonosDeCta.map((a) => a.id)],
+                              c.id,
+                            )
+                          }
+                          cargandoExtra={cargandoAuditCxpKey === c.id}
+                        />
+                      );
+                    })()
                   ) : null}
 
                   {/* 📄 Presupuesto(s) / Cotización(es) (1 o varios archivos: fotos / PDFs) */}
@@ -6608,13 +6644,18 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                     </View>
                   ) : null}
                 </>
-              }
+              )}
             />
           );
         };
         const detalleCta = detalleModalId ? lista.find((x) => x.id === detalleModalId) ?? null : null;
         const colsCxp = construirColumnasKanban('por_pagar', itemsVistaCuentas).columnas.filter(
-          (col) => (col.id !== 'pagada' && col.id !== 'anulada') || col.count > 0 || verPagadas || filtroEstadoCxp === 'pagada',
+          (col) =>
+            (col.id !== 'pagada' && col.id !== 'anulada' && col.id !== 'por_revision') ||
+            col.count > 0 ||
+            verPagadas ||
+            filtroEstadoCxp === 'pagada' ||
+            (col.id === 'por_revision' && filtroEstadoCxp === 'por_revision'),
         );
         return (
           <>
@@ -6648,7 +6689,57 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                 onSelectItem={(it) => setDetalleModalId(it.id)}
               />
             ) : (
-              lista.map((c) => renderTarjetaCuenta(c, false))
+              <>
+                {lista.slice(0, limiteTarjetasCxp).map((c) => renderTarjetaCuenta(c, false))}
+                {lista.length > limiteTarjetasCxp ? (
+                  <View
+                    style={{
+                      marginVertical: spacing.sm,
+                      padding: spacing.sm,
+                      borderRadius: radius.md,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                      backgroundColor: colors.surface,
+                      alignItems: 'center',
+                      gap: 8,
+                    }}
+                  >
+                    <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700', textAlign: 'center' }}>
+                      Mostrando {Math.min(limiteTarjetasCxp, lista.length)} de {lista.length} cuentas (los totales y reportes incluyen las {lista.length} completas)
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
+                      <TouchableOpacity
+                        onPress={() => setLimiteTarjetasCxp((n) => n + PAGE_CARDS_CXP)}
+                        style={{
+                          paddingHorizontal: 14,
+                          paddingVertical: 8,
+                          borderRadius: radius.pill,
+                          backgroundColor: colors.brand,
+                        }}
+                      >
+                        <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12.5 }}>
+                          ⬇️ Mostrar {Math.min(PAGE_CARDS_CXP, lista.length - limiteTarjetasCxp)} cuentas más
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => setLimiteTarjetasCxp(lista.length)}
+                        style={{
+                          paddingHorizontal: 14,
+                          paddingVertical: 8,
+                          borderRadius: radius.pill,
+                          borderWidth: 1,
+                          borderColor: colors.brand,
+                          backgroundColor: colors.surfaceAlt,
+                        }}
+                      >
+                        <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12.5 }}>
+                          📋 Ver todas ({lista.length})
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ) : null}
+              </>
             )}
             <ComprasDetalleModal
               visible={Boolean(detalleCta)}

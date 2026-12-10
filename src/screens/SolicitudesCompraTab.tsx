@@ -312,7 +312,10 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
   const { data: companies } = useTable<Company>('companies', { orderBy: 'name' });
   const { data: machines } = useTable<Machinery>('machinery', { orderBy: 'code' });
   const { data: vehicles } = useTable<Vehicle>('vehicles', { orderBy: 'plate' });
-  const { data: employees } = useTable<Employee>('employees', { orderBy: 'first_name' });
+  const { data: employees } = useTable<Pick<Employee, 'id' | 'department' | 'grupo'>>('employees', {
+    select: 'id, department, grupo',
+    orderBy: 'first_name',
+  });
   const { data: payrollCompanies } = useTable<{ id: string; name: string; active: boolean }>('payroll_companies', {
     orderBy: 'name',
   });

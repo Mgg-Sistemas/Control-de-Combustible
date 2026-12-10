@@ -5,7 +5,7 @@
 // `req_sync_compra`). Si se compra, se RECIBE en el inventario (genera entradas
 // con el precio real). La recepción de stock sigue necesitando permiso de
 // inventario. Solo los administradores aprueban/rechazan.
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { View, Text, TouchableOpacity, TextInput, Modal, ScrollView, Platform, Image, Linking } from 'react-native';
 import PersonaRetiroPicker from '../components/PersonaRetiroPicker';
 import { Screen, Card, SectionTitle, EmptyState, ExpandableCard, SkeletonList } from '../components/ui';
@@ -521,8 +521,18 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
   const companyName = (id: string | null) => (id ? companies.find((c) => c.id === id)?.name ?? null : null);
   // Proveedores del catálogo (para asignar al requerimiento — opcional).
   const { data: suppliers } = useTable<Supplier>('suppliers', { orderBy: 'name' });
+  const suppliersById = useMemo(() => new Map((suppliers || []).map((s) => [s.id, s])), [suppliers]);
   // Cuentas por pagar sincronizadas (para detectar pagos realizados en Tesorería)
   const { data: cuentasData, refetch: refetchCuentas } = useTable<Cuenta>('cuentas');
+  const cuentaPorReqId = useMemo(() => {
+    const m = new Map<string, Cuenta>();
+    (cuentasData || []).forEach((c) => {
+      if (c.inventory_requirement_id && !m.has(c.inventory_requirement_id)) {
+        m.set(c.inventory_requirement_id, c);
+      }
+    });
+    return m;
+  }, [cuentasData]);
   const cuentasPagadasSet = useMemo(() => {
     const set = new Set<string>();
     (cuentasData || []).forEach((c) => {
@@ -631,26 +641,46 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     app_role_name?: string | null;
   }>>([]);
   const [auditLogsReq, setAuditLogsReq] = useState<AuditLog[]>([]);
+  const auditCargadosReqRef = useRef<Set<string>>(new Set());
+  const [cargandoAuditReqKey, setCargandoAuditReqKey] = useState<string | null>(null);
+
+  const asegurarAuditLogsReq = async (rowIds: (string | null | undefined)[], keyCard: string) => {
+    const pendientes = Array.from(
+      new Set(rowIds.filter((x): x is string => Boolean(x && !auditCargadosReqRef.current.has(x)))),
+    );
+    if (pendientes.length === 0) return;
+    pendientes.forEach((id) => auditCargadosReqRef.current.add(id));
+    setCargandoAuditReqKey(keyCard);
+    try {
+      const { data: logs } = await supabase
+        .from('audit_log')
+        .select('id, at, user_id, user_name, action, table_name, row_id, changes')
+        .in('row_id', pendientes)
+        .order('at', { ascending: true })
+        .limit(300);
+      if (Array.isArray(logs) && logs.length > 0) {
+        setAuditLogsReq((prev) => {
+          const vistos = new Set(prev.map((x) => x.id));
+          const nuevos = (logs as AuditLog[]).filter((x) => !vistos.has(x.id));
+          return nuevos.length > 0 ? [...prev, ...nuevos] : prev;
+        });
+      }
+    } catch {
+      pendientes.forEach((id) => auditCargadosReqRef.current.delete(id));
+    } finally {
+      setCargandoAuditReqKey((cur) => (cur === keyCard ? null : cur));
+    }
+  };
 
   useEffect(() => {
     let cancel = false;
     (async () => {
       try {
-        const [{ data: profs }, { data: ft }, { data: logsAudit }] = await Promise.all([
+        const [{ data: profs }, { data: ft }] = await Promise.all([
           supabase.from('profiles').select('id, full_name, username, cedula, role, app_role:app_role_id(name)'),
           supabase.from('feature_toggles').select('key, enabled, extra_user_ids').eq('key', 'compras_req_aprobacion').maybeSingle(),
-          supabase
-            .from('audit_log')
-            .select('id, at, user_id, user_name, action, table_name, row_id, changes')
-            .in('table_name', ['inventory_requirements', 'cuentas', 'cuenta_abonos'])
-            .in('action', ['INSERT', 'UPDATE', 'DELETE'])
-            .order('at', { ascending: true })
-            .limit(3000),
         ]);
         if (cancel) return;
-        if (Array.isArray(logsAudit)) {
-          setAuditLogsReq(logsAudit as AuditLog[]);
-        }
         const lista = ((profs ?? []) as any[])
           .filter((p) => String(p.full_name || p.username || '').trim())
           .map((p) => ({
@@ -722,6 +752,46 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     () => usuariosSistema.find((u) => u.id === uid) || null,
     [usuariosSistema, uid]
   );
+
+  // Precalcular estados y conteos por chip en una sola pasada O(N) sobre `reqsPorEmpresa`
+  const { estadoPorReqId, conteosFiltroReq } = useMemo(() => {
+    const mapaEst = new Map<string, ReturnType<typeof calcularEstadoRequerimiento>>();
+    const c = {
+      todos: reqsPorEmpresa.length,
+      sin_proveedor: 0,
+      sin_precio: 0,
+      aclaratoria_solicitada: 0,
+      listo_por_pagar: 0,
+      aprobado: 0,
+      esperando_recepcion: 0,
+      recibido: 0,
+      entrega_directa: 0,
+      rechazado: 0,
+      despachado: 0,
+      sin_factura: 0,
+      con_factura: 0,
+    };
+    for (const r of reqsPorEmpresa) {
+      const provG = r.supplier_id ? suppliersById.get(r.supplier_id) : undefined;
+      const est = calcularEstadoRequerimiento(r, rate, provG, configAprobacion, cuentasPagadasSet.has(r.id));
+      mapaEst.set(r.id, est);
+      if (est.codigo === 'esperando_proveedor') c.sin_proveedor += 1;
+      if (est.codigo === 'esperando_cotizacion' || (r.status === 'pendiente' && faltaPrecioDe(r))) c.sin_precio += 1;
+      if (r.status === 'aclaratoria_solicitada') c.aclaratoria_solicitada += 1;
+      if (est.codigo === 'esperando_pago') c.listo_por_pagar += 1;
+      if (est.codigo === 'aprobado' || est.codigo === 'esperando_aprobacion_gg') c.aprobado += 1;
+      if (est.codigo === 'esperando_recepcion') c.esperando_recepcion += 1;
+      const esDesp = esRequerimientoDespachado(r);
+      const esEd = esEntregaDirecta(r);
+      if (r.status === 'recibido' && !esDesp && !esEd) c.recibido += 1;
+      if (r.status === 'recibido' && esEd) c.entrega_directa += 1;
+      if (r.status === 'rechazado') c.rechazado += 1;
+      if (esDesp) c.despachado += 1;
+      if (extraerFactura(r) === null) c.sin_factura += 1;
+      else c.con_factura += 1;
+    }
+    return { estadoPorReqId: mapaEst, conteosFiltroReq: c };
+  }, [reqsPorEmpresa, suppliersById, rate, configAprobacion, cuentasPagadasSet]);
 
   // 🔒 Quién ve y abre la configuración del aprobador
   // y 👔 quién aprueba: lo decide la BASE por la cuenta conectada (30-oct-2026),
@@ -4617,48 +4687,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
           { k: 'con_factura', label: '✅ Con Factura', color: '#15803D' },
         ] as const).map((f) => {
           const on = filterStatus === f.k;
-          const n = f.k === 'todos'
-            ? reqsPorEmpresa.length
-            : f.k === 'sin_proveedor'
-              ? reqsPorEmpresa.filter((r) => {
-                const provG = suppliers.find((s) => s.id === r.supplier_id);
-                return calcularEstadoRequerimiento(r, rate, provG, configAprobacion, cuentasPagadasSet.has(r.id)).codigo === 'esperando_proveedor';
-              }).length
-              : f.k === 'sin_precio'
-                ? reqsPorEmpresa.filter((r) => {
-                  const provG = suppliers.find((s) => s.id === r.supplier_id);
-                  const est = calcularEstadoRequerimiento(r, rate, provG, configAprobacion, cuentasPagadasSet.has(r.id));
-                  return est.codigo === 'esperando_cotizacion' || (r.status === 'pendiente' && faltaPrecioDe(r));
-                }).length
-                : f.k === 'aclaratoria_solicitada'
-                  ? reqsPorEmpresa.filter((r) => r.status === 'aclaratoria_solicitada').length
-                  : f.k === 'listo_por_pagar'
-                    ? reqsPorEmpresa.filter((r) => {
-                      const provG = suppliers.find((s) => s.id === r.supplier_id);
-                      return calcularEstadoRequerimiento(r, rate, provG, configAprobacion, cuentasPagadasSet.has(r.id)).codigo === 'esperando_pago';
-                    }).length
-                    : f.k === 'aprobado'
-                      ? reqsPorEmpresa.filter((r) => {
-                        const provG = suppliers.find((s) => s.id === r.supplier_id);
-                        const est = calcularEstadoRequerimiento(r, rate, provG, configAprobacion, cuentasPagadasSet.has(r.id));
-                        return est.codigo === 'aprobado' || est.codigo === 'esperando_aprobacion_gg';
-                      }).length
-                      : f.k === 'esperando_recepcion'
-                        ? reqsPorEmpresa.filter((r) => {
-                          const provG = suppliers.find((s) => s.id === r.supplier_id);
-                          return calcularEstadoRequerimiento(r, rate, provG, configAprobacion, cuentasPagadasSet.has(r.id)).codigo === 'esperando_recepcion';
-                        }).length
-                        : f.k === 'recibido'
-                          ? reqsPorEmpresa.filter((r) => r.status === 'recibido' && !esRequerimientoDespachado(r) && !esEntregaDirecta(r)).length
-                          : f.k === 'entrega_directa'
-                            ? reqsPorEmpresa.filter((r) => r.status === 'recibido' && esEntregaDirecta(r)).length
-                               : f.k === 'despachado'
-                                 ? reqsPorEmpresa.filter((r) => esRequerimientoDespachado(r)).length
-                                 : f.k === 'sin_factura'
-                                   ? reqsPorEmpresa.filter((r) => extraerFactura(r) === null).length
-                                   : f.k === 'con_factura'
-                                     ? reqsPorEmpresa.filter((r) => extraerFactura(r) !== null).length
-                                     : reqsPorEmpresa.filter((r) => r.status === f.k).length;
+          const n = conteosFiltroReq[f.k] ?? reqsPorEmpresa.filter((r) => r.status === f.k).length;
           return (
             <TouchableOpacity key={f.k} onPress={() => setFilterStatus(f.k)} style={{ borderWidth: 1.5, borderColor: f.color, backgroundColor: on ? f.color : 'transparent', borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 5 }}>
               <Text style={{ color: on ? '#fff' : f.color, fontWeight: '800', fontSize: 12 }}>{f.label} ({n})</Text>
@@ -4740,8 +4769,15 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
           .filter((r) => {
             if (filterPrioridad !== 'todas' && r.prioridad !== filterPrioridad) return false;
             if (filterStatus === 'todos') return true;
-            const provG = suppliers.find((s) => s.id === r.supplier_id);
-            const est = calcularEstadoRequerimiento(r, rate, provG, configAprobacion, cuentasPagadasSet.has(r.id));
+            const est =
+              estadoPorReqId.get(r.id) ??
+              calcularEstadoRequerimiento(
+                r,
+                rate,
+                r.supplier_id ? suppliersById.get(r.supplier_id) : undefined,
+                configAprobacion,
+                cuentasPagadasSet.has(r.id),
+              );
             if (filterStatus === 'sin_proveedor') return est.codigo === 'esperando_proveedor';
             if (filterStatus === 'sin_precio') return est.codigo === 'esperando_cotizacion' || (r.status === 'pendiente' && faltaPrecioDe(r));
             if (filterStatus === 'aclaratoria_solicitada') return r.status === 'aclaratoria_solicitada';
@@ -5108,7 +5144,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                               ) : null}
                             </View>
                           }
-                          detail={
+                          detail={() => (
                             <View>
                               {r.items.map((it, i) => {
                                 const q = Number(it.qty) || 1;
@@ -5250,7 +5286,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
 
                               {/* 📜 Línea de tiempo / Histórico de movimientos del Requerimiento */}
                               {(() => {
-                                const ctaVinc = (cuentasData || []).find((c) => c.inventory_requirement_id === r.id) || null;
+                                const ctaVinc = cuentaPorReqId.get(r.id) ?? null;
                                 const evs = construirTimelineExpediente({
                                   req: r,
                                   cuenta: ctaVinc,
@@ -5263,7 +5299,13 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                     ...(ctaVinc ? logsPorRowIdReq.get(ctaVinc.id) || [] : []),
                                   ],
                                 });
-                                return <TimelineExpedienteBox eventos={evs} />;
+                                return (
+                                  <TimelineExpedienteBox
+                                    eventos={evs}
+                                    onOpen={() => void asegurarAuditLogsReq([r.id, ctaVinc?.id], r.id)}
+                                    cargandoExtra={cargandoAuditReqKey === r.id}
+                                  />
+                                );
                               })()}
 
                               {/* 🔺 Selector rápido de Prioridad directo en la tarjeta (sincronizado con Por Pagar) */}
@@ -5998,7 +6040,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                 {r.status === 'aclaratoria_solicitada' ? <Text style={{ color: '#B45309', fontSize: 11, alignSelf: 'center', fontWeight: '700' }}>⚠️ Esperando respuesta técnica para reanudar aprobación</Text> : null}
                               </View>
                             </View>
-                          }
+                          )}
                         />
                       );
                     })()}
