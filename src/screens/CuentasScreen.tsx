@@ -115,10 +115,15 @@ import { montosBsCuenta } from '../lib/cuentasBs';
 import {
   cuentaTieneFacturaSubida,
   cantidadFacturasSubidas,
-  contarCuentasPorFactura,
+  contarCuentasPorFacturaDetalle,
   filtrarCuentasPorFactura,
   etiquetaFiltroFactura,
+  extraerSinFacturaJustificada,
+  aplicarSinFacturaJustificadaEnNota,
+  quitarSinFacturaJustificadaEnNota,
+  validarMotivoSinFactura,
   type FiltroFacturaCuenta,
+  type SinFacturaJustificadaInfo,
 } from '../lib/cuentasFactura';
 import {
   extraerReciboPagoCuenta,
@@ -371,6 +376,9 @@ type CuentaCalc = Cuenta & {
   desgloseIva: DesgloseIvaCuenta;
   presupuestosCount: number;
   desgloseProveedores?: DesgloseProveedorMensaje[] | null;
+  tieneFacturaSubida?: boolean;
+  facturasSubidasCount?: number;
+  sinFacturaJustificada?: SinFacturaJustificadaInfo | null;
 };
 
 /** Calcula saldo y situación de una cuenta a partir de sus abonos.
@@ -1232,7 +1240,18 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     };
   }, [maestro, contactos, reqPorIdBs, suppliers, tasaBcv]);
 
+  const [qInput, setQInput] = useState('');
   const [q, setQ] = useState('');
+  const [sinFacturaTarget, setSinFacturaTarget] = useState<CuentaCalc[] | null>(null);
+  const [motivoSinFactura, setMotivoSinFactura] = useState('');
+  const [guardandoSinFactura, setGuardandoSinFactura] = useState(false);
+
+  useEffect(() => {
+    const t = qInput.trim();
+    if (!t) { setQ(''); return; }
+    const timer = setTimeout(() => setQ(qInput), 180);
+    return () => clearTimeout(timer);
+  }, [qInput]);
   const [verPagadas, setVerPagadas] = useState(false);
 
   useEffect(() => {
@@ -1852,6 +1871,85 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     if (primerError) {
       toast.error(`No se pudieron autorizar algunas cuentas: ${primerError}`);
     }
+  };
+
+  const abrirMarcarSinFactura = (cuentas: CuentaCalc[]) => {
+    setSinFacturaTarget(cuentas);
+    setMotivoSinFactura('');
+  };
+
+  const confirmarMarcarSinFactura = async () => {
+    if (!sinFacturaTarget?.length) return;
+    const errMotivo = validarMotivoSinFactura(motivoSinFactura);
+    if (errMotivo) { toast.error(errMotivo); return; }
+    const motivoLimpio = motivoSinFactura.replace(/\s+/g, ' ').trim();
+    const autorNombre = (fullName || session?.user?.email || 'Usuario').trim();
+    setGuardandoSinFactura(true);
+    let okCount = 0;
+    let primerErr: string | null = null;
+    try {
+      for (const c of sinFacturaTarget) {
+        const notaConMarca = aplicarSinFacturaJustificadaEnNota(c.nota, {
+          motivo: motivoLimpio,
+          autor: autorNombre,
+          fecha: hoy,
+        });
+        const nuevaNota = anexarEventoHistorial(notaConMarca, {
+          tipo: 'factura_registrada',
+          fecha: nowISO(),
+          usuarioId: session?.user?.id || null,
+          usuarioNombre: autorNombre,
+          origen: 'por_pagar',
+          titulo: 'Marcada sin factura (justificada)',
+          detalle: motivoLimpio,
+        });
+        const { data: upData, error: upErr } = await supabase
+          .from('cuentas')
+          .update({ nota: nuevaNota, updated_at: nowISO() })
+          .eq('id', c.id)
+          .select('id');
+        if (upErr || !upData?.length) {
+          if (!primerErr) primerErr = upErr?.message || 'Sin permiso para actualizar la cuenta.';
+          continue;
+        }
+        okCount += 1;
+      }
+      if (okCount > 0) {
+        setSinFacturaTarget(null);
+        setMotivoSinFactura('');
+        setMarcadas(new Set());
+        await refetch();
+        toast.success(`🚫 ${okCount} cuenta(s) marcada(s) como «Sin factura (justificada)».`);
+      }
+      if (primerErr) toast.error(primerErr);
+    } finally {
+      setGuardandoSinFactura(false);
+    }
+  };
+
+  const quitarMarcaSinFactura = async (c: CuentaCalc) => {
+    const autorNombre = (fullName || session?.user?.email || 'Usuario').trim();
+    const notaSin = quitarSinFacturaJustificadaEnNota(c.nota);
+    const nuevaNota = anexarEventoHistorial(notaSin, {
+      tipo: 'factura_registrada',
+      fecha: nowISO(),
+      usuarioId: session?.user?.id || null,
+      usuarioNombre: autorNombre,
+      origen: 'por_pagar',
+      titulo: 'Quitada marca de sin factura',
+      detalle: 'Vuelve a pendiente de factura',
+    });
+    const { data: upData, error: upErr } = await supabase
+      .from('cuentas')
+      .update({ nota: nuevaNota, updated_at: nowISO() })
+      .eq('id', c.id)
+      .select('id');
+    if (upErr || !upData?.length) {
+      toast.error(upErr?.message || 'No se pudo quitar la marca.');
+      return;
+    }
+    await refetch();
+    toast.success('↩️ Cuenta devuelta a pendiente de factura.');
   };
 
   const abrirNueva = () => {
@@ -3325,6 +3423,9 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         const docsFacSrv = indiceFacturasSrv?.porCuentaId.get(c.id) ?? null;
         const facturasSubidasCount = cantidadFacturasSubidas(c, reqVincDesglose, docsFacSrv);
         const tieneFacturaSubida = cuentaTieneFacturaSubida(c, reqVincDesglose, docsFacSrv);
+        const sinFacturaJustificada: SinFacturaJustificadaInfo | null = tieneFacturaSubida
+          ? null
+          : extraerSinFacturaJustificada(c.nota);
         return {
           ...baseCalc,
           desgloseProveedores,
@@ -3333,6 +3434,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           desgloseEquipos,
           tieneFacturaSubida,
           facturasSubidasCount,
+          sinFacturaJustificada,
         };
       });
 
@@ -3433,7 +3535,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       // Orden: lo más urgente arriba (ver `ordenUrgencia`).
       .sort(ordenUrgencia);
 
-    const facturaCounts = contarCuentasPorFactura(visPreFactura);
+    const facturaCounts = contarCuentasPorFacturaDetalle(visPreFactura);
     const visTrasFactura = filtrarCuentasPorFactura(visPreFactura, filtroFactura);
 
     // Conteo por Persona / Aliado / Cliente en Por Cobrar
@@ -5015,14 +5117,31 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         ) : null}
       </View>
 
-      {/* Buscador */}
-      <TextInput
-        value={q}
-        onChangeText={setQ}
-        placeholder="Buscar por contraparte, concepto, solicitante, máquina/placa, factura o nota…"
-        placeholderTextColor={colors.muted}
-        style={[inputStyle, { marginBottom: spacing.xs }]}
-      />
+      {/* Buscador (con debounce de 180 ms para respuesta instantánea al escribir) */}
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: spacing.xs }}>
+        <TextInput
+          value={qInput}
+          onChangeText={setQInput}
+          placeholder="Buscar por contraparte, concepto, solicitante, máquina/placa, factura o nota…"
+          placeholderTextColor={colors.muted}
+          style={[inputStyle, { flex: 1 }]}
+        />
+        {qInput.length > 0 ? (
+          <TouchableOpacity
+            onPress={() => { setQInput(''); setQ(''); }}
+            style={{
+              paddingHorizontal: 10,
+              paddingVertical: 9,
+              borderRadius: radius.md,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: colors.surfaceAlt,
+            }}
+          >
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>✕</Text>
+          </TouchableOpacity>
+        ) : null}
+      </View>
 
       {/* 🧾 Categorización por factura subida (aplica en Por pagar y Por cobrar) */}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.xs, width: '100%' }}>
@@ -5030,9 +5149,16 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           ['todas', `🧾 Todas (${facturaCounts.total})`],
           ['con_factura', `✅ Con factura (${facturaCounts.conFactura})`],
           ['sin_factura', `⚠️ Sin factura (${facturaCounts.sinFactura})`],
+          ['sin_factura_justificada', `🚫 Sin factura justificada (${facturaCounts.sinFacturaJustificada})`],
         ] as const).map(([k, lbl]) => {
           const on = filtroFactura === k;
-          const activeBg = k === 'con_factura' ? '#15803D' : k === 'sin_factura' ? '#B45309' : colors.brand;
+          const activeBg = k === 'con_factura'
+            ? '#15803D'
+            : k === 'sin_factura'
+              ? '#B45309'
+              : k === 'sin_factura_justificada'
+                ? '#475569'
+                : colors.brand;
           return (
             <TouchableOpacity
               key={`facf-${k}`}
@@ -5290,6 +5416,18 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
               >
                 <Text style={{ color: colors.warningSoftText, fontWeight: '900', fontSize: 11 }}>⚖️ ¿Se pagará? ({nMarcadas})</Text>
               </TouchableOpacity>
+              {tipo === 'por_pagar' && puedeOperarCxp ? (() => {
+                const sinFacMarcadas = ordenadas.filter((c) => marcadas.has(c.id) && !c.tieneFacturaSubida);
+                if (!sinFacMarcadas.length) return null;
+                return (
+                  <TouchableOpacity
+                    onPress={() => abrirMarcarSinFactura(sinFacMarcadas)}
+                    style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: '#64748B', backgroundColor: colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: 4 }}
+                  >
+                    <Text style={{ color: colors.text, fontWeight: '900', fontSize: 11 }}>🚫 Sin factura lote ({sinFacMarcadas.length})</Text>
+                  </TouchableOpacity>
+                );
+              })() : null}
             </>
           ) : null}
           <Text style={{ color: nMarcadas > 0 ? colors.brandText : colors.muted, fontWeight: '800', fontSize: 12 }}>
@@ -5493,9 +5631,17 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                       }}
                       activeOpacity={c.tieneFacturaSubida || (tipo === 'por_pagar' && puedeOperarCxp) ? 0.7 : 1}
                       style={{
-                        backgroundColor: c.tieneFacturaSubida ? colors.successSoftBg : colors.warningSoftBg,
+                        backgroundColor: c.tieneFacturaSubida
+                          ? colors.successSoftBg
+                          : c.sinFacturaJustificada
+                            ? colors.surfaceAlt
+                            : colors.warningSoftBg,
                         borderWidth: 1,
-                        borderColor: c.tieneFacturaSubida ? colors.successSoftBorder : colors.warningSoftBorder,
+                        borderColor: c.tieneFacturaSubida
+                          ? colors.successSoftBorder
+                          : c.sinFacturaJustificada
+                            ? '#64748B'
+                            : colors.warningSoftBorder,
                         borderRadius: radius.pill,
                         paddingHorizontal: 7,
                         paddingVertical: 1.5,
@@ -5503,22 +5649,34 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                     >
                       <Text
                         style={{
-                          color: c.tieneFacturaSubida ? colors.successSoftText : colors.warningSoftText,
+                          color: c.tieneFacturaSubida
+                            ? colors.successSoftText
+                            : c.sinFacturaJustificada
+                              ? colors.text
+                              : colors.warningSoftText,
                           fontSize: 10,
                           fontWeight: '800',
                         }}
                       >
                         {c.tieneFacturaSubida
-                          ? `🧾 Ver factura${c.facturasSubidasCount > 1 ? ` (${c.facturasSubidasCount})` : ''}`
-                          : tipo === 'por_pagar' && puedeOperarCxp
-                            ? '⚠️ Sin factura · Subir'
-                            : '⚠️ Sin factura'}
+                          ? `🧾 Ver factura${(c.facturasSubidasCount ?? 0) > 1 ? ` (${c.facturasSubidasCount})` : ''}`
+                          : c.sinFacturaJustificada
+                            ? '🚫 Sin factura (justificada)'
+                            : tipo === 'por_pagar' && puedeOperarCxp
+                              ? '⚠️ Sin factura · Subir'
+                              : '⚠️ Sin factura'}
                       </Text>
                     </TouchableOpacity>
                     <Text style={{ color: colors.muted, fontSize: 12, flex: 1, minWidth: 120 }} numberOfLines={1}>
                       {c.concepto}{c.documento ? ` · ${c.documento}` : ''}
                     </Text>
                   </View>
+                  {!c.tieneFacturaSubida && c.sinFacturaJustificada ? (
+                    <Text style={{ color: colors.muted, fontSize: 11, marginTop: 3 }} numberOfLines={2}>
+                      🚫 Motivo sin factura: <Text style={{ color: colors.text, fontWeight: '700' }}>{c.sinFacturaJustificada.motivo}</Text>
+                      {c.sinFacturaJustificada.autor ? ` · por ${c.sinFacturaJustificada.autor}` : ''}
+                    </Text>
+                  ) : null}
 
                   {(() => {
                     if (tipo !== 'por_cobrar') return null;
@@ -6548,6 +6706,25 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                             {c.tieneFacturaSubida ? '🧾 Editar / + Fotos Factura' : '🧾 Subir Factura(s)'}
                           </Text>
                         </TouchableOpacity>
+                        {tipo === 'por_pagar' && !c.tieneFacturaSubida ? (
+                          <TouchableOpacity
+                            onPress={() => (c.sinFacturaJustificada ? quitarMarcaSinFactura(c) : abrirMarcarSinFactura([c]))}
+                            style={{
+                              flexGrow: 1,
+                              backgroundColor: colors.surfaceAlt,
+                              borderWidth: 1,
+                              borderColor: c.sinFacturaJustificada ? colors.warningSoftBorder : '#64748B',
+                              borderRadius: radius.md,
+                              paddingVertical: spacing.sm,
+                              paddingHorizontal: spacing.sm,
+                              alignItems: 'center',
+                            }}
+                          >
+                            <Text style={{ color: c.sinFacturaJustificada ? colors.warningSoftText : colors.text, fontWeight: '800', fontSize: 13 }}>
+                              {c.sinFacturaJustificada ? '↩️ Quitar marca sin factura' : '🚫 Sin factura (justificado)'}
+                            </Text>
+                          </TouchableOpacity>
+                        ) : null}
                         <TouchableOpacity
                           onPress={() => abrirSubirComprobante(c)}
                           style={{
@@ -10092,6 +10269,75 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           onClose={() => setMensajeDe(null)}
           copiar={copiarTextoPortapapeles}
         />
+      ) : null}
+      {sinFacturaTarget ? (
+        <Modal visible transparent animationType="fade" onRequestClose={() => setSinFacturaTarget(null)}>
+          <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', padding: spacing.lg }}>
+            <Card style={{ maxWidth: 520, width: '100%', alignSelf: 'center', gap: spacing.sm }}>
+              <Text style={{ color: colors.text, fontWeight: '900', fontSize: 16 }}>
+                🚫 Marcar como «Sin factura (justificada)»
+              </Text>
+              <Text style={{ color: colors.muted, fontSize: 12 }}>
+                {sinFacturaTarget.length === 1
+                  ? `Cuenta de ${sinFacturaTarget[0].contraparte} (${usd(sinFacturaTarget[0].monto)}). Saldrá de «⚠️ Sin factura» con este motivo registrado.`
+                  : `${sinFacturaTarget.length} cuentas seleccionadas saldrán de «⚠️ Sin factura» con el mismo motivo obligatorio.`}
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {[
+                  'Pago viejo sin soporte',
+                  'Servicio informal / mano de obra sin factura',
+                  'Caja chica sin factura',
+                  'Gasto menor operativo',
+                ].map((ej) => (
+                  <TouchableOpacity
+                    key={ej}
+                    onPress={() => setMotivoSinFactura(ej)}
+                    style={{
+                      borderWidth: 1,
+                      borderColor: motivoSinFactura === ej ? colors.brand : colors.border,
+                      backgroundColor: motivoSinFactura === ej ? colors.brand + '22' : colors.surfaceAlt,
+                      borderRadius: radius.pill,
+                      paddingHorizontal: spacing.sm,
+                      paddingVertical: 5,
+                    }}
+                  >
+                    <Text style={{ color: colors.text, fontSize: 11, fontWeight: '700' }}>{ej}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700' }}>
+                Motivo / justificación (obligatorio, mínimo 5 caracteres)
+              </Text>
+              <TextInput
+                value={motivoSinFactura}
+                onChangeText={setMotivoSinFactura}
+                placeholder="Ej. Pago viejo sin soporte físico/digital…"
+                placeholderTextColor={colors.muted}
+                multiline
+                numberOfLines={3}
+                style={[inputStyle, { minHeight: 72, textAlignVertical: 'top' }]}
+              />
+              <View style={{ flexDirection: 'row', gap: spacing.sm, justifyContent: 'flex-end', marginTop: 4 }}>
+                <TouchableOpacity
+                  disabled={guardandoSinFactura}
+                  onPress={() => setSinFacturaTarget(null)}
+                  style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.sm }}
+                >
+                  <Text style={{ color: colors.text, fontWeight: '700' }}>Cancelar</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  disabled={guardandoSinFactura}
+                  onPress={confirmarMarcarSinFactura}
+                  style={{ backgroundColor: colors.brand, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, opacity: guardandoSinFactura ? 0.6 : 1 }}
+                >
+                  <Text style={{ color: colors.brandContrast, fontWeight: '800' }}>
+                    {guardandoSinFactura ? 'Guardando…' : '💾 Confirmar sin factura'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </Card>
+          </View>
+        </Modal>
       ) : null}
     </Screen>
   );
