@@ -72,10 +72,12 @@ import {
   calcularTarjetasFiltroCxp,
   parsearTarjetasOcultasCxp,
   alternarTarjetaOcultaCxp,
+  type FiltroEstadoCxp,
   type TarjetaConfigurableCxp,
   fechaAprobacionSoloDiaDe,
   fmtFechaAprobacionLegible,
   agruparCuentasPorFechaAprobacion,
+  calcularResumenDiarioAprobacionesCxp,
   SIN_FECHA_APROBACION,
 } from '../lib/cuentasEmpresa';
 import {
@@ -92,6 +94,7 @@ import {
 } from '../lib/formatosAdjuntos';
 import { exportPdf } from '../lib/pdf';
 import { reciboCuentaHtml } from '../lib/reciboCuenta';
+import { FIRMA_CHELY_INFO, resolverFirmanteCompra } from '../lib/requerimiento';
 import { spacing, radius } from '../theme';
 import { useTheme } from '../theme/ThemeContext';
 import { matchNorm, norm, cmpText } from '../lib/text';
@@ -126,6 +129,8 @@ import {
   inyectarFacturaEnCuentaNota,
   extraerAprobacionCxp,
   inyectarAprobacionCxpEnNota,
+  extraerRevisionContadoCxp,
+  inyectarRevisionContadoCxpEnNota,
   extraerIvaCuenta,
   inyectarIvaEnCuentaNota,
   resolverAlicuotaIvaRequerimiento,
@@ -139,6 +144,7 @@ import {
   resolverInfoMetodoPagoPorPagar,
   type ReciboPagoInfo,
   type AprobacionCxpInfo,
+  type RevisionContadoCxpInfo,
   type ArchivoSoporte,
   type FacturaData,
   type InfoMetodoPagoPorPagar,
@@ -357,6 +363,7 @@ type CuentaCalc = Cuenta & {
   notaLimpia: string;
   aprobacionEstado: 'esperando_aprobacion' | 'esperando_pago' | 'pagada' | 'no_aplica';
   aprobacionInfo: AprobacionCxpInfo | null;
+  revisionContadoInfo?: RevisionContadoCxpInfo | null;
   requiereAprobacionPendiente?: boolean;
   esMayorAMil: boolean;
   traza: TrazabilidadPorPagar;
@@ -381,7 +388,8 @@ function calcular(
   infoPago: InfoMetodoPagoPorPagar,
   desgloseIva: DesgloseIvaCuenta,
   aprobacionEstado: 'esperando_aprobacion' | 'esperando_pago' | 'pagada' | 'no_aplica' = 'no_aplica',
-  aprobacionInfo: AprobacionCxpInfo | null = null
+  aprobacionInfo: AprobacionCxpInfo | null = null,
+  revisionContadoInfo: RevisionContadoCxpInfo | null = null
 ): CuentaCalc {
   const abonado = abonos.reduce((s, a) => s + (Number(a.monto) || 0), 0);
   // Si la cuenta viene de un requerimiento con IVA y el monto en la base era el neto sin IVA,
@@ -420,7 +428,13 @@ function calcular(
     notaLimpia: condYNota.notaLimpia,
     aprobacionEstado: estadoAprobFinal,
     aprobacionInfo,
-    requiereAprobacionPendiente: c.tipo === 'por_pagar' && aprobacionEstado === 'esperando_aprobacion',
+    revisionContadoInfo,
+    requiereAprobacionPendiente:
+      c.tipo === 'por_pagar' &&
+      situacion !== 'anulada' &&
+      aprobacionInfo?.estado !== 'aprobado' &&
+      revisionContadoInfo?.estado !== 'revisado' &&
+      (aprobacionEstado === 'esperando_aprobacion' || revisionContadoInfo?.estado === 'pendiente'),
     esMayorAMil: monto >= 1000,
     traza,
     infoPago,
@@ -773,7 +787,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   };
 
   // Filtro de estado prioritario en Por Pagar
-  const [filtroEstadoCxp, setFiltroEstadoCxp] = useState<'todos' | 'esperando_aprobacion' | 'mayor_mil' | 'esperando_pago' | 'vencida' | 'prioridad_alta' | 'pagada'>('todos');
+  const [filtroEstadoCxp, setFiltroEstadoCxp] = useState<FiltroEstadoCxp>('todos');
 
   // 👁️ Tarjetas KPI ocultas individualmente por el usuario (persistidas localmente)
   const storageKeyTarjetasCxp = `cxp_tarjetas_ocultas_${uid || 'anon'}`;
@@ -809,6 +823,10 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const ocultasCxpSet = useMemo(() => new Set(tarjetasOcultasCxp), [tarjetasOcultasCxp]);
 
   // 📅 Filtro por Fecha Específica o Rango de Fechas en Por Pagar
+  const hoyCaracas = useMemo(() => new Date(Date.now() - 4 * 3600 * 1000).toISOString().slice(0, 10), []);
+  const [fechaResumenAprob, setFechaResumenAprob] = useState<string>(() => new Date(Date.now() - 4 * 3600 * 1000).toISOString().slice(0, 10));
+  const [formContadoYaPagada, setFormContadoYaPagada] = useState(false);
+  const [facMarcarContadoRevision, setFacMarcarContadoRevision] = useState(false);
   const [modoFechaCxp, setModoFechaCxp] = useState<'todas' | 'dia' | 'rango'>('todas');
   const [campoFechaCxp, setCampoFechaCxp] = useState<'cualquiera' | 'aprobacion' | 'envio' | 'solicitud'>('cualquiera');
   const [fechaDesdeCxp, setFechaDesdeCxp] = useState('');
@@ -1292,6 +1310,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     setFacNota(facCta?.nota || facReq?.nota || '');
     setFacProvQ('');
     setFacProvOpen(false);
+    setFacMarcarContadoRevision(false);
   };
 
   const subirArchivoFacturaDirecta = async (origen: 'camara' | 'archivo') => {
@@ -1358,15 +1377,51 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         titulo: `Factura ${dataFac.numero} adjuntada en Por Pagar`,
         detalle: `Proveedor: ${dataFac.empresa} · ${facArchivos.length || 1} archivo(s)${dataFac.nota ? ` · ${dataFac.nota}` : ''}`,
       };
-      const notaActualizada = anexarEventoHistorial(inyectarFacturaEnCuentaNota(facturaDe.nota, dataFac), evFac);
+      let notaActualizada = anexarEventoHistorial(inyectarFacturaEnCuentaNota(facturaDe.nota, dataFac), evFac);
+      const patchFacturaCta: Record<string, any> = {
+        documento: facNumero.trim() || facturaDe.documento || null,
+        factura_url: primerArch?.url || null,
+        updated_at: nowISO(),
+      };
+      if (tipo === 'por_pagar' && facMarcarContadoRevision && facturaDe.situacion !== 'pagada') {
+        const yaAprobada = Boolean(puedeAprobarPagos || facturaDe.aprobacionInfo?.estado === 'aprobado');
+        const condPrev = resolverCondicionesYNotaCuenta(facturaDe, { requirements, orders }).condicionesPago;
+        if (!condPrev || !norm(condPrev).includes('contado')) {
+          notaActualizada = inyectarCondicionesPagoEnNota(
+            notaActualizada,
+            condPrev ? `CONTADO · ${condPrev}` : 'CONTADO',
+          ) || notaActualizada;
+        }
+        notaActualizada = inyectarRevisionContadoCxpEnNota(notaActualizada, {
+          estado: yaAprobada ? 'revisado' : 'pendiente',
+          revisadoPor: autor,
+          revisadoPorId: uid,
+          fecha: nowISO(),
+          observacion: 'Compra de contado con factura subida',
+        }) || notaActualizada;
+        if (!yaAprobada && facturaDe.aprobacionInfo?.estado !== 'aprobado') {
+          notaActualizada = inyectarAprobacionCxpEnNota(notaActualizada, {
+            estado: 'pendiente',
+            aprobadoPor: autor,
+            aprobadoPorId: uid,
+            fecha: nowISO(),
+          }) || notaActualizada;
+        } else if (yaAprobada && facturaDe.aprobacionInfo?.estado !== 'aprobado') {
+          notaActualizada = inyectarAprobacionCxpEnNota(notaActualizada, {
+            estado: 'aprobado',
+            aprobadoPor: autor,
+            aprobadoPorId: uid,
+            fecha: nowISO(),
+          }) || notaActualizada;
+        }
+        patchFacturaCta.estado = 'pagada';
+        patchFacturaCta.settled_by = uid;
+        patchFacturaCta.settled_at = nowISO();
+      }
+      patchFacturaCta.nota = notaActualizada;
       const { error } = await supabase
         .from('cuentas')
-        .update({
-          documento: facNumero.trim() || facturaDe.documento || null,
-          factura_url: primerArch?.url || null,
-          nota: notaActualizada,
-          updated_at: nowISO(),
-        })
+        .update(patchFacturaCta)
         .eq('id', facturaDe.id);
       if (error) throw error;
 
@@ -1648,7 +1703,17 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       titulo: `Pago autorizado por ${aprobadorNombre}`,
       detalle: `Monto: ${usd(Number(c.monto) || 0)} · Proveedor: ${c.contraparte}`,
     };
-    const nuevaNota = anexarEventoHistorial(inyectarAprobacionCxpEnNota(c.nota, infoAp), evAp);
+    let baseNotaAp = inyectarAprobacionCxpEnNota(c.nota, infoAp);
+    if (c.situacion === 'pagada') {
+      baseNotaAp = inyectarRevisionContadoCxpEnNota(baseNotaAp, {
+        estado: 'revisado',
+        revisadoPor: aprobadorNombre,
+        revisadoPorId: uid,
+        fecha: infoAp.fecha,
+        observacion: 'Revisada post-pago por Gerencia General',
+      });
+    }
+    const nuevaNota = anexarEventoHistorial(baseNotaAp, evAp);
     const { error } = await supabase
       .from('cuentas')
       .update({ nota: nuevaNota, updated_at: nowISO() })
@@ -1686,10 +1751,13 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       return toast.error(`Solo ${aprobadoresLabel} está autorizado para aprobar pagos en lote.`);
     }
     if (cuentasParaAprobar.length === 0) return;
+    const todasPagadasRev = cuentasParaAprobar.every((c) => c.situacion === 'pagada');
     const ok = await confirm({
-      title: 'Autorizar pagos en lote',
-      message: `¿Autorizar ${cuentasParaAprobar.length} cuenta(s) marcada(s) para que pasen a ⏳ Esperando Pago?`,
-      confirmText: `Autorizar (${cuentasParaAprobar.length})`,
+      title: todasPagadasRev ? 'Revisar compras de contado en lote' : 'Autorizar pagos en lote',
+      message: todasPagadasRev
+        ? `¿Marcar ${cuentasParaAprobar.length} compra(s) de contado pagada(s) como REVISADAS por ${aprobadoresLabel}?`
+        : `¿Autorizar ${cuentasParaAprobar.length} cuenta(s) marcada(s) para que pasen a ⏳ Esperando Pago (o queden revisadas)?`,
+      confirmText: todasPagadasRev ? `Marcar revisadas (${cuentasParaAprobar.length})` : `Autorizar (${cuentasParaAprobar.length})`,
     });
     if (!ok) return;
     const aprobadorNombre = miPerfil?.full_name || fullName || session?.user?.email || 'Gerente General';
@@ -1711,7 +1779,17 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         titulo: `Pago autorizado en lote por ${aprobadorNombre}`,
         detalle: `Monto: ${usd(Number(c.monto) || 0)} · Proveedor: ${c.contraparte}`,
       };
-      const nuevaNota = anexarEventoHistorial(inyectarAprobacionCxpEnNota(c.nota, infoAp), evAp);
+      let baseNotaLote = inyectarAprobacionCxpEnNota(c.nota, infoAp);
+      if (c.situacion === 'pagada') {
+        baseNotaLote = inyectarRevisionContadoCxpEnNota(baseNotaLote, {
+          estado: 'revisado',
+          revisadoPor: aprobadorNombre,
+          revisadoPorId: uid,
+          fecha: infoAp.fecha,
+          observacion: 'Revisada en lote por Gerencia General',
+        });
+      }
+      const nuevaNota = anexarEventoHistorial(baseNotaLote, evAp);
       const { data: upData, error: upErr } = await supabase
         .from('cuentas')
         .update({ nota: nuevaNota, updated_at: nowISO() })
@@ -1772,6 +1850,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     setFormMontoBruto('');
     setDraftPlanPago(null);
     setDraftPlanModalOpen(false);
+    setFormContadoYaPagada(false);
     setOpen(true);
   };
   const abrirEdicion = (c: Cuenta) => {
@@ -1845,6 +1924,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     }
     setDraftPlanPago(normalizarPlan((c as any).plan_pago ?? null));
     setDraftPlanModalOpen(false);
+    setFormContadoYaPagada(false);
     setOpen(true);
   };
 
@@ -1983,6 +2063,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     const rpPrev = edit ? extraerReciboPagoCuenta(edit) : null;
     const facPrev = edit ? extraerFacturaCuenta(edit) : null;
     const apPrev = edit ? extraerAprobacionCxp(edit.nota) : null;
+    const revContadoPrev = edit ? extraerRevisionContadoCxp(edit.nota) : null;
     let notaFinal = inyectarReciboPagoEnNota(
       notaLimpia,
       reciboPagoUrl
@@ -2005,13 +2086,37 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     if (apPrev) {
       notaFinal = inyectarAprobacionCxpEnNota(notaFinal, apPrev) || '';
     }
+    if (revContadoPrev) {
+      notaFinal = inyectarRevisionContadoCxpEnNota(notaFinal, revContadoPrev) || '';
+    }
     if (empresaFormId) {
       const comp = companies.find((co) => co.id === empresaFormId);
       notaFinal = inyectarEmpresaEnNota(notaFinal, empresaFormId, comp?.name) || '';
     } else {
       notaFinal = inyectarEmpresaEnNota(notaFinal, null, null) || '';
     }
-    notaFinal = inyectarCondicionesPagoEnNota(notaFinal, condicionesPago.trim()) || '';
+    const condFormEfectiva =
+      !edit && tipo === 'por_pagar' && formContadoYaPagada && !norm(condicionesPago).includes('contado')
+        ? (condicionesPago.trim() ? `CONTADO · ${condicionesPago.trim()}` : 'CONTADO')
+        : condicionesPago.trim();
+    notaFinal = inyectarCondicionesPagoEnNota(notaFinal, condFormEfectiva) || '';
+    if (!edit && tipo === 'por_pagar' && formContadoYaPagada) {
+      const autorContado = miPerfil?.full_name || fullName || session?.user?.email || 'Compras';
+      const yaEsAprobador = Boolean(puedeAprobarPagos);
+      notaFinal = inyectarRevisionContadoCxpEnNota(notaFinal, {
+        estado: yaEsAprobador ? 'revisado' : 'pendiente',
+        revisadoPor: autorContado,
+        revisadoPorId: uid,
+        fecha: nowISO(),
+        observacion: 'Compra de contado registrada con factura',
+      }) || '';
+      notaFinal = inyectarAprobacionCxpEnNota(notaFinal, {
+        estado: yaEsAprobador ? 'aprobado' : 'pendiente',
+        aprobadoPor: autorContado,
+        aprobadoPorId: uid,
+        fecha: nowISO(),
+      }) || '';
+    }
 
     // Empaquetar presupuestos en observaciones/nota
     notaFinal = empaquetarFormatosEnObservaciones(notaFinal, presupuestos);
@@ -2162,9 +2267,15 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     if (edit?.inventory_requirement_id) { delete (fila as any).monto; delete (fila as any).order_id; }
 
     setBusy(true);
+    const esAltaContadoPagada = Boolean(!edit && tipo === 'por_pagar' && formContadoYaPagada);
     const { data: filasCta, error } = edit
       ? await supabase.from('cuentas').update({ ...fila, updated_at: nowISO() }).eq('id', edit.id).select('id')
-      : await supabase.from('cuentas').insert({ ...fila, estado: 'pendiente', created_by: session?.user?.id ?? null }).select('id');
+      : await supabase.from('cuentas').insert({
+          ...fila,
+          estado: esAltaContadoPagada ? 'pagada' : 'pendiente',
+          ...(esAltaContadoPagada ? { settled_by: session?.user?.id ?? null, settled_at: nowISO() } : {}),
+          created_by: session?.user?.id ?? null,
+        }).select('id');
     setBusy(false);
     if (error) return toast.error(error.message);
     if (!filasCta || filasCta.length === 0) {
@@ -2836,6 +2947,23 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     toast.success('Abono eliminado.');
   };
 
+  const firmaAutorizacionDeCuenta = (c: CuentaCalc) => {
+    if (tipo !== 'por_pagar' || c.situacion === 'anulada') return null;
+    const estaAprobada =
+      c.aprobacionInfo?.estado === 'aprobado' ||
+      c.revisionContadoInfo?.estado === 'revisado';
+    if (!estaAprobada) return null;
+    const por = String(c.aprobacionInfo?.aprobadoPor || c.revisionContadoInfo?.revisadoPor || '').trim();
+    const fRes = resolverFirmanteCompra(por) ?? FIRMA_CHELY_INFO;
+    return {
+      imgDataUri: fRes.img,
+      cargoLabel: fRes.label,
+      nombreFirmante: resolverFirmanteCompra(por) ? por : (por ? `${por} · JESÚS LOZADA` : 'JESÚS LOZADA'),
+      fechaTexto: fmtFechaAprobacionLegible(c.aprobacionInfo?.fecha || c.revisionContadoInfo?.fecha),
+      flip: fRes.flip,
+    };
+  };
+
   // Genera el RECIBO (PDF) de la cuenta: por_cobrar → "Recibo de cobro", por_pagar →
   // "Recibo de pago". Es solo lectura (no cambia la cuenta), por eso está disponible
   // aunque el usuario no tenga permiso de escritura.
@@ -2892,6 +3020,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                 motivo: descCxc.motivo,
               }
             : null,
+          firmaAutorizacion: firmaAutorizacionDeCuenta(c),
         }),
         `${tipo === 'por_cobrar' ? 'Recibo de cobro' : 'Recibo de pago'} ${c.contraparte} ${fmtFecha(hoy)}`,
       );
@@ -3043,7 +3172,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   };
 
   // ── Lista + totales con filtro por empresa (una o varias), fechas, factura y estados de Por Pagar ──
-  const { lista, listaConPagadas, tot, empresaCounts, contraparteCountsCxc, ordenadas, universo, porEmpresasCounts, tarjetasFiltroCxp, facturaCounts, origenCxcCounts } = useMemo(() => {
+  const { lista, listaConPagadas, porEmpresasLista, tot, empresaCounts, contraparteCountsCxc, ordenadas, universo, porEmpresasCounts, tarjetasFiltroCxp, facturaCounts, origenCxcCounts } = useMemo(() => {
     const porCuenta = new Map<string, CuentaAbono[]>();
     abonos.forEach((a) => {
       const arr = porCuenta.get(a.cuenta_id) ?? [];
@@ -3075,14 +3204,18 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         });
         let apEstado: 'esperando_aprobacion' | 'esperando_pago' | 'pagada' | 'no_aplica' = 'no_aplica';
         let apInfo: AprobacionCxpInfo | null = null;
+        let revContadoInfo: RevisionContadoCxpInfo | null = null;
         if (c.tipo === 'por_pagar') {
           const apCuenta = extraerAprobacionCxp(c.nota);
+          revContadoInfo = extraerRevisionContadoCxp(c.nota);
           const reqVinc = traza.reqVinculado || (c.inventory_requirement_id ? requirements.find((r) => r.id === c.inventory_requirement_id) : null);
           const apReq = reqVinc ? extraerAprobacionCxp(reqVinc.observaciones) : null;
           apInfo = apCuenta?.estado === 'aprobado' ? apCuenta : apReq?.estado === 'aprobado' ? apReq : apCuenta || apReq || null;
           const montoNum = Number(c.monto) || 0;
-          if (apInfo?.estado === 'aprobado') {
+          if (apInfo?.estado === 'aprobado' || revContadoInfo?.estado === 'revisado') {
             apEstado = 'esperando_pago';
+          } else if (revContadoInfo?.estado === 'pendiente') {
+            apEstado = 'esperando_aprobacion';
           } else if (configAprobacion.activo === false) {
             apEstado = 'esperando_pago';
           } else if (!exigirTodos && montoNum <= limiteRegla && apInfo?.estado !== 'pendiente') {
@@ -3122,7 +3255,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
               actualizarATasaDelDia: !usarEseDiaCta,
             })
             : null;
-        const baseCalc = calcular(c, abonosCta, hoy, nomContraparte, empInfo, condYNota, traza, infoPago, desgloseIva, apEstado, apInfo);
+        const baseCalc = calcular(c, abonosCta, hoy, nomContraparte, empInfo, condYNota, traza, infoPago, desgloseIva, apEstado, apInfo, revContadoInfo);
         // 💱 26-nov-2026: el plan que se calcula en la tarjeta usa la tasa BCV de
         // hoy; con «tasa de ese día» se conserva la guardada. Nada se escribe en BD.
         const planCtaGuardado = normalizarPlan((c as any).plan_pago ?? (reqVincDesglose as any)?.plan_pago ?? null);
@@ -3199,11 +3332,14 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       esperando_pago: porEmpresas.filter((c) => c.aprobacionEstado === 'esperando_pago').length,
       vencida: porEmpresas.filter((c) => c.situacion === 'vencida').length,
       prioridad_alta: porEmpresas.filter((c) => c.prioridad === 'alta' && c.situacion !== 'pagada' && c.situacion !== 'anulada').length,
+      por_revision: porEmpresas.filter((c) => c.situacion === 'pagada' && Boolean(c.requiereAprobacionPendiente)).length,
       pagada: porEmpresas.filter((c) => c.situacion === 'pagada').length,
     };
 
     const nq = norm(q);
-    const mostrarPagadasEfectivo = verPagadas || (tipo === 'por_pagar' && filtroEstadoCxp === 'pagada');
+    const mostrarPagadasEfectivo =
+      verPagadas ||
+      (tipo === 'por_pagar' && (filtroEstadoCxp === 'pagada' || filtroEstadoCxp === 'por_revision'));
     const pasaVerPagadas = (c: CuentaCalc) => (mostrarPagadasEfectivo ? true : c.situacion !== 'pagada' && c.situacion !== 'anulada');
     const pasaFiltroEstadoCxp = (c: CuentaCalc) => {
       if (tipo !== 'por_pagar' || filtroEstadoCxp === 'todos') return true;
@@ -3212,6 +3348,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       if (filtroEstadoCxp === 'esperando_pago') return c.aprobacionEstado === 'esperando_pago';
       if (filtroEstadoCxp === 'vencida') return c.situacion === 'vencida';
       if (filtroEstadoCxp === 'prioridad_alta') return c.prioridad === 'alta' && c.situacion !== 'pagada' && c.situacion !== 'anulada';
+      if (filtroEstadoCxp === 'por_revision') return c.situacion === 'pagada' && Boolean(c.requiereAprobacionPendiente);
       if (filtroEstadoCxp === 'pagada') return c.situacion === 'pagada';
       return true;
     };
@@ -3322,7 +3459,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     const ord = calc.slice().sort(ordenUrgencia);
     const uni = ord.filter(pasaVerPagadas);
 
-    return { lista: vis, listaConPagadas: visConPagadas, tot: t, empresaCounts: arrEmpresas, contraparteCountsCxc, ordenadas: ord, universo: uni, porEmpresasCounts: countsCxp, tarjetasFiltroCxp: tarjetasCxp, facturaCounts, origenCxcCounts };
+    return { lista: vis, listaConPagadas: visConPagadas, porEmpresasLista: porEmpresas, tot: t, empresaCounts: arrEmpresas, contraparteCountsCxc, ordenadas: ord, universo: uni, porEmpresasCounts: countsCxp, tarjetasFiltroCxp: tarjetasCxp, facturaCounts, origenCxcCounts };
   }, [todas, abonos, tipo, q, verPagadas, hoy, nombreDe, suppliers, tasaBcv, companies, requirements, orders, machinery, vehicles, servicios, indiceFacturasSrv, empresaSel, contraparteSelCxc, configAprobacion, filtroEstadoCxp, modoFechaCxp, campoFechaCxp, fechaDesdeCxp, fechaHastaCxp, monedaFiltroCxp, filtroFactura, filtroOrigenCxc, usarTasaEseDiaGlobal, usarTasaEseDiaCuentasIds, tasasPorFecha]);
 
   const itemsVistaCuentas = useMemo<OrdenVistaItem<(typeof lista)[number]>[]>(() => {
@@ -3345,10 +3482,29 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         proveedorNombre: c.contraparte || '',
         maquinariaTexto: maq,
         itemsCount: c.traza?.items?.length || 1,
-        estadoCodigo: c.aprobacionEstado === 'esperando_aprobacion' ? 'esperando_aprobacion' : c.situacion,
-        estadoLabel: c.aprobacionEstado === 'esperando_aprobacion' ? '👔 Por aprobar' : sitInfo.label,
-        estadoTono: c.aprobacionEstado === 'esperando_aprobacion' ? 'warning' : sitInfo.tone,
-        columnaId: resolverColumnaPorPagar({ situacion: c.situacion, aprobacionEstado: c.aprobacionEstado }),
+        estadoCodigo:
+          c.situacion === 'pagada' && c.requiereAprobacionPendiente
+            ? 'por_revision'
+            : c.aprobacionEstado === 'esperando_aprobacion'
+              ? 'esperando_aprobacion'
+              : c.situacion,
+        estadoLabel:
+          c.situacion === 'pagada' && c.requiereAprobacionPendiente
+            ? '🔎 Pagada · Por revisión'
+            : c.aprobacionEstado === 'esperando_aprobacion'
+              ? '👔 Por aprobar'
+              : sitInfo.label,
+        estadoTono:
+          c.situacion === 'pagada' && c.requiereAprobacionPendiente
+            ? 'warning'
+            : c.aprobacionEstado === 'esperando_aprobacion'
+              ? 'warning'
+              : sitInfo.tone,
+        columnaId: resolverColumnaPorPagar({
+          situacion: c.situacion,
+          aprobacionEstado: c.aprobacionEstado,
+          requiereRevisionPostPago: c.requiereAprobacionPendiente,
+        }),
         montoUsd: Number(c.monto) || 0,
         saldoUsd: Number(c.saldo) || 0,
         monedaBadge: `${c.pagoResuelto.monedaIcono} ${c.pagoResuelto.monedaLabel}`,
@@ -3477,6 +3633,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           : (t as any)?.aprobadoGerenciaEl ?? (t?.reqVinculado as any)?.approved_at ?? null
       ),
       aprobacionEstado: c.aprobacionEstado,
+      firmaAutorizacion: firmaAutorizacionDeCuenta(c),
       plan: (() => {
         const pl = planDeCuenta(c);
         return pl ? { partes: pl.plan.partes, alicuotaIva: alicuotaDe(c), estados: estadosPlanDe(c, pl.plan) } : null;
@@ -3687,6 +3844,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       const empIdExist = empExist?.id || null;
       const empNameExist = empExist?.name || (empIdExist ? companies.find((co) => co.id === empIdExist)?.name : null);
       const aprobExist = extraerAprobacionCxp(pagoModalCuenta.nota);
+      const revContadoExist = extraerRevisionContadoCxp(pagoModalCuenta.nota);
 
       let notaCompuesta: string | null = pmNotaCuenta.trim() || null;
       notaCompuesta = inyectarEmpresaEnNota(notaCompuesta, empIdExist, empNameExist);
@@ -3694,6 +3852,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       notaCompuesta = inyectarFacturaEnCuentaNota(notaCompuesta, facturaExist);
       notaCompuesta = inyectarReciboPagoEnNota(notaCompuesta, reciboExist);
       notaCompuesta = inyectarAprobacionCxpEnNota(notaCompuesta, aprobExist);
+      notaCompuesta = inyectarRevisionContadoCxpEnNota(notaCompuesta, revContadoExist);
       notaCompuesta = preservarHistorialYEnvioEnTexto(pagoModalCuenta.nota, notaCompuesta);
 
       const autorCambio = miPerfil?.full_name || fullName || session?.user?.email || 'Administración';
@@ -4166,6 +4325,15 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
             amountColor: colors.dangerSoftText,
           },
           {
+            key: 'por_revision' as const,
+            label: `🔎 PAGADAS — POR REVISIÓN DE ${aprobadoresLabel.toUpperCase()}`,
+            shortLabel: `🔎 Pagadas · Por revisión`,
+            activeBorder: colors.warningSoftBorder,
+            activeBg: colors.warningSoftBg,
+            activeText: colors.warningSoftText,
+            amountColor: colors.warningSoftText,
+          },
+          {
             key: 'pagada' as const,
             label: '✅ PAGADAS',
             shortLabel: '✅ Pagadas',
@@ -4276,7 +4444,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                       onPress={() => {
                         const next = on && item.key !== 'todos' ? 'todos' : item.key;
                         setFiltroEstadoCxp(next);
-                        if (next === 'pagada') setVerPagadas(true);
+                        if (next === 'pagada' || next === 'por_revision') setVerPagadas(true);
                       }}
                       style={{
                         flexGrow: 1,
@@ -4340,6 +4508,185 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                 })}
               </View>
             ) : null}
+          </View>
+        );
+      })() : null}
+
+      {/* 📊 Apartado visual del Monto Total Aprobado por Día (US$ y Bs.) — siempre accesible en Por Pagar */}
+      {tipo === 'por_pagar' ? (() => {
+        const diaObjetivo = fechaResumenAprob || hoyCaracas;
+        const resDia = calcularResumenDiarioAprobacionesCxp(porEmpresasLista as any, diaObjetivo);
+        const totalBsDia = Math.round(
+          porEmpresasLista.reduce((acc, c) => {
+            if (!c || c.situacion === 'anulada') return acc;
+            const tieneAp =
+              c.aprobacionInfo?.estado === 'aprobado' ||
+              c.revisionContadoInfo?.estado === 'revisado' ||
+              (!c.aprobacionInfo && Boolean((c.traza as any)?.aprobadoGerenciaEl || (c.traza?.reqVinculado as any)?.approved_at));
+            if (!tieneAp) return acc;
+            if (fechaAprobacionSoloDiaDe(c) !== diaObjetivo) return acc;
+            const b = bsDe(c);
+            if (b.montoBs > 0) return acc + b.montoBs;
+            const mUsd = Number(c.monto) > 0 ? Number(c.monto) : Number(c.saldo) || 0;
+            return acc + (tasaBcv && tasaBcv > 0 ? mUsd * tasaBcv : 0);
+          }, 0) * 100,
+        ) / 100;
+        const filtroDiaActivo =
+          modoFechaCxp === 'dia' &&
+          campoFechaCxp === 'aprobacion' &&
+          fechaDesdeCxp === diaObjetivo;
+        const diasChips = resDia.diasConAprobaciones.slice(0, 5);
+        const incluyeHoyEnChips = diasChips.some((d) => d.fecha === hoyCaracas);
+        return (
+          <View
+            style={{
+              backgroundColor: colors.surface,
+              borderWidth: 1.5,
+              borderColor: resDia.totalCount > 0 ? colors.successSoftBorder : colors.border,
+              borderRadius: radius.md,
+              padding: spacing.sm,
+              marginBottom: spacing.xs,
+              gap: 8,
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <View style={{ flex: 1, minWidth: 210 }}>
+                <Text style={{ color: colors.brandText, fontSize: 11.5, fontWeight: '900', letterSpacing: 0.3 }}>
+                  ✅ MONTO TOTAL APROBADO POR DÍA · {aprobadoresLabel.toUpperCase()}
+                </Text>
+                <Text style={{ color: colors.muted, fontSize: 11, marginTop: 1 }}>
+                  {diaObjetivo === hoyCaracas ? `Hoy (${resDia.etiquetaFecha})` : `Fecha seleccionada: ${resDia.etiquetaFecha}`} · No descuenta las compras pagadas después
+                </Text>
+              </View>
+              <View style={{ alignItems: 'flex-end' }}>
+                <Text
+                  selectable
+                  style={{
+                    color: resDia.totalUsd > 0 ? colors.successSoftText : colors.muted,
+                    fontSize: 19,
+                    fontWeight: '900',
+                    fontVariant: ['tabular-nums'] as any,
+                  }}
+                >
+                  {usd(resDia.totalUsd)} USD
+                </Text>
+                {(totalBsDia > 0 || (tasaBcv && tasaBcv > 0)) ? (
+                  <Text
+                    selectable
+                    style={{
+                      color: colors.brandText,
+                      fontSize: 12,
+                      fontWeight: '800',
+                      fontVariant: ['tabular-nums'] as any,
+                    }}
+                  >
+                    ≈ {fmtBs(totalBsDia > 0 ? totalBsDia : Math.round(resDia.totalUsd * (tasaBcv || 0) * 100) / 100)}
+                  </Text>
+                ) : null}
+                <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '700' }}>
+                  {resDia.totalCount} {resDia.totalCount === 1 ? 'compra aprobada' : 'compras aprobadas'}
+                  {resDia.yaPagadasCount > 0 ? ` (${resDia.yaPagadasCount} ya pagada${resDia.yaPagadasCount === 1 ? '' : 's'})` : ''}
+                </Text>
+              </View>
+            </View>
+
+            {(resDia.aprobadasPreviasCount > 0 && resDia.revisadasContadoCount > 0) ? (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: radius.sm, backgroundColor: colors.infoSoftBg, borderWidth: 1, borderColor: colors.infoSoftBorder }}>
+                  <Text style={{ color: colors.infoSoftText, fontSize: 10.5, fontWeight: '800' }}>
+                    👔 Autorizadas antes de pago: {resDia.aprobadasPreviasCount} · {usd(resDia.aprobadasPreviasUsd)}
+                  </Text>
+                </View>
+                <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: radius.sm, backgroundColor: colors.warningSoftBg, borderWidth: 1, borderColor: colors.warningSoftBorder }}>
+                  <Text style={{ color: colors.warningSoftText, fontSize: 10.5, fontWeight: '800' }}>
+                    🔎 Contado revisadas post-pago: {resDia.revisadasContadoCount} · {usd(resDia.revisadasContadoUsd)}
+                  </Text>
+                </View>
+              </View>
+            ) : null}
+
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, flex: 1, minWidth: 220 }}>
+                {!incluyeHoyEnChips ? (
+                  <TouchableOpacity
+                    onPress={() => setFechaResumenAprob(hoyCaracas)}
+                    style={{
+                      borderRadius: radius.pill,
+                      borderWidth: 1,
+                      borderColor: diaObjetivo === hoyCaracas ? colors.brand : colors.border,
+                      backgroundColor: diaObjetivo === hoyCaracas ? colors.brand : colors.surfaceAlt,
+                      paddingHorizontal: 10,
+                      paddingVertical: 4,
+                    }}
+                  >
+                    <Text style={{ color: diaObjetivo === hoyCaracas ? colors.brandContrast : colors.text, fontSize: 11, fontWeight: '800' }}>
+                      Hoy ($0.00)
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+                {diasChips.map((g) => {
+                  const sel = g.fecha === diaObjetivo;
+                  const esHoy = g.fecha === hoyCaracas;
+                  return (
+                    <TouchableOpacity
+                      key={`ap-dia-${g.fecha}`}
+                      onPress={() => setFechaResumenAprob(g.fecha)}
+                      style={{
+                        borderRadius: radius.pill,
+                        borderWidth: 1,
+                        borderColor: sel ? colors.brand : colors.border,
+                        backgroundColor: sel ? colors.brand : colors.surfaceAlt,
+                        paddingHorizontal: 10,
+                        paddingVertical: 4,
+                      }}
+                    >
+                      <Text style={{ color: sel ? colors.brandContrast : colors.text, fontSize: 11, fontWeight: '800' }}>
+                        {esHoy ? `Hoy (${g.etiqueta})` : g.etiqueta} · {g.count} · {usd(g.totalUsd)}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+                <View style={{ minWidth: 145 }}>
+                  <DateField
+                    value={diaObjetivo}
+                    onChange={(v) => { if (v) setFechaResumenAprob(v); }}
+                    placeholder="Elegir fecha…"
+                  />
+                </View>
+              </View>
+
+              {resDia.totalCount > 0 || filtroDiaActivo ? (
+                <TouchableOpacity
+                  onPress={() => {
+                    if (filtroDiaActivo) {
+                      setModoFechaCxp('todas');
+                      setFechaDesdeCxp('');
+                      setFechaHastaCxp('');
+                    } else {
+                      setModoFechaCxp('dia');
+                      setCampoFechaCxp('aprobacion');
+                      setFechaDesdeCxp(diaObjetivo);
+                      setFiltroEstadoCxp('todos');
+                      setVerPagadas(true);
+                    }
+                  }}
+                  style={{
+                    borderRadius: radius.pill,
+                    borderWidth: 1,
+                    borderColor: filtroDiaActivo ? colors.danger : colors.successSoftBorder,
+                    backgroundColor: filtroDiaActivo ? colors.surface : colors.successSoftBg,
+                    paddingHorizontal: 12,
+                    paddingVertical: 6,
+                  }}
+                >
+                  <Text style={{ color: filtroDiaActivo ? colors.danger : colors.successSoftText, fontSize: 11.5, fontWeight: '900' }}>
+                    {filtroDiaActivo
+                      ? '✕ Quitar filtro del día aprobado'
+                      : `🔍 Ver las ${resDia.totalCount} aprobada${resDia.totalCount === 1 ? '' : 's'} de este día`}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
           </View>
         );
       })() : null}
@@ -4848,12 +5195,34 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
               ) : null}
             </>
           ) : null}
+          {tipo === 'por_pagar' && filtroEstadoCxp === 'por_revision' && lista.length > 0 && (puedeAprobarPagos || role === 'admin') ? (
+            <TouchableOpacity
+              onPress={() => autorizarPagoLote(lista.filter((c) => c.situacion === 'pagada' && Boolean(c.requiereAprobacionPendiente)))}
+              style={{
+                borderRadius: radius.pill,
+                borderWidth: 1,
+                borderColor: colors.successSoftBorder,
+                backgroundColor: colors.successSoftBg,
+                paddingHorizontal: spacing.md,
+                paddingVertical: 4,
+              }}
+            >
+              <Text style={{ color: colors.successSoftText, fontWeight: '900', fontSize: 11 }}>
+                ✅ Marcar todas como revisadas ({lista.filter((c) => c.situacion === 'pagada' && Boolean(c.requiereAprobacionPendiente)).length})
+              </Text>
+            </TouchableOpacity>
+          ) : null}
           {tipo === 'por_pagar' && nMarcadas > 0 && (puedeAprobarPagos || role === 'admin') ? (
             (() => {
               const pendientesAprob = ordenadas.filter(
-                (c) => marcadas.has(c.id) && c.situacion !== 'pagada' && c.situacion !== 'anulada' && c.aprobacionEstado === 'esperando_aprobacion'
+                (c) =>
+                  marcadas.has(c.id) &&
+                  c.situacion !== 'anulada' &&
+                  ((c.situacion !== 'pagada' && c.aprobacionEstado === 'esperando_aprobacion') ||
+                    (c.situacion === 'pagada' && Boolean(c.requiereAprobacionPendiente))),
               );
               if (pendientesAprob.length === 0) return null;
+              const todasSonRevContado = pendientesAprob.every((c) => c.situacion === 'pagada');
               return (
                 <TouchableOpacity
                   onPress={() => autorizarPagoLote(pendientesAprob)}
@@ -4867,7 +5236,9 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                   }}
                 >
                   <Text style={{ color: colors.successSoftText, fontWeight: '900', fontSize: 11 }}>
-                    👔 Autorizar marcadas ({pendientesAprob.length})
+                    {todasSonRevContado
+                      ? `✅ Marcar revisadas (${pendientesAprob.length})`
+                      : `👔 Autorizar marcadas (${pendientesAprob.length})`}
                   </Text>
                 </TouchableOpacity>
               );
@@ -5396,6 +5767,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                       montoBsEseDia={bsDe(c).montoBsEseDia}
                       montoBsHoy={bsDe(c).montoBsHoy}
                       onToggleTasaDeEseDia={() => toggleTasaEseDiaCuenta(c.id)}
+                      cuentaNota={c.nota}
+                      aprobacionInfo={c.aprobacionInfo}
                     />
                   ) : null}
 
@@ -7322,6 +7695,37 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
               )}
             </Card>
 
+            {!edit && tipo === 'por_pagar' ? (
+              <Card>
+                <TouchableOpacity
+                  onPress={() => setFormContadoYaPagada((v) => !v)}
+                  activeOpacity={0.85}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: spacing.sm,
+                    borderRadius: radius.md,
+                    backgroundColor: formContadoYaPagada ? colors.warningSoftBg : colors.surfaceAlt,
+                    borderWidth: 1.5,
+                    borderColor: formContadoYaPagada ? colors.warningSoftBorder : colors.border,
+                  }}
+                >
+                  <Text style={{ fontSize: 18, color: formContadoYaPagada ? colors.warningSoftText : colors.muted }}>
+                    {formContadoYaPagada ? '☑' : '☐'}
+                  </Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: formContadoYaPagada ? colors.warningSoftText : colors.text, fontWeight: '900', fontSize: 13 }}>
+                      💵 Compra de contado ya pagada (enviar a «🔎 Pagadas — Por revisión de {aprobadoresLabel}»)
+                    </Text>
+                    <Text style={{ color: colors.muted, fontSize: 11.5, marginTop: 2 }}>
+                      Se registra con saldo $0.00 (no infla la deuda pendiente) y queda en la bandeja de revisión post-pago para auditoría de {aprobadoresLabel}.
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              </Card>
+            ) : null}
+
             <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
               <TouchableOpacity onPress={() => setOpen(false)} style={{ flex: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center' }}>
                 <Text style={{ color: colors.text, fontWeight: '700' }}>Cancelar</Text>
@@ -7763,6 +8167,31 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
 
                   <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, marginBottom: 4 }}>📝 Nota de la factura (opcional)</Text>
                   <TextInput value={facNota} onChangeText={setFacNota} placeholder="Observación sobre IVA, retención o entrega…" placeholderTextColor={colors.muted} style={inputStyle} />
+
+                  {tipo === 'por_pagar' && facturaDe.situacion !== 'pagada' ? (
+                    <TouchableOpacity
+                      onPress={() => setFacMarcarContadoRevision((v) => !v)}
+                      activeOpacity={0.85}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 8,
+                        marginTop: spacing.md,
+                        padding: spacing.sm,
+                        borderRadius: radius.md,
+                        backgroundColor: facMarcarContadoRevision ? colors.warningSoftBg : colors.surfaceAlt,
+                        borderWidth: 1,
+                        borderColor: facMarcarContadoRevision ? colors.warningSoftBorder : colors.border,
+                      }}
+                    >
+                      <Text style={{ fontSize: 16, color: facMarcarContadoRevision ? colors.warningSoftText : colors.muted }}>
+                        {facMarcarContadoRevision ? '☑' : '☐'}
+                      </Text>
+                      <Text style={{ color: facMarcarContadoRevision ? colors.warningSoftText : colors.text, fontWeight: '800', fontSize: 12.5, flex: 1 }}>
+                        💵 Compra de contado ya pagada: guardar como PAGADA (saldo $0.00) y enviar a «🔎 Pagadas — Por revisión de {aprobadoresLabel}»
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
                 </Card>
               </>
             ) : null}

@@ -32,6 +32,13 @@ export type ReciboCuentaData = {
   desgloseMenu?: ReciboMenuItem[];
   incluirPrecioMenu?: boolean;
   descuento?: { bruto: number; descuentoUsd: number; tipo: 'usd' | 'pct'; valor: number; motivo?: string | null } | null;
+  firmaAutorizacion?: {
+    imgDataUri: string;
+    cargoLabel: string;
+    nombreFirmante?: string | null;
+    fechaTexto?: string | null;
+    flip?: boolean;
+  } | null;
 };
 
 const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -90,8 +97,9 @@ const RC_CSS = `
   .rc-letras b{color:#16324F}
   .rc-abonos{margin-top:8px;font-size:12px}
   .rc-abonos .k{color:#6B7280;font-weight:800;font-size:11px;text-transform:uppercase;letter-spacing:.3px}
-  .rc-firmas{display:flex;gap:40px;margin-top:44px}
-  .rc-firmas .f{flex:1;text-align:center}
+  .rc-firmas{display:flex;gap:40px;margin-top:44px;align-items:flex-end}
+  .rc-firmas .f{flex:1;text-align:center;page-break-inside:avoid}
+  .rc-firmas .rc-sig-img{height:auto;max-height:86px;max-width:220px;display:block;margin:0 auto 2px}
   .rc-firmas .line{border-top:1px solid #1a1a1a;padding-top:6px;font-weight:800;font-size:12px;color:#16324F}
   .rc-firmas .cap{font-size:11px;color:#555;margin-top:2px}
   .rc-nota{margin-top:12px;font-size:11px;color:#444}
@@ -161,7 +169,11 @@ export function reciboCuentaHtml(d: ReciboCuentaData): string {
 
     <div class="rc-firmas">
       <div class="f"><div class="line">${esCobro ? 'Recibí conforme (cliente)' : 'Recibí conforme (proveedor)'}</div><div class="cap">Nombre, C.I. y firma</div></div>
-      <div class="f"><div class="line">Por SOS La Guaira</div><div class="cap">Firma y sello</div></div>
+      <div class="f">${
+        d.firmaAutorizacion && d.firmaAutorizacion.imgDataUri
+          ? `<img class="rc-sig-img" src="${d.firmaAutorizacion.imgDataUri}"${d.firmaAutorizacion.flip ? ' style="transform:scaleX(-1)"' : ''}/><div class="line">${esc(d.firmaAutorizacion.cargoLabel || 'Por SOS La Guaira')}</div><div class="cap">${esc((d.firmaAutorizacion.nombreFirmante || 'Por SOS La Guaira').toUpperCase())}${d.firmaAutorizacion.fechaTexto ? ` · ${esc(d.firmaAutorizacion.fechaTexto)}` : ''}</div>`
+          : `<div class="line">Por SOS La Guaira</div><div class="cap">Firma y sello</div>`
+      }</div>
     </div>
   `;
 

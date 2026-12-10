@@ -18,6 +18,8 @@ import { useToast } from './ToastProvider';
 import { Toggle } from './CubicajeTab';
 import { pdfDocument, exportPdf } from '../lib/pdf';
 import { LOGOS_POR_DEFECTO, type LogosReporte } from '../lib/cubicaje';
+import { FIRMA_CHELY_INFO, resolverFirmanteCompra } from '../lib/requerimiento';
+import { fmtFechaAprobacionLegible } from '../lib/cuentasEmpresa';
 import { norm } from '../lib/text';
 import { resolverPagoCuenta, type MonedaRealPago } from '../lib/cuentaPagoResuelto';
 import {
@@ -238,7 +240,29 @@ export function ReporteCuentasModal({
     }
     setGenerando(true);
     try {
-      const r = armarReporteCuentas({ tipo, cuentas: elegidas, op, tasaBcv, hoyISO: hoy, filtrado, saldoBsDe, desde, hasta, empresaTexto: empresaHeaderEfectivo });
+      const noAnuladas = elegidas.filter((c) => c.situacion !== 'anulada');
+      const todasAprobadasCxp =
+        tipo === 'por_pagar' &&
+        noAnuladas.length > 0 &&
+        noAnuladas.every(
+          (c: any) =>
+            c.aprobacionInfo?.estado === 'aprobado' ||
+            c.revisionContadoInfo?.estado === 'revisado',
+        );
+      let firmaAutorizacion = null;
+      if (todasAprobadasCxp) {
+        const refAp = (noAnuladas[0] as any)?.aprobacionInfo;
+        const por = String(refAp?.aprobadoPor || '').trim();
+        const fRes = resolverFirmanteCompra(por) ?? FIRMA_CHELY_INFO;
+        firmaAutorizacion = {
+          imgDataUri: fRes.img,
+          cargoLabel: fRes.label,
+          nombreFirmante: resolverFirmanteCompra(por) ? por : (por ? `${por} · JESÚS LOZADA` : 'JESÚS LOZADA'),
+          fechaTexto: noAnuladas.length === 1 ? fmtFechaAprobacionLegible(refAp?.fecha) : null,
+          flip: fRes.flip,
+        };
+      }
+      const r = armarReporteCuentas({ tipo, cuentas: elegidas, op, tasaBcv, hoyISO: hoy, filtrado, saldoBsDe, desde, hasta, empresaTexto: empresaHeaderEfectivo, firmaAutorizacion });
       const html = pdfDocument({
         title: r.titulo,
         subtitle: r.subtitulo,

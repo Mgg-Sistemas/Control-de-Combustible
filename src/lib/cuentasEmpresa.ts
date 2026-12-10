@@ -164,6 +164,7 @@ export type FiltroEstadoCxp =
   | 'esperando_pago'
   | 'vencida'
   | 'prioridad_alta'
+  | 'por_revision'
   | 'pagada';
 
 export interface CuentaKpiMin {
@@ -188,6 +189,7 @@ const ETIQUETA_ESTADO_CXP: Record<Exclude<FiltroEstadoCxp, 'todos'>, string> = {
   esperando_pago: 'TOTAL ESPERANDO PAGO',
   vencida: 'TOTAL VENCIDAS',
   prioridad_alta: 'TOTAL PRIORIDAD ALTA',
+  por_revision: 'TOTAL PAGADAS · POR REVISIÓN',
   pagada: 'TOTAL PAGADAS',
 };
 
@@ -233,7 +235,7 @@ export function calcularTotalesKpiCxp(
     nPorVencer: 0,
   };
 
-  if (filtroEstado === 'pagada') {
+  if (filtroEstado === 'pagada' || filtroEstado === 'por_revision') {
     visibles.forEach((c) => {
       t.pendiente += Number(c.monto) || 0;
     });
@@ -257,6 +259,7 @@ export interface CuentaTarjetaFiltroMin {
   aprobacionEstado?: string | null;
   esMayorAMil?: boolean | null;
   prioridad?: string | null;
+  requiereAprobacionPendiente?: boolean | null;
 }
 
 export interface ResumenTarjetaFiltroCxp {
@@ -281,6 +284,7 @@ export const TARJETAS_CONFIGURABLES_CXP_KEYS: readonly TarjetaConfigurableCxp[] 
   'esperando_pago',
   'vencida',
   'prioridad_alta',
+  'por_revision',
   'pagada',
 ] as const;
 
@@ -341,14 +345,20 @@ export function calcularTarjetasFiltroCxp(
     esperando_pago: { key: 'esperando_pago', count: 0, totalUsd: 0 },
     vencida: { key: 'vencida', count: 0, totalUsd: 0 },
     prioridad_alta: { key: 'prioridad_alta', count: 0, totalUsd: 0 },
+    por_revision: { key: 'por_revision', count: 0, totalUsd: 0 },
     pagada: { key: 'pagada', count: 0, totalUsd: 0 },
   };
 
   for (const c of cuentas || []) {
     if (!c || c.situacion === 'anulada') continue;
     if (c.situacion === 'pagada') {
+      const mPag = Number(c.monto) || 0;
       out.pagada.count += 1;
-      out.pagada.totalUsd = r2(out.pagada.totalUsd + (Number(c.monto) || 0));
+      out.pagada.totalUsd = r2(out.pagada.totalUsd + mPag);
+      if (c.requiereAprobacionPendiente) {
+        out.por_revision.count += 1;
+        out.por_revision.totalUsd = r2(out.por_revision.totalUsd + mPag);
+      }
       continue;
     }
     const saldo = Number(c.saldo) || 0;
@@ -432,9 +442,16 @@ export interface ResumenPorFechaAprobacion {
   totalUsd: number;
 }
 
-/** Agrupa cuentas por su fecha de aprobación (más reciente primero, sin fecha al final). */
+/**
+ * Agrupa cuentas por su fecha de aprobación (más reciente primero, sin fecha al final).
+ * IMPORTANTE: Conserva en el total aprobado del día las compras que ya fueron pagadas
+ * (`situacion === 'pagada'`) siempre que tengan fecha de aprobación registrada, usando
+ * `monto` (valor total aprobado) para que pagar una compra el mismo día NUNCA la reste
+ * del monto aprobado por Gerencia General.
+ */
 export function agruparCuentasPorFechaAprobacion(
   cuentas: readonly {
+    monto?: number | string | null;
     saldo?: number;
     situacion?: string;
     aprobacionInfo?: { estado?: string | null; fecha?: string | null } | null;
@@ -443,11 +460,15 @@ export function agruparCuentasPorFechaAprobacion(
 ): ResumenPorFechaAprobacion[] {
   const m = new Map<string, { count: number; totalUsd: number }>();
   cuentas.forEach((c) => {
-    if (c.situacion === 'anulada' || c.situacion === 'pagada') return;
-    const f = fechaAprobacionSoloDiaDe(c) || SIN_FECHA_APROBACION;
+    if (!c || c.situacion === 'anulada') return;
+    const fReal = fechaAprobacionSoloDiaDe(c);
+    // Las pagadas SIN fecha de aprobación (pagos viejos/directos sin revisión) no inflan "Sin fecha"
+    if (c.situacion === 'pagada' && !fReal) return;
+    const f = fReal || SIN_FECHA_APROBACION;
+    const montoBase = Number(c.monto) > 0 ? Number(c.monto) : Number(c.saldo) || 0;
     const cur = m.get(f) ?? { count: 0, totalUsd: 0 };
     cur.count += 1;
-    cur.totalUsd = Math.round((cur.totalUsd + (Number(c.saldo) || 0)) * 100) / 100;
+    cur.totalUsd = Math.round((cur.totalUsd + montoBase) * 100) / 100;
     m.set(f, cur);
   });
 
@@ -465,6 +486,107 @@ export function agruparCuentasPorFechaAprobacion(
       if (b.fecha === SIN_FECHA_APROBACION) return -1;
       return b.fecha.localeCompare(a.fecha);
     });
+}
+
+export interface ResumenDiarioAprobacionesCxp {
+  fecha: string;
+  etiquetaFecha: string;
+  totalCount: number;
+  totalUsd: number;
+  aprobadasPreviasCount: number;
+  aprobadasPreviasUsd: number;
+  revisadasContadoCount: number;
+  revisadasContadoUsd: number;
+  yaPagadasCount: number;
+  yaPagadasUsd: number;
+  diasConAprobaciones: ResumenPorFechaAprobacion[];
+}
+
+/**
+ * Calcula el resumen diario de compras aprobadas por Gerencia General (Chely) en una fecha
+ * `YYYY-MM-DD` (hora Caracas), separando aprobaciones previas al pago vs. revisiones post-pago
+ * de compras de contado, sin descontar las que ya fueron pagadas posteriormente.
+ */
+export function calcularResumenDiarioAprobacionesCxp(
+  cuentas: readonly {
+    monto?: number | string | null;
+    saldo?: number;
+    situacion?: string;
+    aprobacionInfo?: { estado?: string | null; fecha?: string | null } | null;
+    revisionContadoInfo?: { estado?: string | null; fecha?: string | null } | null;
+    traza?: { aprobadoGerenciaEl?: string | null; reqVinculado?: Record<string, any> | null } | null;
+  }[],
+  fechaObjetivoIso: string,
+): ResumenDiarioAprobacionesCxp {
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const fTarget = String(fechaObjetivoIso || '').trim();
+  const [yy, mm, dd] = fTarget.split('-');
+  const etiquetaFecha = yy && mm && dd ? `${dd}/${mm}/${yy}` : fTarget;
+
+  let totalCount = 0;
+  let totalUsd = 0;
+  let aprobadasPreviasCount = 0;
+  let aprobadasPreviasUsd = 0;
+  let revisadasContadoCount = 0;
+  let revisadasContadoUsd = 0;
+  let yaPagadasCount = 0;
+  let yaPagadasUsd = 0;
+
+  for (const c of cuentas || []) {
+    if (!c || c.situacion === 'anulada') continue;
+    // Solo contar aprobaciones efectivas (no pendientes de aprobación)
+    const tieneAprobEfectiva =
+      c.aprobacionInfo?.estado === 'aprobado' ||
+      c.revisionContadoInfo?.estado === 'revisado' ||
+      (!c.aprobacionInfo && Boolean(c.traza?.aprobadoGerenciaEl || c.traza?.reqVinculado?.approved_at));
+    if (!tieneAprobEfectiva) continue;
+
+    const fDia = fechaAprobacionSoloDiaDe(c);
+    if (!fDia || fDia !== fTarget) continue;
+
+    const montoUsd = Number(c.monto) > 0 ? Number(c.monto) : Number(c.saldo) || 0;
+    totalCount += 1;
+    totalUsd = r2(totalUsd + montoUsd);
+
+    if (c.revisionContadoInfo?.estado === 'revisado') {
+      revisadasContadoCount += 1;
+      revisadasContadoUsd = r2(revisadasContadoUsd + montoUsd);
+    } else {
+      aprobadasPreviasCount += 1;
+      aprobadasPreviasUsd = r2(aprobadasPreviasUsd + montoUsd);
+    }
+
+    if (c.situacion === 'pagada') {
+      yaPagadasCount += 1;
+      yaPagadasUsd = r2(yaPagadasUsd + montoUsd);
+    }
+  }
+
+  const soloAprobadas = (cuentas || []).filter((c) => {
+    if (!c || c.situacion === 'anulada') return false;
+    return (
+      c.aprobacionInfo?.estado === 'aprobado' ||
+      c.revisionContadoInfo?.estado === 'revisado' ||
+      (!c.aprobacionInfo && Boolean(c.traza?.aprobadoGerenciaEl || c.traza?.reqVinculado?.approved_at))
+    );
+  });
+  const diasConAprobaciones = agruparCuentasPorFechaAprobacion(soloAprobadas).filter(
+    (g) => g.fecha !== SIN_FECHA_APROBACION,
+  );
+
+  return {
+    fecha: fTarget,
+    etiquetaFecha,
+    totalCount,
+    totalUsd,
+    aprobadasPreviasCount,
+    aprobadasPreviasUsd,
+    revisadasContadoCount,
+    revisadasContadoUsd,
+    yaPagadasCount,
+    yaPagadasUsd,
+    diasConAprobaciones,
+  };
 }
 
 

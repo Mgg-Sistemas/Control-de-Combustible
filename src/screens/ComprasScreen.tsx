@@ -24,12 +24,22 @@ import {
   etiquetaVehiculoConPlaca,
 } from '../lib/serviciosManoObra';
 import { usePermisosAprobacion } from '../lib/permisosAprobacion';
+import { obtenerConfigAprobacionMonto } from '../lib/requerimientoFlujo';
 import {
   CONDICIONES_PAGO_CHIPS,
   toggleChipCondicionPago,
   extraerCondicionesPago,
   inyectarCondicionesPagoEnNota,
+  extraerAprobacionCxp,
+  inyectarAprobacionCxpEnNota,
+  extraerRevisionContadoCxp,
+  inyectarRevisionContadoCxpEnNota,
+  inyectarFacturaEnCuentaNota,
 } from '../lib/cuentasPago';
+import { fmtFechaAprobacionLegible, inyectarEmpresaEnNota } from '../lib/cuentasEmpresa';
+import { exportPdf } from '../lib/pdf';
+import { FIRMA_CHELY_INFO, requerimientoHtml, resolverFirmanteCompra } from '../lib/requerimiento';
+import { useBcvRate } from '../lib/bcv';
 import { pickAndUploadDocFile, takePhotoAndUpload, pickPhotoFromGalleryAndUpload, optimizarAssetParaSubir } from '../lib/photo';
 import {
   CONDICIONES_PAGO,
@@ -46,7 +56,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { extraerCapturaPago, limpiarNotasUsuario, empaquetarNotasConCaptura, CapturaPagoInfo } from '../lib/proveedorPago';
 import { extraerFotoProducto, empaquetarNotaConFotoProducto, limpiarNotaFotoProducto, FotoProductoData } from '../lib/comprasDirectas';
 import { PRIORIDAD_COMPRA_INFO, esPrioridadCompra, colorPrioridad } from '../lib/prioridadCompra';
-import { Supplier, PurchaseRequest, PurchaseOrder, PurchaseLine, Company, InventoryLevel, HoseService, Encargado, HoseEmpresa, DirectPurchase, InventoryRequirement, Machinery, Vehicle } from '../types/database';
+import { Supplier, PurchaseRequest, PurchaseOrder, PurchaseLine, Company, InventoryLevel, HoseService, Encargado, HoseEmpresa, DirectPurchase, InventoryRequirement, Machinery, Vehicle, Cuenta } from '../types/database';
 import { generalCompanies } from '../lib/companies';
 import { spacing, radius } from '../theme';
 import { useTheme } from '../theme/ThemeContext';
@@ -1173,9 +1183,19 @@ function ProveedoresTab({ canWrite }: { canWrite: boolean }) {
 // de pedido" (pedir sin precio → aprobar → orden): eso lo cubre la pestaña "Requerimiento".
 function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   const { colors } = useTheme();
-  const { session } = useAuth();
+  const { session, fullName } = useAuth();
+  const permisosAprob = usePermisosAprobacion(session?.user?.id ?? null);
+  const puedeAprobarPagos = permisosAprob.puedeAprobar;
+  const aprobadoresLabel = useMemo(() => {
+    const cfgAp = obtenerConfigAprobacionMonto();
+    return cfgAp.aprobadoresNombres && cfgAp.aprobadoresNombres.length > 0
+      ? cfgAp.aprobadoresNombres.join(' / ')
+      : 'Chely';
+  }, []);
+  const { rate: tasaBcv } = useBcvRate();
   const toast = useToast();
   const { data: compras, loading, refetch } = useTable<DirectPurchase>('direct_purchases', { orderBy: 'created_at', ascending: false, realtimeFrom: 'direct_purchases' });
+  const { data: cuentasDirectas, refetch: refetchCuentasDirectas } = useTable<Cuenta>('cuentas', { orderBy: 'created_at', ascending: false });
   const { data: companies } = useTable<Company>('companies', { orderBy: 'name' });
   const { data: suppliers, refetch: refetchSuppliers } = useTable<Supplier>('suppliers', { orderBy: 'name' });
   const { data: catalog } = useTable<InventoryLevel>('inventory_levels', { orderBy: 'name' });
@@ -1221,12 +1241,24 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   const [previewFoto, setPreviewFoto] = useState<{ url: string; title: string } | null>(null);
 
   const [subiendoItemIndex, setSubiendoItemIndex] = useState<number | null>(null);
+  const [enviarARevisionChely, setEnviarARevisionChely] = useState(true);
+
+  const buscarCuentaEspejoDirecta = (cdId?: string | null): Cuenta | null => {
+    if (!cdId) return null;
+    const tag = `[COMPRA_DIRECTA_ID:${cdId}]`;
+    return (
+      cuentasDirectas.find(
+        (cta) => cta.tipo === 'por_pagar' && cta.estado !== 'anulada' && String(cta.nota || '').includes(tag),
+      ) || null
+    );
+  };
 
   const resetForm = () => {
     setOpen(false); setEditingId(null); setCompany(''); setSupplier(''); setProvQ(''); setNuevoProv('');
     setCategory('repuestos'); setCdDestino(null); setCdMachineryId(null); setCdVehicleId(null); setCdPickOpen(false); setCdBusqEq('');
     setCondicionesPago(''); setNote(''); setItems([{ description: '', qty: 1, unit: '', price: 0 }]);
     setAlicuota(String(IVA_POR_DEFECTO)); setFactura(null); setFotoProducto(null); setSubiendoItemIndex(null);
+    setEnviarARevisionChely(true);
   };
 
   // Crear un proveedor NUEVO sin salir de la compra (se guarda en `suppliers` y
@@ -1252,6 +1284,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setCondicionesPago(''); setNote('');
     setItems([{ description: '', qty: 1, unit: '', price: 0 }]); setAlicuota(String(IVA_POR_DEFECTO));
     setFactura(null); setFotoProducto(null); setSubiendoItemIndex(null);
+    setEnviarARevisionChely(true);
     setFormKey((k) => k + 1); setOpen(true);
   };
 
@@ -1274,6 +1307,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setFactura(c.factura_url ? { url: c.factura_url, kind: (c.factura_type as 'image' | 'pdf') ?? 'image', name: c.factura_name ?? 'factura' } : null);
     setFotoProducto(extraerFotoProducto(c));
     setSubiendoItemIndex(null);
+    setEnviarARevisionChely(Boolean(buscarCuentaEspejoDirecta(c.id)));
     setFormKey((k) => k + 1); setOpen(true);
   };
 
@@ -1406,8 +1440,8 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
       vehicle_id: cdDestino === 'vehiculo' ? cdVehicleId : null,
     };
     const { data: filasCd, error } = editingId
-      ? await supabase.from('direct_purchases').update(payload).eq('id', editingId).select('id')
-      : await supabase.from('direct_purchases').insert({ ...payload, created_by: session?.user?.id ?? null }).select('id');
+      ? await supabase.from('direct_purchases').update(payload).eq('id', editingId).select('id, code, created_at')
+      : await supabase.from('direct_purchases').insert({ ...payload, created_by: session?.user?.id ?? null }).select('id, code, created_at');
     setBusy(false);
     if (error) {
       if (/alicuota_iva/i.test(error.message)) { toast.error('Falta la columna del IVA en la base: pide correr el SQL de "alicuota_iva" para habilitarlo.'); return; }
@@ -1419,6 +1453,90 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
       return toast.error('No se guardó la compra directa: tu usuario no tiene permiso de escritura en Compras.');
     }
     const editado = !!editingId;
+    const savedCd = filasCd[0] as { id: string; code?: string | null; created_at?: string | null };
+
+    // 🔎 Sincronización con «Pagadas — Por revisión de Chely» (saldo $0.00, estado pagada):
+    // Registra la compra de contado con su factura en `cuentas` sin generar deuda pendiente.
+    if (enviarARevisionChely && supplier && payload.total > 0) {
+      try {
+        const ahoraSync = new Date().toISOString();
+        const hoySync = new Date(Date.now() - 4 * 3600 * 1000).toISOString().slice(0, 10);
+        const autorCd = fullName || session?.user?.email || 'Compras';
+        const compSel = companies.find((co) => co.id === company);
+        const existenteCta = buscarCuentaEspejoDirecta(savedCd.id);
+        const apPrevia = existenteCta ? extraerAprobacionCxp(existenteCta.nota) : null;
+        const revPrevio = existenteCta ? extraerRevisionContadoCxp(existenteCta.nota) : null;
+        const yaRevisada = apPrevia?.estado === 'aprobado' || revPrevio?.estado === 'revisado' || Boolean(puedeAprobarPagos);
+
+        let notaCta = `${note.trim() ? `${note.trim()}\n` : ''}[COMPRA_DIRECTA_ID:${savedCd.id}]`;
+        notaCta = inyectarEmpresaEnNota(notaCta, company || null, compSel?.name || null) || notaCta;
+        const condBase = condicionesPago.trim().toUpperCase();
+        const condContado = !condBase ? 'CONTADO' : norm(condBase).includes('contado') ? condBase : `CONTADO · ${condBase}`;
+        notaCta = inyectarCondicionesPagoEnNota(notaCta, condContado) || notaCta;
+        if (factura?.url) {
+          notaCta = inyectarFacturaEnCuentaNota(notaCta, {
+            numero: savedCd.code || 'CONTADO',
+            empresa: supplierName(supplier),
+            fecha: hoySync,
+            url: factura.url,
+            tipo: factura.kind,
+            nombre: factura.name || 'Factura compra directa',
+            subidaPor: autorCd,
+            subidaAt: ahoraSync,
+          }) || notaCta;
+        }
+        notaCta = inyectarRevisionContadoCxpEnNota(
+          notaCta,
+          revPrevio?.estado === 'revisado'
+            ? revPrevio
+            : {
+                estado: yaRevisada ? 'revisado' : 'pendiente',
+                revisadoPor: autorCd,
+                revisadoPorId: session?.user?.id ?? null,
+                fecha: ahoraSync,
+                observacion: `Compra directa de contado ${savedCd.code || ''}`.trim(),
+              },
+        ) || notaCta;
+        notaCta = inyectarAprobacionCxpEnNota(
+          notaCta,
+          apPrevia?.estado === 'aprobado'
+            ? apPrevia
+            : {
+                estado: yaRevisada ? 'aprobado' : 'pendiente',
+                aprobadoPor: autorCd,
+                aprobadoPorId: session?.user?.id ?? null,
+                fecha: ahoraSync,
+              },
+        ) || notaCta;
+
+        const resumenConcepto = `Compra de contado ${savedCd.code ? `(${savedCd.code}) ` : ''}· ${clean.map((l) => `${l.qty} ${l.unit || ''} ${l.description}`.trim()).join(', ')}`.slice(0, 480);
+        const filaCxpContado: Record<string, any> = {
+          tipo: 'por_pagar',
+          supplier_id: supplier,
+          concepto: resumenConcepto,
+          documento: savedCd.code || 'CONTADO',
+          factura_url: factura?.url ?? null,
+          alicuota_iva: alic,
+          monto: payload.total,
+          fecha_emision: (savedCd.created_at || ahoraSync).slice(0, 10),
+          fecha_vencimiento: (savedCd.created_at || ahoraSync).slice(0, 10),
+          nota: notaCta,
+          machinery_id: payload.machinery_id,
+          vehicle_id: payload.vehicle_id,
+          estado: 'pagada',
+          settled_by: session?.user?.id ?? null,
+          settled_at: existenteCta?.settled_at || ahoraSync,
+        };
+        if (existenteCta) {
+          await supabase.from('cuentas').update({ ...filaCxpContado, updated_at: ahoraSync }).eq('id', existenteCta.id).select('id');
+        } else {
+          await supabase.from('cuentas').insert({ ...filaCxpContado, created_by: session?.user?.id ?? null }).select('id');
+        }
+        refetchCuentasDirectas();
+      } catch (cxpSyncErr) {
+        console.warn('[compras-directas] Sincronización opcional con bandeja revisión Chely:', cxpSyncErr);
+      }
+    }
 
     // 📸 Sincronización de foto al inventario (inventory_items):
     // Si algún renglón o la compra trae foto, se actualiza el producto en el catálogo de inventario.
@@ -1454,6 +1572,59 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     Linking.openURL(c.factura_url);
   };
 
+  const exportarPdfCompraDirecta = async (c: DirectPurchase) => {
+    try {
+      const ctaVinc = buscarCuentaEspejoDirecta(c.id);
+      const apCta = ctaVinc ? extraerAprobacionCxp(ctaVinc.nota) : null;
+      const revCta = ctaVinc ? extraerRevisionContadoCxp(ctaVinc.nota) : null;
+      const estaAprobada = apCta?.estado === 'aprobado' || revCta?.estado === 'revisado';
+      const porNombre = String(apCta?.aprobadoPor || revCta?.revisadoPor || '').trim();
+      const firmanteCxp = estaAprobada ? (resolverFirmanteCompra(porNombre) ?? FIRMA_CHELY_INFO) : null;
+      const supObj = suppliers.find((s) => s.id === c.supplier_id);
+      const maqObj = c.machinery_id ? machinery.find((m) => m.id === c.machinery_id) : null;
+      const vehObj = c.vehicle_id ? vehicles.find((v) => v.id === c.vehicle_id) : null;
+      const destinoTxt = maqObj
+        ? `Maquinaria · ${etiquetaMaquinariaConPlaca(maqObj)}`
+        : vehObj
+          ? `Vehículo · ${etiquetaVehiculoConPlaca(vehObj)}`
+          : null;
+      const d = new Date(String(c.created_at || new Date().toISOString()));
+      const p2 = (n: number) => String(n).padStart(2, '0');
+      const fechaDmy = Number.isNaN(d.getTime()) ? '' : `${p2(d.getDate())}/${p2(d.getMonth() + 1)}/${d.getFullYear()}`;
+      const html = requerimientoHtml({
+        code: c.code || 'CONTADO',
+        fecha: fechaDmy,
+        title: `Compra Directa de Contado · ${catInfo(c.category).label}`,
+        note: limpiarNotaFotoProducto(c.note) || null,
+        company: companyName(c.company_id),
+        proveedor: supObj?.name ?? null,
+        destino: destinoTxt,
+        statusLabel: estaAprobada ? 'Pagada (Contado · Revisada)' : 'Pagada (Contado · Por revisión)',
+        rate: tasaBcv ?? null,
+        ivaAlicuota: Number(c.alicuota_iva) || 0,
+        approved: estaAprobada,
+        firmaOverride: firmanteCxp,
+        decidedBy: estaAprobada
+          ? (resolverFirmanteCompra(porNombre) ? porNombre : (porNombre ? `${porNombre} · JESÚS LOZADA` : 'JESÚS LOZADA'))
+          : null,
+        aprobadoFecha: estaAprobada ? fmtFechaAprobacionLegible(apCta?.fecha || revCta?.fecha) : null,
+        items: (c.items || []).map((it) => ({
+          name: it.description,
+          unit: it.unit || 'und',
+          qty: Number(it.qty) || 0,
+          est_price: Number(it.price) || 0,
+          price_usd: Number(it.price) || 0,
+          currency: 'USD',
+          exento: Boolean(it.exento),
+          image: it.image_url || null,
+        })),
+      });
+      await exportPdf(html, `Compra Contado ${c.code || fechaDmy}`.trim());
+    } catch (e: any) {
+      toast.error('No se pudo generar el PDF: ' + (e?.message ?? e));
+    }
+  };
+
   return (
     <Screen>
       <ConfigBanner />
@@ -1465,7 +1636,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           </TouchableOpacity>
         ) : null}
       </View>
-      <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.xs }}>Compra ya hecha con su factura: al guardarla entra DIRECTO al inventario (entrada con su precio). No genera cuenta por pagar.</Text>
+      <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.xs }}>Compra de contado ya hecha con su factura: entra DIRECTO al inventario y, si marcas la opción, pasa con saldo $0.00 a «🔎 Pagadas — Por revisión de {aprobadoresLabel}» sin inflar la deuda pendiente.</Text>
 
       {/* Buscador y Selector de Vista (Tarjetas / Lista) */}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: spacing.sm }}>
@@ -1514,14 +1685,34 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           const condPago = extraerCondicionesPago(c.note);
           const notaLimpia = limpiarNotaFotoProducto(c.note);
           const fotoObj = extraerFotoProducto(c);
+          const ctaEspejo = buscarCuentaEspejoDirecta(c.id);
+          const apEspejo = ctaEspejo ? extraerAprobacionCxp(ctaEspejo.nota) : null;
+          const revEspejo = ctaEspejo ? extraerRevisionContadoCxp(ctaEspejo.nota) : null;
+          const revisadaChely = apEspejo?.estado === 'aprobado' || revEspejo?.estado === 'revisado';
           return (
             <ExpandableCard
               key={c.id}
               defaultOpen={forzarExpandida}
               summary={
                   <View>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.xs }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.xs, flexWrap: 'wrap' }}>
                       <Text style={{ fontWeight: '800', fontSize: 15, color: colors.brandText, flex: 1 }} numberOfLines={1}>🛒 {c.code}</Text>
+                      {ctaEspejo ? (
+                        <View
+                          style={{
+                            paddingHorizontal: 8,
+                            paddingVertical: 2,
+                            borderRadius: radius.pill,
+                            backgroundColor: revisadaChely ? colors.successSoftBg : colors.warningSoftBg,
+                            borderWidth: 1,
+                            borderColor: revisadaChely ? colors.successSoftBorder : colors.warningSoftBorder,
+                          }}
+                        >
+                          <Text style={{ color: revisadaChely ? colors.successSoftText : colors.warningSoftText, fontSize: 10.5, fontWeight: '900' }}>
+                            {revisadaChely ? `✅ Revisada por ${aprobadoresLabel}` : `🔎 Por revisión de ${aprobadoresLabel}`}
+                          </Text>
+                        </View>
+                      ) : null}
                       <Text style={{ color: colors.brandText, fontSize: 14, fontWeight: '800' }}>{usd(c.total)}</Text>
                     </View>
                     {(() => {
@@ -1606,6 +1797,9 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                           <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>📷 Ver foto objeto</Text>
                         </TouchableOpacity>
                       ) : null}
+                      <TouchableOpacity onPress={() => void exportarPdfCompraDirecta(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
+                        <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>📄 PDF Compra{revisadaChely ? ' (Firmado)' : ''}</Text>
+                      </TouchableOpacity>
                       {canWrite ? (
                         <TouchableOpacity onPress={() => abrirEditar(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.accent, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
                           <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>✏️ Editar</Text>
@@ -1972,6 +2166,34 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
             <Card>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>📝 Nota / Observaciones (opcional)</Text>
               <TextInput value={note} onChangeText={setNote} autoCapitalize="sentences" placeholder="Observación…" placeholderTextColor={colors.muted} style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, color: colors.text }} />
+            </Card>
+            <Card>
+              <TouchableOpacity
+                onPress={() => setEnviarARevisionChely((v) => !v)}
+                activeOpacity={0.85}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 10,
+                  padding: spacing.sm,
+                  borderRadius: radius.md,
+                  backgroundColor: enviarARevisionChely ? colors.warningSoftBg : colors.surfaceAlt,
+                  borderWidth: 1.5,
+                  borderColor: enviarARevisionChely ? colors.warningSoftBorder : colors.border,
+                }}
+              >
+                <Text style={{ fontSize: 18, color: enviarARevisionChely ? colors.warningSoftText : colors.muted }}>
+                  {enviarARevisionChely ? '☑' : '☐'}
+                </Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: enviarARevisionChely ? colors.warningSoftText : colors.text, fontWeight: '900', fontSize: 13 }}>
+                    🔎 Enviar compra de contado a «Pagadas — Por revisión de {aprobadoresLabel}» (saldo $0.00)
+                  </Text>
+                  <Text style={{ color: colors.muted, fontSize: 11.5, marginTop: 2 }}>
+                    Queda registrada como pagada de contado con su factura para que {aprobadoresLabel} pueda auditarla y marcarla como revisada sin inflar la deuda por pagar.
+                  </Text>
+                </View>
+              </TouchableOpacity>
             </Card>
             <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
               <TouchableOpacity onPress={resetForm} style={{ flex: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center' }}><Text style={{ color: colors.text, fontWeight: '700' }}>Cancelar</Text></TouchableOpacity>

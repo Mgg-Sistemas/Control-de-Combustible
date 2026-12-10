@@ -550,6 +550,10 @@ export const CSS_REPORTE_CUENTAS = `
   .sos-card-extra{margin-top:7px;padding-top:6px;border-top:1px dashed #CBD5E1;font-size:8.8px;color:#334155;line-height:1.35}
   .sos-card-extra div{margin-top:2px}
   .sos-badge-mon{display:inline-block;background:#E0F2FE;color:#0369A1;font-size:8.5px;font-weight:800;padding:2px 6px;border-radius:4px;margin-top:3px}
+  .cx-firma-aprob{margin-top:28px;text-align:center;page-break-inside:avoid}
+  .cx-firma-aprob img{height:auto;max-height:95px;max-width:240px;display:block;margin:0 auto 2px}
+  .cx-firma-aprob .line{width:290px;margin:0 auto;border-top:1px solid #1a1a1a;padding-top:6px;font-weight:800;font-size:11px;color:#16324F}
+  .cx-firma-aprob .cap{font-size:10px;font-weight:700;color:#334155;margin-top:2px}
 `;
 
 export type ReporteCuentasArmado = {
@@ -581,8 +585,20 @@ export function armarReporteCuentas(args: {
   empresaTexto?: string | null;
   /** 02-nov-2026: saldo en Bs ya fijado (Bs escritos en el requerimiento); null = US$ × tasa. */
   saldoBsDe?: (c: CuentaParaReporte, saldoUsd: number) => number | null;
+  /** Firma opcional de Gerencia General cuando el reporte contiene compras aprobadas por Chely. */
+  firmaAutorizacion?: {
+    imgDataUri: string;
+    cargoLabel: string;
+    nombreFirmante?: string | null;
+    fechaTexto?: string | null;
+    flip?: boolean;
+  } | null;
 }): ReporteCuentasArmado {
-  const { tipo, cuentas, op, hoyISO, filtrado } = args;
+  const { tipo, cuentas, op, hoyISO, filtrado, firmaAutorizacion } = args;
+  const bloqueFirmaHtml =
+    firmaAutorizacion && firmaAutorizacion.imgDataUri
+      ? `<div class="cx-firma-aprob"><img src="${firmaAutorizacion.imgDataUri}"${firmaAutorizacion.flip ? ' style="transform:scaleX(-1)"' : ''}/><div class="line">${esc(firmaAutorizacion.cargoLabel || 'Aprobado por Director General')}</div>${firmaAutorizacion.nombreFirmante ? `<div class="cap">${esc(firmaAutorizacion.nombreFirmante.toUpperCase())}</div>` : ''}${firmaAutorizacion.fechaTexto ? `<div style="font-size:9px;color:#64748B;margin-top:2px">${esc(firmaAutorizacion.fechaTexto)}</div>` : ''}</div>`
+      : '';
   const tasaActiva = args.tasaBcv != null && isFinite(Number(args.tasaBcv)) && Number(args.tasaBcv) > 0
     ? Number(args.tasaBcv)
     : null;
@@ -657,7 +673,7 @@ export function armarReporteCuentas(args: {
     return {
       titulo: esc(tituloReporteCuentas(tipo, op)),
       subtitulo: esc(`Situación al ${fechaTexto(hoyISO)}${filtrado ? ' · FILTRADO' : ''}`),
-      cuerpo: cuerpoCred,
+      cuerpo: cuerpoCred + bloqueFirmaHtml,
       css: CSS_REPORTE_CUENTAS,
       nombreArchivo: nombreArchivoCuentas(tipo, op, hoyISO, filtrado, args.tasaBcv),
       totales: totalesDe(pendientesCred),
@@ -827,6 +843,7 @@ export function armarReporteCuentas(args: {
           <tbody>${cuerpoTablaMaq}${vacioMaq}</tbody>
           ${pieMaq}
         </table>
+        ${bloqueFirmaHtml}
       `,
       css: CSS_REPORTE_CUENTAS,
       nombreArchivo: nombreArchivoCuentas(tipo, { ...op, titulo: tituloMaq }, hoyISO, filtrado, args.tasaBcv),
@@ -1114,6 +1131,7 @@ export function armarReporteCuentas(args: {
 
       ${activas.length === 0 ? '<div class="cx-nota">No hay órdenes vigentes en este reporte.</div>' : `<div class="sos-grid">${tarjetasHtml}</div>`}
       ${notaAnuladas}
+      ${bloqueFirmaHtml}
     `;
 
     return {
@@ -1235,6 +1253,7 @@ export function armarReporteCuentas(args: {
     ${lineaTasa}
     <table class="cx"><thead><tr>${cab}</tr></thead><tbody>${filas}${vacio}</tbody>${pie}</table>
     ${notaAnuladas}
+    ${bloqueFirmaHtml}
   `;
 
   return {

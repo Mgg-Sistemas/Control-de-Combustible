@@ -39,6 +39,8 @@ export type ReqPdfData = {
   items: ReqPdfItem[];
   approved?: boolean;         // true si el requerimiento está APROBADO (muestra la firma)
   decidedBy?: string | null;  // nombre de quien aprobó (define la firma y el cargo)
+  aprobadoFecha?: string | null; // fecha legible de aprobación de Gerencia General / CXP
+  firmaOverride?: FirmanteCompraInfo | null; // firma explícita cuando viene de aprobación CXP de Chely
   // 📋 Datos DECLARADOS en el papel — pedido del cliente del 20-oct-2026: el
   // formato debe decir quién lo solicitó, quién lo autorizó, si es para vehículo
   // o maquinaria, a qué área va dirigido y un espacio de observaciones. Todos
@@ -87,13 +89,42 @@ export type ReqPdfData = {
   actualizarATasaDelDia?: boolean;
 };
 
+export type FirmanteCompraInfo = { label: string; img: string; flip?: boolean };
+
+export const FIRMA_CHELY_INFO: FirmanteCompraInfo = {
+  label: 'Aprobado por Director General',
+  img: FIRMA_DATA_URI,
+};
+
 // Firma según QUIÉN aprueba: cada aprobador tiene su cargo y su firma escaneada.
 // `flip` voltea la imagen en espejo horizontal (la firma2 venía al revés en el escaneo).
-function firmante(decidedBy?: string | null): { label: string; img: string; flip?: boolean } | null {
-  const dn = (decidedBy || '').toLowerCase();
-  if (dn.includes('lozada') || dn.includes('jesus')) return { label: 'Aprobado por Director General', img: FIRMA_DATA_URI };
-  if (dn.includes('dorianne')) return { label: 'Aprobado por Jefe Administrativo', img: FIRMA2_DATA_URI, flip: true };
+// Chely / Cheli / Chelli es Jesús Lozada (misma firma de Golden Touch / Mineral).
+export function resolverFirmanteCompra(decidedBy?: string | null): FirmanteCompraInfo | null {
+  const dn = String(decidedBy || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+  if (!dn) return null;
+  if (
+    dn.includes('lozada') ||
+    dn.includes('jesus') ||
+    dn.includes('chely') ||
+    dn.includes('cheli') ||
+    dn.includes('chelli') ||
+    dn.includes('gerente general') ||
+    dn.includes('director general')
+  ) {
+    return FIRMA_CHELY_INFO;
+  }
+  if (dn.includes('dorianne')) {
+    return { label: 'Aprobado por Jefe Administrativo', img: FIRMA2_DATA_URI, flip: true };
+  }
   return null;
+}
+
+function firmante(decidedBy?: string | null): FirmanteCompraInfo | null {
+  return resolverFirmanteCompra(decidedBy);
 }
 
 const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -457,12 +488,13 @@ function reqBodyHtml(d: ReqPdfData, heading?: string): string {
   const tableRes = reqTableHtml(d);
   const { rows, hasImg } = tableRes;
 
-  // Bloque de firma: si está APROBADO por un firmante conocido, va su firma escaneada
-  // y su cargo. Si no, queda la línea "Aprobado por (jefe)" para firmar a mano.
-  const signer = d.approved ? firmante(d.decidedBy) : null;
+  // Bloque de firma: si está APROBADO por un firmante conocido (o trae firma CXP de Chely),
+  // va su firma escaneada y su cargo. Si no, queda la línea "Aprobado por (jefe)" para firmar a mano.
+  const signer = d.approved ? (d.firmaOverride ?? firmante(d.decidedBy)) : null;
   const aprobador = (d.decidedBy || '').trim();
+  const fechaAprob = (d.aprobadoFecha || '').trim();
   const firmaBlock = signer
-    ? `<img src="${signer.img}"${signer.flip ? ' style="transform:scaleX(-1)"' : ''}/><div class="line">${esc(signer.label)}</div>${aprobador ? `<div class="firmante">${esc(aprobador.toUpperCase())}</div>` : ''}`
+    ? `<img src="${signer.img}"${signer.flip ? ' style="transform:scaleX(-1)"' : ''}/><div class="line">${esc(signer.label)}</div>${aprobador ? `<div class="firmante">${esc(aprobador.toUpperCase())}</div>` : ''}${fechaAprob ? `<div style="margin-top:2px;font-size:10px;color:#555;font-weight:600">Fecha aprobación: ${esc(fechaAprob)}</div>` : ''}`
     : `<div class="line">Aprobado por (jefe)</div>`;
 
   return `

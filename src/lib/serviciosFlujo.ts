@@ -194,6 +194,10 @@ export const CSS_ORDEN_SERVICIO = `
   .srv-tot td.r{text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
   .srv-tot tr.grand td{background:#1E3A5F;color:#fff;font-weight:900;font-size:10.5pt}
   .srv-nota{margin-top:8px;padding:7px 9px;border-left:3px solid #1E3A5F;background:#F8FAFC;font-size:9pt;white-space:pre-wrap}
+  .srv-firma{margin-top:26px;text-align:center;page-break-inside:avoid}
+  .srv-firma img{height:auto;max-height:95px;max-width:240px;display:block;margin:0 auto 2px}
+  .srv-firma .line{width:290px;margin:0 auto;border-top:1px solid #1a1a1a;padding-top:6px;font-weight:800;font-size:10pt;color:#1E3A5F}
+  .srv-firma .cap{font-size:9pt;font-weight:700;color:#334155;margin-top:2px}
 `;
 
 /** Genera el HTML imprimible de una orden de servicio diferenciando Mano de Obra y Repuestos del Proveedor. */
@@ -204,8 +208,15 @@ export function generarCuerpoHtmlOrdenServicio(opts: {
   estadoLabel: string;
   condicionesPago?: string | null;
   notaLimpia?: string | null;
+  firmaAutorizacion?: {
+    imgDataUri: string;
+    cargoLabel: string;
+    nombreFirmante?: string | null;
+    fechaTexto?: string | null;
+    flip?: boolean;
+  } | null;
 }): string {
-  const { servicio, empresaNombre, proveedorNombre, estadoLabel, condicionesPago, notaLimpia } = opts;
+  const { servicio, empresaNombre, proveedorNombre, estadoLabel, condicionesPago, notaLimpia, firmaAutorizacion } = opts;
   const items = Array.isArray(servicio.items) ? servicio.items : [];
   const moItems = items.filter((it) => it.tipo_gasto !== 'repuesto');
   const repItems = items.filter((it) => it.tipo_gasto === 'repuesto');
@@ -267,5 +278,15 @@ export function generarCuerpoHtmlOrdenServicio(opts: {
     servicio.observacion_revision ? `<div><b>Revisión Compras:</b> ${escHtml(servicio.observacion_revision)}</div>` : '',
   ].filter(Boolean).join('');
 
-  return `${metaHtml}${moHtml}${repHtml}${totalesHtml}${notasHtml ? `<div class="srv-nota">${notasHtml}</div>` : ''}`;
+  const firmaHtml =
+    firmaAutorizacion && firmaAutorizacion.imgDataUri
+      ? `<div class="srv-firma">
+          <img src="${firmaAutorizacion.imgDataUri}"${firmaAutorizacion.flip ? ' style="transform:scaleX(-1)"' : ''}/>
+          <div class="line">${escHtml(firmaAutorizacion.cargoLabel || 'Aprobado por Director General')}</div>
+          ${firmaAutorizacion.nombreFirmante ? `<div class="cap">${escHtml(firmaAutorizacion.nombreFirmante.toUpperCase())}</div>` : ''}
+          ${firmaAutorizacion.fechaTexto ? `<div style="font-size:8.5pt;color:#64748B;margin-top:2px">Fecha aprobación: ${escHtml(firmaAutorizacion.fechaTexto)}</div>` : ''}
+        </div>`
+      : '';
+
+  return `${metaHtml}${moHtml}${repHtml}${totalesHtml}${notasHtml ? `<div class="srv-nota">${notasHtml}</div>` : ''}${firmaHtml}`;
 }

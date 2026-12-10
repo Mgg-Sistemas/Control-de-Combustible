@@ -4347,8 +4347,26 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
   // 📄 Los datos del PDF salen de lib/requerimientoPdfDatos (04-nov-2026): el MISMO
   // papel que descarga Por Pagar, con las imágenes incrustadas y el desglose por
   // proveedor cuando hay más de uno.
-  const buildReqPdfData = (r: InventoryRequirement): Promise<ReqPdfData> =>
-    armarReqPdfData(r, { suppliers, companyName: (id) => companyName(id ?? null), rate, statusLabel: REQ_STATUS[r.status]?.short ?? r.status });
+  const buildReqPdfData = async (r: InventoryRequirement): Promise<ReqPdfData> => {
+    let cuentaNota: string | null = null;
+    if (!extraerAprobacionCxp(r.observaciones) && !extraerAprobacionCxp(r.note)) {
+      try {
+        const { data: cxpRows } = await supabase
+          .from('cuentas')
+          .select('nota')
+          .eq('inventory_requirement_id', r.id)
+          .limit(1);
+        cuentaNota = cxpRows?.[0]?.nota ?? null;
+      } catch {}
+    }
+    return armarReqPdfData(r, {
+      suppliers,
+      companyName: (id) => companyName(id ?? null),
+      rate,
+      statusLabel: REQ_STATUS[r.status]?.short ?? r.status,
+      cuentaNota,
+    });
+  };
 
   const pdf = async (r: InventoryRequirement) => {
     try {

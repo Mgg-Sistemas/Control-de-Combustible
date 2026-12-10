@@ -131,6 +131,7 @@ export const COLUMNAS_POR_PAGAR: readonly ColumnaKanbanDef[] = [
   { id: 'esperando_aprobacion', titulo: 'Esperando Aprobación', icono: '👔', tono: 'warning' },
   { id: 'vencida', titulo: 'Vencidas', icono: '🔴', tono: 'danger' },
   { id: 'por_pagar', titulo: 'Pendientes / Por Vencer', icono: '⏳', tono: 'info' },
+  { id: 'por_revision', titulo: 'Pagadas · Por Revisión', icono: '🔎', tono: 'warning' },
   { id: 'pagada', titulo: 'Pagadas', icono: '✅', tono: 'success' },
   { id: 'anulada', titulo: 'Anuladas', icono: '⛔', tono: 'neutral' },
 ];
@@ -234,11 +235,13 @@ export function resolverColumnaRequerimiento(params: {
 export function resolverColumnaPorPagar(params: {
   situacion?: string | null;
   aprobacionEstado?: string | null;
+  requiereRevisionPostPago?: boolean | null;
 }): string {
   const sit = String(params.situacion ?? '').trim().toLowerCase();
   const aprob = String(params.aprobacionEstado ?? '').trim().toLowerCase();
 
   if (sit === 'anulada') return 'anulada';
+  if ((sit === 'pagada' || aprob === 'pagada') && params.requiereRevisionPostPago) return 'por_revision';
   if (sit === 'pagada' || aprob === 'pagada') return 'pagada';
   if (aprob === 'esperando_aprobacion') return 'esperando_aprobacion';
   if (sit === 'vencida') return 'vencida';

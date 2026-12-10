@@ -6,8 +6,18 @@ import type { InventoryRequirement, Supplier } from '../types/database';
 import { urlToDataUri } from './pdf';
 import { limpiarObservacionesFormatos } from './formatosAdjuntos';
 import { destinoLabel } from './requerimientoPersonas';
-import { resolverAlicuotaIvaRequerimiento } from './cuentasPago';
-import { claveProveedorReq, desgloseProveedoresReq, type DesgloseProveedorReq, type ReqPdfData, type ReqPdfItem } from './requerimiento';
+import { extraerAprobacionCxp, resolverAlicuotaIvaRequerimiento, type AprobacionCxpInfo } from './cuentasPago';
+import { fmtFechaAprobacionLegible } from './cuentasEmpresa';
+import {
+  claveProveedorReq,
+  desgloseProveedoresReq,
+  FIRMA_CHELY_INFO,
+  resolverFirmanteCompra,
+  type DesgloseProveedorReq,
+  type FirmanteCompraInfo,
+  type ReqPdfData,
+  type ReqPdfItem,
+} from './requerimiento';
 
 /** Estado del requerimiento en palabras cortas (lo que sale en el subtítulo). */
 export const REQ_ESTADO_CORTO: Record<string, string> = {
@@ -183,12 +193,54 @@ export async function armarReqPdfData(r: InventoryRequirement, ctx: {
   statusLabel?: string;
   /** Si es true, actualiza los Bs con `rate` (tasa del día). */
   actualizarATasaDelDia?: boolean;
+  /** Aprobación CXP de la cuenta vinculada en Por Pagar (opcional, complementa r.observaciones). */
+  aprobacionCxp?: AprobacionCxpInfo | null;
+  /** Nota cruda de la cuenta vinculada en Por Pagar (opcional, para extraer [APROBADO_CXP]). */
+  cuentaNota?: string | null;
 }): Promise<ReqPdfData> {
   const sel = ctx.suppliers.find((s) => s.id === r.supplier_id);
   const items = await Promise.all((r.items ?? []).map(async (it) => ({
     ...itemPdfDe(it, ctx.suppliers),
     image: it.image_url ? ((await urlToDataUri(it.image_url).catch(() => null)) || it.image_url) : null,
   })));
+
+  const apCxp =
+    ctx.aprobacionCxp ??
+    extraerAprobacionCxp(ctx.cuentaNota) ??
+    extraerAprobacionCxp(r.observaciones) ??
+    extraerAprobacionCxp(r.note);
+
+  const stNorm = String(r.status ?? '').trim().toLowerCase();
+  const rechazadoOCancelado = stNorm === 'rechazado' || stNorm === 'cancelado';
+  const estadoPostAprobacion =
+    stNorm === 'aprobado' ||
+    stNorm === 'esperando_recepcion' ||
+    stNorm === 'pagado' ||
+    stNorm === 'recibido' ||
+    stNorm === 'despachado' ||
+    stNorm === 'entrega_directa';
+
+  let approved = false;
+  let decidedBy: string | null = r.decided_by_name ?? null;
+  let aprobadoFecha: string | null = null;
+  let firmaOverride: FirmanteCompraInfo | null = null;
+
+  if (!rechazadoOCancelado && apCxp?.estado === 'aprobado') {
+    approved = true;
+    const porCxp = (apCxp.aprobadoPor || '').trim();
+    const firmanteCxp = resolverFirmanteCompra(porCxp);
+    firmaOverride = firmanteCxp ?? FIRMA_CHELY_INFO;
+    if (firmanteCxp) {
+      decidedBy = porCxp;
+    } else {
+      decidedBy = porCxp ? `${porCxp} · JESÚS LOZADA` : 'JESÚS LOZADA';
+    }
+    aprobadoFecha = fmtFechaAprobacionLegible(apCxp.fecha);
+  } else if (!rechazadoOCancelado && estadoPostAprobacion && apCxp?.estado !== 'pendiente') {
+    approved = true;
+    decidedBy = r.decided_by_name ?? null;
+    aprobadoFecha = r.decided_at ? fmtFechaAprobacionLegible(r.decided_at) : null;
+  }
   return {
     code: r.code, fecha: dmy(r.created_at), title: r.title, note: r.note,
     company: ctx.companyName(r.company_id),
@@ -216,7 +268,10 @@ export async function armarReqPdfData(r: InventoryRequirement, ctx: {
       respuesta: r.aclaratoria_respuesta ?? null,
       fechaRespuesta: r.aclaratoria_fecha_respuesta ? dmy(r.aclaratoria_fecha_respuesta) : null,
     } : null,
-    approved: r.status === 'aprobado', decidedBy: r.decided_by_name,
+    approved,
+    decidedBy,
+    aprobadoFecha,
+    firmaOverride,
     ivaAlicuota: r.iva_alicuota != null ? Number(r.iva_alicuota) : resolverAlicuotaIvaRequerimiento(r as any),
     actualizarATasaDelDia: ctx.actualizarATasaDelDia,
     items,

@@ -29,6 +29,14 @@ export interface AprobacionCxpInfo {
   fecha?: string | null;
 }
 
+export interface RevisionContadoCxpInfo {
+  estado: 'pendiente' | 'revisado';
+  revisadoPor?: string | null;
+  revisadoPorId?: string | null;
+  fecha?: string | null;
+  observacion?: string | null;
+}
+
 function cleanField(s?: string | null): string {
   return String(s ?? '')
     .replace(/\|/g, '/')
@@ -265,6 +273,38 @@ export function inyectarAprobacionCxpEnNota(
 }
 
 /**
+ * Extrae el estado de revisión post-pago de compras de contado («Pagadas — Por revisión de Chely»).
+ */
+export function extraerRevisionContadoCxp(texto?: string | null): RevisionContadoCxpInfo | null {
+  if (!texto) return null;
+  const match = String(texto).match(
+    /\[REVISION_CONTADO_CXP:\s*Estado:\s*([^|]*)\|\s*Por:\s*([^|]*)\|\s*Id:\s*([^|]*)\|\s*Fecha:\s*([^|\]]*)(?:\|\s*Obs:\s*([^\]]*))?\]/i,
+  );
+  if (!match) return null;
+  const est = match[1].trim().toLowerCase() === 'revisado' ? 'revisado' : 'pendiente';
+  return {
+    estado: est,
+    revisadoPor: match[2].trim() || null,
+    revisadoPorId: match[3].trim() || null,
+    fecha: match[4].trim() || null,
+    observacion: (match[5] ?? '').trim() || null,
+  };
+}
+
+/**
+ * Inyecta o actualiza la etiqueta de revisión post-pago de compras de contado en la nota.
+ */
+export function inyectarRevisionContadoCxpEnNota(
+  notaActual: string | null | undefined,
+  info: RevisionContadoCxpInfo | null,
+): string | null {
+  const base = String(notaActual ?? '').replace(/\[REVISION_CONTADO_CXP:[^\]]*\]/gi, '').trim();
+  if (!info) return base || null;
+  const tag = `[REVISION_CONTADO_CXP: Estado: ${info.estado} | Por: ${cleanField(info.revisadoPor)} | Id: ${cleanField(info.revisadoPorId)} | Fecha: ${cleanField(info.fecha || new Date().toISOString())} | Obs: ${cleanField(info.observacion)}]`;
+  return base ? `${base}\n${tag}` : tag;
+}
+
+/**
  * Extrae el soporte de un abono individual
  */
 export function extraerComprobanteAbono(a?: Partial<CuentaAbono> | null): ReciboPagoInfo | null {
@@ -369,6 +409,7 @@ export function limpiarNotaCuentasVisual(nota?: string | null): string {
     .replace(/\[RECIBO_PAGO:[^\]]+\]/gi, '')
     .replace(/\[FACTURA_CUENTA:[^\]]+\]/gi, '')
     .replace(/\[APROBADO_CXP:[^\]]*\]/gi, '')
+    .replace(/\[REVISION_CONTADO_CXP:[^\]]*\]/gi, '')
     .replace(/\[ENVIADO_CXP:[^\]]*\]/gi, '')
     .replace(/\[\[HISTORIAL_COMPRA:[\s\S]*?:FIN_HISTORIAL\]\]/gi, '')
     .replace(/\[\[FORMATOS_ADJUNTOS:[\s\S]*?:FIN_FORMATOS\]\]/gi, '')
@@ -383,6 +424,7 @@ export function limpiarNotaCuentasVisual(nota?: string | null): string {
     .replace(/\[TIEMPO_ENTREGA:[^\]]*\]/gi, '')
     .replace(/\[DESTINO_DETALLE:[^\]]*\]/gi, '')
     .replace(/\[COMPRAS_RESPONSABLE:[^\]]*\]/gi, '')
+    .replace(/\[COMPRA_DIRECTA_ID:[^\]]*\]/gi, '')
     .replace(/Generada automáticamente desde Requerimiento REQ-\d+\. El monto se sincroniza con los ítems aprobados\.?/gi, '')
     .trim();
 }
@@ -520,6 +562,7 @@ function limpiarTextoRequerimientoBasico(obs?: string | null): string {
     .replace(/\[RECEPCIÓN ALMACÉN:[^\]]+\]/gi, '')
     .replace(/\[CONDICIONES_PAGO:[^\]]*\]/gi, '')
     .replace(/\[APROBADO_CXP:[^\]]*\]/gi, '')
+    .replace(/\[REVISION_CONTADO_CXP:[^\]]*\]/gi, '')
     .replace(/\[ENVIADO_CXP:[^\]]*\]/gi, '')
     .replace(/\[ORIGEN:SOLICITUD\]/gi, '')
     .replace(/\[CONVERTIDO_EN_REQ\]/gi, '')

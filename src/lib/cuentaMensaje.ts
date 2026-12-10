@@ -87,6 +87,14 @@ export type DatosMensajeCuenta = {
   fechaAprobacion?: string | null;
   /** Estado de aprobación en Por Pagar */
   aprobacionEstado?: 'esperando_aprobacion' | 'esperando_pago' | 'pagada' | 'no_aplica' | null;
+  /** Firma escaneada de autorización cuando la cuenta fue aprobada por Gerencia General (Chely). */
+  firmaAutorizacion?: {
+    imgDataUri: string;
+    cargoLabel: string;
+    nombreFirmante?: string | null;
+    fechaTexto?: string | null;
+    flip?: boolean;
+  } | null;
 };
 
 /**
@@ -519,11 +527,19 @@ export function mensajeCuentasHtml(lista: DatosMensajeCuenta[], op: OpcionesMens
     const banco = op.banco && !multiProv
       ? lineasBanco(d.banco || des[0]?.banco, d.plan).map((b) => `<div class="bq"><b>${esc(b.titulo)}</b>${b.lineas.map((x) => `<div>${esc(x)}</div>`).join('')}</div>`).join('')
       : '';
-    return `<div class="cm"><div class="ord">${esc(pr.icono)} ORDEN ${esc(txt(d.orden))}</div><table class="t">${filas.join('')}</table>${desgloseHtml}${banco ? `<div class="bancos">${banco}</div>` : ''}</div>`;
+    const firmaIndividual =
+      cuentas.length === 1 && d.firmaAutorizacion && d.firmaAutorizacion.imgDataUri
+        ? `<div class="cm-sig"><img src="${d.firmaAutorizacion.imgDataUri}"${d.firmaAutorizacion.flip ? ' style="transform:scaleX(-1)"' : ''}/><div class="line">${esc(d.firmaAutorizacion.cargoLabel || 'Aprobado por Director General')}</div>${d.firmaAutorizacion.nombreFirmante ? `<div class="cap">${esc(d.firmaAutorizacion.nombreFirmante.toUpperCase())}</div>` : ''}${d.firmaAutorizacion.fechaTexto ? `<div style="font-size:9.5px;color:#64748B;margin-top:2px">Fecha aprobación: ${esc(d.firmaAutorizacion.fechaTexto)}</div>` : ''}</div>`
+        : '';
+    return `<div class="cm"><div class="ord">${esc(pr.icono)} ORDEN ${esc(txt(d.orden))}</div><table class="t">${filas.join('')}</table>${desgloseHtml}${banco ? `<div class="bancos">${banco}</div>` : ''}${firmaIndividual}</div>`;
   };
   const totalUsd = cuentas.reduce((s, d) => s + (d.saldoUsd != null ? Number(d.saldoUsd) || 0 : Number(d.totalUsd) || 0), 0);
   const resumen = cuentas.length > 1
     ? `<div class="res">${cuentas.length} cuentas · Total por pagar: <b>$${montoEs(totalUsd)}</b></div>`
+    : '';
+  const todasConFirma = cuentas.length > 1 && cuentas.every((d) => Boolean(d.firmaAutorizacion?.imgDataUri));
+  const firmaLote = todasConFirma && cuentas[0]?.firmaAutorizacion
+    ? `<div class="cm-sig"><img src="${cuentas[0].firmaAutorizacion.imgDataUri}"${cuentas[0].firmaAutorizacion.flip ? ' style="transform:scaleX(-1)"' : ''}/><div class="line">${esc(cuentas[0].firmaAutorizacion.cargoLabel || 'Aprobado por Director General')}</div>${cuentas[0].firmaAutorizacion.nombreFirmante ? `<div class="cap">${esc(cuentas[0].firmaAutorizacion.nombreFirmante.toUpperCase())}</div>` : ''}</div>`
     : '';
   const css = `
     .cm{border:1px solid #c9d2dc;border-radius:8px;padding:10px 12px;margin:0 0 12px;page-break-inside:avoid}
@@ -535,12 +551,16 @@ export function mensajeCuentasHtml(lista: DatosMensajeCuenta[], op: OpcionesMens
     .bq{flex:1 1 200px;background:#F8FAFC;border:1px solid #e2e8f0;border-radius:6px;padding:6px 8px;font-size:11px}
     .bq b{display:block;margin-bottom:2px;color:#16324F}
     .res{font-size:12.5px;margin:0 0 10px;color:#16324F}
+    .cm-sig{margin-top:18px;text-align:center;page-break-inside:avoid}
+    .cm-sig img{height:auto;max-height:92px;max-width:230px;display:block;margin:0 auto 2px}
+    .cm-sig .line{width:280px;margin:0 auto;border-top:1px solid #1a1a1a;padding-top:5px;font-weight:800;font-size:11px;color:#16324F}
+    .cm-sig .cap{font-size:10px;font-weight:700;color:#334155;margin-top:2px}
   `;
   return pdfDocument({
     title: cuentas.length > 1 ? 'PAGOS PENDIENTES' : 'SOLICITUD DE PAGO',
     subtitle: cuentas.length === 1 ? `${esc(txt(cuentas[0].proveedor))} · ${esc(txt(cuentas[0].orden))}` : `${cuentas.length} cuentas por pagar`,
     extraCss: css,
-    body: resumen + cuentas.map(bloque).join(''),
+    body: resumen + cuentas.map(bloque).join('') + firmaLote,
     logos: { bcv: op.logoBcv, sos: op.logoSos, golden: op.logoGolden, renace: op.logoRenace, jhenzaen: op.logoJhenzaen },
     marcaTexto: op.marcaTexto,
   });

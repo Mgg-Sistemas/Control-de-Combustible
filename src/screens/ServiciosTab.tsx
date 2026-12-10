@@ -52,10 +52,12 @@ import {
   inyectarCondicionesPagoEnNota,
   inyectarIvaEnCuentaNota,
   inyectarFacturaEnCuentaNota,
+  extraerAprobacionCxp,
   type ArchivoSoporte,
   type FacturaData,
 } from '../lib/cuentasPago';
-import { inyectarEmpresaEnNota } from '../lib/cuentasEmpresa';
+import { fmtFechaAprobacionLegible, inyectarEmpresaEnNota } from '../lib/cuentasEmpresa';
+import { FIRMA_CHELY_INFO, resolverFirmanteCompra } from '../lib/requerimiento';
 import { empaquetarFormatosEnObservaciones, limpiarObservacionesFormatos } from '../lib/formatosAdjuntos';
 import {
   construirIndiceFacturasServicios,
@@ -1669,6 +1671,21 @@ export function ServiciosTab({
           const desgloseSrv = desglosarTotalesServicio(s.items || [], s.alicuota_iva);
 
           const imprimirOrdenServicio = async () => {
+            const apSrv = extraerAprobacionCxp(cta?.nota) ?? extraerAprobacionCxp(s.note);
+            const firmaSrv =
+              apSrv?.estado === 'aprobado' && cta?.estado !== 'anulada'
+                ? (() => {
+                    const por = (apSrv.aprobadoPor || '').trim();
+                    const fRes = resolverFirmanteCompra(por) ?? FIRMA_CHELY_INFO;
+                    return {
+                      imgDataUri: fRes.img,
+                      cargoLabel: fRes.label,
+                      nombreFirmante: resolverFirmanteCompra(por) ? por : (por ? `${por} · JESÚS LOZADA` : 'JESÚS LOZADA'),
+                      fechaTexto: fmtFechaAprobacionLegible(apSrv.fecha),
+                      flip: fRes.flip,
+                    };
+                  })()
+                : null;
             const body = generarCuerpoHtmlOrdenServicio({
               servicio: s,
               empresaNombre: companyName(s.company_id),
@@ -1676,6 +1693,7 @@ export function ServiciosTab({
               estadoLabel: badgeCxp.label,
               condicionesPago: condSrv || null,
               notaLimpia: notaSrv || null,
+              firmaAutorizacion: firmaSrv,
             });
             const html = pdfDocument({
               title: `Orden de Servicio · ${s.code || 'SRV'}`,

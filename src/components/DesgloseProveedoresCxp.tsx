@@ -12,6 +12,7 @@ import { useToast } from './ToastProvider';
 import { exportPdf } from '../lib/pdf';
 import { requerimientoHtml } from '../lib/requerimiento';
 import { armarReqPdfData, desgloseProveedoresDeReq } from '../lib/requerimientoPdfDatos';
+import type { AprobacionCxpInfo } from '../lib/cuentasPago';
 import type { InventoryRequirement, Supplier } from '../types/database';
 
 const money = (n: number) => (Math.round((Number(n) || 0) * 100) / 100)
@@ -28,6 +29,8 @@ export function DesgloseProveedoresCxp(props: {
   montoBsEseDia?: number;
   montoBsHoy?: number;
   onToggleTasaDeEseDia?: () => void;
+  cuentaNota?: string | null;
+  aprobacionInfo?: AprobacionCxpInfo | null;
 }) {
   const { colors } = useTheme();
   const toast = useToast();
@@ -59,6 +62,8 @@ export function DesgloseProveedoresCxp(props: {
         companyName: props.companyName,
         rate: tasaEfectiva,
         actualizarATasaDelDia: !usarEseDia,
+        cuentaNota: props.cuentaNota,
+        aprobacionCxp: props.aprobacionInfo,
       });
       await exportPdf(requerimientoHtml(datos), `Requerimiento ${props.req.code ?? ''}`.trim());
     } catch (e: any) {
