@@ -3,7 +3,6 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { createClient } from '@supabase/supabase-js';
-import { crearFetchConAutoRefresh } from './authRefresh';
 
 const url = process.env.EXPO_PUBLIC_SUPABASE_URL ?? '';
 const anonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '';
@@ -70,48 +69,6 @@ if (!isSupabaseConfigured) {
   );
 }
 
-let refreshInFlight: Promise<string | null> | null = null;
-const sessionExpiredListeners = new Set<(expired: boolean) => void>();
-
-export function subscribeSessionExpired(cb: (expired: boolean) => void): () => void {
-  sessionExpiredListeners.add(cb);
-  return () => {
-    sessionExpiredListeners.delete(cb);
-  };
-}
-
-export function notifySessionExpired(expired: boolean): void {
-  sessionExpiredListeners.forEach((cb) => {
-    try {
-      cb(expired);
-    } catch {}
-  });
-}
-
-export async function refreshSessionSingleFlight(): Promise<string | null> {
-  if (!isSupabaseConfigured) return null;
-  if (!refreshInFlight) {
-    refreshInFlight = supabase.auth
-      .refreshSession()
-      .then(({ data, error }) => {
-        if (error || !data?.session?.access_token) return null;
-        notifySessionExpired(false);
-        return data.session.access_token;
-      })
-      .catch(() => null)
-      .finally(() => {
-        refreshInFlight = null;
-      });
-  }
-  return refreshInFlight;
-}
-
-const fetchConAutoRefresh = crearFetchConAutoRefresh({
-  baseFetch: fetch,
-  refreshAccessToken: refreshSessionSingleFlight,
-  onSessionExpired: () => notifySessionExpired(true),
-});
-
 export const supabase = createClient(
   url || 'https://placeholder.supabase.co',
   anonKey || 'public-anon-key-placeholder',
@@ -121,9 +78,6 @@ export const supabase = createClient(
       autoRefreshToken: true,
       persistSession: true,
       detectSessionInUrl: false,
-    },
-    global: {
-      fetch: fetchConAutoRefresh,
     },
   }
 );

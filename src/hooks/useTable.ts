@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
-import { formatearMensajeErrorAuth } from '../lib/authRefresh';
 import { subscribeRealtime } from '../lib/realtimeBus';
 import {
   buildTableCacheKey,
@@ -81,7 +80,7 @@ export function useTable<T = any>(
       }
       return { rows: acc, fetchError: errObj };
     });
-    if (fetchError) setError(formatearMensajeErrorAuth(fetchError.message));
+    if (fetchError) setError(fetchError.message);
     else {
       setCachedTableRows(cacheKey, rows);
       setData(rows as T[]);
