@@ -36,6 +36,7 @@ export const ESTADO_COMPRA_CONFIG = {
   esperando_recepcion: { label: 'Esperando Recepción en Almacén', color: '#0D9488', bg: '#F0FDFA', icon: '📦' },
   pagado: { label: 'Esperando Recepción en Almacén', color: '#0D9488', bg: '#F0FDFA', icon: '📦' },
   recibido: { label: 'Recibido en Almacén', color: '#16A34A', bg: '#DCFCE7', icon: '📦' },
+  enviado_contado: { label: '⚡ Enviado a Compras de Contado', color: '#0369A1', bg: '#E0F2FE', icon: '⚡' },
   rechazado: { label: 'Rechazado', color: '#DC2626', bg: '#FEE2E2', icon: '❌' },
   cancelado: { label: 'Cancelada por Solicitante', color: '#475569', bg: '#F1F5F9', icon: '🚫' },
 };

@@ -21,7 +21,7 @@ import { levelMeets } from '../lib/permissions';
 import { norm, onlyDecimal } from '../lib/text';
 import { leerNumero } from '../lib/numeros';
 import { limpiarBoilerplateNotaSolicitud } from '../lib/solicitudJustificacion';
-import { construirPayloadContadoDesdeRequerimiento } from '../lib/comprasDirectas';
+import { construirPayloadContadoDesdeRequerimiento, inyectarContadoMetaEnNota } from '../lib/comprasDirectas';
 import { invalidateTableCache } from '../lib/tableCache';
 import { rawCaseField } from '../lib/fonts';
 import { InventoryRequirement, RequirementLine, InventoryLevel, Company, Supplier, RequirementStatus, Machinery, Vehicle, Employee, Cuenta, AuditLog } from '../types/database';
@@ -124,6 +124,7 @@ import {
   pasaFiltroEmpresasReq,
   calcularConteoEmpresasReq,
   esRequerimientoVisibleEnBandejaRequerimientos,
+  esRequerimientoEnviadoAContado,
   esRequerimientoDespachado,
   esEntregaDirecta,
   extraerEntregaDirecta,
@@ -149,6 +150,7 @@ import {
   inyectarCondicionesPagoEnNota,
   extraerAprobacionCxp,
   inyectarAprobacionCxpEnNota,
+  inyectarRevisionContadoCxpEnNota,
   inyectarIvaEnCuentaNota,
   resolverAlicuotaIvaRequerimiento,
 } from '../lib/cuentasPago';
@@ -503,12 +505,22 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
   const { data: allReqs, loading, refetch } = useTable<InventoryRequirement>('inventory_requirements', { orderBy: 'created_at', ascending: false });
   // 🔗 FLUJO ESTRICTO: Cualquier Solicitud es primero una Solicitud en `📥 Solicitudes`;
   // recién cuando se convierte en Requerimiento aparece en `📝 Requerimiento`.
-  const reqs = useMemo(
+  const reqsVisiblesBandeja = useMemo(
     () => (allReqs || []).filter((r) => esRequerimientoVisibleEnBandejaRequerimientos(r)),
     [allReqs]
   );
+  // ⚡ Los trasladados a «Compras de Contado / Urgentes» se archivan de la lista
+  // activa (sin DELETE) y solo se ven en su filtro dedicado y en el histórico.
+  const reqs = useMemo(
+    () => reqsVisiblesBandeja.filter((r) => !esRequerimientoEnviadoAContado(r)),
+    [reqsVisiblesBandeja]
+  );
+  const reqsContado = useMemo(
+    () => reqsVisiblesBandeja.filter((r) => esRequerimientoEnviadoAContado(r)),
+    [reqsVisiblesBandeja]
+  );
   // Filtro por estatus del requerimiento (enfocado en la gestión de la analista de Compras + seguimiento de Por Pagar / Almacén).
-  const [filterStatus, setFilterStatus] = useState<'todos' | 'sin_proveedor' | 'sin_precio' | 'aclaratoria_solicitada' | 'listo_por_pagar' | 'pendiente' | 'esperando_aprobacion_gg' | 'aprobado' | 'esperando_recepcion' | 'rechazado' | 'recibido' | 'despachado' | 'entrega_directa' | 'sin_factura' | 'con_factura'>('todos');
+  const [filterStatus, setFilterStatus] = useState<'todos' | 'sin_proveedor' | 'sin_precio' | 'aclaratoria_solicitada' | 'listo_por_pagar' | 'pendiente' | 'esperando_aprobacion_gg' | 'aprobado' | 'esperando_recepcion' | 'rechazado' | 'enviado_contado' | 'recibido' | 'despachado' | 'entrega_directa' | 'sin_factura' | 'con_factura'>('todos');
   // Filtro por nivel de prioridad (alta, media, baja)
   const [filterPrioridad, setFilterPrioridad] = useState<'todas' | PrioridadCompra>('todas');
   const faltaPrecioDe = (r: InventoryRequirement) => r.items.some((it) => !(Number(it.est_price) > 0));
@@ -597,14 +609,28 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
   const [empresaQ, setEmpresaQ] = useState('');
   const toggleEmpresa = (id: string) =>
     setEmpresaSel((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  // La fuente cambia según el chip: «⚡ Enviado a Contado» muestra solo los archivados.
+  const reqsDelFiltroEmpresa = filterStatus === 'enviado_contado' ? reqsContado : reqs;
   const empresaCounts = useMemo(
-    () => calcularConteoEmpresasReq(reqs, companies),
-    [reqs, companies]
+    () => calcularConteoEmpresasReq(reqsDelFiltroEmpresa, companies),
+    [reqsDelFiltroEmpresa, companies]
   );
   const reqsPorEmpresa = useMemo(() => {
+    if (empresaSel.length === 0) return reqsDelFiltroEmpresa;
+    return reqsDelFiltroEmpresa.filter((r) => pasaFiltroEmpresasReq(r, empresaSel, companies));
+  }, [reqsDelFiltroEmpresa, empresaSel, companies]);
+  // Lista activa (sin archivados) con el filtro de empresa: base de los conteos
+  // de cada chip, para que «Todos (N)» siga significando los activos aunque se
+  // esté consultando el chip «⚡ Enviado a Compras de Contado».
+  const reqsActivosPorEmpresa = useMemo(() => {
     if (empresaSel.length === 0) return reqs;
     return reqs.filter((r) => pasaFiltroEmpresasReq(r, empresaSel, companies));
   }, [reqs, empresaSel, companies]);
+  // Conteo del chip ⚡ respetando el filtro de empresa, aunque el chip activo sea otro.
+  const contadoFiltradoEmpresa = useMemo(() => {
+    if (empresaSel.length === 0) return reqsContado;
+    return reqsContado.filter((r) => pasaFiltroEmpresasReq(r, empresaSel, companies));
+  }, [reqsContado, empresaSel, companies]);
 
   // ⚙️ Regla de Aprobación de Requerimientos (solo visible para los responsables de sistemas)
   const [configAprobacion, setConfigAprobacion] = useState<ReglaAprobacionMonto>(obtenerConfigAprobacionMonto);
@@ -775,6 +801,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       entrega_directa: 0,
       rechazado: 0,
       despachado: 0,
+      enviado_contado: 0,
       sin_factura: 0,
       con_factura: 0,
     };
@@ -782,6 +809,12 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       const provG = r.supplier_id ? suppliersById.get(r.supplier_id) : undefined;
       const est = calcularEstadoRequerimiento(r, rate, provG, configAprobacion, cuentasPagadasSet.has(r.id));
       mapaEst.set(r.id, est);
+    }
+    // Los conteos de los chips se calculan sobre la lista ACTIVA (los archivados
+    // en «⚡ Enviado a Contado» tienen su propio chip y su propio conteo).
+    for (const r of reqsActivosPorEmpresa) {
+      const provG = r.supplier_id ? suppliersById.get(r.supplier_id) : undefined;
+      const est = calcularEstadoRequerimiento(r, rate, provG, configAprobacion, cuentasPagadasSet.has(r.id));
       if (est.codigo === 'esperando_proveedor') c.sin_proveedor += 1;
       if (est.codigo === 'esperando_cotizacion' || (r.status === 'pendiente' && faltaPrecioDe(r))) c.sin_precio += 1;
       if (r.status === 'aclaratoria_solicitada') c.aclaratoria_solicitada += 1;
@@ -797,8 +830,10 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       if (extraerFactura(r) === null) c.sin_factura += 1;
       else c.con_factura += 1;
     }
+    c.todos = reqsActivosPorEmpresa.length;
+    c.enviado_contado = contadoFiltradoEmpresa.length;
     return { estadoPorReqId: mapaEst, conteosFiltroReq: c };
-  }, [reqsPorEmpresa, suppliersById, rate, configAprobacion, cuentasPagadasSet]);
+  }, [reqsPorEmpresa, reqsActivosPorEmpresa, suppliersById, rate, configAprobacion, cuentasPagadasSet, contadoFiltradoEmpresa]);
 
   // 🔒 Quién ve y abre la configuración del aprobador
   // y 👔 quién aprueba: lo decide la BASE por la cuenta conectada (30-oct-2026),
@@ -4172,7 +4207,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       message:
         `¿Pasar ${r.code || 'este requerimiento'} a «⚡ Compras de Contado / Urgentes»?\n\n` +
         '1. Se creará la compra de contado con su empresa, proveedor, ítems, equipo/frente y factura.\n' +
-        '2. Este requerimiento (y su cuenta pendiente si tenía) se cerrará para no duplicar gastos.',
+        '2. Este requerimiento quedará en el estado «⚡ Enviado a Compras de Contado», se archivará de la lista activa (sin borrarlo) y su cuenta pendiente previa se anulará para no duplicar gastos.',
       confirmText: '⚡ Pasar a Contado',
       cancelText: 'Cancelar',
     });
@@ -4186,7 +4221,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       const facKind = facArchivo?.tipo === 'pdf' ? ('pdf' as const) : facUrl ? ('image' as const) : null;
       const facName = facArchivo?.nombre || (facUrl ? `Factura ${r.code || 'Contado'}` : null);
 
-      const { meta: _meta, ...payloadCd } = construirPayloadContadoDesdeRequerimiento(r, {
+      const { meta, ...payloadCd } = construirPayloadContadoDesdeRequerimiento(r, {
         tasaBcv: rate,
         facturaUrl: facUrl,
         facturaKind: facKind,
@@ -4210,23 +4245,127 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       }
       const savedCd = filasCd[0] as { id: string; code?: string | null; created_at?: string | null };
 
-      // Cerrar requerimiento original para no duplicar gastos en reportes ni en Por Pagar
+      // ⚡ Archivar el requerimiento con estado propio (NUNCA 'rechazado').
+      //    El trigger req_sync_compra anula la orden/cuenta pendientes que haya
+      //    generado este requerimiento (mismo camino que 'rechazado').
       const obsMarca = `${String(r.observaciones || '').trim()}\n[CONVERTIDO_A_CONTADO_ID:${savedCd.id}]`.trim();
-      await supabase
+      const { error: errEst } = await supabase
         .from('inventory_requirements')
         .update({
-          status: 'rechazado',
+          status: 'enviado_contado',
           decided_by: uid ?? null,
           decided_at: nowISO(),
           observaciones: obsMarca,
         })
         .eq('id', r.id);
+      if (errEst) {
+        toast.error('La compra de contado se creó, pero no se pudo archivar el requerimiento: ' + errEst.message);
+        return;
+      }
+
+      // 🔎 REGLA FINANCIERA (11-dic-2026): la compra de contado nace PAGADA, con
+      //    saldo $0,00, y entra a la bandeja «🔎 Pagadas — Por revisión de Jesús
+      //    Lozada». Se crea DESPUÉS de archivar el requerimiento para que el
+      //    trigger haya anulado la cuenta pendiente anterior: nunca queda deuda
+      //    duplicada ni cae en «👔 Esperando aprobación».
+      let avisoCxp: string | null = null;
+      if (payloadCd.total > 0) {
+        try {
+          const compCd = payloadCd.company_id
+            ? companies.find((c) => c.id === payloadCd.company_id) ?? null
+            : null;
+          const provCdName = payloadCd.supplier_id
+            ? suppliersById.get(payloadCd.supplier_id)?.name ?? ''
+            : '';
+          const fechaCd = savedCd.created_at || nowISO();
+          const diaCd = fechaCd.slice(0, 10);
+          const tasaCd = Number(rate) > 0 ? Number(rate) : 0;
+          const lineaTasaCd = tasaCd > 0 ? `(Bs ${tasaCd.toFixed(2)} por $)` : '';
+          const resumenItemsCd = (payloadCd.items || [])
+            .map((l) => `${l.qty} ${l.unit || ''} ${l.description}`.trim())
+            .join(', ');
+
+          let notaCta = [
+            String(payloadCd.note || '').trim(),
+            lineaTasaCd,
+            `[COMPRA_DIRECTA_ID:${savedCd.id}]`,
+          ]
+            .filter(Boolean)
+            .join('\n');
+          notaCta = inyectarEmpresaEnNota(notaCta, payloadCd.company_id, compCd?.name || null) || notaCta;
+          notaCta = inyectarContadoMetaEnNota(notaCta, meta) || notaCta;
+          notaCta = inyectarCondicionesPagoEnNota(notaCta, 'CONTADO') || notaCta;
+          if (facUrl) {
+            notaCta =
+              inyectarFacturaEnCuentaNota(notaCta, {
+                numero: savedCd.code || 'CONTADO',
+                empresa: provCdName,
+                fecha: diaCd,
+                url: facUrl,
+                tipo: facKind,
+                nombre: facName || 'Factura compra de contado',
+                subidaPor: r.autorizado_nombre || fullName || null,
+                subidaAt: fechaCd,
+              }) || notaCta;
+          }
+          notaCta =
+            inyectarRevisionContadoCxpEnNota(notaCta, {
+              estado: 'pendiente',
+              revisadoPor: null,
+              revisadoPorId: null,
+              fecha: fechaCd,
+              observacion: `Compra de contado ${savedCd.code || ''}`.trim(),
+            }) || notaCta;
+          notaCta =
+            inyectarAprobacionCxpEnNota(notaCta, {
+              estado: 'pendiente',
+              aprobadoPor: null,
+              aprobadoPorId: null,
+              fecha: fechaCd,
+            }) || notaCta;
+
+          const filaCta: Record<string, any> = {
+            tipo: 'por_pagar',
+            supplier_id: payloadCd.supplier_id,
+            concepto: `Compra de contado ${savedCd.code ? `(${savedCd.code}) ` : ''}· ${resumenItemsCd}`.slice(0, 480),
+            documento: savedCd.code || 'CONTADO',
+            factura_url: facUrl,
+            alicuota_iva: payloadCd.alicuota_iva,
+            monto: payloadCd.total,
+            fecha_emision: diaCd,
+            fecha_vencimiento: diaCd,
+            nota: notaCta,
+            machinery_id: payloadCd.machinery_id,
+            vehicle_id: payloadCd.vehicle_id,
+            estado: 'pagada',
+            settled_by: uid ?? null,
+            settled_at: fechaCd,
+            created_by: uid ?? null,
+          };
+          const { data: ctaRows, error: errCta } = await supabase
+            .from('cuentas')
+            .insert(filaCta)
+            .select('id');
+          if (errCta) {
+            avisoCxp = `La compra ${savedCd.code || 'CD'} se creó, pero no se pudo enviar a «🔎 Pagadas — Por revisión»: ${errCta.message}`;
+          } else if (!ctaRows || ctaRows.length === 0) {
+            avisoCxp = `La compra ${savedCd.code || 'CD'} se creó, pero tu usuario no tiene permiso de escritura en Cuentas por Pagar para enviarla a revisión.`;
+          }
+        } catch (cxpErr: any) {
+          avisoCxp = `La compra se creó, pero no se pudo enviar a «🔎 Pagadas — Por revisión»: ${cxpErr?.message || cxpErr}`;
+        }
+      }
 
       invalidateTableCache('direct_purchases');
       invalidateTableCache('inventory_requirements');
       invalidateTableCache('cuentas');
       refetch();
-      toast.success(`Listo: ${r.code || 'Requerimiento'} pasó a «⚡ Compras de Contado / Urgentes» (${savedCd.code || 'CD'}).`);
+      if (avisoCxp) toast.error(avisoCxp);
+      else {
+        toast.success(
+          `Listo: ${r.code || 'Requerimiento'} pasó a «⚡ Compras de Contado / Urgentes» (${savedCd.code || 'CD'}) y su pago quedó en «🔎 Pagadas — Por revisión».`,
+        );
+      }
     } catch (e: any) {
       toast.error('Error al pasar a compra de contado: ' + (e?.message ?? e));
     } finally {
@@ -4809,7 +4948,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
             }}
           >
             <Text style={{ color: empresaSel.length === 0 ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 11.5 }}>
-              Todas ({reqs.length})
+              Todas ({reqsDelFiltroEmpresa.length})
             </Text>
           </TouchableOpacity>
           {empresaCounts.map((emp) => {
@@ -4888,6 +5027,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
           { k: 'esperando_recepcion', label: '💳 Pagados / Esperando Recepción', color: '#0D9488' },
           { k: 'recibido', label: '📦 Recibidos', color: '#16A34A' },
           { k: 'entrega_directa', label: '🚀 Entrega Directa', color: '#4F46E5' },
+          { k: 'enviado_contado', label: '⚡ Enviado a Compras de Contado', color: '#0EA5E9' },
           { k: 'rechazado', label: '❌ Rechazados', color: '#DC2626' },
           { k: 'despachado', label: '📤 Despachados', color: '#0284C7' },
           { k: 'sin_factura', label: '🧾 Sin Factura', color: '#B45309' },
@@ -4997,6 +5137,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
             if (filterStatus === 'recibido') return r.status === 'recibido' && !esRequerimientoDespachado(r) && !esEntregaDirecta(r);
             if (filterStatus === 'entrega_directa') return r.status === 'recibido' && esEntregaDirecta(r);
             if (filterStatus === 'despachado') return esRequerimientoDespachado(r);
+            if (filterStatus === 'enviado_contado') return est.codigo === 'enviado_contado' || r.status === 'enviado_contado';
             if (filterStatus === 'sin_factura') return extraerFactura(r) === null;
             if (filterStatus === 'con_factura') return extraerFactura(r) !== null;
             return r.status === filterStatus;
@@ -6232,7 +6373,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                   </TouchableOpacity>
                                 ) : null}
                                 {/* Editar todo el requerimiento (incluso con factura, comprobante o entrega directa cargada). */}
-                                {canWrite && r.status !== 'rechazado' && r.status !== 'recibido' && !String(r.observaciones || '').includes('[CONVERTIDO_A_CONTADO_ID:') ? (
+                                {canWrite && r.status !== 'rechazado' && r.status !== 'recibido' && r.status !== 'enviado_contado' && !String(r.observaciones || '').includes('[CONVERTIDO_A_CONTADO_ID:') ? (
                                   <TouchableOpacity onPress={() => pasarACompraContado(r)} style={{ backgroundColor: colors.warningSoftBg, borderWidth: 1, borderColor: colors.warningSoftBorder, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
                                     <Text style={{ color: colors.warningSoftText, fontWeight: '800', fontSize: 12 }}>⚡ Pasar a Compra de Contado</Text>
                                   </TouchableOpacity>

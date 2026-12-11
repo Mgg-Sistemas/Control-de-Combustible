@@ -90,10 +90,11 @@ import { leerNumero } from '../lib/numeros';
 import { rawCaseField } from '../lib/fonts';
 import { ComprasViewToggle, useComprasVista } from '../components/compras/ComprasViewToggle';
 import { ComprasListaTable } from '../components/compras/ComprasListaTable';
+import { ComprasKanbanBoard } from '../components/compras/ComprasKanbanBoard';
 import { ComprasDetalleModal } from '../components/compras/ComprasDetalleModal';
 import { AreaDepartmentPicker, SupplierListPicker } from '../components/SelectoresComprasList';
 import { construirCatalogoAreas } from '../lib/selectoresCompras';
-import { OrdenVistaItem, construirFilasLista } from '../lib/comprasVista';
+import { OrdenVistaItem, construirFilasLista, construirColumnasKanban } from '../lib/comprasVista';
 
 const usd = (n: number) => `$${(Math.round((Number(n) || 0) * 100) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 // Acepta punto O coma como separador decimal (12,50 y 12.50 valen igual). Si vienen
@@ -1347,8 +1348,29 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
 
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null); // null = nueva; id = editando una ya cargada
-  const [modoVista, setModoVista] = useComprasVista('directas', session?.user?.id, ['actual', 'lista']);
+  const [modoVista, setModoVista] = useComprasVista('directas', session?.user?.id, ['actual', 'kanban', 'lista']);
   const [qDirectas, setQDirectas] = useState('');
+  // 🏢 Filtro por Empresa (una o varias) para las compras de contado / urgentes.
+  const [cdEmpresaSel, setCdEmpresaSel] = useState<string[]>([]);
+  const [cdEmpresasOpen, setCdEmpresasOpen] = useState(false);
+  const [cdEmpresaQ, setCdEmpresaQ] = useState('');
+  const toggleCdEmpresa = (id: string) =>
+    setCdEmpresaSel((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  // 🏢 Empresas presentes en las compras de contado / urgentes, con su conteo.
+  const cdEmpresaCounts = useMemo(() => {
+    const mapa = new Map<string, number>();
+    for (const c of compras) {
+      const k = c.company_id || '__sin_empresa__';
+      mapa.set(k, (mapa.get(k) || 0) + 1);
+    }
+    return Array.from(mapa.entries())
+      .map(([id, count]) => ({
+        id,
+        name: id === '__sin_empresa__' ? 'Sin empresa' : companyName(id),
+        count,
+      }))
+      .sort((a, b) => cmpText(a.name, b.name));
+  }, [compras, companies]);
   const [detalleDirectaId, setDetalleDirectaId] = useState<string | null>(null);
   const [formKey, setFormKey] = useState(0); // remonta el editor de renglones en cada apertura (limpia texto a medio escribir)
   const [company, setCompany] = useState('');
@@ -2141,8 +2163,134 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         <ComprasViewToggle
           value={modoVista}
           onChange={setModoVista}
-          permitidos={['actual', 'lista']}
+          permitidos={['actual', 'kanban', 'lista']}
         />
+      </View>
+
+      {/* 🏢 Filtro por Empresa (una o varias) — mismo estilo del resto de Compras */}
+      <View style={{ marginBottom: spacing.sm, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.xs }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, paddingHorizontal: spacing.xs, paddingVertical: 4 }}>
+          <TouchableOpacity
+            onPress={() => setCdEmpresasOpen((o) => !o)}
+            style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, flex: 1, minWidth: 180 }}
+          >
+            <Text style={{ fontSize: 14 }}>🏢</Text>
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>
+              {cdEmpresaSel.length === 0
+                ? 'EMPRESA: TODAS'
+                : `EMPRESAS (${cdEmpresaSel.length} seleccionada${cdEmpresaSel.length > 1 ? 's' : ''})`}
+            </Text>
+            <Text style={{ color: colors.muted, fontSize: 11 }}>
+              {cdEmpresasOpen ? '▲ Ocultar lista' : '▼ Filtrar por una o varias'}
+            </Text>
+          </TouchableOpacity>
+          {cdEmpresaSel.length > 0 ? (
+            <TouchableOpacity
+              onPress={() => setCdEmpresaSel([])}
+              style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 3 }}
+            >
+              <Text style={{ color: colors.brandText, fontWeight: '700', fontSize: 11 }}>✕ Quitar filtros</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingVertical: 4, paddingHorizontal: 2, width: '100%' }}>
+          <TouchableOpacity
+            onPress={() => setCdEmpresaSel([])}
+            style={{
+              borderRadius: radius.pill,
+              borderWidth: 1,
+              borderColor: cdEmpresaSel.length === 0 ? colors.brand : colors.border,
+              backgroundColor: cdEmpresaSel.length === 0 ? colors.brand : colors.surface,
+              paddingHorizontal: spacing.sm,
+              paddingVertical: 4,
+              maxWidth: '100%',
+            }}
+          >
+            <Text style={{ color: cdEmpresaSel.length === 0 ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 11 }}>
+              Todas ({cdEmpresaCounts.reduce((s, e) => s + e.count, 0)})
+            </Text>
+          </TouchableOpacity>
+          {cdEmpresaCounts.map((e) => {
+            const on = cdEmpresaSel.includes(e.id);
+            return (
+              <TouchableOpacity
+                key={e.id}
+                onPress={() => toggleCdEmpresa(e.id)}
+                style={{
+                  borderRadius: radius.pill,
+                  borderWidth: 1,
+                  borderColor: on ? colors.brand : colors.border,
+                  backgroundColor: on ? colors.brand : colors.surface,
+                  paddingHorizontal: spacing.sm,
+                  paddingVertical: 4,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 4,
+                  maxWidth: '100%',
+                  flexShrink: 1,
+                }}
+              >
+                <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 11, flexShrink: 1 }}>
+                  {on ? '✓ ' : ''}{e.name}
+                </Text>
+                <Text style={{ color: on ? colors.brandContrast : colors.muted, fontSize: 10, fontWeight: '600' }}>
+                  · {e.count}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+        {cdEmpresasOpen ? (
+          <View style={{ borderTopWidth: 1, borderTopColor: colors.border, marginTop: spacing.xs, paddingTop: spacing.xs }}>
+            <TextInput
+              value={cdEmpresaQ}
+              onChangeText={setCdEmpresaQ}
+              placeholder="Buscar empresa por nombre…"
+              placeholderTextColor={colors.muted}
+              style={{
+                backgroundColor: colors.surface,
+                borderWidth: 1,
+                borderColor: colors.border,
+                borderRadius: radius.sm,
+                paddingHorizontal: spacing.sm,
+                paddingVertical: 4,
+                color: colors.text,
+                fontSize: 12,
+                marginBottom: spacing.xs,
+              }}
+            />
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, maxHeight: 180 }}>
+              {cdEmpresaCounts
+                .filter((e) => !cdEmpresaQ.trim() || norm(e.name).includes(norm(cdEmpresaQ)))
+                .map((e) => {
+                  const on = cdEmpresaSel.includes(e.id);
+                  return (
+                    <TouchableOpacity
+                      key={e.id}
+                      onPress={() => toggleCdEmpresa(e.id)}
+                      style={{
+                        borderRadius: radius.pill,
+                        borderWidth: 1,
+                        borderColor: on ? colors.brand : colors.border,
+                        backgroundColor: on ? colors.brand : colors.surface,
+                        paddingHorizontal: spacing.sm,
+                        paddingVertical: 4,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 4,
+                      }}
+                    >
+                      <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 11 }}>
+                        {on ? '✓ ' : ''}{e.name}
+                      </Text>
+                      <Text style={{ color: on ? colors.brandContrast : colors.muted, fontSize: 10, fontWeight: '600' }}>· {e.count}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+            </View>
+          </View>
+        ) : null}
       </View>
 
       {(() => {
@@ -2158,8 +2306,11 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           }
           return null;
         };
+        const comprasPorEmpresa = cdEmpresaSel.length === 0
+          ? compras
+          : compras.filter((c) => cdEmpresaSel.includes(c.company_id || '__sin_empresa__'));
         const comprasFiltradas = nq
-          ? compras.filter((c) => {
+          ? comprasPorEmpresa.filter((c) => {
               const eqTxt = etiquetaEquipoCd(c) || '';
               const hay = [
                 c.code,
@@ -2172,7 +2323,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
               ].filter(Boolean).join(' ');
               return norm(hay).includes(nq);
             })
-          : compras;
+          : comprasPorEmpresa;
 
         const renderTarjetaDirecta = (c: DirectPurchase, forzarExpandida = false) => {
           const condPago = extraerCondicionesPago(c.note);
@@ -2399,6 +2550,10 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           const fechaCorta = fechaIso ? `${fechaIso.slice(8, 10)}/${fechaIso.slice(5, 7)}` : '—';
           const metaV = extraerContadoMeta(c.note);
           const eqV = etiquetaEquipoCd(c);
+          const ctaV = buscarCuentaEspejoDirecta(c.id);
+          const revisadaV = ctaV
+            ? extraerAprobacionCxp(ctaV.nota)?.estado === 'aprobado' || extraerRevisionContadoCxp(ctaV.nota)?.estado === 'revisado'
+            : false;
           return {
             id: c.id,
             origen: 'directas',
@@ -2409,10 +2564,10 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
             proveedorNombre: supplierName(c.supplier_id),
             maquinariaTexto: [eqV, metaV?.frente].filter(Boolean).join(' · ') || null,
             itemsCount: c.items?.length || 0,
-            estadoCodigo: 'recibido',
-            estadoLabel: metaV?.salidaInmediata ? '⚡ Consumido' : '✓ En inventario',
-            estadoTono: 'success',
-            columnaId: 'completado',
+            estadoCodigo: revisadaV ? 'revisada' : 'por_revision',
+            estadoLabel: revisadaV ? '✅ Revisada' : '🔎 Por revisión',
+            estadoTono: revisadaV ? 'success' : 'warning',
+            columnaId: revisadaV ? 'revisada' : 'por_revision',
             montoUsd: Number(c.total) || 0,
             saldoUsd: 0,
             monedaBadge: c.factura_url ? '📎 Factura' : null,
@@ -2430,7 +2585,12 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
 
         return (
           <>
-            {modoVista === 'lista' ? (
+            {modoVista === 'kanban' ? (
+              <ComprasKanbanBoard
+                columnas={construirColumnasKanban('directas', itemsVistaDirectas).columnas}
+                onSelectItem={(it) => setDetalleDirectaId(it.id)}
+              />
+            ) : modoVista === 'lista' ? (
               <ComprasListaTable
                 filas={construirFilasLista(itemsVistaDirectas).filas}
                 onSelectItem={(it) => setDetalleDirectaId(it.id)}

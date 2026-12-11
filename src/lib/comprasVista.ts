@@ -124,7 +124,13 @@ export const COLUMNAS_REQUERIMIENTOS: readonly ColumnaKanbanDef[] = [
   { id: 'en_por_pagar', titulo: 'En Por Pagar (Esperando Pago)', icono: '💸', tono: 'info' },
   { id: 'esperando_recepcion', titulo: 'Pagado · Por Recibir', icono: '📦', tono: 'success' },
   { id: 'completado', titulo: 'Recibidos / Despachados', icono: '🏁', tono: 'success' },
+  { id: 'enviado_contado', titulo: 'Enviados a Contado', icono: '⚡', tono: 'info' },
   { id: 'rechazado', titulo: 'Rechazados / Cancelados', icono: '⛔', tono: 'danger' },
+];
+
+export const COLUMNAS_DIRECTAS: readonly ColumnaKanbanDef[] = [
+  { id: 'por_revision', titulo: 'Pagadas · Por revisión', icono: '🔎', tono: 'warning' },
+  { id: 'revisada', titulo: 'Revisadas', icono: '✅', tono: 'success' },
 ];
 
 export const COLUMNAS_POR_PAGAR: readonly ColumnaKanbanDef[] = [
@@ -140,6 +146,7 @@ export function columnasDeContexto(contexto: ContextoVistaCompras): readonly Col
   if (contexto === 'solicitudes') return COLUMNAS_SOLICITUDES;
   if (contexto === 'requerimientos') return COLUMNAS_REQUERIMIENTOS;
   if (contexto === 'por_pagar') return COLUMNAS_POR_PAGAR;
+  if (contexto === 'directas') return COLUMNAS_DIRECTAS;
   return [];
 }
 
@@ -174,6 +181,7 @@ export function resolverColumnaSolicitud(params: {
 
   if (cod === 'rechazado' || cod === 'cancelado') return 'rechazadas';
   if (cod === 'aclaratoria_solicitada') return 'aclaratoria';
+  if (cod === 'enviado_contado') return 'finalizadas';
   if (!yaConv) {
     if (cod === 'recibido' || cod === 'despachado' || cod === 'entrega_directa') return 'finalizadas';
     if (cod === 'esperando_aprobacion_gg') return 'aprobacion_gg';
@@ -218,6 +226,8 @@ export function resolverColumnaRequerimiento(params: {
       return 'esperando_aprobacion_gg';
     case 'aprobado':
       return 'en_por_pagar';
+    case 'enviado_contado':
+      return 'enviado_contado';
     case 'esperando_pago':
       return 'listo_por_pagar';
     case 'esperando_proveedor':

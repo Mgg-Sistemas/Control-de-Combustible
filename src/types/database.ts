@@ -1061,7 +1061,18 @@ export interface RequirementLine {
   sistema?: string | null;
 }
 
-export type RequirementStatus = 'pendiente' | 'aprobado' | 'esperando_recepcion' | 'rechazado' | 'recibido' | 'aclaratoria_solicitada' | 'pagado';
+export type RequirementStatus =
+  | 'pendiente'
+  | 'aprobado'
+  | 'esperando_recepcion'
+  | 'rechazado'
+  | 'recibido'
+  | 'aclaratoria_solicitada'
+  | 'pagado'
+  // ⚡ Trasladado a «⚡ Compras de Contado / Urgentes» (11-dic-2026). Es un
+  // estado propio (NO «rechazado») que archiva el requerimiento de la lista
+  // activa conservando la trazabilidad [CONVERTIDO_A_CONTADO_ID:...].
+  | 'enviado_contado';
 
 /** Requerimiento de compra: se pasa al jefe para aprobar/rechazar; si se compra, se recibe. */
 export interface InventoryRequirement {

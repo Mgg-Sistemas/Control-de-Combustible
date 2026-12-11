@@ -302,7 +302,8 @@ export function resolverLimitesParaUsuario(
 
 function estaCanceladaORechazada(r: Partial<InventoryRequirement>): boolean {
   const st = String(r.status ?? '').toLowerCase();
-  if (st === 'rechazado' || st === 'cancelado' || st === 'anulado') return true;
+  if (st === 'rechazado' || st === 'cancelado' || st === 'anulado' || st === 'enviado_contado') return true;
+  if (/\[CONVERTIDO_A_CONTADO_ID:/i.test(String(r.observaciones ?? ''))) return true;
   const obs = `${r.observaciones ?? ''} ${r.decision_note ?? ''}`;
   if (/\[SOLICITUD CANCELADA/i.test(obs)) return true;
   return false;

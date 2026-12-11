@@ -440,7 +440,8 @@ export type CodigoEstadoDinamico =
   | 'despachado'
   | 'entrega_directa'
   | 'rechazado'
-  | 'aclaratoria_solicitada';
+  | 'aclaratoria_solicitada'
+  | 'enviado_contado';
 
 export interface EntregaDirectaArchivo {
   url: string;
@@ -464,6 +465,18 @@ export interface EntregaDirectaData {
 export function esEntregaDirecta(r?: Partial<InventoryRequirement> | null): boolean {
   if (!r) return false;
   return /\[ENTREGA_DIRECTA:/i.test(String(r.observaciones || ''));
+}
+
+/**
+ * Indica si el requerimiento ya fue trasladado a «⚡ Compras de Contado / Urgentes».
+ * Se archiva de la lista activa pero se conserva (sin DELETE) para trazabilidad.
+ * Cubre el estado nuevo `enviado_contado` y los históricos que quedaron en
+ * `rechazado` con el marcador `[CONVERTIDO_A_CONTADO_ID:...]`.
+ */
+export function esRequerimientoEnviadoAContado(r?: Partial<InventoryRequirement> | null): boolean {
+  if (!r) return false;
+  if ((r.status as string) === 'enviado_contado') return true;
+  return /\[CONVERTIDO_A_CONTADO_ID:/i.test(String(r.observaciones || ''));
 }
 
 /**
@@ -926,6 +939,29 @@ export function calcularEstadoRequerimiento(
       color: '#16A34A',
       bg: '#DCFCE7',
       icon: '📦',
+      requiereAprobacionGG: false,
+      totalUSD,
+      tieneProveedorCompleto: true,
+      tieneCotizacionCompleta: true,
+      proveedoresNombres: [],
+      esMultiProveedor: false,
+    };
+  }
+
+  // ⚡ Trasladado a «Compras de Contado / Urgentes». Es un estado propio (no
+  // «rechazado»); también cubre requerimientos viejos que quedaron con
+  // status='rechazado' pero llevan el marcador [CONVERTIDO_A_CONTADO_ID:...].
+  if (
+    r.status === 'enviado_contado' ||
+    /\[CONVERTIDO_A_CONTADO_ID:/i.test(String(r.observaciones || ''))
+  ) {
+    return {
+      codigo: 'enviado_contado',
+      label: '⚡ Enviado a Compras de Contado',
+      short: '⚡ Enviado a Contado',
+      color: '#0369A1',
+      bg: '#E0F2FE',
+      icon: '⚡',
       requiereAprobacionGG: false,
       totalUSD,
       tieneProveedorCompleto: true,
