@@ -21,6 +21,8 @@ import { levelMeets } from '../lib/permissions';
 import { norm, onlyDecimal } from '../lib/text';
 import { leerNumero } from '../lib/numeros';
 import { limpiarBoilerplateNotaSolicitud } from '../lib/solicitudJustificacion';
+import { construirPayloadContadoDesdeRequerimiento } from '../lib/comprasDirectas';
+import { invalidateTableCache } from '../lib/tableCache';
 import { rawCaseField } from '../lib/fonts';
 import { InventoryRequirement, RequirementLine, InventoryLevel, Company, Supplier, RequirementStatus, Machinery, Vehicle, Employee, Cuenta, AuditLog } from '../types/database';
 import { exportPdf, urlToDataUri } from '../lib/pdf';
@@ -4155,6 +4157,83 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     await decidir(r, 'rechazado');
   };
 
+  const pasarACompraContado = async (r: InventoryRequirement) => {
+    const yaConvertido = String(r.observaciones || '').includes('[CONVERTIDO_A_CONTADO_ID:');
+    if (yaConvertido) {
+      toast.info('Este requerimiento ya fue pasado a Compras de Contado / Urgentes.');
+      return;
+    }
+    if (!r.supplier_id) {
+      toast.error('Asigna primero un proveedor (con ✏️ Editar) antes de pasarlo a Compra de Contado.');
+      return;
+    }
+    const ok = await confirm({
+      title: 'Pasar a Compra de Contado / Urgente',
+      message:
+        `¿Pasar ${r.code || 'este requerimiento'} a «⚡ Compras de Contado / Urgentes»?\n\n` +
+        '1. Se creará la compra de contado con su empresa, proveedor, ítems, equipo/frente y factura.\n' +
+        '2. Este requerimiento (y su cuenta pendiente si tenía) se cerrará para no duplicar gastos.',
+      confirmText: '⚡ Pasar a Contado',
+      cancelText: 'Cancelar',
+    });
+    if (!ok) return;
+
+    setBusy(true);
+    try {
+      const facRes = resolverFacturaDeReqYCuenta(r);
+      const facArchivo = facRes?.archivos?.[0] ?? null;
+      const facUrl = facArchivo?.url || null;
+      const facKind = facArchivo?.tipo === 'pdf' ? ('pdf' as const) : facUrl ? ('image' as const) : null;
+      const facName = facArchivo?.nombre || (facUrl ? `Factura ${r.code || 'Contado'}` : null);
+
+      const { meta: _meta, ...payloadCd } = construirPayloadContadoDesdeRequerimiento(r, {
+        tasaBcv: rate,
+        facturaUrl: facUrl,
+        facturaKind: facKind,
+        facturaName: facName,
+        pagadoPor: r.solicitante_nombre || fullName || null,
+        notaLimpia: limpiarBoilerplateNotaSolicitud(r.note),
+      });
+
+      const { data: filasCd, error: errCd } = await supabase
+        .from('direct_purchases')
+        .insert({ ...payloadCd, created_by: uid ?? null })
+        .select('id, code, created_at');
+
+      if (errCd) {
+        toast.error('No se pudo crear la compra de contado: ' + errCd.message);
+        return;
+      }
+      if (!filasCd || filasCd.length === 0) {
+        toast.error('No se creó la compra de contado (sin permiso de escritura en Compras).');
+        return;
+      }
+      const savedCd = filasCd[0] as { id: string; code?: string | null; created_at?: string | null };
+
+      // Cerrar requerimiento original para no duplicar gastos en reportes ni en Por Pagar
+      const obsMarca = `${String(r.observaciones || '').trim()}\n[CONVERTIDO_A_CONTADO_ID:${savedCd.id}]`.trim();
+      await supabase
+        .from('inventory_requirements')
+        .update({
+          status: 'rechazado',
+          decided_by: uid ?? null,
+          decided_at: nowISO(),
+          observaciones: obsMarca,
+        })
+        .eq('id', r.id);
+
+      invalidateTableCache('direct_purchases');
+      invalidateTableCache('inventory_requirements');
+      invalidateTableCache('cuentas');
+      refetch();
+      toast.success(`Listo: ${r.code || 'Requerimiento'} pasó a «⚡ Compras de Contado / Urgentes» (${savedCd.code || 'CD'}).`);
+    } catch (e: any) {
+      toast.error('Error al pasar a compra de contado: ' + (e?.message ?? e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   // Sube uno o más FORMATOS (imágenes o PDFs) al requerimiento y los guarda en la fila.
   const subirFormato = async (r: InventoryRequirement) => {
     setSubiendoId(r.id);
@@ -6153,6 +6232,11 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                   </TouchableOpacity>
                                 ) : null}
                                 {/* Editar todo el requerimiento (incluso con factura, comprobante o entrega directa cargada). */}
+                                {canWrite && r.status !== 'rechazado' && r.status !== 'recibido' && !String(r.observaciones || '').includes('[CONVERTIDO_A_CONTADO_ID:') ? (
+                                  <TouchableOpacity onPress={() => pasarACompraContado(r)} style={{ backgroundColor: colors.warningSoftBg, borderWidth: 1, borderColor: colors.warningSoftBorder, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
+                                    <Text style={{ color: colors.warningSoftText, fontWeight: '800', fontSize: 12 }}>⚡ Pasar a Compra de Contado</Text>
+                                  </TouchableOpacity>
+                                ) : null}
                                 {puedeEditarRequerimientoCompra(r, canWrite) ? (
                                   <TouchableOpacity onPress={() => abrirEditar(r)} style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
                                     <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>✏️ Editar</Text>

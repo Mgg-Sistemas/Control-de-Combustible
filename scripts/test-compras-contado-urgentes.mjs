@@ -39,6 +39,7 @@ const {
   calcularResumenCompraContado,
   calcularDeltasSalidaInmediataContado,
   construirMotivoSalidaContado,
+  construirPayloadContadoDesdeRequerimiento,
 } = require(path.join(ROOT, 'src/lib/comprasDirectas.ts'));
 const { montosBsCuenta } = require(path.join(ROOT, 'src/lib/cuentasBs.ts'));
 const { limpiarNotaCuentasVisual } = require(path.join(ROOT, 'src/lib/cuentasPago.ts'));
@@ -133,6 +134,37 @@ const motivo = construirMotivoSalidaContado({
   pagadoPor: 'LENISKA',
 });
 ok('construirMotivoSalidaContado incluye [SALIDA_CONTADO_ID:cd-1] y equipo', motivo.includes('[SALIDA_CONTADO_ID:cd-1]') && motivo.includes('XCMG 0022'));
+
+// 6. Conversión de Requerimiento a Compra de Contado / Urgente
+const reqSrc = fs.readFileSync(path.join(ROOT, 'src/screens/RequerimientoTab.tsx'), 'utf8');
+ok('RequerimientoTab incluye botón "⚡ Pasar a Compra de Contado"', reqSrc.includes('⚡ Pasar a Compra de Contado') && reqSrc.includes('pasarACompraContado(r)'));
+const conv = construirPayloadContadoDesdeRequerimiento(
+  {
+    id: 'req-99',
+    code: 'REQ-0999',
+    company_id: 'co-gt',
+    supplier_id: 'sup-1',
+    machinery_id: 'maq-0022',
+    area: 'CDT',
+    title: 'Cable urgente trituradora',
+    iva_alicuota: 0,
+    autorizado_nombre: 'MOISÉS',
+    solicitante_nombre: 'LENISKA',
+    items: [{ name: 'CABLE #8', unit: 'M', qty: 2, currency: 'VES', modo_precio: 'total', total_bs: 16000, exchange_rate: 50 }],
+  },
+  { tasaBcv: 50, facturaUrl: 'https://x/fac.pdf', facturaKind: 'pdf', facturaName: 'fac.pdf' },
+);
+ok('construirPayloadContadoDesdeRequerimiento convierte Bs, equipo, frente y autorizado', Boolean(
+  conv.company_id === 'co-gt' &&
+  conv.supplier_id === 'sup-1' &&
+  conv.machinery_id === 'maq-0022' &&
+  conv.total === 320 &&
+  conv.factura_url === 'https://x/fac.pdf' &&
+  conv.meta.autorizadoPor === 'MOISÉS' &&
+  conv.meta.pagadoPor === 'LENISKA' &&
+  conv.meta.frente === 'CDT' &&
+  conv.meta.totalBs === 16000
+));
 
 console.log(`\n⚡ Compras de Contado / Urgentes: ${pass} OK · ${fail} FALLO(S)`);
 if (fail > 0) {

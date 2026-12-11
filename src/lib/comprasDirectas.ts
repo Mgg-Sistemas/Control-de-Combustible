@@ -413,3 +413,135 @@ export function construirMotivoSalidaContado(opts: {
   ].filter(Boolean);
   return `${partes.join(' · ')} ${tag}`.trim();
 }
+
+/**
+ * Construye el payload listo para insertar en `direct_purchases` a partir de un
+ * `InventoryRequirement` existente (conservando empresa, proveedor, máquina/vehículo,
+ * ítems en USD/Bs, IVA, factura, autorizado, frente/área y nota limpia).
+ */
+export function construirPayloadContadoDesdeRequerimiento(
+  req: {
+    id: string;
+    code?: string | null;
+    company_id?: string | null;
+    supplier_id?: string | null;
+    machinery_id?: string | null;
+    vehicle_id?: string | null;
+    area?: string | null;
+    title?: string | null;
+    note?: string | null;
+    iva_alicuota?: number | null;
+    autorizado_nombre?: string | null;
+    autorizado_employee_id?: string | null;
+    solicitante_nombre?: string | null;
+    items?: readonly any[] | null;
+  },
+  opts?: {
+    tasaBcv?: number | null;
+    facturaUrl?: string | null;
+    facturaKind?: 'image' | 'pdf' | null;
+    facturaName?: string | null;
+    pagadoPor?: string | null;
+    salidaInmediata?: boolean;
+    notaLimpia?: string | null;
+  },
+): {
+  company_id: string | null;
+  supplier_id: string | null;
+  category: string;
+  items: PurchaseLine[];
+  total: number;
+  alicuota_iva: number;
+  factura_url: string | null;
+  factura_type: 'image' | 'pdf' | null;
+  factura_name: string | null;
+  note: string | null;
+  machinery_id: string | null;
+  vehicle_id: string | null;
+  meta: ContadoUrgenteMeta;
+} {
+  const tasa = Number(opts?.tasaBcv) > 0 ? Number(opts?.tasaBcv) : 0;
+  const alic = Math.min(100, Math.max(0, Number(req.iva_alicuota) || 0));
+  const rawItems = Array.isArray(req.items) ? req.items : [];
+  let hayVes = false;
+
+  const items: PurchaseLine[] = rawItems
+    .filter((it) => it && String(it.name || it.description || '').trim() && (Number(it.qty) || 0) > 0)
+    .map((it) => {
+      const qty = Number(it.qty) || 1;
+      const isVes = String(it.currency || '').toUpperCase() === 'VES' || (Number(it.price_bs) || 0) > 0 || (Number(it.total_bs) || 0) > 0;
+      if (isVes) hayVes = true;
+      const rateIt = Number(it.exchange_rate) > 0 ? Number(it.exchange_rate) : tasa;
+      let priceUsd = Number(it.price_usd) || 0;
+      if (!(priceUsd > 0)) {
+        if (it.modo_precio === 'total' && (Number(it.total_usd) || 0) > 0) {
+          priceUsd = Math.round(((Number(it.total_usd) || 0) / qty) * 1000000) / 1000000;
+        } else if (isVes && rateIt > 0) {
+          const pBs = Number(it.price_bs) || (Number(it.total_bs) > 0 ? Number(it.total_bs) / qty : Number(it.est_price) || 0);
+          priceUsd = Math.round((pBs / rateIt) * 1000000) / 1000000;
+        } else {
+          priceUsd = Number(it.est_price) || 0;
+        }
+      }
+      const line: PurchaseLine = {
+        description: String(it.name || it.description || '').trim().toUpperCase(),
+        qty,
+        unit: it.unit ? String(it.unit).trim().toUpperCase() : null,
+        price: priceUsd,
+        item_id: it.item_id ?? null,
+        exento: Boolean(it.exento),
+        image_url: it.image ?? it.image_url ?? null,
+        machinery_id: it.machinery_id ?? req.machinery_id ?? null,
+        vehicle_id: it.vehicle_id ?? req.vehicle_id ?? null,
+      };
+      return normalizarRenglonCompraContado(
+        {
+          ...line,
+          price_bs: Number(it.price_bs) || (isVes ? Number(it.est_price) || null : null),
+          total_bs: Number(it.total_bs) || null,
+          modo_precio: it.modo_precio === 'total' ? 'total' : 'unidad',
+          exchange_rate: rateIt > 0 ? rateIt : null,
+        },
+        isVes ? 'VES' : 'USD',
+        rateIt,
+      );
+    });
+
+  const monedaForm: 'USD' | 'VES' = hayVes ? 'VES' : 'USD';
+  const res = calcularResumenCompraContado(items, monedaForm, tasa, alic);
+  const meta: ContadoUrgenteMeta = {
+    autorizadoPor: req.autorizado_nombre?.trim().toUpperCase() || null,
+    autorizadoEmployeeId: req.autorizado_employee_id ?? null,
+    pagadoPor: opts?.pagadoPor?.trim().toUpperCase() || req.solicitante_nombre?.trim().toUpperCase() || null,
+    frente: req.area?.trim().toUpperCase() || null,
+    moneda: monedaForm,
+    totalBs: res.totalBs > 0 ? res.totalBs : null,
+    tasaBcv: tasa > 0 ? tasa : null,
+    salidaInmediata: opts?.salidaInmediata ?? Boolean(req.machinery_id || req.vehicle_id || req.area?.trim()),
+  };
+
+  const baseNota = [
+    req.code ? `Convertido desde ${req.code}` : '',
+    opts?.notaLimpia?.trim() || req.title?.trim() || req.note?.trim() || '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+    .toUpperCase();
+
+  return {
+    company_id: req.company_id ?? null,
+    supplier_id: req.supplier_id ?? null,
+    category: 'repuestos',
+    items,
+    total: res.totalUsd,
+    alicuota_iva: alic,
+    factura_url: opts?.facturaUrl ?? null,
+    factura_type: opts?.facturaKind ?? null,
+    factura_name: opts?.facturaName ?? null,
+    note: inyectarContadoMetaEnNota(baseNota, meta),
+    machinery_id: req.machinery_id ?? null,
+    vehicle_id: req.vehicle_id ?? null,
+    meta,
+  };
+}
+
