@@ -188,46 +188,47 @@ export default function DashboardScreen({ navigation }: any) {
 
   // Carga las HORAS TRABAJADAS (jornadas) por empresa para el rango del modo elegido.
   const loadChart = useCallback(async (mode: 'dia' | 'mes' | 'anio') => {
-    const [from, to] = rangeForMode(mode);
-    const [rows, comps, machs] = await Promise.all([
-      selectAllRows('machine_rounds', 'machinery_id, round_date, day_hours, night_hours, hours_stopped, overtime_hours, jornada_start_at, jornada_shift', (q) => q.gte('round_date', from).lte('round_date', to)),
-      supabase.from('companies').select('id, name').then((r) => r.data ?? []),
-      selectAllRows('machinery', 'id, company_id'),
-    ]);
-    const cname = new Map<string, string>((comps as any[]).map((c) => [c.id, c.name]));
-    const mInfo = new Map<string, string | null>();
-    (machs ?? []).forEach((m: any) => mInfo.set(m.id, m.company_id));
-    const nowMs = Date.now();
-    // Una fila por (máquina, día): acumula con Math.max y guarda el inicio de la jornada
-    // EN CURSO para sumar el tiempo transcurrido EN VIVO (igual que el Informe por jornada).
-    const byMD = new Map<string, { mid: string; date: string; d: number; n: number; s: number; o: number; js: string | null; jsh: string | null }>();
-    (rows ?? []).forEach((b: any) => {
-      const k = `${b.machinery_id}|${b.round_date}`;
-      const cur = byMD.get(k) ?? { mid: b.machinery_id, date: b.round_date, d: 0, n: 0, s: 0, o: 0, js: null, jsh: null };
-      cur.d = Math.max(cur.d, Number(b.day_hours ?? 0));
-      cur.n = Math.max(cur.n, Number(b.night_hours ?? 0));
-      cur.s = Math.max(cur.s, Number(b.hours_stopped ?? 0));
-      cur.o = Math.max(cur.o, Number(b.overtime_hours ?? 0));
-      if (b.jornada_start_at) { cur.js = b.jornada_start_at; cur.jsh = b.jornada_shift ?? null; }
-      byMD.set(k, cur);
-    });
-    const byCompany = new Map<string, number>();
-    byMD.forEach((r) => {
-      if (!mInfo.has(r.mid)) return;
-      // MISMA función que el Reporte del día por empresa / Informe por jornada: cuenta las
-      // jornadas EN CURSO desde el inicio nominal del turno (día 7am / noche 7pm), tope 12h.
-      const w = horasTurnoDelDia(
-        { day_hours: r.d, night_hours: r.n, hours_stopped: r.s, overtime_hours: r.o, jornada_start_at: r.js, jornada_shift: r.jsh },
-        r.date, nowMs,
-      ).trabajadas;
-      if (w <= 0) return;
-      const cid = mInfo.get(r.mid);
-      const key = cid ? cname.get(cid) ?? 'Empresa' : 'Sin empresa';
-      byCompany.set(key, (byCompany.get(key) ?? 0) + w);
-    });
-    const list = [...byCompany.entries()].map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value);
-    setChart(list.map((x, i) => ({ ...x, color: PALETTE[i % PALETTE.length] })));
-    setChartTotal(list.reduce((s, x) => s + x.value, 0));
+    try {
+      const [from, to] = rangeForMode(mode);
+      const [rows, comps, machs] = await Promise.all([
+        selectAllRows('machine_rounds', 'machinery_id, round_date, day_hours, night_hours, hours_stopped, overtime_hours, jornada_start_at, jornada_shift', (q) => q.gte('round_date', from).lte('round_date', to)),
+        supabase.from('companies').select('id, name').then((r) => r.data ?? [], () => [] as any[]),
+        selectAllRows('machinery', 'id, company_id'),
+      ]);
+      const cname = new Map<string, string>((comps as any[]).map((c) => [c.id, c.name]));
+      const mInfo = new Map<string, string | null>();
+      (machs ?? []).forEach((m: any) => mInfo.set(m.id, m.company_id));
+      const nowMs = Date.now();
+      const byMD = new Map<string, { mid: string; date: string; d: number; n: number; s: number; o: number; js: string | null; jsh: string | null }>();
+      (rows ?? []).forEach((b: any) => {
+        const k = `${b.machinery_id}|${b.round_date}`;
+        const cur = byMD.get(k) ?? { mid: b.machinery_id, date: b.round_date, d: 0, n: 0, s: 0, o: 0, js: null, jsh: null };
+        cur.d = Math.max(cur.d, Number(b.day_hours ?? 0));
+        cur.n = Math.max(cur.n, Number(b.night_hours ?? 0));
+        cur.s = Math.max(cur.s, Number(b.hours_stopped ?? 0));
+        cur.o = Math.max(cur.o, Number(b.overtime_hours ?? 0));
+        if (b.jornada_start_at) { cur.js = b.jornada_start_at; cur.jsh = b.jornada_shift ?? null; }
+        byMD.set(k, cur);
+      });
+      const byCompany = new Map<string, number>();
+      byMD.forEach((r) => {
+        if (!mInfo.has(r.mid)) return;
+        const w = horasTurnoDelDia(
+          { day_hours: r.d, night_hours: r.n, hours_stopped: r.s, overtime_hours: r.o, jornada_start_at: r.js, jornada_shift: r.jsh },
+          r.date, nowMs,
+        ).trabajadas;
+        if (w <= 0) return;
+        const cid = mInfo.get(r.mid);
+        const key = cid ? cname.get(cid) ?? 'Empresa' : 'Sin empresa';
+        byCompany.set(key, (byCompany.get(key) ?? 0) + w);
+      });
+      const list = [...byCompany.entries()].map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value);
+      setChart(list.map((x, i) => ({ ...x, color: PALETTE[i % PALETTE.length] })));
+      setChartTotal(list.reduce((s, x) => s + x.value, 0));
+    } catch {
+      setChart([]);
+      setChartTotal(0);
+    }
   }, []);
 
   // Sincronización en vivo por el bus compartido: agrupa ráfagas (5 s / 15 s) y pausa
@@ -288,6 +289,30 @@ export default function DashboardScreen({ navigation }: any) {
       {/* Marcar asistencia de empleados (escaneo de carnet). Solo para usuarios
           sin acceso completo (no-admin); el admin ya la tiene en el menú "Más". */}
       <AsistenciaButton onPress={() => navigation?.navigate('More', { screen: 'Asistencia' })} />
+      {canSee('viajes_camiones') ? (
+        <TouchableOpacity
+          activeOpacity={0.7}
+          onPress={() => navigation?.navigate('More', { screen: 'ViajesCamiones' })}
+          style={{
+            backgroundColor: colors.surface,
+            borderRadius: radius.md,
+            borderWidth: 1,
+            borderColor: colors.border,
+            padding: spacing.md,
+            marginBottom: spacing.md,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: spacing.md,
+          }}
+        >
+          <Text style={{ fontSize: 28 }}>🚛</Text>
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15 }}>REGISTRO DE VIAJES DE CAMIONES</Text>
+            <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>Anotar viajes, frentes, cubicaje y reportes de listeros</Text>
+          </View>
+          <Text style={{ color: colors.muted, fontSize: 18, fontWeight: '700' }}>›</Text>
+        </TouchableOpacity>
+      ) : null}
 
       {/* ── Gráfica: jornadas (horas trabajadas) por empresa (día / mes / año) ── */}
       <SectionTitle>Jornadas Totales por Empresa</SectionTitle>
