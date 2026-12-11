@@ -48,10 +48,52 @@ export interface ItemCalculoNomina {
   bonos?: LineaMontoNomina[] | null;
   deducciones?: LineaMontoNomina[] | null;
   total?: number | string | null;
+  nota?: string | null;
 }
 
 const r2 = (n: number) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+const r6 = (n: number) => Math.round((Number(n) + Number.EPSILON) * 1000000) / 1000000;
 const pos = (v: unknown) => Math.max(0, leerNumero(v));
+
+const RE_TOTAL_EXACTO = /\[TOTAL_EXACTO:\s*([^\]]+)\]/i;
+
+/** Redondea una tarifa unitaria conservando hasta 6 decimales (evita desfases de céntimos al multiplicar por días). */
+export function redondearTarifaNomina(v: unknown): number {
+  return r6(pos(v));
+}
+
+/** Calcula tarifa por día/unidad prorrateada con 6 decimales (ej. montoBase / diasBase). */
+export function calcularTarifaProrrateada(montoBase: unknown, diasBase: unknown): number {
+  const m = pos(montoBase);
+  const d = pos(diasBase);
+  if (!(m > 0) || !(d > 0)) return 0;
+  return r6(m / d);
+}
+
+/** Extrae el monto exacto fijado manualmente (`[TOTAL_EXACTO: ...]`) si existe en la nota del renglón. */
+export function extraerTotalExactoNomina(nota: string | null | undefined): number | null {
+  if (!nota) return null;
+  const m = String(nota).match(RE_TOTAL_EXACTO);
+  if (!m) return null;
+  const val = leerNumero(m[1]);
+  if (!Number.isFinite(val) || val < 0) return null;
+  return r2(val);
+}
+
+/** Limpia la etiqueta interna `[TOTAL_EXACTO: ...]` para mostrar solo el texto libre de la nota. */
+export function notaSinTotalExacto(nota: string | null | undefined): string {
+  return String(nota ?? '')
+    .replace(/\n?\[TOTAL_EXACTO:\s*[^\]]*\]/gi, '')
+    .trim();
+}
+
+/** Inserta o reemplaza `[TOTAL_EXACTO: X.XX]` dentro de la nota del renglón. */
+export function inyectarTotalExactoEnNota(nota: string | null | undefined, monto: number): string {
+  const base = notaSinTotalExacto(nota);
+  const val = r2(Math.max(0, Number(monto) || 0)).toFixed(2);
+  const tag = `[TOTAL_EXACTO: ${val}]`;
+  return base ? `${base}\n${tag}` : tag;
+}
 
 const fmtUsdDefault = (n: number) =>
   `$${r2(n).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -93,9 +135,9 @@ export function esHorasAutoSinTocar(it: ItemCalculoNomina, mode: ModeNomina): bo
   return false;
 }
 
-/** Precio unitario configurado para la hora extra ($/h). */
+/** Precio unitario configurado para la hora extra ($/h), conservando hasta 6 decimales. */
 export function precioHoraExtraOf(it: ItemCalculoNomina): number {
-  return r2(pos(it.precio_hora));
+  return r6(pos(it.precio_hora));
 }
 
 /**
@@ -148,12 +190,14 @@ export function devengadoTotalOf(
   return r2(devengadoBaseOf(it, mode) + montoHorasExtrasOf(it, mode, periodStatus));
 }
 
-/** Total neto a pagar al trabajador = devengado total + bonos − deducciones. */
+/** Total neto a pagar al trabajador = monto exacto fijado (si existe) o devengado total + bonos − deducciones. */
 export function totalRenglonOf(
   it: ItemCalculoNomina,
   mode: ModeNomina,
   periodStatus: StatusPeriodoNomina = 'borrador',
 ): number {
+  const exacto = extraerTotalExactoNomina(it.nota);
+  if (exacto !== null) return exacto;
   return r2(
     devengadoTotalOf(it, mode, periodStatus) +
       sumarLineasNomina(it.bonos) -

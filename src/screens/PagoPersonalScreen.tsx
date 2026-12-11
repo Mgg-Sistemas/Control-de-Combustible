@@ -83,6 +83,11 @@ import {
   totalRenglonOf,
   sumarLineasNomina,
   horasExtrasEfectivas,
+  redondearTarifaNomina,
+  calcularTarifaProrrateada,
+  extraerTotalExactoNomina,
+  inyectarTotalExactoEnNota,
+  notaSinTotalExacto,
   precioHoraExtraOf,
   montoHorasExtrasOf,
   horasInicialesEditor,
@@ -400,6 +405,10 @@ export default function PagoPersonalScreen() {
   const [eDed, setEDed] = useState<StaffPayLine[]>([]);
   const [eDedRaw, setEDedRaw] = useState<string[]>([]);
   const [eNote, setENote] = useState('');
+  const [eTotalExacto, setETotalExacto] = useState('');
+  const [prorrateoOpen, setProrrateoOpen] = useState(false);
+  const [prorrateoMonto, setProrrateoMonto] = useState('');
+  const [prorrateoDias, setProrrateoDias] = useState('180');
 
   // Abono
   const [payFor, setPayFor] = useState<StaffPayItem | null>(null);
@@ -857,31 +866,40 @@ export default function PagoPersonalScreen() {
     setEBonosRaw(textosInicialesLineasNomina(bonosInit));
     setEDed(dedInit);
     setEDedRaw(textosInicialesLineasNomina(dedInit));
-    setENote(it.nota ?? '');
+    const exactoInit = extraerTotalExactoNomina(it.nota);
+    setETotalExacto(exactoInit !== null ? String(exactoInit) : '');
+    setENote(notaSinTotalExacto(it.nota));
+    setProrrateoOpen(false);
+    setProrrateoMonto('');
+    setProrrateoDias('180');
   };
   const guardarItem = async () => {
     if (!editItem || !sel) return;
-    const precio_hora = puedeTarifa ? parseNum(ePHora) : Number(editItem.precio_hora) || 0;
-    const precio_dia = puedeTarifa ? parseNum(ePDia) : Number(editItem.precio_dia) || 0;
-    const precio_noche = puedeTarifa ? parseNum(ePNoche) : Number(editItem.precio_noche) || 0;
-    const precio_semana = puedeTarifa ? parseNum(ePSemana) : Number(editItem.precio_semana) || 0;
+    const precio_hora = puedeTarifa ? redondearTarifaNomina(parseNum(ePHora)) : Number(editItem.precio_hora) || 0;
+    const precio_dia = puedeTarifa ? redondearTarifaNomina(parseNum(ePDia)) : Number(editItem.precio_dia) || 0;
+    const precio_noche = puedeTarifa ? redondearTarifaNomina(parseNum(ePNoche)) : Number(editItem.precio_noche) || 0;
+    const precio_semana = puedeTarifa ? redondearTarifaNomina(parseNum(ePSemana)) : Number(editItem.precio_semana) || 0;
     const dias = parseNum(eDias); const dias_noche = parseNum(eDiasNoche); const horas = parseNum(eHoras); const semanas = parseNum(eSemanas);
     const bonos = normalizarLineasParaGuardar(eBonos);
     const ded = normalizarLineasParaGuardar(eDed);
-    const overridden = editItem.overridden || dias !== Number(editItem.dias) || dias_noche !== Number(editItem.dias_noche) || (sel.mode !== 'hora' && horas > 0) || horas !== Number(editItem.horas) || semanas !== Number(editItem.semanas);
-    const merged: StaffPayItem = { ...editItem, overridden, precio_hora, precio_dia, precio_noche, precio_semana, dias, dias_noche, horas, semanas, bonos, deducciones: ded };
+    const tieneExacto = eTotalExacto.trim().length > 0;
+    const notaFinal = tieneExacto
+      ? inyectarTotalExactoEnNota(eNote.trim() || null, round2(Math.max(0, parseNum(eTotalExacto))))
+      : (notaSinTotalExacto(eNote.trim()) || null);
+    const overridden = editItem.overridden || tieneExacto || dias !== Number(editItem.dias) || dias_noche !== Number(editItem.dias_noche) || (sel.mode !== 'hora' && horas > 0) || horas !== Number(editItem.horas) || semanas !== Number(editItem.semanas);
+    const merged: StaffPayItem = { ...editItem, overridden, precio_hora, precio_dia, precio_noche, precio_semana, dias, dias_noche, horas, semanas, bonos, deducciones: ded, nota: notaFinal };
     const dev = devengadoOf(merged, sel.mode, 'borrador');
     const tot = totalOf(merged, sel.mode, 'borrador');
     const { error } = await supabase.from('staff_pay_items').update({
       precio_hora, precio_dia, precio_noche, precio_semana, dias, dias_noche, horas, semanas, overridden,
-      bonos, deducciones: ded, devengado: dev, total: tot, nota: eNote.trim() || null,
+      bonos, deducciones: ded, devengado: dev, total: tot, nota: notaFinal,
     }).eq('id', editItem.id);
     if (error) return toast.error(error.message);
     // Los precios se guardan también en la ficha del trabajador (persisten para el próximo período).
     if (puedeTarifa && editItem.employee_id) {
       await supabase.from('employees').update({ precio_hora, precio_dia, precio_noche, precio_semana }).eq('id', editItem.employee_id);
     }
-    const newItems = items.map((it) => (it.id === editItem.id ? { ...merged, overridden, devengado: dev, total: tot, nota: eNote.trim() || null } : it));
+    const newItems = items.map((it) => (it.id === editItem.id ? { ...merged, overridden, devengado: dev, total: tot, nota: notaFinal } : it));
     setItems(newItems);
     await recomputeTotal(sel.id, newItems, sel.mode);
     setEditItem(null);
@@ -1939,6 +1957,7 @@ export default function PagoPersonalScreen() {
     precio_noche: puedeTarifa ? parseNum(ePNoche) : editItem.precio_noche,
     precio_semana: puedeTarifa ? parseNum(ePSemana) : editItem.precio_semana,
     dias: parseNum(eDias), dias_noche: parseNum(eDiasNoche), horas: parseNum(eHoras), semanas: parseNum(eSemanas), bonos: eBonos, deducciones: eDed,
+    nota: eTotalExacto.trim() ? inyectarTotalExactoEnNota(eNote, round2(Math.max(0, parseNum(eTotalExacto)))) : notaSinTotalExacto(eNote),
   } : null;
 
   // Renderiza una tarjeta de período (tanto dentro de una carpeta como en "Períodos sueltos").
@@ -3477,7 +3496,41 @@ export default function PagoPersonalScreen() {
                     <TextInput value={ePNoche} onChangeText={(t) => setEPNoche(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly && puedeTarifa} style={{ ...input, opacity: puedeTarifa ? 1 : 0.6 }} />
                   </View>
                 </View>
-                <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>Los precios se guardan en la ficha del trabajador para el próximo período.</Text>
+                <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>Los precios aceptan hasta 6 decimales y se guardan en la ficha del trabajador para el próximo período.</Text>
+                {!readOnly && puedeTarifa && sel.mode === 'dia' ? (
+                  <View style={{ marginTop: spacing.xs }}>
+                    <TouchableOpacity onPress={() => setProrrateoOpen((v) => !v)}>
+                      <Text style={{ color: colors.brandText, fontSize: 11.5, fontWeight: '800' }}>
+                        {prorrateoOpen ? '▲ Ocultar calculadora de tarifa prorrateada' : '➗ Calcular ☀️ Precio día prorrateado (Monto ÷ días base, 6 decimales)'}
+                      </Text>
+                    </TouchableOpacity>
+                    {prorrateoOpen ? (
+                      <View style={{ marginTop: 6, padding: spacing.xs, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceAlt, gap: 6 }}>
+                        <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' }}>
+                          <View style={{ flex: 1, minWidth: 120 }}>
+                            <Text style={{ color: colors.muted, fontSize: 10 }}>Monto base ($)</Text>
+                            <TextInput value={prorrateoMonto} onChangeText={(t) => setProrrateoMonto(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" placeholder="Ej. 200" placeholderTextColor={colors.muted} style={input} />
+                          </View>
+                          <View style={{ flex: 1, minWidth: 100 }}>
+                            <Text style={{ color: colors.muted, fontSize: 10 }}>Días base (ej. 180)</Text>
+                            <TextInput value={prorrateoDias} onChangeText={(t) => setProrrateoDias(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" placeholder="180" placeholderTextColor={colors.muted} style={input} />
+                          </View>
+                        </View>
+                        <TouchableOpacity
+                          onPress={() => {
+                            const tar = calcularTarifaProrrateada(prorrateoMonto, prorrateoDias);
+                            if (tar > 0) setEPDia(String(tar));
+                          }}
+                          style={{ backgroundColor: colors.brand, borderRadius: radius.sm, paddingVertical: 6, alignItems: 'center' }}
+                        >
+                          <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 11.5 }}>
+                            Aplicar a ☀️ Precio día ({calcularTarifaProrrateada(prorrateoMonto, prorrateoDias)} $/día)
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
 
                 <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm }}>Cantidad trabajada</Text>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.xs }}>
@@ -3518,6 +3571,35 @@ export default function PagoPersonalScreen() {
 
                 {lineEditor({ title: 'Bonos', lines: eBonos, setLines: setEBonos, raws: eBonosRaw, setRaws: setEBonosRaw, color: colors.success })}
                 {lineEditor({ title: 'Deducciones', lines: eDed, setLines: setEDed, raws: eDedRaw, setRaws: setEDedRaw, color: colors.danger })}
+
+                {!readOnly ? (
+                  <View style={{ marginTop: spacing.sm, padding: spacing.xs, borderRadius: radius.md, borderWidth: 1, borderColor: eTotalExacto.trim() ? colors.brand : colors.border, backgroundColor: colors.surfaceAlt, gap: 4 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>
+                        🎯 Pago final exacto ($ · opcional)
+                      </Text>
+                      {eTotalExacto.trim() ? (
+                        <TouchableOpacity onPress={() => setETotalExacto('')}>
+                          <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11 }}>↺ Usar automático</Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+                    <TextInput
+                      value={eTotalExacto}
+                      onChangeText={(t) => setETotalExacto(onlyDecimal(t))}
+                      keyboardType="decimal-pad"
+                      inputMode="decimal"
+                      placeholder="Vacío = cálculo automático · o escribe el monto exacto (ej. 115,56)"
+                      placeholderTextColor={colors.muted}
+                      style={input}
+                    />
+                    {eTotalExacto.trim() ? (
+                      <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '700' }}>
+                        ✓ Monto fijado manualmente: se conservará exacto aunque recalcules jornadas.
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : null}
 
                 <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm }}>Nota (opcional)</Text>
                 <TextInput value={eNote} onChangeText={setENote} editable={!readOnly} placeholder="Observación…" placeholderTextColor={colors.muted} style={input} />
