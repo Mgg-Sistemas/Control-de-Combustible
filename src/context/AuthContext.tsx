@@ -1,7 +1,8 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 import { Session } from '@supabase/supabase-js';
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { supabase, isSupabaseConfigured, refreshSessionSingleFlight, subscribeSessionExpired, notifySessionExpired } from '../lib/supabase';
+import { tokenNecesitaRefresh } from '../lib/authRefresh';
 import { consumeSoftReload } from '../lib/version';
 import { enviarLatido, LATIDO_MS } from '../lib/actividadUsuarios';
 import { nameToEmail, validateName } from '../lib/username';
@@ -125,26 +126,61 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     })();
     const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => {
       setSession(s);
+      if (s?.access_token) notifySessionExpired(false);
       // Mantener fresco el refresh token protegido por huella (login y renovaciones).
       if (s?.refresh_token) isBiometricEnabled().then((en) => { if (en) saveBiometricSession(s.refresh_token); });
     });
-    // En nativo (teléfono), Supabase SOLO renueva el token solo mientras la app está
-    // en PRIMER PLANO: si el usuario la manda a segundo plano varias horas (cambia de
-    // app, apaga pantalla), el temporizador de refresco no corre, el token vence, y al
-    // volver la sesión ya no es válida → se cierra sola y bota al usuario a la pantalla
-    // de login (perdiendo en qué vista estaba). Esto es lo que reportaban los admins.
-    // Fix oficial de Supabase para RN: encender/apagar el auto-refresh según el estado
-    // de la app. En web no aplica (el navegador ya mantiene los timers).
+
+    // Renovación preventiva al volver a la pestaña/app o recuperar conexión:
+    // si el token vence en <5 min o ya venció mientras la pestaña/app estaba suspendida,
+    // lo refrescamos silenciosamente antes de que fallen las consultas.
+    let lastWakeRefreshAt = 0;
+    const refrescarSiHaceFalta = async () => {
+      const now = Date.now();
+      if (now - lastWakeRefreshAt < 15_000) return;
+      lastWakeRefreshAt = now;
+      try {
+        const { data } = await supabase.auth.getSession();
+        const s = data?.session;
+        if (s && tokenNecesitaRefresh(s.expires_at, now, 300)) {
+          await refreshSessionSingleFlight();
+        }
+      } catch {}
+    };
+
     let appStateSub: { remove: () => void } | null = null;
+    let cleanupWeb: (() => void) | null = null;
     if (Platform.OS !== 'web') {
       const onAppStateChange = (state: string) => {
-        if (state === 'active') supabase.auth.startAutoRefresh();
-        else supabase.auth.stopAutoRefresh();
+        if (state === 'active') {
+          supabase.auth.startAutoRefresh();
+          void refrescarSiHaceFalta();
+        } else {
+          supabase.auth.stopAutoRefresh();
+        }
       };
       appStateSub = AppState.addEventListener('change', onAppStateChange);
       if (AppState.currentState === 'active') supabase.auth.startAutoRefresh();
+    } else if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      const onVis = () => {
+        if (document.visibilityState === 'visible') void refrescarSiHaceFalta();
+      };
+      const onFocus = () => void refrescarSiHaceFalta();
+      const onOnline = () => void refrescarSiHaceFalta();
+      document.addEventListener('visibilitychange', onVis);
+      window.addEventListener('focus', onFocus);
+      window.addEventListener('online', onOnline);
+      cleanupWeb = () => {
+        document.removeEventListener('visibilitychange', onVis);
+        window.removeEventListener('focus', onFocus);
+        window.removeEventListener('online', onOnline);
+      };
     }
-    return () => { sub.subscription.unsubscribe(); appStateSub?.remove(); };
+    return () => {
+      sub.subscription.unsubscribe();
+      appStateSub?.remove();
+      cleanupWeb?.();
+    };
   }, []);
 
   // Carga el rol y anuncia/observa presencia cuando hay sesión.
