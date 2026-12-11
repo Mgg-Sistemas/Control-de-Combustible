@@ -749,6 +749,12 @@ export interface PurchaseLine {
   vehicle_id?: string | null;
   machine_label?: string | null;
   sistema?: string | null;
+  /** 💱 Moneda en que se cargó el renglón en Compras de Contado / Urgentes (10-dic-2026). `price` siempre queda en USD para inventario. */
+  currency?: 'USD' | 'VES';
+  price_bs?: number | null;
+  total_bs?: number | null;
+  exchange_rate?: number | null;
+  modo_precio?: 'unidad' | 'total';
 }
 
 export type PurchaseRequestStatus = 'solicitada' | 'aprobada' | 'rechazada' | 'ordenada';

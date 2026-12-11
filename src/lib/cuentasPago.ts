@@ -425,6 +425,7 @@ export function limpiarNotaCuentasVisual(nota?: string | null): string {
     .replace(/\[DESTINO_DETALLE:[^\]]*\]/gi, '')
     .replace(/\[COMPRAS_RESPONSABLE:[^\]]*\]/gi, '')
     .replace(/\[COMPRA_DIRECTA_ID:[^\]]*\]/gi, '')
+    .replace(/\[CONTADO_META:[^\]]*\]/gi, '')
     .replace(/Generada automáticamente desde Requerimiento REQ-\d+\. El monto se sincroniza con los ítems aprobados\.?/gi, '')
     .trim();
 }

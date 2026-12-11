@@ -1,8 +1,108 @@
-import type { DirectPurchase } from '../types/database';
+import type { DirectPurchase, PurchaseLine } from '../types/database';
 
 export interface FotoProductoData {
   url: string;
   name: string;
+}
+
+export interface ContadoUrgenteMeta {
+  autorizadoPor?: string | null;
+  autorizadoEmployeeId?: string | null;
+  pagadoPor?: string | null;
+  pagadoEmployeeId?: string | null;
+  frente?: string | null;
+  moneda?: 'USD' | 'VES' | null;
+  totalBs?: number | null;
+  tasaBcv?: number | null;
+  salidaInmediata?: boolean | null;
+}
+
+function cleanMetaField(s?: string | null): string {
+  return String(s ?? '')
+    .replace(/\|/g, '/')
+    .replace(/\]/g, ')')
+    .replace(/\r?\n/g, ' ')
+    .trim();
+}
+
+/**
+ * Empaqueta los metadatos operativos de una Compra de Contado / Urgente en la nota
+ * sin requerir columnas nuevas que puedan fallar si no existe migración previa.
+ */
+export function inyectarContadoMetaEnNota(
+  notaActual?: string | null,
+  meta?: ContadoUrgenteMeta | null,
+): string | null {
+  const base = String(notaActual ?? '')
+    .replace(/\[CONTADO_META:[^\]]*\]/gi, '')
+    .trim();
+  if (!meta) return base || null;
+
+  const aut = cleanMetaField(meta.autorizadoPor);
+  const autId = cleanMetaField(meta.autorizadoEmployeeId);
+  const pag = cleanMetaField(meta.pagadoPor);
+  const pagId = cleanMetaField(meta.pagadoEmployeeId);
+  const frente = cleanMetaField(meta.frente);
+  const moneda = meta.moneda === 'VES' ? 'VES' : meta.moneda === 'USD' ? 'USD' : '';
+  const totalBs = Number(meta.totalBs) > 0 ? String(Math.round(Number(meta.totalBs) * 100) / 100) : '';
+  const tasa = Number(meta.tasaBcv) > 0 ? String(Math.round(Number(meta.tasaBcv) * 10000) / 10000) : '';
+  const salida =
+    meta.salidaInmediata === true ? '1' : meta.salidaInmediata === false ? '0' : '';
+
+  if (!aut && !pag && !frente && !moneda && !totalBs && !salida) {
+    return base || null;
+  }
+
+  const tag = `[CONTADO_META: AutorizadoPor: ${aut} | AutorizadoId: ${autId} | PagadoPor: ${pag} | PagadoId: ${pagId} | Frente: ${frente} | Moneda: ${moneda} | TotalBs: ${totalBs} | Tasa: ${tasa} | SalidaInmediata: ${salida}]`;
+  return base ? `${base}\n${tag}` : tag;
+}
+
+/**
+ * Extrae los metadatos operativos de una Compra de Contado / Urgente desde la nota.
+ */
+export function extraerContadoMeta(nota?: string | null): ContadoUrgenteMeta | null {
+  if (!nota) return null;
+  const m = String(nota).match(/\[CONTADO_META:\s*([^\]]*)\]/i);
+  if (!m || !m[1]) return null;
+
+  const pares = m[1].split('|');
+  const kv: Record<string, string> = {};
+  for (const par of pares) {
+    const idx = par.indexOf(':');
+    if (idx <= 0) continue;
+    const k = par.slice(0, idx).trim().toLowerCase();
+    const v = par.slice(idx + 1).trim();
+    kv[k] = v;
+  }
+
+  const totalBsNum = Number(kv['totalbs']);
+  const tasaNum = Number(kv['tasa']);
+  const monedaRaw = (kv['moneda'] || '').toUpperCase();
+  const salidaRaw = kv['salidainmediata'];
+
+  const out: ContadoUrgenteMeta = {
+    autorizadoPor: kv['autorizadopor'] || null,
+    autorizadoEmployeeId: kv['autorizadoid'] || null,
+    pagadoPor: kv['pagadopor'] || null,
+    pagadoEmployeeId: kv['pagadoid'] || null,
+    frente: kv['frente'] || null,
+    moneda: monedaRaw === 'VES' ? 'VES' : monedaRaw === 'USD' ? 'USD' : null,
+    totalBs: Number.isFinite(totalBsNum) && totalBsNum > 0 ? totalBsNum : null,
+    tasaBcv: Number.isFinite(tasaNum) && tasaNum > 0 ? tasaNum : null,
+    salidaInmediata: salidaRaw === '1' ? true : salidaRaw === '0' ? false : null,
+  };
+
+  if (
+    !out.autorizadoPor &&
+    !out.pagadoPor &&
+    !out.frente &&
+    !out.moneda &&
+    !out.totalBs &&
+    out.salidaInmediata === null
+  ) {
+    return null;
+  }
+  return out;
 }
 
 /**
@@ -26,6 +126,8 @@ export function limpiarNotaFotoProducto(nota?: string | null): string {
   return nota
     .replace(/\[FOTO PRODUCTO:[^\]]+\]/gi, '')
     .replace(/\[CONDICIONES_PAGO:[^\]]*\]/gi, '')
+    .replace(/\[CONTADO_META:[^\]]*\]/gi, '')
+    .replace(/\[RECIBO_PAGO:[^\]]+\]/gi, '')
     .trim();
 }
 
@@ -56,4 +158,258 @@ export function extraerFotoProducto(c: Partial<DirectPurchase> | null | undefine
   }
 
   return null;
+}
+
+export interface ResumenMontosContado {
+  moneda: 'USD' | 'VES';
+  tasaUsada: number;
+  subtotalUsd: number;
+  baseImponibleUsd: number;
+  ivaUsd: number;
+  totalUsd: number;
+  subtotalBs: number;
+  baseImponibleBs: number;
+  ivaBs: number;
+  totalBs: number;
+}
+
+/**
+ * Normaliza un renglón de Compra de Contado asegurando que `price` quede SIEMPRE
+ * en USD (para el costo unitario del trigger de inventario en Supabase) mientras
+ * preserva los montos exactos en Bolívares si fue cargado en `VES`.
+ */
+export function normalizarRenglonCompraContado(
+  line: PurchaseLine,
+  monedaFormulario: 'USD' | 'VES',
+  tasaBcv: number | null | undefined,
+): PurchaseLine {
+  const qty = Math.max(0, Number(line.qty) || 0);
+  const tasa = Number(tasaBcv) > 0 ? Number(tasaBcv) : Number(line.exchange_rate) || 0;
+
+  if (monedaFormulario === 'VES') {
+    const modo = line.modo_precio === 'total' ? 'total' : 'unidad';
+    const subBs =
+      modo === 'total' && (Number(line.total_bs) || 0) > 0
+        ? Math.round((Number(line.total_bs) || 0) * 100) / 100
+        : Math.round(qty * (Number(line.price_bs) || 0) * 100) / 100;
+    const unitBs = qty > 0 ? Math.round((subBs / qty) * 10000) / 10000 : Number(line.price_bs) || 0;
+    const unitUsd = tasa > 0 ? Math.round((unitBs / tasa) * 1000000) / 1000000 : Number(line.price) || 0;
+    return {
+      ...line,
+      price: unitUsd,
+      currency: 'VES',
+      modo_precio: modo,
+      price_bs: unitBs,
+      total_bs: subBs,
+      exchange_rate: tasa > 0 ? tasa : null,
+    };
+  }
+
+  const unitUsd = Number(line.price) || 0;
+  return {
+    ...line,
+    price: unitUsd,
+    currency: 'USD',
+    modo_precio: 'unidad',
+    price_bs: tasa > 0 ? Math.round(unitUsd * tasa * 100) / 100 : null,
+    total_bs: tasa > 0 ? Math.round(qty * unitUsd * tasa * 100) / 100 : null,
+    exchange_rate: tasa > 0 ? tasa : null,
+  };
+}
+
+/**
+ * Calcula los totales exactos en USD y Bs de una Compra de Contado / Urgente
+ * respetando renglones exentos de IVA y sin deriva de redondeo cuando se carga en Bs.
+ */
+export function calcularResumenCompraContado(
+  items: readonly PurchaseLine[],
+  monedaFormulario: 'USD' | 'VES',
+  tasaBcv: number | null | undefined,
+  alicuotaIva: number,
+): ResumenMontosContado {
+  const r2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+  const alic = Math.min(100, Math.max(0, Number(alicuotaIva) || 0));
+  const tasa = Number(tasaBcv) > 0 ? Number(tasaBcv) : 0;
+  const normItems = (items || []).map((l) => normalizarRenglonCompraContado(l, monedaFormulario, tasa));
+
+  const subtotalUsdRaw = normItems.reduce((s, l) => s + (Number(l.qty) || 0) * (Number(l.price) || 0), 0);
+  const baseUsdRaw = normItems.reduce(
+    (s, l) => s + (l.exento ? 0 : (Number(l.qty) || 0) * (Number(l.price) || 0)),
+    0,
+  );
+  const ivaUsd = r2((baseUsdRaw * alic) / 100);
+  const subtotalUsd = r2(subtotalUsdRaw);
+  const baseImponibleUsd = r2(baseUsdRaw);
+  const totalUsd = r2(subtotalUsdRaw + ivaUsd);
+
+  if (monedaFormulario === 'VES') {
+    const subBsRaw = normItems.reduce((s, l) => {
+      const q = Number(l.qty) || 0;
+      const totL =
+        l.modo_precio === 'total' && (Number(l.total_bs) || 0) > 0
+          ? Number(l.total_bs) || 0
+          : q * (Number(l.price_bs) || 0);
+      return s + totL;
+    }, 0);
+    const baseBsRaw = normItems.reduce((s, l) => {
+      if (l.exento) return s;
+      const q = Number(l.qty) || 0;
+      const totL =
+        l.modo_precio === 'total' && (Number(l.total_bs) || 0) > 0
+          ? Number(l.total_bs) || 0
+          : q * (Number(l.price_bs) || 0);
+      return s + totL;
+    }, 0);
+    const subtotalBs = r2(subBsRaw);
+    const baseImponibleBs = r2(baseBsRaw);
+    const ivaBs = r2((baseImponibleBs * alic) / 100);
+    const totalBs = r2(subtotalBs + ivaBs);
+    return {
+      moneda: 'VES',
+      tasaUsada: tasa,
+      subtotalUsd,
+      baseImponibleUsd,
+      ivaUsd,
+      totalUsd,
+      subtotalBs,
+      baseImponibleBs,
+      ivaBs,
+      totalBs,
+    };
+  }
+
+  const subtotalBs = tasa > 0 ? r2(subtotalUsd * tasa) : 0;
+  const baseImponibleBs = tasa > 0 ? r2(baseImponibleUsd * tasa) : 0;
+  const ivaBs = tasa > 0 ? r2(ivaUsd * tasa) : 0;
+  const totalBs = tasa > 0 ? r2(totalUsd * tasa) : 0;
+
+  return {
+    moneda: 'USD',
+    tasaUsada: tasa,
+    subtotalUsd,
+    baseImponibleUsd,
+    ivaUsd,
+    totalUsd,
+    subtotalBs,
+    baseImponibleBs,
+    ivaBs,
+    totalBs,
+  };
+}
+
+export interface ItemDeseadoSalidaContado {
+  item_id: string;
+  qty: number;
+  unit_cost: number | null;
+}
+
+export interface MovimientoPrevioSalidaContado {
+  item_id: string;
+  kind: string;
+  qty: number;
+}
+
+export interface DeltaMovimientoSalidaContado {
+  item_id: string;
+  kind: 'salida' | 'entrada';
+  qty: number;
+  unit_cost: number | null;
+  esReverso: boolean;
+}
+
+/**
+ * Conciliación 100% ADITIVA (sin DELETE ni UPDATE sobre movimientos históricos)
+ * de la salida inmediata de inventario para una Compra de Contado / Urgente:
+ * - Si es nueva y tiene `salidaInmediataActiva = true`: emite `salida` por la cantidad comprada,
+ *   dejando el stock neto del estante sin inflar y trazando la entrada + salida.
+ * - Si se edita aumentando cantidad: emite `salida` solo por la diferencia.
+ * - Si se edita bajando cantidad o apagando `salidaInmediataActiva`: emite `entrada` sin `unit_cost`
+ *   (reverso que devuelve al stock disponible sin alterar el costo promedio PMP).
+ */
+export function calcularDeltasSalidaInmediataContado(
+  itemsDeseados: readonly ItemDeseadoSalidaContado[],
+  salidaInmediataActiva: boolean,
+  movimientosPrevios: readonly MovimientoPrevioSalidaContado[],
+): DeltaMovimientoSalidaContado[] {
+  const previoPorItem = new Map<string, number>();
+  for (const m of movimientosPrevios || []) {
+    if (!m?.item_id) continue;
+    const q = Number(m.qty) || 0;
+    if (!(q > 0)) continue;
+    const signo = m.kind === 'salida' || m.kind === 'consumo' ? 1 : m.kind === 'entrada' ? -1 : 0;
+    if (signo === 0) continue;
+    previoPorItem.set(m.item_id, (previoPorItem.get(m.item_id) || 0) + signo * q);
+  }
+
+  const deseadoPorItem = new Map<string, { qty: number; unit_cost: number | null }>();
+  if (salidaInmediataActiva) {
+    for (const it of itemsDeseados || []) {
+      if (!it?.item_id) continue;
+      const q = Number(it.qty) || 0;
+      if (!(q > 0)) continue;
+      const prev = deseadoPorItem.get(it.item_id);
+      deseadoPorItem.set(it.item_id, {
+        qty: (prev?.qty || 0) + q,
+        unit_cost: it.unit_cost != null && Number(it.unit_cost) > 0 ? Number(it.unit_cost) : (prev?.unit_cost ?? null),
+      });
+    }
+  }
+
+  const todosIds = new Set<string>([...previoPorItem.keys(), ...deseadoPorItem.keys()]);
+  const out: DeltaMovimientoSalidaContado[] = [];
+
+  for (const itemId of todosIds) {
+    const prevNeto = Math.round((previoPorItem.get(itemId) || 0) * 10000) / 10000;
+    const des = deseadoPorItem.get(itemId);
+    const desQty = Math.round((des?.qty || 0) * 10000) / 10000;
+    const delta = Math.round((desQty - prevNeto) * 10000) / 10000;
+
+    if (delta > 0.0001) {
+      out.push({
+        item_id: itemId,
+        kind: 'salida',
+        qty: delta,
+        unit_cost: des?.unit_cost ?? null,
+        esReverso: false,
+      });
+    } else if (delta < -0.0001) {
+      out.push({
+        item_id: itemId,
+        kind: 'entrada',
+        qty: Math.abs(delta),
+        unit_cost: null,
+        esReverso: true,
+      });
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Construye el motivo (`reason`) legible y trazable para `inventory_movements`
+ * incluyendo la marca `[SALIDA_CONTADO_ID:<uuid>]` para reconciliar futuras ediciones.
+ */
+export function construirMotivoSalidaContado(opts: {
+  cdId: string;
+  code?: string | null;
+  equipoLabel?: string | null;
+  frente?: string | null;
+  autorizadoPor?: string | null;
+  pagadoPor?: string | null;
+  esReverso?: boolean;
+}): string {
+  const tag = `[SALIDA_CONTADO_ID:${opts.cdId}]`;
+  const codigo = (opts.code || 'CONTADO').trim().toUpperCase();
+  if (opts.esReverso) {
+    return `REVERSO SALIDA INMEDIATA · COMPRA CONTADO ${codigo} ${tag}`.trim();
+  }
+  const partes = [
+    `SALIDA INMEDIATA · COMPRA CONTADO ${codigo}`,
+    opts.equipoLabel ? opts.equipoLabel.trim().toUpperCase() : '',
+    opts.frente ? `FRENTE: ${opts.frente.trim().toUpperCase()}` : '',
+    opts.autorizadoPor ? `AUTORIZÓ: ${opts.autorizadoPor.trim().toUpperCase()}` : '',
+    opts.pagadoPor ? `PAGÓ: ${opts.pagadoPor.trim().toUpperCase()}` : '',
+  ].filter(Boolean);
+  return `${partes.join(' · ')} ${tag}`.trim();
 }

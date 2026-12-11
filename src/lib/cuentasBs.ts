@@ -10,6 +10,7 @@
 // saldo en Bs es la parte proporcional de lo que falta por pagar. Si no hay Bs
 // escritos, se sigue mostrando el equivalente con la tasa de hoy (aproximado).
 import { calcularTotalesReqBs } from './requerimientoFlujo';
+import { extraerContadoMeta } from './comprasDirectas';
 
 type ReqParaBs = {
   items?: any[] | null;
@@ -85,9 +86,22 @@ export function montosBsCuenta(
   let tasaEseDia: number | null = null;
 
   const tasaNota = tasaDeNotaCuenta(c.nota);
-  const tasaHist = tasaNota ?? (Number(opts.tasaFechaEmision) > 0 ? Number(opts.tasaFechaEmision) : null);
+  const metaContado = extraerContadoMeta(c.nota);
+  const tasaHist =
+    tasaNota ??
+    (Number(metaContado?.tasaBcv) > 0 ? Number(metaContado?.tasaBcv) : null) ??
+    (Number(opts.tasaFechaEmision) > 0 ? Number(opts.tasaFechaEmision) : null);
 
-  if (req && reqTieneBsEscritos(req)) {
+  if (metaContado?.moneda === 'VES' && (Number(metaContado.totalBs) || 0) > 0) {
+    const totBsFijo = Math.round((Number(metaContado.totalBs) || 0) * 100) / 100;
+    tieneTasaEseDia = true;
+    montoBsEseDia = totBsFijo;
+    saldoBsEseDia = Math.max(
+      0,
+      monto > 0 ? (saldo >= monto ? totBsFijo : Math.round(totBsFijo * (saldo / monto) * 100) / 100) : 0,
+    );
+    tasaEseDia = tasaHist ?? (monto > 0 ? Math.round((totBsFijo / monto) * 100) / 100 : null);
+  } else if (req && reqTieneBsEscritos(req)) {
     const tasaRef = tasaHist ?? hoy;
     const alic = c.alicuota_iva != null && c.alicuota_iva !== '' ? Number(c.alicuota_iva) || 0 : Number(req.iva_alicuota) || 0;
     const { totalBs } = calcularTotalesReqBs((req.items || []) as any[], tasaRef, alic);
@@ -111,7 +125,11 @@ export function montosBsCuenta(
       ? false
       : opts.actualizarATasaDelDia === false
         ? tieneTasaEseDia && montoBsEseDia > 0
-        : Boolean(req && reqTieneBsEscritos(req) && montoBsEseDia > 0);
+        : Boolean(
+            ((metaContado?.moneda === 'VES' && (Number(metaContado.totalBs) || 0) > 0) ||
+              (req && reqTieneBsEscritos(req))) &&
+              montoBsEseDia > 0,
+          );
 
   if (usarEseDia && montoBsEseDia > 0) {
     return {

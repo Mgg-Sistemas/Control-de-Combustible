@@ -35,12 +35,25 @@ import {
   extraerRevisionContadoCxp,
   inyectarRevisionContadoCxpEnNota,
   inyectarFacturaEnCuentaNota,
+  extraerReciboPagoCuenta,
+  inyectarReciboPagoEnNota,
 } from '../lib/cuentasPago';
 import { fmtFechaAprobacionLegible, inyectarEmpresaEnNota } from '../lib/cuentasEmpresa';
 import { exportPdf } from '../lib/pdf';
 import { FIRMA_CHELY_INFO, requerimientoHtml, resolverFirmanteCompra } from '../lib/requerimiento';
-import { useBcvRate } from '../lib/bcv';
+import { useBcvRate, fmtBs, bsFromUsd } from '../lib/bcv';
 import { pickAndUploadDocFile, takePhotoAndUpload, pickPhotoFromGalleryAndUpload, optimizarAssetParaSubir } from '../lib/photo';
+import { PersonaNominaPicker } from '../components/PersonaNominaPicker';
+import {
+  contactoDesdeNombre,
+  personaEscrita,
+  personasDeNomina,
+  SIN_PERSONA,
+  type PersonaElegida,
+  type PersonaNomina,
+} from '../lib/requerimientoPersonas';
+import { invalidateTableCache } from '../lib/tableCache';
+import { PASOS_SIN_MIGRACION, quitarColumnas } from '../lib/salidaVehiculo';
 import {
   CONDICIONES_PAGO,
   MONEDAS_PREFERIDAS,
@@ -54,7 +67,19 @@ import {
 } from '../lib/proveedoresExcel';
 import * as ImagePicker from 'expo-image-picker';
 import { extraerCapturaPago, limpiarNotasUsuario, empaquetarNotasConCaptura, CapturaPagoInfo } from '../lib/proveedorPago';
-import { extraerFotoProducto, empaquetarNotaConFotoProducto, limpiarNotaFotoProducto, FotoProductoData } from '../lib/comprasDirectas';
+import {
+  extraerFotoProducto,
+  empaquetarNotaConFotoProducto,
+  limpiarNotaFotoProducto,
+  FotoProductoData,
+  ContadoUrgenteMeta,
+  inyectarContadoMetaEnNota,
+  extraerContadoMeta,
+  normalizarRenglonCompraContado,
+  calcularResumenCompraContado,
+  calcularDeltasSalidaInmediataContado,
+  construirMotivoSalidaContado,
+} from '../lib/comprasDirectas';
 import { PRIORIDAD_COMPRA_INFO, esPrioridadCompra, colorPrioridad } from '../lib/prioridadCompra';
 import { Supplier, PurchaseRequest, PurchaseOrder, PurchaseLine, Company, InventoryLevel, HoseService, Encargado, HoseEmpresa, DirectPurchase, InventoryRequirement, Machinery, Vehicle, Cuenta } from '../types/database';
 import { generalCompanies } from '../lib/companies';
@@ -66,7 +91,8 @@ import { rawCaseField } from '../lib/fonts';
 import { ComprasViewToggle, useComprasVista } from '../components/compras/ComprasViewToggle';
 import { ComprasListaTable } from '../components/compras/ComprasListaTable';
 import { ComprasDetalleModal } from '../components/compras/ComprasDetalleModal';
-import { SupplierListPicker } from '../components/SelectoresComprasList';
+import { AreaDepartmentPicker, SupplierListPicker } from '../components/SelectoresComprasList';
+import { construirCatalogoAreas } from '../lib/selectoresCompras';
 import { OrdenVistaItem, construirFilasLista } from '../lib/comprasVista';
 
 const usd = (n: number) => `$${(Math.round((Number(n) || 0) * 100) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -169,6 +195,8 @@ function LineEditor({
   catalog,
   noPrice,
   conExento,
+  moneda = 'USD',
+  tasaBcv = null,
   allowPhoto,
   subiendoIndex,
   onTomarFoto,
@@ -183,6 +211,8 @@ function LineEditor({
   catalog?: InventoryLevel[];
   noPrice?: boolean;
   conExento?: boolean;
+  moneda?: 'USD' | 'VES';
+  tasaBcv?: number | null;
   allowPhoto?: boolean;
   subiendoIndex?: number | null;
   onTomarFoto?: (index: number) => void;
@@ -195,13 +225,92 @@ function LineEditor({
   // Texto crudo de cant./precio mientras se escribe: deja teclear "12," o "12." sin
   // que el número parseado (12) reescriba el campo y borre el decimal a medio poner.
   const [raw, setRaw] = useState<Record<string, string>>({});
+  const tasaActiva = Number(tasaBcv) > 0 ? Number(tasaBcv) : 0;
   const rk = (i: number, f: string) => `${i}:${f}`;
-  const onNum = (i: number, f: 'qty' | 'price', t: string) => { setRaw((r) => ({ ...r, [rk(i, f)]: t })); upd(i, { [f]: parseNum(t) } as any); };
-  const numVal = (i: number, f: 'qty' | 'price', n?: number | null) => { const k = rk(i, f); return raw[k] !== undefined ? raw[k] : (n ? String(n) : ''); };
-  const clearRaw = (i: number) => setRaw((r) => { const n = { ...r }; delete n[rk(i, 'qty')]; delete n[rk(i, 'price')]; return n; });
   const upd = (i: number, patch: Partial<PurchaseLine>) => setItems(items.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+  const onNum = (i: number, f: 'qty' | 'price' | 'price_bs' | 'total_bs', t: string) => {
+    const val = parseNum(t);
+    const cur = items[i];
+    if (!cur) return;
+    if (f === 'qty') {
+      setRaw((r) => {
+        const n = { ...r, [rk(i, 'qty')]: t };
+        if (moneda === 'VES') {
+          if (cur.modo_precio === 'total') delete n[rk(i, 'price_bs')];
+          else delete n[rk(i, 'total_bs')];
+        }
+        return n;
+      });
+      if (moneda === 'VES') {
+        const nextLine = normalizarRenglonCompraContado({ ...cur, qty: val }, 'VES', tasaActiva);
+        upd(i, nextLine);
+      } else {
+        upd(i, { qty: val });
+      }
+      return;
+    }
+    if (f === 'price') {
+      setRaw((r) => ({ ...r, [rk(i, 'price')]: t }));
+      upd(i, { price: val, currency: 'USD', modo_precio: 'unidad' });
+      return;
+    }
+    if (f === 'price_bs') {
+      setRaw((r) => {
+        const n = { ...r, [rk(i, 'price_bs')]: t };
+        delete n[rk(i, 'total_bs')];
+        return n;
+      });
+      const nextLine = normalizarRenglonCompraContado(
+        { ...cur, modo_precio: 'unidad', price_bs: val, total_bs: Math.round((Number(cur.qty) || 0) * val * 100) / 100 },
+        'VES',
+        tasaActiva,
+      );
+      upd(i, nextLine);
+      return;
+    }
+    if (f === 'total_bs') {
+      setRaw((r) => {
+        const n = { ...r, [rk(i, 'total_bs')]: t };
+        delete n[rk(i, 'price_bs')];
+        return n;
+      });
+      const nextLine = normalizarRenglonCompraContado(
+        { ...cur, modo_precio: 'total', total_bs: val },
+        'VES',
+        tasaActiva,
+      );
+      upd(i, nextLine);
+    }
+  };
+  const numVal = (i: number, f: 'qty' | 'price' | 'price_bs' | 'total_bs', n?: number | null) => {
+    const k = rk(i, f);
+    if (raw[k] !== undefined) return raw[k];
+    if (n == null || !(Number(n) > 0)) return '';
+    const rounded = f === 'price_bs' ? Math.round(Number(n) * 10000) / 10000 : Math.round(Number(n) * 100) / 100;
+    return String(rounded);
+  };
+  const clearRaw = (i: number) =>
+    setRaw((r) => {
+      const n = { ...r };
+      delete n[rk(i, 'qty')];
+      delete n[rk(i, 'price')];
+      delete n[rk(i, 'price_bs')];
+      delete n[rk(i, 'total_bs')];
+      return n;
+    });
   const inputStyle = { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: spacing.sm, paddingVertical: 6, color: colors.text, fontSize: 13 } as const;
-  const pick = (i: number, it: InventoryLevel) => { upd(i, { description: it.name, unit: it.unit || '', item_id: it.id, price: Number(it.avg_cost) || items[i]?.price || 0 }); clearRaw(i); setFocus(null); };
+  const pick = (i: number, it: InventoryLevel) => {
+    const baseUsd = Number(it.avg_cost) || items[i]?.price || 0;
+    if (moneda === 'VES' && tasaActiva > 0) {
+      const pBs = Math.round(baseUsd * tasaActiva * 100) / 100;
+      const q = Number(items[i]?.qty) || 1;
+      upd(i, normalizarRenglonCompraContado({ ...items[i], description: it.name, unit: it.unit || '', item_id: it.id, price: baseUsd, price_bs: pBs, total_bs: Math.round(q * pBs * 100) / 100, modo_precio: 'unidad' }, 'VES', tasaActiva));
+    } else {
+      upd(i, { description: it.name, unit: it.unit || '', item_id: it.id, price: baseUsd });
+    }
+    clearRaw(i);
+    setFocus(null);
+  };
   return (
     <View style={{ gap: spacing.xs }}>
       {items.map((l, i) => {
@@ -230,10 +339,35 @@ function LineEditor({
             </View>
           ) : null}
           <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
-            <TextInput value={numVal(i, 'qty', l.qty)} editable={!readOnly} onChangeText={(t) => onNum(i, 'qty', t)} keyboardType="decimal-pad" inputMode="decimal" placeholder="Cant." placeholderTextColor={colors.muted} style={[inputStyle, { flex: 1, minWidth: 85 }]} />
-            <TextInput value={l.unit ?? ''} editable={!readOnly} onChangeText={(t) => upd(i, { unit: t.toUpperCase() })} placeholder="Unidad" placeholderTextColor={colors.muted} autoCapitalize="characters" style={[inputStyle, { flex: 1, minWidth: 85 }]} />
+            <TextInput value={numVal(i, 'qty', l.qty)} editable={!readOnly} onChangeText={(t) => onNum(i, 'qty', t)} keyboardType="decimal-pad" inputMode="decimal" placeholder="Cant." placeholderTextColor={colors.muted} style={[inputStyle, { flex: 1, minWidth: 80 }]} />
+            <TextInput value={l.unit ?? ''} editable={!readOnly} onChangeText={(t) => upd(i, { unit: t.toUpperCase() })} placeholder="Unidad (ej. M, UND)" placeholderTextColor={colors.muted} autoCapitalize="characters" style={[inputStyle, { flex: 1, minWidth: 85 }]} />
             {!noPrice ? (
-              <TextInput value={numVal(i, 'price', l.price)} editable={!readOnly} onChangeText={(t) => onNum(i, 'price', t)} keyboardType="decimal-pad" inputMode="decimal" placeholder={priceLabel} placeholderTextColor={colors.muted} style={[inputStyle, { flex: 1, minWidth: 88 }]} />
+              moneda === 'VES' ? (
+                <>
+                  <TextInput
+                    value={numVal(i, 'price_bs', l.price_bs ?? (tasaActiva > 0 && l.price ? Math.round(l.price * tasaActiva * 100) / 100 : null))}
+                    editable={!readOnly}
+                    onChangeText={(t) => onNum(i, 'price_bs', t)}
+                    keyboardType="decimal-pad"
+                    inputMode="decimal"
+                    placeholder="Precio unit. (Bs)"
+                    placeholderTextColor={colors.muted}
+                    style={[inputStyle, { flex: 1, minWidth: 115 }]}
+                  />
+                  <TextInput
+                    value={numVal(i, 'total_bs', l.total_bs ?? (tasaActiva > 0 && l.price ? Math.round((Number(l.qty) || 0) * l.price * tasaActiva * 100) / 100 : null))}
+                    editable={!readOnly}
+                    onChangeText={(t) => onNum(i, 'total_bs', t)}
+                    keyboardType="decimal-pad"
+                    inputMode="decimal"
+                    placeholder="Total renglón (Bs, ej. 16000)"
+                    placeholderTextColor={colors.muted}
+                    style={[inputStyle, { flex: 1, minWidth: 140, borderColor: l.modo_precio === 'total' ? colors.brand : colors.border }]}
+                  />
+                </>
+              ) : (
+                <TextInput value={numVal(i, 'price', l.price)} editable={!readOnly} onChangeText={(t) => onNum(i, 'price', t)} keyboardType="decimal-pad" inputMode="decimal" placeholder={priceLabel} placeholderTextColor={colors.muted} style={[inputStyle, { flex: 1, minWidth: 88 }]} />
+              )
             ) : null}
           </View>
           {conExento && !noPrice ? (
@@ -368,8 +502,15 @@ function LineEditor({
               ) : null}
             </View>
           ) : null}
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-            {!noPrice ? <Text style={{ color: colors.muted, fontSize: 12, fontVariant: ['tabular-nums'] as any }}>Subtotal: {usd((Number(l.qty) || 0) * (Number(l.price) || 0))}{conExento && l.exento ? ' · EXENTO' : ''}</Text> : <View />}
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+            {!noPrice ? (
+              <Text style={{ color: colors.muted, fontSize: 12, fontVariant: ['tabular-nums'] as any }}>
+                {moneda === 'VES'
+                  ? `Subtotal: ${fmtBs(l.modo_precio === 'total' && (Number(l.total_bs) || 0) > 0 ? Number(l.total_bs) || 0 : (Number(l.qty) || 0) * (Number(l.price_bs) || 0))}${tasaActiva > 0 ? ` · ≈ ${usd((Number(l.qty) || 0) * (Number(l.price) || 0))}` : ''}`
+                  : `Subtotal: ${usd((Number(l.qty) || 0) * (Number(l.price) || 0))}${tasaActiva > 0 ? ` · ≈ ${fmtBs(bsFromUsd((Number(l.qty) || 0) * (Number(l.price) || 0), tasaActiva))}` : ''}`}
+                {conExento && l.exento ? ' · EXENTO' : ''}
+              </Text>
+            ) : <View />}
             {!readOnly ? (
               <TouchableOpacity onPress={() => { setItems(items.filter((_, j) => j !== i)); setRaw({}); }}><Text style={{ color: colors.danger, fontWeight: '700', fontSize: 12 }}>Quitar</Text></TouchableOpacity>
             ) : null}
@@ -1242,6 +1383,108 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
 
   const [subiendoItemIndex, setSubiendoItemIndex] = useState<number | null>(null);
   const [enviarARevisionChely, setEnviarARevisionChely] = useState(true);
+  const [cdAutorizado, setCdAutorizado] = useState<PersonaElegida>(SIN_PERSONA);
+  const [cdPagadoPor, setCdPagadoPor] = useState<PersonaElegida>(SIN_PERSONA);
+  const [cdFrente, setCdFrente] = useState('');
+  const [cdMoneda, setCdMoneda] = useState<'USD' | 'VES'>('USD');
+  const [cdTasaTexto, setCdTasaTexto] = useState('');
+  const [cdSalidaInmediata, setCdSalidaInmediata] = useState(false);
+  const [cdSalidaTouched, setCdSalidaTouched] = useState(false);
+  const [comprobantePago, setComprobantePago] = useState<{ url: string; kind: 'image' | 'pdf'; name: string } | null>(null);
+  const [cdRefPago, setCdRefPago] = useState('');
+  const [subiendoComprobante, setSubiendoComprobante] = useState(false);
+  const [previewComprobante, setPreviewComprobante] = useState<{ url: string; kind: 'image' | 'pdf'; name: string; code?: string | null } | null>(null);
+  const [personasNomina, setPersonasNomina] = useState<PersonaNomina[]>([]);
+  const [contactosLista, setContactosLista] = useState<{ id: string; name: string }[]>([]);
+  const [payrollAreas, setPayrollAreas] = useState<string[]>([]);
+  const [cargandoNomina, setCargandoNomina] = useState(false);
+
+  React.useEffect(() => {
+    if (!open) return;
+    let vivo = true;
+    (async () => {
+      setCargandoNomina(true);
+      const [emp, cont, pComps] = await Promise.all([
+        supabase.from('employees').select('id, first_name, last_name, cedula, cargo, department, status')
+          .then((r) => r.data ?? [], () => [] as any[]),
+        supabase.from('contactos').select('id, name').then((r) => r.data ?? [], () => [] as any[]),
+        supabase.from('payroll_companies').select('name, active').eq('active', true)
+          .then((r) => r.data ?? [], () => [] as any[]),
+      ]);
+      if (!vivo) return;
+      setPersonasNomina(personasDeNomina(emp as any[]));
+      setContactosLista((cont as any[]).map((c) => ({ id: String(c.id), name: String(c.name ?? '') })));
+      setPayrollAreas((pComps as any[]).map((c) => String(c?.name ?? '')));
+      setCargandoNomina(false);
+    })();
+    return () => { vivo = false; };
+  }, [open]);
+
+  const catalogoAreasCd = useMemo(() => {
+    const previosFrentes = compras.map((c) => extraerContadoMeta(c.note)?.frente ?? null);
+    return construirCatalogoAreas(
+      personasNomina.map((p) => p.area),
+      payrollAreas,
+      previosFrentes,
+      ['CDT', 'CDT PLAYA ESCONDIDA', 'TALLER MECÁNICO', 'PLANTA', 'ALMACÉN', 'ADMINISTRACIÓN'],
+    );
+  }, [personasNomina, payrollAreas, compras]);
+
+  const guardarContactoCd = async (nombre: string): Promise<string | null> => {
+    const fila = contactoDesdeNombre(nombre);
+    if (!fila) return null;
+    const { data, error } = await supabase.from('contactos')
+      .insert({ ...fila, created_by: session?.user?.id ?? null }).select('id');
+    if (error) {
+      return /duplicate|unique/i.test(error.message)
+        ? null
+        : `El nombre quedó en la compra, pero no se pudo agregar a Contactos: ${error.message}`;
+    }
+    if (!data || data.length === 0) {
+      return 'El nombre quedó en la compra, pero no se agregó a Contactos (falta permiso).';
+    }
+    setContactosLista((p) => [...p, { id: String(data[0].id), name: nombre }]);
+    return null;
+  };
+
+  const tasaEfectivaCd = useMemo(() => {
+    const escrita = parseNum(cdTasaTexto);
+    if (escrita > 0) return escrita;
+    return Number(tasaBcv) > 0 ? Number(tasaBcv) : 0;
+  }, [cdTasaTexto, tasaBcv]);
+
+  const cambiarMonedaCd = (nueva: 'USD' | 'VES') => {
+    if (nueva === cdMoneda) return;
+    if (nueva === 'VES' && !cdTasaTexto.trim() && Number(tasaBcv) > 0) {
+      setCdTasaTexto(String(tasaBcv));
+    }
+    const tUsar = parseNum(cdTasaTexto) > 0 ? parseNum(cdTasaTexto) : (Number(tasaBcv) > 0 ? Number(tasaBcv) : 0);
+    setItems((prev) =>
+      prev.map((l) => {
+        if (nueva === 'VES') {
+          const pBs = (Number(l.price_bs) || 0) > 0
+            ? Number(l.price_bs) || 0
+            : tUsar > 0 && (Number(l.price) || 0) > 0
+              ? Math.round((Number(l.price) || 0) * tUsar * 100) / 100
+              : 0;
+          const q = Number(l.qty) || 0;
+          const totBs = (Number(l.total_bs) || 0) > 0 ? Number(l.total_bs) || 0 : Math.round(q * pBs * 100) / 100;
+          return normalizarRenglonCompraContado({ ...l, price_bs: pBs, total_bs: totBs, modo_precio: l.modo_precio || 'unidad' }, 'VES', tUsar);
+        }
+        return normalizarRenglonCompraContado(l, 'USD', tUsar);
+      }),
+    );
+    setCdMoneda(nueva);
+    setFormKey((k) => k + 1);
+  };
+
+  const actualizarTasaCd = (txt: string) => {
+    setCdTasaTexto(txt);
+    const tNum = parseNum(txt);
+    if (cdMoneda === 'VES' && tNum > 0) {
+      setItems((prev) => prev.map((l) => normalizarRenglonCompraContado(l, 'VES', tNum)));
+    }
+  };
 
   const buscarCuentaEspejoDirecta = (cdId?: string | null): Cuenta | null => {
     if (!cdId) return null;
@@ -1259,6 +1502,10 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setCondicionesPago(''); setNote(''); setItems([{ description: '', qty: 1, unit: '', price: 0 }]);
     setAlicuota(String(IVA_POR_DEFECTO)); setFactura(null); setFotoProducto(null); setSubiendoItemIndex(null);
     setEnviarARevisionChely(true);
+    setCdAutorizado(SIN_PERSONA); setCdPagadoPor(SIN_PERSONA); setCdFrente('');
+    setCdMoneda('USD'); setCdTasaTexto(tasaBcv ? String(tasaBcv) : '');
+    setCdSalidaInmediata(false); setCdSalidaTouched(false);
+    setComprobantePago(null); setCdRefPago('');
   };
 
   // Crear un proveedor NUEVO sin salir de la compra (se guarda en `suppliers` y
@@ -1285,6 +1532,10 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setItems([{ description: '', qty: 1, unit: '', price: 0 }]); setAlicuota(String(IVA_POR_DEFECTO));
     setFactura(null); setFotoProducto(null); setSubiendoItemIndex(null);
     setEnviarARevisionChely(true);
+    setCdAutorizado(SIN_PERSONA); setCdPagadoPor(SIN_PERSONA); setCdFrente('');
+    setCdMoneda('USD'); setCdTasaTexto(tasaBcv ? String(tasaBcv) : '');
+    setCdSalidaInmediata(false); setCdSalidaTouched(false);
+    setComprobantePago(null); setCdRefPago('');
     setFormKey((k) => k + 1); setOpen(true);
   };
 
@@ -1301,13 +1552,41 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setCdBusqEq('');
     setCondicionesPago(extraerCondicionesPago(c.note));
     setNote(limpiarNotaFotoProducto(c.note));
+    const metaPrev = extraerContadoMeta(c.note);
+    const ctaPrev = buscarCuentaEspejoDirecta(c.id);
+    const reciboPrev = extraerReciboPagoCuenta({ nota: c.note }) || (ctaPrev ? extraerReciboPagoCuenta(ctaPrev) : null);
+    setCdAutorizado(
+      metaPrev?.autorizadoPor
+        ? { nombre: metaPrev.autorizadoPor, employeeId: metaPrev.autorizadoEmployeeId ?? null }
+        : SIN_PERSONA,
+    );
+    setCdPagadoPor(
+      metaPrev?.pagadoPor
+        ? { nombre: metaPrev.pagadoPor, employeeId: metaPrev.pagadoEmployeeId ?? null }
+        : SIN_PERSONA,
+    );
+    setCdFrente(metaPrev?.frente ?? '');
+    const esVesPrev =
+      metaPrev?.moneda === 'VES' ||
+      (c.items || []).some((l) => l.currency === 'VES' || (Number(l.price_bs) || 0) > 0 || (Number(l.total_bs) || 0) > 0);
+    setCdMoneda(esVesPrev ? 'VES' : 'USD');
+    const tasaPrev = metaPrev?.tasaBcv || (c.items || []).find((l) => (Number(l.exchange_rate) || 0) > 0)?.exchange_rate || tasaBcv || 0;
+    setCdTasaTexto(tasaPrev > 0 ? String(tasaPrev) : '');
+    setCdSalidaInmediata(Boolean(metaPrev?.salidaInmediata));
+    setCdSalidaTouched(true);
+    setComprobantePago(
+      reciboPrev?.url
+        ? { url: reciboPrev.url, kind: reciboPrev.tipo === 'pdf' ? 'pdf' : 'image', name: reciboPrev.nombre || 'Comprobante de pago' }
+        : null,
+    );
+    setCdRefPago(reciboPrev?.referencia ?? '');
     setItems((c.items && c.items.length) ? c.items.map((l) => ({ ...l })) : [{ description: '', qty: 1, unit: '', price: 0 }]);
     // Compra vieja sin IVA: alícuota 0, para que editarla no le invente IVA.
     setAlicuota(String(c.alicuota_iva ?? 0));
     setFactura(c.factura_url ? { url: c.factura_url, kind: (c.factura_type as 'image' | 'pdf') ?? 'image', name: c.factura_name ?? 'factura' } : null);
     setFotoProducto(extraerFotoProducto(c));
     setSubiendoItemIndex(null);
-    setEnviarARevisionChely(Boolean(buscarCuentaEspejoDirecta(c.id)));
+    setEnviarARevisionChely(Boolean(ctaPrev));
     setFormKey((k) => k + 1); setOpen(true);
   };
 
@@ -1319,6 +1598,39 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
       setFactura({ url: res.url!, kind: res.kind ?? 'image', name: res.name ?? 'factura' });
       toast.success('Factura adjuntada.');
     } finally { setSubiendo(false); }
+  };
+
+  const tomarFotoFactura = async () => {
+    if (subiendo) return;
+    setSubiendo(true);
+    try {
+      const res = await takePhotoAndUpload(draftId, 'compras-directas');
+      if (!res.ok) { if (res.error) toast.error(res.error); return; }
+      setFactura({ url: res.url!, kind: 'image', name: 'Foto de factura' });
+      toast.success('Foto de factura tomada.');
+    } finally { setSubiendo(false); }
+  };
+
+  const adjuntarComprobantePago = async () => {
+    if (subiendoComprobante) return;
+    setSubiendoComprobante(true);
+    try {
+      const res = await pickAndUploadDocFile('compras-directas-recibos', draftId);
+      if (!res.ok) { if (res.error) toast.error(res.error); return; }
+      setComprobantePago({ url: res.url!, kind: res.kind ?? 'image', name: res.name ?? 'Comprobante de pago' });
+      toast.success('Comprobante de pago adjuntado.');
+    } finally { setSubiendoComprobante(false); }
+  };
+
+  const tomarFotoComprobantePago = async () => {
+    if (subiendoComprobante) return;
+    setSubiendoComprobante(true);
+    try {
+      const res = await takePhotoAndUpload(draftId, 'compras-directas-recibos');
+      if (!res.ok) { if (res.error) toast.error(res.error); return; }
+      setComprobantePago({ url: res.url!, kind: 'image', name: 'Foto de comprobante de pago' });
+      toast.success('Foto de comprobante de pago tomada.');
+    } finally { setSubiendoComprobante(false); }
   };
 
   const tomarFotoProducto = async () => {
@@ -1406,8 +1718,13 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   const crear = async () => {
     if (!company) return toast.error('Elige la empresa.');
     if (!supplier) return toast.error('Elige el proveedor (a quién se le paga).');
-    // La compra directa SÍ lleva precio: entra al inventario con su costo.
-    const clean = items.filter((l) => l.description.trim() && Number(l.qty) > 0);
+    if (cdMoneda === 'VES' && !(tasaEfectivaCd > 0)) {
+      return toast.error('Indica una tasa BCV mayor a 0 para convertir los Bolívares.');
+    }
+    // La compra de contado SÍ lleva precio: entra al inventario con su costo en US$.
+    const clean = items
+      .filter((l) => l.description.trim() && Number(l.qty) > 0)
+      .map((l) => normalizarRenglonCompraContado(l, cdMoneda, tasaEfectivaCd));
     if (!clean.length) return toast.error('Agrega al menos un renglón con producto y cantidad.');
 
     // 📷 La foto es OPCIONAL. Cada renglón guarda la SUYA (items[].image_url). La foto
@@ -1425,8 +1742,37 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setBusy(true);
     // 🧾 La alícuota se acota a [0, 100]; el total guardado YA incluye el IVA.
     const alic = Math.min(100, Math.max(0, parseNum(alicuota) || 0));
+    const resumenMontos = calcularResumenCompraContado(clean, cdMoneda, tasaEfectivaCd, alic);
+    const ahoraMetaIso = new Date().toISOString();
+    const hoyMetaYmd = new Date(Date.now() - 4 * 3600 * 1000).toISOString().slice(0, 10);
+    const autorActual = fullName || session?.user?.email || 'Compras';
+    const metaContado: ContadoUrgenteMeta = {
+      autorizadoPor: cdAutorizado.nombre ? cdAutorizado.nombre.trim().toUpperCase() : null,
+      autorizadoEmployeeId: cdAutorizado.employeeId ?? null,
+      pagadoPor: cdPagadoPor.nombre ? cdPagadoPor.nombre.trim().toUpperCase() : null,
+      pagadoEmployeeId: cdPagadoPor.employeeId ?? null,
+      frente: cdFrente.trim().toUpperCase() || null,
+      moneda: cdMoneda,
+      totalBs: resumenMontos.totalBs > 0 ? resumenMontos.totalBs : null,
+      tasaBcv: tasaEfectivaCd > 0 ? tasaEfectivaCd : null,
+      salidaInmediata: cdSalidaInmediata,
+    };
+    const reciboContadoObj =
+      comprobantePago?.url || cdRefPago.trim()
+        ? {
+            url: comprobantePago?.url ?? null,
+            tipo: comprobantePago?.kind ?? ('image' as const),
+            nombre: comprobantePago?.name ?? 'Comprobante de pago',
+            fecha: hoyMetaYmd,
+            referencia: cdRefPago.trim().toUpperCase() || null,
+            subidoPor: autorActual,
+            subidoAt: ahoraMetaIso,
+          }
+        : null;
     const notaConFoto = empaquetarNotaConFotoProducto(note.trim().toUpperCase(), fotoDefinitiva);
-    const notaGuardar = inyectarCondicionesPagoEnNota(notaConFoto, condicionesPago.trim().toUpperCase());
+    let notaGuardar = inyectarCondicionesPagoEnNota(notaConFoto, condicionesPago.trim().toUpperCase());
+    notaGuardar = inyectarContadoMetaEnNota(notaGuardar, metaContado);
+    notaGuardar = inyectarReciboPagoEnNota(notaGuardar, reciboContadoObj);
     const payload = {
       company_id: company, supplier_id: supplier, category,
       items: clean, total: Math.round((linesTotal(clean) + ivaDe(clean, alic)) * 100) / 100,
@@ -1450,26 +1796,113 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
       return toast.error(error.message);
     }
     if (!filasCd || filasCd.length === 0) {
-      return toast.error('No se guardó la compra directa: tu usuario no tiene permiso de escritura en Compras.');
+      return toast.error('No se guardó la compra de contado: tu usuario no tiene permiso de escritura en Compras.');
     }
     const editado = !!editingId;
     const savedCd = filasCd[0] as { id: string; code?: string | null; created_at?: string | null };
 
+    const maqSelObj = payload.machinery_id ? machinery.find((m) => m.id === payload.machinery_id) : null;
+    const vehSelObj = payload.vehicle_id ? vehicles.find((v) => v.id === payload.vehicle_id) : null;
+    const equipoDestinoLbl = maqSelObj
+      ? etiquetaMaquinariaConPlaca(maqSelObj)
+      : vehSelObj
+        ? etiquetaVehiculoConPlaca(vehSelObj)
+        : null;
+
+    // ⚡ Entrada + Salida inmediata de inventario (conciliación 100% aditiva sin DELETE):
+    // El trigger de `direct_purchases` ya ingresó los productos al inventario; aquí emitimos
+    // la salida inmediata al equipo/frente (o el reverso si se desmarcó al editar).
+    let avisoSalidaInv: string | null = null;
+    try {
+      const [{ data: invItems }, { data: prevMovs }] = await Promise.all([
+        supabase.from('inventory_items').select('id, name'),
+        supabase
+          .from('inventory_movements')
+          .select('id, item_id, kind, qty')
+          .ilike('reason', `%[SALIDA_CONTADO_ID:${savedCd.id}]%`),
+      ]);
+      const idPorNombre = new Map<string, string>();
+      for (const row of (invItems || []) as { id: string; name: string }[]) {
+        if (row?.id && row?.name) idPorNombre.set(norm(row.name), row.id);
+      }
+      const deseados = clean
+        .map((l) => {
+          const resolvedId = l.item_id || idPorNombre.get(norm(l.description)) || '';
+          return {
+            item_id: resolvedId,
+            qty: Number(l.qty) || 0,
+            unit_cost: Number(l.price) || null,
+          };
+        })
+        .filter((x) => Boolean(x.item_id) && x.qty > 0);
+
+      const deltas = calcularDeltasSalidaInmediataContado(
+        deseados,
+        cdSalidaInmediata,
+        (prevMovs || []) as { item_id: string; kind: string; qty: number }[],
+      );
+
+      if (deltas.length > 0) {
+        let filasMov: Record<string, unknown>[] = deltas.map((d) => ({
+          item_id: d.item_id,
+          kind: d.kind,
+          qty: d.qty,
+          unit_cost: d.unit_cost,
+          reason: construirMotivoSalidaContado({
+            cdId: savedCd.id,
+            code: savedCd.code,
+            equipoLabel: equipoDestinoLbl,
+            frente: metaContado.frente,
+            autorizadoPor: metaContado.autorizadoPor,
+            pagadoPor: metaContado.pagadoPor,
+            esReverso: d.esReverso,
+          }),
+          company_id: company || null,
+          machinery_id: d.esReverso ? null : payload.machinery_id,
+          vehicle_id: d.esReverso ? null : payload.vehicle_id,
+          created_by: session?.user?.id ?? null,
+        }));
+
+        let resMov = await supabase.from('inventory_movements').insert(filasMov).select('id');
+        for (const paso of PASOS_SIN_MIGRACION) {
+          if (!resMov.error || !paso.detecta.test(resMov.error.message)) break;
+          filasMov = quitarColumnas(filasMov, paso.columnas);
+          resMov = await supabase.from('inventory_movements').insert(filasMov).select('id');
+        }
+        if (resMov.error) {
+          avisoSalidaInv = `La compra se guardó, pero falló la salida automática del inventario: ${resMov.error.message}`;
+        } else if (!resMov.data || resMov.data.length === 0) {
+          avisoSalidaInv = 'La compra se guardó, pero tu usuario no tiene permiso en Inventario para descontar la salida inmediata del estante.';
+        } else {
+          invalidateTableCache('inventory_levels');
+          invalidateTableCache('inventory_movements');
+        }
+      } else {
+        invalidateTableCache('inventory_levels');
+        invalidateTableCache('inventory_movements');
+      }
+    } catch (invSyncErr: any) {
+      avisoSalidaInv = `La compra se guardó, pero no se pudo registrar la salida inmediata: ${invSyncErr?.message || invSyncErr}`;
+    }
+
     // 🔎 Sincronización con «Pagadas — Por revisión de Chely» (saldo $0.00, estado pagada):
-    // Registra la compra de contado con su factura en `cuentas` sin generar deuda pendiente.
+    // Registra la compra de contado con su factura, comprobante, Bs y responsables en `cuentas` sin generar deuda pendiente.
+    let avisoSyncCxp: string | null = null;
     if (enviarARevisionChely && supplier && payload.total > 0) {
       try {
-        const ahoraSync = new Date().toISOString();
-        const hoySync = new Date(Date.now() - 4 * 3600 * 1000).toISOString().slice(0, 10);
-        const autorCd = fullName || session?.user?.email || 'Compras';
+        const ahoraSync = ahoraMetaIso;
+        const hoySync = hoyMetaYmd;
+        const autorCd = autorActual;
         const compSel = companies.find((co) => co.id === company);
         const existenteCta = buscarCuentaEspejoDirecta(savedCd.id);
         const apPrevia = existenteCta ? extraerAprobacionCxp(existenteCta.nota) : null;
         const revPrevio = existenteCta ? extraerRevisionContadoCxp(existenteCta.nota) : null;
         const yaRevisada = apPrevia?.estado === 'aprobado' || revPrevio?.estado === 'revisado' || Boolean(puedeAprobarPagos);
 
-        let notaCta = `${note.trim() ? `${note.trim()}\n` : ''}[COMPRA_DIRECTA_ID:${savedCd.id}]`;
+        const lineaTasaCongelada = tasaEfectivaCd > 0 ? `(Bs ${tasaEfectivaCd.toFixed(2)} por $)` : '';
+        let notaCta = [note.trim(), lineaTasaCongelada, `[COMPRA_DIRECTA_ID:${savedCd.id}]`].filter(Boolean).join('\n');
         notaCta = inyectarEmpresaEnNota(notaCta, company || null, compSel?.name || null) || notaCta;
+        notaCta = inyectarContadoMetaEnNota(notaCta, metaContado) || notaCta;
         const condBase = condicionesPago.trim().toUpperCase();
         const condContado = !condBase ? 'CONTADO' : norm(condBase).includes('contado') ? condBase : `CONTADO · ${condBase}`;
         notaCta = inyectarCondicionesPagoEnNota(notaCta, condContado) || notaCta;
@@ -1480,10 +1913,13 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
             fecha: hoySync,
             url: factura.url,
             tipo: factura.kind,
-            nombre: factura.name || 'Factura compra directa',
+            nombre: factura.name || 'Factura compra de contado',
             subidaPor: autorCd,
             subidaAt: ahoraSync,
           }) || notaCta;
+        }
+        if (reciboContadoObj) {
+          notaCta = inyectarReciboPagoEnNota(notaCta, reciboContadoObj) || notaCta;
         }
         notaCta = inyectarRevisionContadoCxpEnNota(
           notaCta,
@@ -1494,7 +1930,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                 revisadoPor: autorCd,
                 revisadoPorId: session?.user?.id ?? null,
                 fecha: ahoraSync,
-                observacion: `Compra directa de contado ${savedCd.code || ''}`.trim(),
+                observacion: `Compra de contado ${savedCd.code || ''}`.trim(),
               },
         ) || notaCta;
         notaCta = inyectarAprobacionCxpEnNota(
@@ -1509,7 +1945,8 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
               },
         ) || notaCta;
 
-        const resumenConcepto = `Compra de contado ${savedCd.code ? `(${savedCd.code}) ` : ''}· ${clean.map((l) => `${l.qty} ${l.unit || ''} ${l.description}`.trim()).join(', ')}`.slice(0, 480);
+        const destinoConcepto = [equipoDestinoLbl, metaContado.frente ? `Frente ${metaContado.frente}` : ''].filter(Boolean).join(' · ');
+        const resumenConcepto = `Compra de contado ${savedCd.code ? `(${savedCd.code}) ` : ''}· ${clean.map((l) => `${l.qty} ${l.unit || ''} ${l.description}`.trim()).join(', ')}${destinoConcepto ? ` para ${destinoConcepto}` : ''}`.slice(0, 480);
         const filaCxpContado: Record<string, any> = {
           tipo: 'por_pagar',
           supplier_id: supplier,
@@ -1527,14 +1964,19 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           settled_by: session?.user?.id ?? null,
           settled_at: existenteCta?.settled_at || ahoraSync,
         };
-        if (existenteCta) {
-          await supabase.from('cuentas').update({ ...filaCxpContado, updated_at: ahoraSync }).eq('id', existenteCta.id).select('id');
+        const resCta = existenteCta
+          ? await supabase.from('cuentas').update({ ...filaCxpContado, updated_at: ahoraSync }).eq('id', existenteCta.id).select('id')
+          : await supabase.from('cuentas').insert({ ...filaCxpContado, created_by: session?.user?.id ?? null }).select('id');
+        if (resCta.error) {
+          avisoSyncCxp = `No se pudo sincronizar con la bandeja de revisión en Por Pagar: ${resCta.error.message}`;
+        } else if (!resCta.data || resCta.data.length === 0) {
+          avisoSyncCxp = 'Tu usuario no tiene permiso de escritura en Cuentas por Pagar para enviarla a la bandeja de revisión.';
         } else {
-          await supabase.from('cuentas').insert({ ...filaCxpContado, created_by: session?.user?.id ?? null }).select('id');
+          invalidateTableCache('cuentas');
+          refetchCuentasDirectas();
         }
-        refetchCuentasDirectas();
-      } catch (cxpSyncErr) {
-        console.warn('[compras-directas] Sincronización opcional con bandeja revisión Chely:', cxpSyncErr);
+      } catch (cxpSyncErr: any) {
+        avisoSyncCxp = `No se pudo sincronizar con Por Pagar: ${cxpSyncErr?.message || cxpSyncErr}`;
       }
     }
 
@@ -1561,15 +2003,35 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
 
     resetForm();
     refetch();
-    toast.success(editado
-      ? 'Compra directa actualizada: se re-sincronizó el inventario.'
-      : 'Compra directa registrada: los productos entraron al inventario.');
+    if (avisoSalidaInv) toast.error(avisoSalidaInv);
+    if (avisoSyncCxp) toast.error(avisoSyncCxp);
+    if (!avisoSalidaInv && !avisoSyncCxp) {
+      toast.success(
+        editado
+          ? 'Compra de contado actualizada: inventario y bandeja de revisión sincronizados.'
+          : cdSalidaInmediata
+            ? 'Compra de contado registrada: entró y salió del inventario al destino (sin inflar almacén) y pasó a revisión.'
+            : 'Compra de contado registrada: los productos entraron al stock de almacén y pasó a revisión.',
+      );
+    }
   };
 
   const verFactura = (c: DirectPurchase) => {
     if (!c.factura_url) return;
     if (Platform.OS === 'web') { setDetalleDirectaId(null); setPreview(c); return; }
     Linking.openURL(c.factura_url);
+  };
+
+  const verComprobanteCompra = (c: DirectPurchase) => {
+    const ctaVinc = buscarCuentaEspejoDirecta(c.id);
+    const rec = extraerReciboPagoCuenta({ nota: c.note }) || (ctaVinc ? extraerReciboPagoCuenta(ctaVinc) : null);
+    if (!rec?.url) return;
+    if (Platform.OS === 'web') {
+      setDetalleDirectaId(null);
+      setPreviewComprobante({ url: rec.url, kind: rec.tipo === 'pdf' ? 'pdf' : 'image', name: rec.nombre || 'Comprobante de pago', code: c.code });
+      return;
+    }
+    Linking.openURL(rec.url);
   };
 
   const exportarPdfCompraDirecta = async (c: DirectPurchase) => {
@@ -1580,6 +2042,8 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
       const estaAprobada = apCta?.estado === 'aprobado' || revCta?.estado === 'revisado';
       const porNombre = String(apCta?.aprobadoPor || revCta?.revisadoPor || '').trim();
       const firmanteCxp = estaAprobada ? (resolverFirmanteCompra(porNombre) ?? FIRMA_CHELY_INFO) : null;
+      const metaPdf = extraerContadoMeta(c.note) || (ctaVinc ? extraerContadoMeta(ctaVinc.nota) : null);
+      const recPdf = extraerReciboPagoCuenta({ nota: c.note }) || (ctaVinc ? extraerReciboPagoCuenta(ctaVinc) : null);
       const supObj = suppliers.find((s) => s.id === c.supplier_id);
       const maqObj = c.machinery_id ? machinery.find((m) => m.id === c.machinery_id) : null;
       const vehObj = c.vehicle_id ? vehicles.find((v) => v.id === c.vehicle_id) : null;
@@ -1588,19 +2052,35 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         : vehObj
           ? `Vehículo · ${etiquetaVehiculoConPlaca(vehObj)}`
           : null;
+      const obsExtra = [
+        metaPdf?.pagadoPor ? `Pagado por: ${metaPdf.pagadoPor}` : '',
+        recPdf?.referencia ? `Ref. pago: ${recPdf.referencia}` : '',
+        metaPdf?.moneda === 'VES' && metaPdf?.totalBs
+          ? `Monto pagado en Bs: ${fmtBs(metaPdf.totalBs)}${metaPdf.tasaBcv ? ` (Tasa Bs ${metaPdf.tasaBcv.toLocaleString('es-VE')}/$)` : ''}`
+          : '',
+        metaPdf?.salidaInmediata === true
+          ? 'Inventario: Entrada y salida inmediata (consumido en equipo / frente)'
+          : metaPdf?.salidaInmediata === false
+            ? 'Inventario: Ingresado al stock disponible de almacén'
+            : '',
+      ].filter(Boolean).join(' · ');
       const d = new Date(String(c.created_at || new Date().toISOString()));
       const p2 = (n: number) => String(n).padStart(2, '0');
       const fechaDmy = Number.isNaN(d.getTime()) ? '' : `${p2(d.getDate())}/${p2(d.getMonth() + 1)}/${d.getFullYear()}`;
       const html = requerimientoHtml({
         code: c.code || 'CONTADO',
         fecha: fechaDmy,
-        title: `Compra Directa de Contado · ${catInfo(c.category).label}`,
+        title: `Compra de Contado / Urgente · ${catInfo(c.category).label}`,
         note: limpiarNotaFotoProducto(c.note) || null,
+        observaciones: obsExtra || null,
         company: companyName(c.company_id),
         proveedor: supObj?.name ?? null,
+        autorizadoPor: metaPdf?.autorizadoPor ?? null,
+        solicitante: metaPdf?.pagadoPor ? `Pagó: ${metaPdf.pagadoPor}` : null,
         destino: destinoTxt,
+        area: metaPdf?.frente ?? null,
         statusLabel: estaAprobada ? 'Pagada (Contado · Revisada)' : 'Pagada (Contado · Por revisión)',
-        rate: tasaBcv ?? null,
+        rate: metaPdf?.tasaBcv ?? tasaBcv ?? null,
         ivaAlicuota: Number(c.alicuota_iva) || 0,
         approved: estaAprobada,
         firmaOverride: firmanteCxp,
@@ -1629,21 +2109,21 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     <Screen>
       <ConfigBanner />
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-        <SectionTitle>Compras directas</SectionTitle>
+        <SectionTitle>⚡ Compras de Contado / Urgentes</SectionTitle>
         {canWrite ? (
           <TouchableOpacity onPress={abrirNueva} style={{ backgroundColor: colors.accent, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderRadius: radius.pill }}>
             <Text style={{ color: colors.accentContrast, fontWeight: '800' }}>+ Nueva</Text>
           </TouchableOpacity>
         ) : null}
       </View>
-      <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.xs }}>Compra de contado ya hecha con su factura: entra DIRECTO al inventario y, si marcas la opción, pasa con saldo $0.00 a «🔎 Pagadas — Por revisión de {aprobadoresLabel}» sin inflar la deuda pendiente.</Text>
+      <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.xs }}>Compras urgentes o de contado ya pagadas: entran al inventario (con opción de salida inmediata al equipo o frente para no inflar almacén), aceptan Bs o $ y pasan con saldo $0.00 a «🔎 Pagadas — Por revisión de {aprobadoresLabel}» sin caer en «Esperando aprobación».</Text>
 
       {/* Buscador y Selector de Vista (Tarjetas / Lista) */}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: spacing.sm }}>
         <TextInput
           value={qDirectas}
           onChangeText={setQDirectas}
-          placeholder="Buscar compra directa por código, proveedor, empresa o ítem…"
+          placeholder="Buscar por código, proveedor, empresa, máquina/placa, frente, quién autorizó/pagó o ítem…"
           placeholderTextColor={colors.muted}
           style={{
             flex: 1,
@@ -1667,13 +2147,26 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
 
       {(() => {
         const nq = norm(qDirectas);
+        const etiquetaEquipoCd = (c: DirectPurchase): string | null => {
+          if (c.machinery_id) {
+            const m = machinery.find((x) => x.id === c.machinery_id);
+            return m ? etiquetaMaquinariaConPlaca(m) : null;
+          }
+          if (c.vehicle_id) {
+            const v = vehicles.find((x) => x.id === c.vehicle_id);
+            return v ? etiquetaVehiculoConPlaca(v) : null;
+          }
+          return null;
+        };
         const comprasFiltradas = nq
           ? compras.filter((c) => {
+              const eqTxt = etiquetaEquipoCd(c) || '';
               const hay = [
                 c.code,
                 companyName(c.company_id),
                 supplierName(c.supplier_id),
                 catInfo(c.category).label,
+                eqTxt,
                 c.note,
                 ...(c.items || []).map((l) => l.description),
               ].filter(Boolean).join(' ');
@@ -1686,9 +2179,18 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           const notaLimpia = limpiarNotaFotoProducto(c.note);
           const fotoObj = extraerFotoProducto(c);
           const ctaEspejo = buscarCuentaEspejoDirecta(c.id);
+          const metaCard = extraerContadoMeta(c.note) || (ctaEspejo ? extraerContadoMeta(ctaEspejo.nota) : null);
+          const reciboCard = extraerReciboPagoCuenta({ nota: c.note }) || (ctaEspejo ? extraerReciboPagoCuenta(ctaEspejo) : null);
+          const equipoTxt = etiquetaEquipoCd(c);
           const apEspejo = ctaEspejo ? extraerAprobacionCxp(ctaEspejo.nota) : null;
           const revEspejo = ctaEspejo ? extraerRevisionContadoCxp(ctaEspejo.nota) : null;
           const revisadaChely = apEspejo?.estado === 'aprobado' || revEspejo?.estado === 'revisado';
+          const bsMostrar =
+            metaCard?.moneda === 'VES' && (Number(metaCard.totalBs) || 0) > 0
+              ? Number(metaCard.totalBs) || 0
+              : tasaBcv
+                ? bsFromUsd(Number(c.total) || 0, tasaBcv)
+                : 0;
           return (
             <ExpandableCard
               key={c.id}
@@ -1696,7 +2198,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
               summary={
                   <View>
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.xs, flexWrap: 'wrap' }}>
-                      <Text style={{ fontWeight: '800', fontSize: 15, color: colors.brandText, flex: 1 }} numberOfLines={1}>🛒 {c.code}</Text>
+                      <Text style={{ fontWeight: '800', fontSize: 15, color: colors.brandText, flex: 1 }} numberOfLines={1}>⚡ {c.code}</Text>
                       {ctaEspejo ? (
                         <View
                           style={{
@@ -1713,7 +2215,14 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                           </Text>
                         </View>
                       ) : null}
-                      <Text style={{ color: colors.brandText, fontSize: 14, fontWeight: '800' }}>{usd(c.total)}</Text>
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text style={{ color: colors.brandText, fontSize: 14, fontWeight: '800', fontVariant: ['tabular-nums'] as any }}>{usd(c.total)}</Text>
+                        {bsMostrar > 0 ? (
+                          <Text style={{ color: metaCard?.moneda === 'VES' ? colors.text : colors.muted, fontSize: 11, fontWeight: '800', fontVariant: ['tabular-nums'] as any }}>
+                            {metaCard?.moneda === 'VES' ? '' : '≈ '}{fmtBs(bsMostrar)}
+                          </Text>
+                        ) : null}
+                      </View>
                     </View>
                     {(() => {
                       const totalFotos = (c.items || []).filter((l) => Boolean(l.image_url)).length;
@@ -1723,6 +2232,38 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                         </Text>
                       );
                     })()}
+                    {(equipoTxt || metaCard?.frente || metaCard?.autorizadoPor || metaCard?.pagadoPor || reciboCard?.url || c.factura_url) ? (
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 5 }}>
+                        {equipoTxt ? (
+                          <Text style={{ color: colors.brandText, fontSize: 11.5, fontWeight: '800' }}>🚜 {equipoTxt}</Text>
+                        ) : null}
+                        {metaCard?.frente ? (
+                          <Text style={{ color: colors.text, fontSize: 11.5, fontWeight: '800' }}>📍 {metaCard.frente}</Text>
+                        ) : null}
+                        {metaCard?.autorizadoPor ? (
+                          <Text style={{ color: colors.text, fontSize: 11.5 }}>
+                            ✅ <Text style={{ color: colors.muted, fontWeight: '700' }}>Autorizó:</Text>{' '}
+                            <Text style={{ fontWeight: '800' }}>{metaCard.autorizadoPor}</Text>
+                          </Text>
+                        ) : null}
+                        {metaCard?.pagadoPor ? (
+                          <Text style={{ color: colors.text, fontSize: 11.5 }}>
+                            💳 <Text style={{ color: colors.muted, fontWeight: '700' }}>Pagó:</Text>{' '}
+                            <Text style={{ fontWeight: '800' }}>{metaCard.pagadoPor}</Text>
+                          </Text>
+                        ) : null}
+                        {c.factura_url ? (
+                          <View style={{ backgroundColor: colors.successSoftBg, borderWidth: 1, borderColor: colors.successSoftBorder, borderRadius: radius.pill, paddingHorizontal: 7, paddingVertical: 1 }}>
+                            <Text style={{ color: colors.successSoftText, fontSize: 10, fontWeight: '800' }}>🧾 Factura</Text>
+                          </View>
+                        ) : null}
+                        {reciboCard?.url ? (
+                          <View style={{ backgroundColor: colors.infoSoftBg, borderWidth: 1, borderColor: colors.infoSoftBorder, borderRadius: radius.pill, paddingHorizontal: 7, paddingVertical: 1 }}>
+                            <Text style={{ color: colors.infoSoftText, fontSize: 10, fontWeight: '800' }}>💳 Comprobante</Text>
+                          </View>
+                        ) : null}
+                      </View>
+                    ) : null}
                     {condPago || notaLimpia ? (
                       <View style={{ marginTop: 5, paddingHorizontal: 8, paddingVertical: 4, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt, borderLeftWidth: 3, borderLeftColor: condPago ? colors.accent : colors.brand, gap: 2 }}>
                         {condPago ? (
@@ -1743,32 +2284,54 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                 }
                 detail={
                   <>
-                    {(c.items || []).map((l, i) => (
-                      <View key={i} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.xs, marginVertical: 3 }}>
-                        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    {(c.items || []).map((l, i) => {
+                      const subUsdL = (Number(l.qty) || 0) * (Number(l.price) || 0);
+                      const subBsL =
+                        l.currency === 'VES' && ((Number(l.total_bs) || 0) > 0 || (Number(l.price_bs) || 0) > 0)
+                          ? (l.modo_precio === 'total' && (Number(l.total_bs) || 0) > 0 ? Number(l.total_bs) || 0 : (Number(l.qty) || 0) * (Number(l.price_bs) || 0))
+                          : 0;
+                      return (
+                        <View key={i} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.xs, marginVertical: 3 }}>
+                          <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            {l.image_url ? (
+                              <TouchableOpacity onPress={() => setPreviewFoto({ url: l.image_url!, title: `${l.description} · ${c.code || 'Compra'}` })}>
+                                <Image source={{ uri: l.image_url }} style={{ width: 32, height: 32, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.brand }} resizeMode="cover" />
+                              </TouchableOpacity>
+                            ) : null}
+                            <Text style={{ color: colors.muted, fontSize: 12, flex: 1 }}>
+                              {i + 1}. {l.qty} {l.unit || ''} {l.description} — {subBsL > 0 ? `${fmtBs(subBsL)} (${usd(subUsdL)})` : usd(subUsdL)}{l.exento ? ' · EXENTO DE IVA' : ''}
+                            </Text>
+                          </View>
                           {l.image_url ? (
-                            <TouchableOpacity onPress={() => setPreviewFoto({ url: l.image_url!, title: `${l.description} · ${c.code || 'Compra'}` })}>
-                              <Image source={{ uri: l.image_url }} style={{ width: 32, height: 32, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.brand }} resizeMode="cover" />
+                            <TouchableOpacity
+                              onPress={() => setPreviewFoto({ url: l.image_url!, title: `${l.description} · ${c.code || 'Compra'}` })}
+                              style={{ paddingHorizontal: 8, paddingVertical: 3, backgroundColor: colors.surfaceAlt, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.brand }}
+                            >
+                              <Text style={{ color: colors.brandText, fontSize: 10.5, fontWeight: '700' }}>📷 Ver foto</Text>
                             </TouchableOpacity>
                           ) : null}
-                          <Text style={{ color: colors.muted, fontSize: 12, flex: 1 }}>
-                            {i + 1}. {l.qty} {l.unit || ''} {l.description} — {usd((Number(l.qty) || 0) * (Number(l.price) || 0))}{l.exento ? ' · EXENTO DE IVA' : ''}
-                          </Text>
                         </View>
-                        {l.image_url ? (
-                          <TouchableOpacity
-                            onPress={() => setPreviewFoto({ url: l.image_url!, title: `${l.description} · ${c.code || 'Compra'}` })}
-                            style={{ paddingHorizontal: 8, paddingVertical: 3, backgroundColor: colors.surfaceAlt, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.brand }}
-                          >
-                            <Text style={{ color: colors.brandText, fontSize: 10.5, fontWeight: '700' }}>📷 Ver foto</Text>
-                          </TouchableOpacity>
-                        ) : null}
-                      </View>
-                    ))}
+                      );
+                    })}
                     {(Number(c.alicuota_iva) || 0) > 0 ? (
                       <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>
                         Subtotal {usd(linesTotal(c.items || []))} · IVA ({Number(c.alicuota_iva)}%) {usd(Math.max(0, Math.round(((Number(c.total) || 0) - linesTotal(c.items || [])) * 100) / 100))} = {usd(c.total)}
                       </Text>
+                    ) : null}
+                    {metaCard?.moneda === 'VES' && metaCard?.totalBs ? (
+                      <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '800', marginTop: 2 }}>
+                        🇻🇪 Pagado en Bolívares: {fmtBs(metaCard.totalBs)}{metaCard.tasaBcv ? ` · Tasa Bs ${metaCard.tasaBcv.toLocaleString('es-VE')}/$` : ''}
+                      </Text>
+                    ) : null}
+                    {equipoTxt ? <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '800', marginTop: 2 }}>🚜 Equipo destino: {equipoTxt}</Text> : null}
+                    {metaCard?.frente ? <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700', marginTop: 2 }}>📍 Frente / Ubicación: {metaCard.frente}</Text> : null}
+                    {metaCard?.autorizadoPor ? <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700', marginTop: 2 }}>✅ Autorizado por: {metaCard.autorizadoPor}</Text> : null}
+                    {metaCard?.pagadoPor ? (
+                      <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700', marginTop: 2 }}>
+                        💳 Pagado por: {metaCard.pagadoPor}{reciboCard?.referencia ? ` · Ref: ${reciboCard.referencia}` : ''}
+                      </Text>
+                    ) : reciboCard?.referencia ? (
+                      <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700', marginTop: 2 }}>💳 Ref. pago: {reciboCard.referencia}</Text>
                     ) : null}
                     {condPago ? <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '700', marginTop: 2 }}>💳 Condiciones de pago: {condPago}</Text> : null}
                     {notaLimpia ? <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>📝 Nota: {notaLimpia}</Text> : null}
@@ -1783,25 +2346,34 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                         </View>
                       </View>
                     ) : null}
-                    <Text style={{ color: colors.success, fontSize: 12, fontWeight: '700', marginTop: 2 }}>✓ Cargada al inventario</Text>
+                    <Text style={{ color: colors.success, fontSize: 12, fontWeight: '700', marginTop: 4 }}>
+                      {metaCard?.salidaInmediata
+                        ? '⚡ Entró y salió del inventario (consumido directo en equipo / frente · no queda en estante)'
+                        : '📦 Cargada al stock disponible del inventario'}
+                    </Text>
                     <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: spacing.sm, flexWrap: 'wrap' }}>
                       {c.factura_url ? (
-                        <TouchableOpacity onPress={() => verFactura(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
+                        <TouchableOpacity onPress={() => verFactura(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
                           <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>📎 Ver factura{c.factura_type === 'pdf' ? ' (PDF)' : ''}</Text>
                         </TouchableOpacity>
                       ) : (
-                        <Text style={{ color: colors.muted, fontSize: 12 }}>Sin factura adjunta.</Text>
+                        <Text style={{ color: colors.muted, fontSize: 12, alignSelf: 'center' }}>Sin factura adjunta.</Text>
                       )}
+                      {reciboCard?.url ? (
+                        <TouchableOpacity onPress={() => verComprobanteCompra(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
+                          <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>💳 Ver comprobante{reciboCard.tipo === 'pdf' ? ' (PDF)' : ''}</Text>
+                        </TouchableOpacity>
+                      ) : null}
                       {fotoObj?.url ? (
-                        <TouchableOpacity onPress={() => setPreviewFoto({ url: fotoObj.url, title: `Foto · ${c.code || 'Compra'}` })} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
+                        <TouchableOpacity onPress={() => setPreviewFoto({ url: fotoObj.url, title: `Foto · ${c.code || 'Compra'}` })} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
                           <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>📷 Ver foto objeto</Text>
                         </TouchableOpacity>
                       ) : null}
-                      <TouchableOpacity onPress={() => void exportarPdfCompraDirecta(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
+                      <TouchableOpacity onPress={() => void exportarPdfCompraDirecta(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
                         <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>📄 PDF Compra{revisadaChely ? ' (Firmado)' : ''}</Text>
                       </TouchableOpacity>
                       {canWrite ? (
-                        <TouchableOpacity onPress={() => abrirEditar(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.accent, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
+                        <TouchableOpacity onPress={() => abrirEditar(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.accent, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
                           <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>✏️ Editar</Text>
                         </TouchableOpacity>
                       ) : null}
@@ -1816,8 +2388,8 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         if (comprasFiltradas.length === 0) {
           return (
             <EmptyState
-              title="Sin compras directas"
-              subtitle={qDirectas ? 'Ninguna compra directa coincide con tu búsqueda.' : 'Registra una compra directa: producto, precio y factura → entra al inventario.'}
+              title="Sin compras de contado / urgentes"
+              subtitle={qDirectas ? 'Ninguna compra de contado coincide con tu búsqueda.' : 'Registra aquí compras urgentes o de contado ya pagadas para auditarlas en «🔎 Pagadas — Por revisión».'}
             />
           );
         }
@@ -1825,27 +2397,29 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         const itemsVistaDirectas: OrdenVistaItem<DirectPurchase>[] = comprasFiltradas.map((c) => {
           const fechaIso = c.created_at || '';
           const fechaCorta = fechaIso ? `${fechaIso.slice(8, 10)}/${fechaIso.slice(5, 7)}` : '—';
+          const metaV = extraerContadoMeta(c.note);
+          const eqV = etiquetaEquipoCd(c);
           return {
             id: c.id,
             origen: 'directas',
             codigo: c.code || 'CD',
             titulo: c.items?.[0]?.description || catInfo(c.category).label,
             empresaNombre: companyName(c.company_id),
-            solicitanteNombre: '',
+            solicitanteNombre: metaV?.pagadoPor || metaV?.autorizadoPor || '',
             proveedorNombre: supplierName(c.supplier_id),
-            maquinariaTexto: null,
+            maquinariaTexto: [eqV, metaV?.frente].filter(Boolean).join(' · ') || null,
             itemsCount: c.items?.length || 0,
             estadoCodigo: 'recibido',
-            estadoLabel: '✓ En inventario',
+            estadoLabel: metaV?.salidaInmediata ? '⚡ Consumido' : '✓ En inventario',
             estadoTono: 'success',
             columnaId: 'completado',
             montoUsd: Number(c.total) || 0,
-            saldoUsd: Number(c.total) || 0,
+            saldoUsd: 0,
             monedaBadge: c.factura_url ? '📎 Factura' : null,
-            montoBsTexto: null,
+            montoBsTexto: metaV?.moneda === 'VES' && metaV?.totalBs ? fmtBs(metaV.totalBs) : null,
             prioridad: null,
-            esUrgente: false,
-            motivoUrgencia: null,
+            esUrgente: true,
+            motivoUrgencia: metaV?.autorizadoPor ? `Autorizó: ${metaV.autorizadoPor}` : null,
             fechaIso,
             fechaCorta,
             raw: c,
@@ -1870,7 +2444,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
             )}
             <ComprasDetalleModal
               visible={Boolean(detalleDirecta)}
-              titulo={detalleDirecta ? `🛒 ${detalleDirecta.code} · Compra directa` : ''}
+              titulo={detalleDirecta ? `⚡ ${detalleDirecta.code} · Compra de contado / urgente` : ''}
               subtitulo={detalleDirecta ? `${companyName(detalleDirecta.company_id)} · ${supplierName(detalleDirecta.supplier_id)}` : null}
               onClose={() => setDetalleDirectaId(null)}
             >
@@ -1882,15 +2456,15 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
 
       <Modal visible={open} animationType="slide" onRequestClose={() => setOpen(false)}>
         <Screen>
-          <ScrollView>
-            <SectionTitle>{editingId ? 'Editar compra directa' : 'Nueva compra directa'}</SectionTitle>
-            {editingId ? <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.xs }}>Al guardar se re-sincroniza el inventario (se rehace la entrada con los nuevos precios/cantidades).</Text> : null}
+          <ScrollView keyboardShouldPersistTaps="handled">
+            <SectionTitle>{editingId ? 'Editar compra de contado / urgente' : 'Nueva compra de contado / urgente'}</SectionTitle>
+            {editingId ? <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.xs }}>Al guardar se re-sincronizan el inventario y la bandeja de revisión.</Text> : null}
             <Card>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Empresa</Text>
               <CompanyPicker companies={generalCompanies(companies)} value={company} onChange={setCompany} colors={colors} />
             </Card>
             <Card>
-              <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Proveedor (a quién se le paga)</Text>
+              <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Proveedor (a quién se le pagó)</Text>
               <SupplierListPicker
                 items={suppliers}
                 value={supplier || null}
@@ -1902,10 +2476,40 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
               />
             </Card>
             <Card>
+              <Text style={{ color: colors.brandText, fontSize: 12.5, fontWeight: '800' }}>
+                👤 ¿Quién autorizó la emergencia y quién pagó?
+              </Text>
+              <PersonaNominaPicker
+                titulo="✅ Autorizado por (quien ordenó la compra urgente, ej. Moisés)"
+                ayuda="Queda resaltado en la tarjeta que revisa Gerencia General."
+                icono="✅"
+                valor={cdAutorizado}
+                onElegir={setCdAutorizado}
+                personas={personasNomina}
+                contactos={contactosLista}
+                onGuardarContacto={guardarContactoCd}
+                cargando={cargandoNomina}
+              />
+              <PersonaNominaPicker
+                titulo="💳 Pagado por (quien ejecutó el pago inmediato, ej. Leniska)"
+                ayuda="Elige de la lista o escríbelo a mano si no está en nómina."
+                icono="💳"
+                valor={cdPagadoPor}
+                onElegir={setCdPagadoPor}
+                personas={personasNomina}
+                contactos={contactosLista}
+                onGuardarContacto={guardarContactoCd}
+                cargando={cargandoNomina}
+              />
+            </Card>
+            <Card>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Categoría del gasto</Text>
               <CategoryPicker value={category} onChange={setCategory} colors={colors} />
             </Card>
             <Card>
+              <Text style={{ color: colors.brandText, fontSize: 12.5, fontWeight: '800', marginBottom: 4 }}>
+                📍 Destino: Máquina / Vehículo (con Placa) y Frente / Ubicación
+              </Text>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>
                 🚜 ¿Es para una Máquina o Vehículo específico? (opcional · suma al Historial de Flota)
               </Text>
@@ -1924,6 +2528,9 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                         setCdPickOpen(false);
                         if (k !== 'maquinaria') setCdMachineryId(null);
                         if (k !== 'vehiculo') setCdVehicleId(null);
+                        if (!cdSalidaTouched) {
+                          setCdSalidaInmediata(Boolean(k !== null || cdFrente.trim()));
+                        }
                       }}
                       style={{
                         borderRadius: radius.pill,
@@ -1969,7 +2576,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                         <TextInput
                           value={cdBusqEq}
                           onChangeText={setCdBusqEq}
-                          placeholder="🔎 Busca por código (Payloader), placa, serial o marca…"
+                          placeholder="🔎 Busca por código (Trituradora, Payloader), placa, serial o marca…"
                           placeholderTextColor={colors.muted}
                           style={{
                             backgroundColor: colors.surfaceAlt,
@@ -1995,6 +2602,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                                   onPress={() => {
                                     if (esVeh) setCdVehicleId(u.id);
                                     else setCdMachineryId(u.id);
+                                    if (!cdSalidaTouched) setCdSalidaInmediata(true);
                                     setCdPickOpen(false);
                                   }}
                                   style={{ paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: colors.border }}
@@ -2010,17 +2618,129 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                   </View>
                 );
               })() : null}
+
+              <View style={{ marginTop: spacing.sm }}>
+                <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>
+                  📍 Frente / Ubicación / Área donde va (ej. CDT, Playa Escondida, Taller…)
+                </Text>
+                <AreaDepartmentPicker
+                  value={cdFrente}
+                  onChange={(val) => {
+                    setCdFrente(val);
+                    if (!cdSalidaTouched && val.trim()) {
+                      setCdSalidaInmediata(true);
+                    }
+                  }}
+                  areas={catalogoAreasCd}
+                  placeholder="Ej: CDT, CDT PLAYA ESCONDIDA, TALLER MECÁNICO, PLANTA…"
+                  allowClear
+                  clearLabel="— Sin frente / ubicación específica"
+                />
+              </View>
+
+              <TouchableOpacity
+                onPress={() => {
+                  setCdSalidaTouched(true);
+                  setCdSalidaInmediata((v) => !v);
+                }}
+                activeOpacity={0.85}
+                style={{
+                  marginTop: spacing.sm,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 10,
+                  padding: spacing.sm,
+                  borderRadius: radius.md,
+                  backgroundColor: cdSalidaInmediata ? colors.successSoftBg : colors.surfaceAlt,
+                  borderWidth: 1.5,
+                  borderColor: cdSalidaInmediata ? colors.successSoftBorder : colors.border,
+                }}
+              >
+                <Text style={{ fontSize: 18, color: cdSalidaInmediata ? colors.successSoftText : colors.muted }}>
+                  {cdSalidaInmediata ? '☑' : '☐'}
+                </Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: cdSalidaInmediata ? colors.successSoftText : colors.text, fontWeight: '900', fontSize: 12.5 }}>
+                    ⚡ Dar salida inmediata / consumido en el equipo o frente (entra y sale del inventario)
+                  </Text>
+                  <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>
+                    {cdSalidaInmediata
+                      ? 'Registra la ENTRADA y de inmediato la SALIDA hacia el equipo o frente elegido, dejando trazabilidad completa sin que quede figurando como stock disponible en almacén.'
+                      : 'Desmarcado: los productos entrarán y quedarán disponibles en el estante de Almacén.'}
+                  </Text>
+                </View>
+              </TouchableOpacity>
             </Card>
             <Card>
-              <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.xs }}>Renglones (producto · cantidad · precio)</Text>
-              <Text style={{ color: colors.muted, fontSize: 11, marginBottom: spacing.xs }}>Cada renglón entra al inventario como ENTRADA con su precio. Al escribir, se sugieren productos ya registrados.</Text>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: spacing.xs }}>
+                <Text style={{ color: colors.brandText, fontSize: 12.5, fontWeight: '800' }}>
+                  📦 Renglones y Moneda del pago
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {([
+                    ['USD', '💵 Dólares ($)'],
+                    ['VES', '🇻🇪 Bolívares (Bs)'],
+                  ] as const).map(([mKey, mLbl]) => {
+                    const activo = cdMoneda === mKey;
+                    return (
+                      <TouchableOpacity
+                        key={mKey}
+                        onPress={() => cambiarMonedaCd(mKey)}
+                        style={{
+                          paddingHorizontal: 12,
+                          paddingVertical: 6,
+                          borderRadius: radius.pill,
+                          borderWidth: 1.5,
+                          borderColor: activo ? colors.brand : colors.border,
+                          backgroundColor: activo ? colors.brand : colors.surfaceAlt,
+                        }}
+                      >
+                        <Text style={{ color: activo ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
+                          {mLbl}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+              {cdMoneda === 'VES' ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: spacing.xs, padding: 8, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}>
+                  <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>💱 Tasa (Bs / $):</Text>
+                  <TextInput
+                    value={cdTasaTexto}
+                    onChangeText={actualizarTasaCd}
+                    keyboardType="decimal-pad"
+                    inputMode="decimal"
+                    placeholder={tasaBcv ? String(tasaBcv) : 'Ej. 50,00'}
+                    placeholderTextColor={colors.muted}
+                    style={{ width: 100, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.sm, paddingHorizontal: spacing.sm, paddingVertical: 5, color: colors.text, fontSize: 13, fontWeight: '800', textAlign: 'right' }}
+                  />
+                  {tasaBcv && Math.abs(tasaEfectivaCd - tasaBcv) > 0.001 ? (
+                    <TouchableOpacity
+                      onPress={() => actualizarTasaCd(String(tasaBcv))}
+                      style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: radius.pill, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand }}
+                    >
+                      <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '800' }}>↺ Usar BCV ({tasaBcv.toLocaleString('es-VE')})</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  <Text style={{ color: colors.muted, fontSize: 11, flex: 1, minWidth: 160 }}>
+                    Puedes escribir el precio unitario en Bs o directamente el total del renglón en Bs (ej. 16000).
+                  </Text>
+                </View>
+              ) : (
+                <Text style={{ color: colors.muted, fontSize: 11, marginBottom: spacing.xs }}>
+                  Cada renglón entra al inventario con su precio. Si pagaste en Bolívares (ej. 16.000 Bs), toca arriba «🇻🇪 Bolívares (Bs)».
+                </Text>
+              )}
               <LineEditor
                 key={formKey}
                 items={items}
                 setItems={setItems}
-                priceLabel="Precio unit."
+                priceLabel="Precio unit. ($)"
                 catalog={catalog}
                 conExento
+                moneda={cdMoneda}
+                tasaBcv={tasaEfectivaCd}
                 allowPhoto
                 subiendoIndex={subiendoItemIndex}
                 onTomarFoto={tomarFotoRenglon}
@@ -2034,41 +2754,94 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                 <Text style={{ color: colors.muted, fontSize: 12 }}>IVA %</Text>
                 <TextInput value={alicuota} onChangeText={setAlicuota} keyboardType="decimal-pad" inputMode="decimal" placeholder={String(IVA_POR_DEFECTO)} placeholderTextColor={colors.muted}
                   style={{ width: 80, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: spacing.sm, paddingVertical: 6, color: colors.text, fontSize: 13, textAlign: 'right' }} />
-                <Text style={{ color: colors.muted, fontSize: 11, flex: 1 }}>Nace en {IVA_POR_DEFECTO}%. Ponlo en 0 si la compra entera no lleva IVA.</Text>
+                <Text style={{ color: colors.muted, fontSize: 11, flex: 1 }}>Nace en {IVA_POR_DEFECTO}%. Ponlo en 0 si el monto ya es neto o no lleva IVA.</Text>
               </View>
               {(() => {
-                const sub = linesTotal(items);
-                const base = baseImponible(items);
                 const alic = Math.min(100, Math.max(0, parseNum(alicuota) || 0));
-                const iva = ivaDe(items, alic);
+                const resM = calcularResumenCompraContado(items, cdMoneda, tasaEfectivaCd, alic);
+                const sub = resM.subtotalUsd;
+                const base = resM.baseImponibleUsd;
+                const iva = resM.ivaUsd;
+                const fmtPar = (vUsd: number, vBs: number) =>
+                  cdMoneda === 'VES'
+                    ? `${fmtBs(vBs)}${tasaEfectivaCd > 0 ? ` (≈ ${usd(vUsd)})` : ''}`
+                    : `${usd(vUsd)}${tasaEfectivaCd > 0 ? ` (≈ ${fmtBs(vBs)})` : ''}`;
                 const fila = (k: string, v: string, b?: boolean) => (
-                  <View key={k} style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 2 }}>
+                  <View key={k} style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 2, gap: 8, flexWrap: 'wrap' }}>
                     <Text style={{ color: b ? colors.brandText : colors.muted, fontSize: b ? 14 : 12, fontWeight: b ? '800' : '600' }}>{k}</Text>
                     <Text style={{ color: b ? colors.brandText : colors.muted, fontSize: b ? 14 : 12, fontWeight: b ? '800' : '600', fontVariant: ['tabular-nums'] as any }}>{v}</Text>
                   </View>
                 );
                 return (
                   <View style={{ marginTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.xs }}>
-                    {fila('Subtotal', usd(sub))}
-                    {base !== sub ? fila('Base imponible (sin exentos)', usd(base)) : null}
-                    {fila(`IVA (${alic}%)`, usd(iva))}
-                    {fila('Total', usd(Math.round((sub + iva) * 100) / 100), true)}
+                    {fila('Subtotal', fmtPar(sub, resM.subtotalBs))}
+                    {base !== sub ? fila('Base imponible (sin exentos)', fmtPar(base, resM.baseImponibleBs)) : null}
+                    {fila(`IVA (${alic}%)`, fmtPar(iva, resM.ivaBs))}
+                    {fila('Total', fmtPar(Math.round((sub + iva) * 100) / 100, resM.totalBs), true)}
                   </View>
                 );
               })()}
             </Card>
             <Card>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                <Text style={{ color: colors.muted, fontSize: 12 }}>Factura</Text>
+                <Text style={{ color: colors.brandText, fontSize: 12.5, fontWeight: '800' }}>📎 Factura del proveedor (opcional si aún viene en camino)</Text>
                 {factura ? (
                   <TouchableOpacity onPress={() => setFactura(null)}>
                     <Text style={{ color: colors.danger, fontSize: 11, fontWeight: '700' }}>Quitar</Text>
                   </TouchableOpacity>
                 ) : null}
               </View>
-              <TouchableOpacity onPress={adjuntarFactura} disabled={subiendo} style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center', opacity: subiendo ? 0.6 : 1 }}>
-                <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>{subiendo ? '⏳ Subiendo…' : factura ? `📎 ${factura.name} · Cambiar` : '📎 Adjuntar factura (imagen o PDF)'}</Text>
-              </TouchableOpacity>
+              {factura ? (
+                <View style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.successSoftBorder, borderRadius: radius.md, padding: spacing.sm, marginBottom: 6 }}>
+                  <Text style={{ color: colors.successSoftText, fontWeight: '800', fontSize: 12.5 }} numberOfLines={1}>
+                    ✓ 📎 {factura.name}
+                  </Text>
+                </View>
+              ) : null}
+              <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' }}>
+                <TouchableOpacity onPress={tomarFotoFactura} disabled={subiendo} style={{ flex: 1, minWidth: 130, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center', opacity: subiendo ? 0.6 : 1 }}>
+                  <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12.5 }}>{subiendo ? '⏳ Subiendo…' : '📷 Tomar foto factura'}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={adjuntarFactura} disabled={subiendo} style={{ flex: 1, minWidth: 140, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center', opacity: subiendo ? 0.6 : 1 }}>
+                  <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12.5 }}>{subiendo ? '⏳ Subiendo…' : '🖼️ Galería / PDF factura'}</Text>
+                </TouchableOpacity>
+              </View>
+            </Card>
+            <Card>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                <Text style={{ color: colors.brandText, fontSize: 12.5, fontWeight: '800' }}>💳 Comprobante de pago (capture / transferencia / pago móvil)</Text>
+                {comprobantePago ? (
+                  <TouchableOpacity onPress={() => setComprobantePago(null)}>
+                    <Text style={{ color: colors.danger, fontSize: 11, fontWeight: '700' }}>Quitar</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+              <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 6 }}>
+                Separado de la factura: sube aquí el comprobante de quien pagó (ej. Leniska) para que quede junto a la compra.
+              </Text>
+              {comprobantePago ? (
+                <View style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.infoSoftBorder, borderRadius: radius.md, padding: spacing.sm, marginBottom: 6 }}>
+                  <Text style={{ color: colors.infoSoftText, fontWeight: '800', fontSize: 12.5 }} numberOfLines={1}>
+                    ✓ 💳 {comprobantePago.name}
+                  </Text>
+                </View>
+              ) : null}
+              <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginBottom: 6 }}>
+                <TouchableOpacity onPress={tomarFotoComprobantePago} disabled={subiendoComprobante} style={{ flex: 1, minWidth: 130, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center', opacity: subiendoComprobante ? 0.6 : 1 }}>
+                  <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12.5 }}>{subiendoComprobante ? '⏳ Subiendo…' : '📷 Tomar foto comprobante'}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={adjuntarComprobantePago} disabled={subiendoComprobante} style={{ flex: 1, minWidth: 140, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center', opacity: subiendoComprobante ? 0.6 : 1 }}>
+                  <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12.5 }}>{subiendoComprobante ? '⏳ Subiendo…' : '🖼️ Galería / PDF comprobante'}</Text>
+                </TouchableOpacity>
+              </View>
+              <TextInput
+                value={cdRefPago}
+                onChangeText={setCdRefPago}
+                autoCapitalize="characters"
+                placeholder="N° de referencia o banco (opcional, ej. PM 994412 Banesco)…"
+                placeholderTextColor={colors.muted}
+                style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, color: colors.text, fontSize: 13 }}
+              />
             </Card>
             <Card>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
@@ -2197,10 +2970,31 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
             </Card>
             <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
               <TouchableOpacity onPress={resetForm} style={{ flex: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center' }}><Text style={{ color: colors.text, fontWeight: '700' }}>Cancelar</Text></TouchableOpacity>
-              <TouchableOpacity onPress={crear} disabled={busy} style={{ flex: 1, backgroundColor: colors.accent, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center', opacity: busy ? 0.6 : 1 }}><Text style={{ color: colors.accentContrast, fontWeight: '800' }}>{busy ? 'Guardando…' : editingId ? 'Guardar cambios' : 'Registrar compra directa'}</Text></TouchableOpacity>
+              <TouchableOpacity onPress={crear} disabled={busy} style={{ flex: 1, backgroundColor: colors.accent, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center', opacity: busy ? 0.6 : 1 }}><Text style={{ color: colors.accentContrast, fontWeight: '800' }}>{busy ? 'Guardando…' : editingId ? 'Guardar cambios' : 'Registrar compra de contado'}</Text></TouchableOpacity>
             </View>
           </ScrollView>
         </Screen>
+      </Modal>
+
+      {/* Ver comprobante de pago (web): imagen o PDF embebido. */}
+      <Modal visible={!!previewComprobante} animationType="slide" transparent onRequestClose={() => setPreviewComprobante(null)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.85)', justifyContent: 'center', padding: spacing.md }}>
+          <View style={{ backgroundColor: colors.surface, borderRadius: radius.md, padding: spacing.md, maxHeight: '90%' }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginBottom: spacing.sm }}>
+              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15, flex: 1 }} numberOfLines={1}>💳 {previewComprobante?.name || 'Comprobante de pago'}{previewComprobante?.code ? ` · ${previewComprobante.code}` : ''}</Text>
+              <TouchableOpacity onPress={() => setPreviewComprobante(null)} style={{ paddingHorizontal: spacing.md, paddingVertical: spacing.xs, backgroundColor: colors.surfaceAlt, borderRadius: radius.pill }}><Text style={{ color: colors.text, fontWeight: '800' }}>Cerrar</Text></TouchableOpacity>
+            </View>
+            {previewComprobante?.url ? (
+              previewComprobante.kind === 'pdf' ? (
+                Platform.OS === 'web'
+                  ? React.createElement('iframe', { src: previewComprobante.url, style: { width: '100%', height: '70vh', border: 'none', borderRadius: 8 } })
+                  : <Text style={{ color: colors.muted }}>Abriendo PDF…</Text>
+              ) : (
+                <Image source={{ uri: previewComprobante.url }} style={{ width: '100%', height: 460, borderRadius: radius.md }} resizeMode="contain" />
+              )
+            ) : null}
+          </View>
+        </View>
       </Modal>
 
       {/* Ver factura (web): imagen o PDF embebido. En nativo se abre con Linking. */}
@@ -2934,7 +3728,7 @@ export default function ComprasScreen() {
   const TABS = [
     { key: 'solicitudes', label: 'Solicitudes', icon: '📥' },
     { key: 'requerimiento', label: 'Requerimiento', icon: '📝' },
-    { key: 'directas', label: 'Compras directas', icon: '🛒' },
+    { key: 'directas', label: 'Compras de Contado / Urgentes', icon: '⚡' },
     { key: 'servicios', label: 'Servicios y Mano de Obra', icon: '🧰' },
     { key: 'aires', label: 'Aires Acondicionados', icon: '❄️' },
     ...(MOSTRAR_ORDENES ? [{ key: 'ordenes', label: 'Órdenes', icon: '🧾' }] : []),

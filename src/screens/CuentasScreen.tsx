@@ -46,6 +46,7 @@ import {
 } from '../lib/serviciosManoObra';
 import { construirIndiceFacturasServicios } from '../lib/serviciosFacturas';
 import { extraerDestinoCompra, extraerResponsableCompras } from '../lib/comprasRolesYTiempo';
+import { extraerContadoMeta } from '../lib/comprasDirectas';
 import { DateField } from '../components/DateField';
 import {
   resolverTrazabilidadPorPagar,
@@ -496,8 +497,15 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const [usarTasaEseDiaGlobal, setUsarTasaEseDiaGlobal] = useState(false);
   const [usarTasaEseDiaCuentasIds, setUsarTasaEseDiaCuentasIds] = useState<Set<string>>(new Set());
   const [tasasPorFecha, setTasasPorFecha] = useState<Map<string, number>>(new Map());
-  const usaTasaDeEseDia = (id?: string | null): boolean =>
-    Boolean(id && usarTasaEseDiaCuentasIds.has(id) ? !usarTasaEseDiaGlobal : usarTasaEseDiaGlobal);
+  const usaTasaDeEseDia = (id?: string | null, cuentaRef?: Partial<Cuenta> | null): boolean => {
+    const metaC = cuentaRef ? extraerContadoMeta(cuentaRef.nota) : null;
+    const pagadaEnBsFijo =
+      cuentaRef?.estado === 'pagada' &&
+      metaC?.moneda === 'VES' &&
+      (Number(metaC.totalBs) || 0) > 0;
+    const baseDefault = pagadaEnBsFijo ? true : usarTasaEseDiaGlobal;
+    return Boolean(id && usarTasaEseDiaCuentasIds.has(id) ? !baseDefault : baseDefault);
+  };
   const toggleTasaEseDiaCuenta = (id: string) => {
     setUsarTasaEseDiaCuentasIds((prev) => {
       const next = new Set(prev);
@@ -520,7 +528,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   };
   const bsDe = (c: any) => {
     const req = c?.inventory_requirement_id ? (reqPorIdBs.get(c.inventory_requirement_id) as any) : null;
-    const usarEseDia = tipo === 'por_pagar' ? usaTasaDeEseDia(c?.id) : false;
+    const usarEseDia = tipo === 'por_pagar' ? usaTasaDeEseDia(c?.id, c) : false;
     return montosBsCuenta(c, req, tasaBcv, {
       actualizarATasaDelDia: tipo === 'por_pagar' ? !usarEseDia : false,
       tasaFechaEmision: tasaHistoricaDe(c, req),
@@ -3394,7 +3402,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           saldoUsd: saldoCta,
         });
         const reqVincDesglose = traza.reqVinculado || (c.inventory_requirement_id ? reqPorIdBs.get(c.inventory_requirement_id) : null);
-        const usarEseDiaCta = c.tipo === 'por_pagar' ? usaTasaDeEseDia(c.id) : false;
+        const usarEseDiaCta = c.tipo === 'por_pagar' ? usaTasaDeEseDia(c.id, c) : false;
         const bsInfoCta = montosBsCuenta(c, reqVincDesglose as any, tasaBcv, {
           actualizarATasaDelDia: c.tipo === 'por_pagar' ? !usarEseDiaCta : false,
           tasaFechaEmision: tasaHistoricaDe(c, reqVincDesglose),
@@ -5539,7 +5547,9 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                         }}
                       >
                         <Text style={{ color: colors.warningSoftText, fontSize: 11, fontWeight: '900', flexShrink: 1 }}>
-                          ⚠️ Pagada sin aprobación previa · Pendiente de {aprobadoresLabel}
+                          {c.revisionContadoInfo
+                            ? `⚡ Compra de contado pagada · Por revisión de ${aprobadoresLabel}`
+                            : `⚠️ Pagada sin aprobación previa · Pendiente de ${aprobadoresLabel}`}
                         </Text>
                       </View>
                       {(puedeAprobarPagos || role === 'admin') ? (
@@ -5557,7 +5567,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                           }}
                         >
                           <Text style={{ color: colors.successSoftText, fontSize: 11, fontWeight: '900', flexShrink: 1 }}>
-                            👔 Regularizar Aprobación
+                            {c.revisionContadoInfo ? '✅ Marcar revisada' : '👔 Regularizar Aprobación'}
                           </Text>
                         </TouchableOpacity>
                       ) : null}
@@ -5694,6 +5704,30 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                               : '⚠️ Sin factura'}
                       </Text>
                     </TouchableOpacity>
+                    {(() => {
+                      const recResumen = extraerReciboPagoCuenta(c);
+                      if (!recResumen?.url) return null;
+                      return (
+                        <TouchableOpacity
+                          onPress={(e) => {
+                            e?.stopPropagation?.();
+                            if (recResumen.url) Linking.openURL(recResumen.url);
+                          }}
+                          style={{
+                            backgroundColor: colors.infoSoftBg,
+                            borderWidth: 1,
+                            borderColor: colors.infoSoftBorder,
+                            borderRadius: radius.pill,
+                            paddingHorizontal: 7,
+                            paddingVertical: 1.5,
+                          }}
+                        >
+                          <Text style={{ color: colors.infoSoftText, fontSize: 10, fontWeight: '800' }}>
+                            💳 Ver comprobante
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })()}
                     <Text style={{ color: colors.muted, fontSize: 12, flex: 1, minWidth: 120 }} numberOfLines={1}>
                       {c.concepto}{c.documento ? ` · ${c.documento}` : ''}
                     </Text>
@@ -5747,11 +5781,37 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                     <View style={{ flex: 1, minWidth: 150, gap: 2 }}>
                       {tipo === 'por_pagar' ? (
                         <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                          <Text style={{ color: colors.text, fontSize: 11 }} numberOfLines={1}>
-                            👤 <Text style={{ color: colors.muted, fontWeight: '700' }}>Solicitó:</Text>{' '}
-                            <Text style={{ fontWeight: '800' }}>{c.traza.solicitadoPor || '—'}</Text>
+                          <Text style={{ color: colors.text, fontSize: 11 }} numberOfLines={2}>
+                            {c.traza.autorizadoPor || c.traza.pagadoPor ? (
+                              <>
+                                {c.traza.autorizadoPor ? (
+                                  <>
+                                    ✅ <Text style={{ color: colors.muted, fontWeight: '700' }}>Autorizó:</Text>{' '}
+                                    <Text style={{ fontWeight: '800' }}>{c.traza.autorizadoPor}</Text>
+                                  </>
+                                ) : null}
+                                {c.traza.autorizadoPor && c.traza.pagadoPor ? ' · ' : ''}
+                                {c.traza.pagadoPor ? (
+                                  <>
+                                    💳 <Text style={{ color: colors.muted, fontWeight: '700' }}>Pagó:</Text>{' '}
+                                    <Text style={{ fontWeight: '800' }}>{c.traza.pagadoPor}</Text>
+                                  </>
+                                ) : null}
+                              </>
+                            ) : (
+                              <>
+                                👤 <Text style={{ color: colors.muted, fontWeight: '700' }}>Solicitó:</Text>{' '}
+                                <Text style={{ fontWeight: '800' }}>{c.traza.solicitadoPor || '—'}</Text>
+                              </>
+                            )}
                             {(c.equipoGrupo || c.traza.destinoTexto) ? (
                               <Text style={{ color: colors.brandText, fontWeight: '800' }}> · 🚜 {c.equipoGrupo || c.traza.destinoTexto}</Text>
+                            ) : null}
+                            {c.traza.areaTexto && c.traza.areaTexto !== (c.equipoGrupo || c.traza.destinoTexto) ? (
+                              <Text style={{ color: colors.text, fontWeight: '800' }}> · 📍 {c.traza.areaTexto}</Text>
+                            ) : null}
+                            {c.traza.salidaInmediata === true ? (
+                              <Text style={{ color: colors.successSoftText, fontWeight: '800' }}> · ⚡ Salida inmediata</Text>
                             ) : null}
                           </Text>
                           {c.presupuestosCount > 0 ? (
@@ -5764,13 +5824,13 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                         </View>
                       ) : null}
                       <Text style={{ color: vencida ? colors.dangerSoftText : colors.muted, fontSize: 11.5, fontWeight: '700' }}>
-                        Vence: {fmtFecha(c.fecha_vencimiento)}
+                        {c.situacion === 'pagada' ? `Fecha: ${fmtFecha(c.fecha_emision)} · Saldo $0.00` : `Vence: ${fmtFecha(c.fecha_vencimiento)}`}
                         {dias != null && abiertas ? (dias < 0 ? ` · hace ${Math.abs(dias)} día(s)` : dias === 0 ? ' · HOY' : ` · en ${dias} día(s)`) : ''}
                       </Text>
                     </View>
                     <View style={{ alignItems: 'flex-end' }}>
                       <Text style={{ color: colors.brandText, fontSize: 15, fontWeight: '900', fontVariant: ['tabular-nums'] as any }}>
-                        {usd(c.saldo)}
+                        {c.situacion === 'pagada' ? usd(c.monto) : usd(c.saldo)}
                       </Text>
                       {c.desgloseIva?.tieneIva ? (
                         <View style={{ backgroundColor: colors.infoSoftBg, borderWidth: 1, borderColor: colors.infoSoftBorder, borderRadius: radius.pill, paddingHorizontal: 5, paddingVertical: 1, marginTop: 1 }}>
@@ -5779,7 +5839,13 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                           </Text>
                         </View>
                       ) : null}
-                      {tasaBcv && c.saldo > 0 ? (
+                      {c.situacion === 'pagada' ? (
+                        (bsDe(c).montoBs > 0) ? (
+                          <Text selectable style={{ color: bsDe(c).fijo ? colors.text : colors.muted, fontSize: 10.5, fontWeight: '800', fontVariant: ['tabular-nums'] as any }}>
+                            {bsDe(c).fijo ? '' : '≈ '}{fmtBs(bsDe(c).montoBs)}
+                          </Text>
+                        ) : null
+                      ) : tasaBcv && c.saldo > 0 ? (
                         <Text selectable style={{ color: colors.muted, fontSize: 10.5, fontWeight: '700', fontVariant: ['tabular-nums'] as any }}>
                           {bsDe(c).fijo && c.saldo >= (Number(c.monto) || 0) ? '' : '≈ '}{fmtBs(bsDe(c).saldoBs)}
                         </Text>
@@ -5843,6 +5909,23 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                           <Text style={{ color: colors.text, fontSize: 11.5 }}>
                             🕒 <Text style={{ color: colors.muted, fontWeight: '700' }}>Fecha/Hora Solicitud:</Text>{' '}
                             <Text style={{ fontWeight: '800' }}>{c.traza.fechaHoraSolicitudTexto}</Text>
+                          </Text>
+                        ) : null}
+                        {c.traza.autorizadoPor ? (
+                          <Text style={{ color: colors.text, fontSize: 11.5 }}>
+                            ✅ <Text style={{ color: colors.muted, fontWeight: '700' }}>Autorizado por:</Text>{' '}
+                            <Text style={{ fontWeight: '900' }}>{c.traza.autorizadoPor}</Text>
+                          </Text>
+                        ) : null}
+                        {c.traza.pagadoPor ? (
+                          <Text style={{ color: colors.text, fontSize: 11.5 }}>
+                            💳 <Text style={{ color: colors.muted, fontWeight: '700' }}>Pagado por:</Text>{' '}
+                            <Text style={{ fontWeight: '900' }}>{c.traza.pagadoPor}</Text>
+                          </Text>
+                        ) : null}
+                        {c.traza.almacenTexto ? (
+                          <Text style={{ color: colors.successSoftText, fontSize: 11.5, fontWeight: '800' }}>
+                            {c.traza.almacenTexto}
                           </Text>
                         ) : null}
                       </View>

@@ -34,6 +34,8 @@ import {
   ID_SIN_EMPRESA_REQ,
 } from './requerimientoFlujo';
 import { resolverEmpresaDeCuenta, extraerEmpresaDeNota } from './cuentasEmpresa';
+import { extraerContadoMeta } from './comprasDirectas';
+import { etiquetaMaquinariaConPlaca, etiquetaVehiculoConPlaca } from './serviciosManoObra';
 
 export type ModuloEventoCompra = 'Solicitudes' | 'Requerimientos' | 'Por Pagar' | 'Almacén';
 
@@ -426,6 +428,9 @@ export function limpiarTextoCompraSinEtiquetas(texto?: string | null): string {
     .replace(/\[DESTINO_DETALLE:[^\]]*\]/gi, '')
     .replace(/\[TIEMPO_ENTREGA:[^\]]*\]/gi, '')
     .replace(/\[COMPRAS_RESPONSABLE:[^\]]*\]/gi, '')
+    .replace(/\[COMPRA_DIRECTA_ID:[^\]]*\]/gi, '')
+    .replace(/\[CONTADO_META:[^\]]*\]/gi, '')
+    .replace(/\[FOTO PRODUCTO:[^\]]*\]/gi, '')
     .replace(/\[PROVEEDOR SUGERIDO[^\]]*\]/gi, '')
     .replace(/Generada automáticamente desde Requerimiento REQ-\d+\. El monto se sincroniza con los ítems aprobados\.?/gi, '')
     .replace(/\s+/g, ' ')
@@ -860,6 +865,8 @@ export interface TrazabilidadPorPagar {
   almacenEstado: 'entrega_directa' | 'retirado' | 'recibido' | 'pendiente_entrega' | null;
   almacenTexto: string | null;
   notaReqLimpia: string | null;
+  pagadoPor?: string | null;
+  salidaInmediata?: boolean | null;
 }
 
 /**
@@ -1027,10 +1034,14 @@ export function resolverTrazabilidadPorPagar(
 
   const userFromId = (id?: string | null) => (id && usuariosMap ? usuariosMap.get(String(id)) || null : null);
 
+  const metaContado = extraerContadoMeta(cuenta?.nota);
+
   // 1. Solicitado por y Registrado por
   const solicitadoPor =
     req?.solicitante_nombre?.trim() ||
     req?.requested_by_name?.trim() ||
+    metaContado?.autorizadoPor?.trim() ||
+    metaContado?.pagadoPor?.trim() ||
     userFromId(req?.requested_by) ||
     userFromId(cuenta?.created_by) ||
     'Departamento de Compras';
@@ -1053,6 +1064,14 @@ export function resolverTrazabilidadPorPagar(
 
   // 3. Destino (para quién es) + Área + Empresa
   let destinoTexto = extraerDestinoDeRequerimiento(req, machines, vehicles);
+  if (!destinoTexto && cuenta?.machinery_id && Array.isArray(machines)) {
+    const mObj = machines.find((m) => m.id === cuenta.machinery_id);
+    if (mObj) destinoTexto = etiquetaMaquinariaConPlaca(mObj);
+  }
+  if (!destinoTexto && cuenta?.vehicle_id && Array.isArray(vehicles)) {
+    const vObj = vehicles.find((v) => v.id === cuenta.vehicle_id);
+    if (vObj) destinoTexto = etiquetaVehiculoConPlaca(vObj);
+  }
   if (!destinoTexto && cuenta?.concepto && cuenta.concepto.includes('para ')) {
     destinoTexto = enriquecerDestinoConPlaca(
       cuenta.concepto.split('para ').slice(1).join('para ').trim(),
@@ -1060,9 +1079,12 @@ export function resolverTrazabilidadPorPagar(
       vehicles
     );
   }
+  if (!destinoTexto && metaContado?.frente) {
+    destinoTexto = metaContado.frente;
+  }
 
-  const areaTexto = req?.area?.trim() || null;
-  const frenteTexto = (req as any)?.frente_nombre?.trim() || null;
+  const areaTexto = req?.area?.trim() || metaContado?.frente?.trim() || null;
+  const frenteTexto = (req as any)?.frente_nombre?.trim() || metaContado?.frente?.trim() || null;
 
   let empresaNombre = params.empresaNombreFallback || '';
   if (!empresaNombre && companies && companies.length > 0 && cuenta) {
@@ -1153,6 +1175,12 @@ export function resolverTrazabilidadPorPagar(
       almacenEstado = 'pendiente_entrega';
       almacenTexto = '⏳ Pendiente de entrega en Almacén';
     }
+  } else if (metaContado?.salidaInmediata === true) {
+    almacenEstado = 'entrega_directa';
+    almacenTexto = '⚡ Entró y salió del inventario (consumido en destino)';
+  } else if (metaContado?.salidaInmediata === false) {
+    almacenEstado = 'recibido';
+    almacenTexto = '📦 Cargado al stock disponible de Almacén';
   }
 
   const notaReqPartes = [
@@ -1169,7 +1197,9 @@ export function resolverTrazabilidadPorPagar(
     tituloReq: req?.title || cuenta?.concepto || null,
     solicitadoPor,
     registradoPor,
-    autorizadoPor: req?.autorizado_nombre?.trim() || null,
+    autorizadoPor: req?.autorizado_nombre?.trim() || metaContado?.autorizadoPor?.trim() || null,
+    pagadoPor: metaContado?.pagadoPor?.trim() || null,
+    salidaInmediata: metaContado?.salidaInmediata ?? null,
     responsableAlmacen: req?.responsable_nombre?.trim() || null,
     motorizadoNombre: req?.motorizado_nombre?.trim() || null,
     fechaSolicitudIso,

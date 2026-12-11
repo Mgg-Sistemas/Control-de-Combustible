@@ -435,7 +435,9 @@ export function consolidarEventosFlota(
     if (!cd) continue;
     const ctaVinc =
       cuentasPorPagar.find(
-        (c) => cd.code && String(c.documento || '').trim().toUpperCase() === cd.code.trim().toUpperCase(),
+        (c) =>
+          (cd.id && String(c.nota || '').includes(`[COMPRA_DIRECTA_ID:${cd.id}]`)) ||
+          (cd.code && String(c.documento || '').trim().toUpperCase() === cd.code.trim().toUpperCase()),
       ) ?? null;
     if (ctaVinc) {
       cuentasConsumidasIds.add(ctaVinc.id);

@@ -127,7 +127,7 @@ const TABLE_LABEL: Record<string, string> = {
   cuentas: 'Cuenta por pagar / cobrar',
   cuenta_abonos: 'Abono / Comprobante de pago',
   cuenta_notas_espera: 'Nota de espera (Por Pagar)',
-  direct_purchases: 'Compra directa',
+  direct_purchases: 'Compra de contado / urgente',
   suppliers: 'Proveedor',
   servicios: 'Servicio / Orden de servicio',
   aires_acondicionados: 'Equipo de aire acondicionado',
