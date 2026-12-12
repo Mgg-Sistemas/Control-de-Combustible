@@ -10,6 +10,7 @@ import { useToast } from '../components/ToastProvider';
 import { useTable } from '../hooks/useTable';
 import { levelMeets } from '../lib/permissions';
 import { CuentasTab, CUENTAS_TABS } from './CuentasScreen';
+import { CobrosServicioTab } from './CobrosServicioTab';
 import { RequerimientoTab } from './RequerimientoTab';
 import { SolicitudesCompraTab } from './SolicitudesCompraTab';
 import { ServiciosTab } from './ServiciosTab';
@@ -3896,6 +3897,9 @@ export default function ComprasScreen() {
     { key: 'resumen', label: 'Resumen', icon: '📊' },
     { key: 'mangueras', label: 'Mangueras', icon: '🔧' },
     ...(veCuentas ? CUENTAS_TABS : []),
+    // 💵 Las CxC de SERVICIO, por empresa, para Tesorería. Es la misma
+    // contabilidad que 💰 Por cobrar: solo agrega una puerta por servicio.
+    ...(veCuentas ? [{ key: 'cobros_servicio', label: 'Cobros de servicio', icon: '💵' }] : []),
     { key: 'historico', label: 'Histórico', icon: '📜' },
   ];
   const [active, setActive] = useState('solicitudes');
@@ -3984,6 +3988,8 @@ export default function ComprasScreen() {
           // `key` fuerza remontar al cambiar de tipo: cada uno arranca con su
           // propio buscador y formulario limpios.
           <CuentasTab key={active} tipo={active} canWrite={cuentasWrite} />
+        ) : active === 'cobros_servicio' ? (
+          <CobrosServicioTab canWrite={cuentasWrite} />
         ) : active === 'historico' ? (
           <HistoricoComprasTab />
         ) : active === 'solicitudes' ? (
