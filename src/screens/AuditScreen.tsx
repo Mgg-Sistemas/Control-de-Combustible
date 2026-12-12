@@ -491,8 +491,7 @@ export default function AuditScreen() {
       // justamente la pregunta. Y acá sí se puede: la consulta va acotada a
       // `machinery`/`vehicles` (índice `audit_log_table_name_idx`), que en toda la
       // historia son unos pocos miles de filas, no la bitácora completa.
-      const hasServerFilter = !!userFilter || !!tableFilter || moduleFilter.size > 0 || (actionFilter.size === 1 && actionFilter.has('eliminaciones'));
-      const searchAllTime = fullHistory && (hasQuery || estadoMaqOnly || hasServerFilter);
+      const searchAllTime = fullHistory && (hasQuery || estadoMaqOnly);
 
       // Con "🚜 Estados de máquina" el tope es SIEMPRE el suyo: escribir una palabra
       // no puede SUBIR de 3000 a 8000 filas justo en el modo que menos las necesita
@@ -647,17 +646,9 @@ export default function AuditScreen() {
       //    historial" con una retirada real fuera de la ventana — justo la pregunta
       //    que este filtro vino a contestar. Los eventos nunca traen `changes`, así
       //    que descartarlos no pierde ni un solo cambio de estado.
-      const acotar = (query: any) => {
-        let out = estadoMaqOnly
-          ? query.in('table_name', TABLAS_CON_ESTADO as unknown as string[]).in('action', ACCIONES_DE_TABLA)
-          : query;
-        if (userFilter) out = out.eq('user_id', userFilter);
-        if (tableFilter) out = out.eq('table_name', tableFilter);
-        if (actionFilter.size === 1 && actionFilter.has('eliminaciones')) {
-          out = out.eq('action', 'DELETE');
-        }
-        return out;
-      };
+      const acotar = (query: any) => (estadoMaqOnly
+        ? query.in('table_name', TABLAS_CON_ESTADO as unknown as string[]).in('action', ACCIONES_DE_TABLA)
+        : query);
       const buildStructured = () => {
         let query = supabase.from('audit_log').select('*');
         if (!searchAllTime) query = query.gte('at', fromTs).lte('at', toTs);
@@ -720,7 +711,7 @@ export default function AuditScreen() {
     };
     const t = setTimeout(run, q ? 350 : 0);
     return () => { alive = false; clearTimeout(t); };
-  }, [from, to, q, fullHistory, rtNonce, estadoMaqOnly, userFilter, tableFilter, moduleFilter, actionFilter]);
+  }, [from, to, q, fullHistory, rtNonce, estadoMaqOnly]);
 
   // Bitácora en vivo: si otro usuario/dispositivo genera una acción, se refresca sola.
   // `audit_log` recibe una fila por CADA escritura en ~30 tablas de TODA la app (no
