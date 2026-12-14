@@ -64,7 +64,7 @@ export async function cambiarEstadoEncargadoCocina(
 }
 
 const esTablaFaltante = (e: any) =>
-  e?.code === '42P01' || e?.code === 'PGRST205' || /does not exist|schema cache|relation/i.test(String(e?.message ?? ''));
+  e?.code === '42P01' || e?.code === 'PGRST205' || /relation .* does not exist|could not find the table|schema cache/i.test(String(e?.message ?? ''));
 
 export async function cargarAsignacionesEncargadoEmpleados(): Promise<{
   asignaciones: EncargadoEmpleadoAsignacion[];
@@ -74,6 +74,8 @@ export async function cargarAsignacionesEncargadoEmpleados(): Promise<{
     const rows = await selectAllRows(
       'comida_encargado_empleados',
       'employee_id, encargado_id, assigned_at, assigned_by_nombre',
+      undefined,
+      'employee_id',
     );
     const asignaciones: EncargadoEmpleadoAsignacion[] = (rows as any[]).map((r) => ({
       employee_id: String(r.employee_id),

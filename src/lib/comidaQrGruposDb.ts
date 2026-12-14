@@ -8,7 +8,7 @@ export const SIN_PERMISO_QR_GRUPO =
   'No se guardó: hace falta permiso de escritura o completo en Distribución de comida.';
 
 const esTablaFaltante = (e: any) =>
-  e?.code === '42P01' || e?.code === 'PGRST205' || /does not exist|schema cache|relation/i.test(String(e?.message ?? ''));
+  e?.code === '42P01' || e?.code === 'PGRST205' || /relation .* does not exist|could not find the table|schema cache/i.test(String(e?.message ?? ''));
 
 export async function cargarGruposQrComida(): Promise<{
   grupos: ComidaQrGrupo[];
@@ -18,7 +18,7 @@ export async function cargarGruposQrComida(): Promise<{
   try {
     const [gRows, mRows] = await Promise.all([
       selectAllRows('comida_qr_grupos', 'id, nombre, modo, filtro_valor, active, created_at, created_by_nombre'),
-      selectAllRows('comida_qr_grupo_miembros', 'grupo_id, employee_id, tipo'),
+      selectAllRows('comida_qr_grupo_miembros', 'grupo_id, employee_id, tipo', undefined, 'grupo_id'),
     ]);
     const grupos: ComidaQrGrupo[] = (gRows as any[])
       .map((r) => ({
