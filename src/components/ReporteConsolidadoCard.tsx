@@ -34,13 +34,14 @@ import { supabase, selectAllRows } from '../lib/supabase';
 import { listAsignacionesHasta, listFrentes, FRENTES_MAQUINARIA, FRENTES_VIAJES } from '../lib/camionViajes';
 import { vigentesAlDia } from '../lib/frentesReporte';
 import { cargarHistorialPrecios } from '../lib/precioHistorialDb';
-import { montosJornadaPorMaquina, desgloseTurnosJornadaPorDia, weekStartISO, addDaysISO, periodStartISO, periodEndISO, type RondaJornada } from '../lib/pagoJornadas';
-import { filasPagoHorometro, coberturaTurnosHorometro } from '../lib/pagoHorometro';
+import { montosJornadaPorMaquina, desgloseTurnosJornadaPorDia, horasTurnosJornadaPorMaquina, weekStartISO, addDaysISO, periodStartISO, periodEndISO, type RondaJornada } from '../lib/pagoJornadas';
+import { filasPagoHorometro, coberturaTurnosHorometro, horasTurnosHorometroPorMaquina } from '../lib/pagoHorometro';
+import { turnoDeViaje } from '../lib/viajesTurno';
 import { cargarMaquinasPagoHorometro, cargarPreciosHorometro, cargarAjustesHorometro, cargarCierresHorometro, cargarCambiosHorometro } from '../lib/pagoHorometroDb';
 import { cargarLecturasHorometro, cargarDetalleHorometrosRango } from '../lib/horometroTrabajoDb';
 import { calcularPagoViajes, viajesEnRango, indexarModos, indexarMarcas } from '../lib/pagoViajes';
 import { cargarDatosPagoViajes, } from '../lib/pagoViajesDb';
-import { calcularPagoPeso, viajesPesoEnRango, indexarMarcasPeso, renglonesPorCamionPeso } from '../lib/pagoPeso';
+import { calcularPagoPeso, viajesPesoEnRango, indexarMarcasPeso, renglonesPorCamionPeso, type LineaPeso } from '../lib/pagoPeso';
 import { cargarDatosPagoPeso } from '../lib/pagoPesoDb';
 import {
   FUENTES_META, FUENTES_ORDEN, OPCIONES_CONSOLIDADO_POR_DEFECTO, CSS_CONSOLIDADO,
@@ -48,7 +49,7 @@ import {
   usd, cantTexto, categoriaDe, frenteDe, encargadoDe, type FilaConsolidada, type OpcionesConsolidado, type FuenteKey, type ModoFuente,
   type ViajeToneladas, type DiaCrudoConsolidado, MAX_DIAS_GRAFICO_CONSOLIDADO,
   indiceFrentesConsolidado, camionesConPeso, filasElegidas, esFilaCamionAcarreo,
-  resolverHorasConsolidadoDia,
+  resolverHorasConsolidadoDia, diasDelPeriodo, metricasTurnosFila, resumenTurnosLista, tons,
 } from '../lib/reporteConsolidado';
 import { EDICION_RESUMEN_VACIA, edicionAlCambiarDeDia, type EdicionResumen, type TarjetaPropia } from '../lib/frentesReporte';
 import { caracasBusinessToday } from '../lib/caracasDay';
@@ -100,6 +101,7 @@ export function ReporteConsolidadoCard() {
   const desgloseJornadaRef = useRef<Map<string, any>>(new Map());
   const [buscaMaq, setBuscaMaq] = useState('');
   const [verMaquinas, setVerMaquinas] = useState(false);
+  const [verDetalleTurnosVivo, setVerDetalleTurnosVivo] = useState(false);
   const [propiaTitulo, setPropiaTitulo] = useState('');
   const [propiaValor, setPropiaValor] = useState('');
 
@@ -220,17 +222,65 @@ export function ReporteConsolidadoCard() {
         };
 
         // 🕐 Jornadas (receta de Control de Pagos) — el respaldo son sus HORAS
+        const turnosJornadaMap = horasTurnosJornadaPorMaquina({
+          rounds: rounds as unknown as RondaJornada[],
+          desde: d1,
+          hasta: d2,
+        });
         for (const j of montosJornadaPorMaquina({ rounds: rounds as unknown as RondaJornada[], hist, desde: d1, hasta: d2 })) {
           const fj = fila(j.id, j.code, j.placa, j.empresa);
           suma(fj, 'jornadas', j.monto, j.horas);
           if (j.sinPrecio) fj.sinPrecio = true;
+          const tj = turnosJornadaMap.get(j.id);
+          if (tj) {
+            fj.desgloseTurnos = {
+              ...(fj.desgloseTurnos ?? {}),
+              jornadaDia: tj.horasDia,
+              jornadaNoche: tj.horasNoche,
+              jornadaDiasActivos: tj.diasActivos,
+            };
+          }
         }
         // ⚙️ Horómetros (con cierres: lo cerrado sale de la foto, como el panel) — HORAS
+        const turnosHoroMap = horasTurnosHorometroPorMaquina({
+          maquinas: maqsH,
+          lecturas,
+          precios: precios.precios,
+          desde: d1,
+          hasta: d2,
+          ajustes: ajustes.ajustes,
+          cierres: cierres.cierres,
+          cambios: cambios.cambios,
+        });
         for (const h of filasPagoHorometro({ maquinas: maqsH, lecturas, precios: precios.precios, desde: d1, hasta: d2, ajustes: ajustes.ajustes, cierres: cierres.cierres, cambios: cambios.cambios })) {
           if (h.monto === 0 && h.horas === 0) continue;
-          suma(fila(h.maquina.id, h.maquina.code, h.maquina.placa, h.maquina.empresa, (h.maquina as any).marca, (h.maquina as any).modelo), 'horometros', h.monto, h.horas);
+          const fh = fila(h.maquina.id, h.maquina.code, h.maquina.placa, h.maquina.empresa, (h.maquina as any).marca, (h.maquina as any).modelo);
+          suma(fh, 'horometros', h.monto, h.horas);
+          const th = turnosHoroMap.get(h.maquina.id);
+          if (th) {
+            fh.desgloseTurnos = {
+              ...(fh.desgloseTurnos ?? {}),
+              horoDia: th.horasDia,
+              horoNoche: th.horasNoche,
+              horoDiasActivos: th.diasActivos,
+            };
+          }
         }
-        const addAcarreoFrente = (f: FilaConsolidada, frenteRaw: unknown, patch: { viajes?: number; viajesCant?: number; peso?: number; pesoKg?: number }) => {
+        const addAcarreoFrente = (
+          f: FilaConsolidada,
+          frenteRaw: unknown,
+          patch: {
+            viajes?: number;
+            viajesCant?: number;
+            peso?: number;
+            pesoKg?: number;
+            viajesDia?: number;
+            viajesNoche?: number;
+            pesoDiaKg?: number;
+            pesoNocheKg?: number;
+            diasActivos?: number;
+          },
+        ) => {
           const fr = String(frenteRaw ?? '').trim() || frentePorId.get(f.id) || '';
           f.acarreoPorFrente = f.acarreoPorFrente ?? {};
           const prev = f.acarreoPorFrente[fr] ?? {};
@@ -238,7 +288,63 @@ export function ReporteConsolidadoCard() {
           if (patch.viajesCant) prev.viajesCant = (prev.viajesCant ?? 0) + patch.viajesCant;
           if (patch.peso) prev.peso = Math.round(((prev.peso ?? 0) + patch.peso) * 100) / 100;
           if (patch.pesoKg) prev.pesoKg = Math.round(((prev.pesoKg ?? 0) + patch.pesoKg) * 100) / 100;
+          if (patch.viajesDia != null) prev.viajesDia = (prev.viajesDia ?? 0) + patch.viajesDia;
+          if (patch.viajesNoche != null) prev.viajesNoche = (prev.viajesNoche ?? 0) + patch.viajesNoche;
+          if (patch.pesoDiaKg != null) prev.pesoDiaKg = Math.round(((prev.pesoDiaKg ?? 0) + patch.pesoDiaKg) * 100) / 100;
+          if (patch.pesoNocheKg != null) prev.pesoNocheKg = Math.round(((prev.pesoNocheKg ?? 0) + patch.pesoNocheKg) * 100) / 100;
+          if (patch.diasActivos != null) prev.diasActivos = Math.max(prev.diasActivos ?? 0, patch.diasActivos);
           f.acarreoPorFrente[fr] = prev;
+        };
+
+        type AcumTurnoAc = {
+          viajesDia: number;
+          viajesNoche: number;
+          pesoDiaKg: number;
+          pesoNocheKg: number;
+          dias: Set<string>;
+          porFrente: Map<string, { viajesDia: number; viajesNoche: number; pesoDiaKg: number; pesoNocheKg: number; dias: Set<string> }>;
+        };
+        type ViajeTurnoMin = {
+          registered_at?: string | null;
+          frente_nombre?: string | null;
+          peso_neto_kg?: number | string | null;
+        };
+        const acumTurnosAcarreo = new Map<string, AcumTurnoAc>();
+        const anotarTurnoViaje = (idCam: string, viaje: ViajeTurnoMin | null | undefined, kgRaw: number, jornadaIso?: string | null) => {
+          const reg = String(viaje?.registered_at ?? '').trim();
+          const esNoche = reg ? turnoDeViaje(reg) === 'night' : false;
+          const kg = Number.isFinite(kgRaw) && kgRaw > 0 ? kgRaw : 0;
+          const jIso = String(jornadaIso ?? '').slice(0, 10);
+          const fr = String(viaje?.frente_nombre ?? '').trim() || frentePorId.get(idCam) || '';
+
+          const cur = acumTurnosAcarreo.get(idCam) ?? {
+            viajesDia: 0,
+            viajesNoche: 0,
+            pesoDiaKg: 0,
+            pesoNocheKg: 0,
+            dias: new Set<string>(),
+            porFrente: new Map(),
+          };
+          if (esNoche) {
+            cur.viajesNoche += 1;
+            cur.pesoNocheKg = Math.round((cur.pesoNocheKg + kg) * 100) / 100;
+          } else {
+            cur.viajesDia += 1;
+            cur.pesoDiaKg = Math.round((cur.pesoDiaKg + kg) * 100) / 100;
+          }
+          if (jIso) cur.dias.add(jIso);
+
+          const pf = cur.porFrente.get(fr) ?? { viajesDia: 0, viajesNoche: 0, pesoDiaKg: 0, pesoNocheKg: 0, dias: new Set<string>() };
+          if (esNoche) {
+            pf.viajesNoche += 1;
+            pf.pesoNocheKg = Math.round((pf.pesoNocheKg + kg) * 100) / 100;
+          } else {
+            pf.viajesDia += 1;
+            pf.pesoDiaKg = Math.round((pf.pesoDiaKg + kg) * 100) / 100;
+          }
+          if (jIso) pf.dias.add(jIso);
+          cur.porFrente.set(fr, pf);
+          acumTurnosAcarreo.set(idCam, cur);
         };
 
         // 🚛 Viajes (un solo grupo por empresa con semanaDe fija, como la tarjeta del módulo)
@@ -250,6 +356,7 @@ export function ReporteConsolidadoCard() {
           semanaDe: () => 'rango',
           desde: d1,
         });
+        const lineasViajesPagadas: { idCam: string; viaje: ViajeTurnoMin | null | undefined; jornada?: string | null }[] = [];
         grupos.forEach((g: any) => {
           const empresa = nombresEmpresa(g.companyId, true);
           const pagadosIds = new Set<string>();
@@ -266,6 +373,7 @@ export function ReporteConsolidadoCard() {
             if (!pagadosIds.has(idCam)) continue;
             const fc = porId.get(idCam);
             if (fc) addAcarreoFrente(fc, l.viaje?.frente_nombre, { viajes: l.monto, viajesCant: 1 });
+            lineasViajesPagadas.push({ idCam, viaje: l.viaje, jornada: l.jornada });
           }
         });
         // ⚖️ Peso (todos los camiones; el solape con viajes lo marca el papel)
@@ -284,18 +392,25 @@ export function ReporteConsolidadoCard() {
           if (!pesoPagadosIds.has(idCam)) continue;
           const fc = porId.get(idCam);
           if (fc) addAcarreoFrente(fc, l.viaje?.frente_nombre, { peso: l.monto, pesoKg: l.kg });
+          anotarTurnoViaje(idCam, l.viaje, Number(l.kg) || 0, l.jornada);
+        }
+        for (const { idCam, viaje, jornada } of lineasViajesPagadas) {
+          if (pesoPagadosIds.has(idCam)) continue;
+          anotarTurnoViaje(idCam, viaje, Number(viaje?.peso_neto_kg) || 0, jornada);
         }
 
         // 💲 Camiones que SÍ hicieron viajes / pesaron en romana en el rango, pero quedaron
         //    en $0 (sin tarifa o sin empresa en Peso y Viajes, y sin cobrar por jornada/horómetro):
         //    igual que `sinPrecio` en maquinaria, NO se borran en silencio — salen en la tabla
         //    con sus toneladas/viajes reales en $0 para que ningún camión falte en el frente.
-        const sinTarifaMap = new Map<string, {
+        type AcumSinTarifa = {
           id: string; code: string; placa: string; empresa: string;
           marca?: string | null; modelo?: string | null;
           kgTotal: number; viajesTotal: number;
           porFrente: Map<string, { kg: number; viajes: number }>;
-        }>();
+          lineas: LineaPeso[];
+        };
+        const sinTarifaMap = new Map<string, AcumSinTarifa>();
         for (const l of lineasPeso) {
           if (l.facturable === false || l.monto > 0) continue;
           const idCam = l.viaje?.machinery_id ?? `fuera:${l.viaje?.machine_code ?? '—'}`;
@@ -310,12 +425,13 @@ export function ReporteConsolidadoCard() {
             //    `acarreoPorFrente` (monto $0) para que aparezca al filtrar por ese frente.
             if ((yaEnTabla.montos.viajes ?? 0) === 0) {
               addAcarreoFrente(yaEnTabla, l.viaje?.frente_nombre, { peso: 0, pesoKg: Number(l.kg) || 0, viajes: 0, viajesCant: 1 });
+              anotarTurnoViaje(idCam, l.viaje, Number(l.kg) || 0, l.jornada);
             }
             continue;
           }
           const ficha = l.viaje?.machinery_id ? (fichasP?.get(l.viaje.machinery_id) ?? fichasV?.get(l.viaje.machinery_id)) : undefined;
           const empNom = l.viaje?.company_id ? nombresEmpresa(l.viaje.company_id, false) : 'Sin empresa';
-          const cur = sinTarifaMap.get(idCam) ?? {
+          const cur: AcumSinTarifa = sinTarifaMap.get(idCam) ?? {
             id: idCam,
             code: String(l.viaje?.machine_code ?? '').trim() || '—',
             placa: String(l.viaje?.placa_snap ?? ficha?.placa ?? ficha?.serial ?? '').trim(),
@@ -324,10 +440,12 @@ export function ReporteConsolidadoCard() {
             modelo: ficha?.modelo ?? null,
             kgTotal: 0,
             viajesTotal: 0,
-            porFrente: new Map(),
+            porFrente: new Map<string, { kg: number; viajes: number }>(),
+            lineas: [],
           };
           cur.kgTotal = Math.round((cur.kgTotal + (Number(l.kg) || 0)) * 100) / 100;
           cur.viajesTotal += 1;
+          cur.lineas.push(l);
           const frKey = String(l.viaje?.frente_nombre ?? '').trim() || frentePorId.get(idCam) || '';
           const pf = cur.porFrente.get(frKey) ?? { kg: 0, viajes: 0 };
           pf.kg = Math.round((pf.kg + (Number(l.kg) || 0)) * 100) / 100;
@@ -352,6 +470,32 @@ export function ReporteConsolidadoCard() {
             for (const [frNom, pf] of st.porFrente.entries()) {
               if (pf.viajes > 0) addAcarreoFrente(fc, frNom, { viajes: 0, viajesCant: pf.viajes });
             }
+          }
+          for (const l of st.lineas) {
+            anotarTurnoViaje(st.id, l.viaje, Number(l.kg) || 0, l.jornada);
+          }
+        }
+
+        // Volcar el desglose ☀️ Día / 🌙 Noche de acarreo tanto en la fila como en `acarreoPorFrente`.
+        for (const [idCam, ac] of acumTurnosAcarreo.entries()) {
+          const fc = porId.get(idCam);
+          if (!fc) continue;
+          fc.desgloseTurnos = {
+            ...(fc.desgloseTurnos ?? {}),
+            viajesDia: ac.viajesDia,
+            viajesNoche: ac.viajesNoche,
+            pesoDiaKg: ac.pesoDiaKg,
+            pesoNocheKg: ac.pesoNocheKg,
+            acarreoDiasActivos: ac.dias.size,
+          };
+          for (const [fr, pf] of ac.porFrente.entries()) {
+            addAcarreoFrente(fc, fr, {
+              viajesDia: pf.viajesDia,
+              viajesNoche: pf.viajesNoche,
+              pesoDiaKg: pf.pesoDiaKg,
+              pesoNocheKg: pf.pesoNocheKg,
+              diasActivos: pf.dias.size,
+            });
           }
         }
         // 🏷️⛏️👤⚙️ A cada fila se le pega su categoría, su frente, su encargado y su estado (vacío =
@@ -625,6 +769,26 @@ export function ReporteConsolidadoCard() {
   };
 
   const t = useMemo(() => (filas ? totalesConsolidado(filas, opFull, porDia) : null), [filas, opFull, porDia]);
+  const elegidasVivo = useMemo(
+    () => (filas ? filasElegidas(filas, opFull, porDia) : []),
+    [filas, opFull, porDia],
+  );
+  const ctxTurnosVivo = useMemo(() => {
+    const diasP = rangoCalculado ? Math.max(1, diasDelPeriodo(rangoCalculado.desde, rangoCalculado.hasta) || 1) : 1;
+    const idx = indiceFrentesConsolidado(elegidasVivo, viajesTon, opFull);
+    const tonMap = new Map<string, number>();
+    for (const v of viajesTon ?? []) {
+      const kg = Number(v.peso_neto_kg);
+      if (!Number.isFinite(kg) || kg <= 0) continue;
+      const fk = idx.clave(String(v.frente_nombre ?? '').trim() || 'Sin frente');
+      tonMap.set(fk, Math.round(((tonMap.get(fk) ?? 0) + kg / 1000) * 100) / 100);
+    }
+    return { diasPeriodo: diasP, tonPorFrente: tonMap, idxFrentes: idx };
+  }, [elegidasVivo, viajesTon, opFull, rangoCalculado]);
+  const resumenTurnosVivo = useMemo(
+    () => (elegidasVivo.length ? resumenTurnosLista(elegidasVivo, opFull, ctxTurnosVivo) : null),
+    [elegidasVivo, opFull, ctxTurnosVivo],
+  );
   const maqSel = new Set(op.soloMaquinas ?? []);
   const q = buscaMaq.trim().toLowerCase();
   // ⛏️ UNA PASTILLA POR FRENTE, NO POR NOMBRE (21-oct-2026, a pedido: «me salen
@@ -771,6 +935,79 @@ export function ReporteConsolidadoCard() {
             }).join(' · ')}
           </Text>
           <Text style={{ color: colors.muted, fontSize: 11 }}>{t.maquinas} máquina(s) · {t.empresas} empresa(s) · del {rangoCalculado?.desde} al {rangoCalculado?.hasta}</Text>
+          {resumenTurnosVivo && (resumenTurnosVivo.horasTotal > 0 || resumenTurnosVivo.viajesTotal > 0 || resumenTurnosVivo.pesoTotalTon > 0) ? (
+            <View style={{ marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderTopColor: colors.border, gap: 2 }}>
+              {resumenTurnosVivo.horasTotal > 0 ? (
+                <Text style={{ color: colors.text, fontSize: 11.5, fontWeight: '700' }}>
+                  🏗️ Maquinaria ({resumenTurnosVivo.maquinasHoras}):{' '}
+                  <Text style={{ fontWeight: '600', color: colors.muted }}>
+                    ☀️ Día {resumenTurnosVivo.horasDia.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h · 🌙 Noche {resumenTurnosVivo.horasNoche.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h ·{' '}
+                  </Text>
+                  Total {resumenTurnosVivo.horasTotal.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h
+                  {resumenTurnosVivo.promHorasPorDia != null ? ` · 📊 Prom. ${resumenTurnosVivo.promHorasPorDia.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h/día` : ''}
+                </Text>
+              ) : null}
+              {resumenTurnosVivo.viajesTotal > 0 || resumenTurnosVivo.pesoTotalTon > 0 ? (
+                <Text style={{ color: colors.text, fontSize: 11.5, fontWeight: '700' }}>
+                  🚛 Acarreo ({resumenTurnosVivo.camionesAcarreo}):{' '}
+                  <Text style={{ fontWeight: '600', color: colors.muted }}>
+                    {resumenTurnosVivo.viajesTotal > 0 ? `☀️ Día ${resumenTurnosVivo.viajesDia} · 🌙 Noche ${resumenTurnosVivo.viajesNoche} · ` : ''}
+                  </Text>
+                  {resumenTurnosVivo.viajesTotal > 0 ? `Total ${resumenTurnosVivo.viajesTotal} viaje(s)` : ''}
+                  {resumenTurnosVivo.pesoTotalTon > 0 ? `${resumenTurnosVivo.viajesTotal > 0 ? ' · ' : ''}A pagar ${tons(resumenTurnosVivo.pesoTotalTon)}` : ''}
+                  {resumenTurnosVivo.promTonPorViaje != null ? ` · 📊 Prom. ${tons(resumenTurnosVivo.promTonPorViaje)}/viaje` : ''}
+                </Text>
+              ) : null}
+              <TouchableOpacity
+                onPress={() => setVerDetalleTurnosVivo((v) => !v)}
+                style={{ alignSelf: 'flex-start', marginTop: 4, paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}
+              >
+                <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '800' }}>
+                  ☀️🌙 {verDetalleTurnosVivo ? 'Ocultar' : 'Ver'} Día / Noche, Total y Promedio por equipo ({elegidasVivo.length}) {verDetalleTurnosVivo ? '▲' : '▼'}
+                </Text>
+              </TouchableOpacity>
+              {verDetalleTurnosVivo ? (
+                <ScrollView style={{ maxHeight: 280, marginTop: 6 }} nestedScrollEnabled>
+                  {elegidasVivo.map((f) => {
+                    const mt = metricasTurnosFila(f, opFull, ctxTurnosVivo);
+                    const esCam = esFilaCamionAcarreo(f);
+                    return (
+                      <View
+                        key={`tv-${f.id}-${f.frente ?? ''}`}
+                        style={{ paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: colors.border, gap: 2 }}
+                      >
+                        <Text style={{ color: colors.text, fontSize: 12, fontWeight: '800' }}>
+                          {esCam ? '🚛 ' : '🏗️ '}{f.code} · {f.placa || 'SIN PLACA'}{' '}
+                          <Text style={{ color: colors.muted, fontWeight: '600', fontSize: 11 }}>· {f.empresa}{f.frente ? ` · ${f.frente}` : ''}</Text>
+                        </Text>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
+                          {mt.tieneHoras ? (
+                            <Text style={{ color: colors.text, fontSize: 11 }}>
+                              ☀️ Día: <Text style={{ fontWeight: '700' }}>{mt.tieneDesgloseHoras ? `${mt.horasDia.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h` : '—'}</Text>
+                              {'  ·  '}🌙 Noche: <Text style={{ fontWeight: '700' }}>{mt.tieneDesgloseHoras ? `${mt.horasNoche.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h` : '—'}</Text>
+                              {'  ·  '}Total: <Text style={{ fontWeight: '800' }}>{mt.horasTotal.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h</Text>
+                            </Text>
+                          ) : null}
+                          {mt.tieneAcarreo ? (
+                            <Text style={{ color: colors.text, fontSize: 11 }}>
+                              ☀️ Día: <Text style={{ fontWeight: '700' }}>{mt.tieneDesgloseAcarreo ? (mt.viajesDia > 0 ? `${mt.viajesDia}${mt.pesoDiaTon > 0 ? ` (${tons(mt.pesoDiaTon)})` : ''}` : '—') : '—'}</Text>
+                              {'  ·  '}🌙 Noche: <Text style={{ fontWeight: '700' }}>{mt.tieneDesgloseAcarreo ? (mt.viajesNoche > 0 ? `${mt.viajesNoche}${mt.pesoNocheTon > 0 ? ` (${tons(mt.pesoNocheTon)})` : ''}` : '—') : '—'}</Text>
+                              {'  ·  '}Total: <Text style={{ fontWeight: '800' }}>{mt.viajesTotal > 0 ? `${mt.viajesTotal} viaje(s)` : ''}{mt.pesoTotalTon > 0 ? `${mt.viajesTotal > 0 ? ' · ' : ''}${tons(mt.pesoTotalTon)}` : ''}</Text>
+                            </Text>
+                          ) : null}
+                          {mt.promedioPrincipal ? (
+                            <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '800' }}>
+                              📊 Prom.: {mt.promedioPrincipal}{mt.promedioSecundario ? ` (${mt.promedioSecundario})` : ''}
+                            </Text>
+                          ) : null}
+                        </View>
+                      </View>
+                    );
+                  })}
+                </ScrollView>
+              ) : null}
+            </View>
+          ) : null}
         </View>
       ) : (
         <Text style={{ color: colors.muted, fontSize: 12 }}>Elige el rango y toca 🔄 Calcular.</Text>
@@ -1030,6 +1267,30 @@ export function ReporteConsolidadoCard() {
               </TouchableOpacity>
             </View>
           ))}
+        </View>
+      ) : null}
+      {/* ☀️🌙📊 14-dic-2026, a pedido: desglose Día / Noche + Total de ambos + Promedio por equipo en el Consolidado */}
+      <Toggle
+        on={!!(op.desgloseTurnos || op.promedioEquipo)}
+        label="☀️🌙📊 Desglose Día / Noche, Total trabajado y Promedio por equipo"
+        ayuda="Muestra cuánto trabajó de Día, cuánto de Noche, la suma de ambos y el promedio por equipo (Ton/viaje en camiones; horas/día o turno y Ton/h en maquinaria)."
+        onPress={() => setOp((p) => {
+          const prender = !(p.desgloseTurnos || p.promedioEquipo);
+          return { ...p, desgloseTurnos: prender, promedioEquipo: prender };
+        })}
+      />
+      {(op.desgloseTurnos || op.promedioEquipo) ? (
+        <View style={{ paddingLeft: spacing.md }}>
+          <Toggle
+            on={!!op.desgloseTurnos}
+            label="☀️🌙 Columnas ☀️ Día, 🌙 Noche y Total Día+Noche (y resumen en cabeceras)"
+            onPress={() => setOp((p) => ({ ...p, desgloseTurnos: !p.desgloseTurnos }))}
+          />
+          <Toggle
+            on={!!op.promedioEquipo}
+            label="📊 Columna de Promedio por equipo (Prom. por viaje en Ton / Prom. horas)"
+            onPress={() => setOp((p) => ({ ...p, promedioEquipo: !p.promedioEquipo }))}
+          />
         </View>
       ) : null}
       {/* 📅📈 21-oct-2026, a pedido: «que tenga una tabla operativa diaria con un

@@ -146,13 +146,40 @@ export type FilaConsolidada = {
    *  congelado en cada viaje (24-nov-2026). Al agrupar o filtrar por frente,
    *  evita que un camión con asignación vigente en otro frente se lleve sus
    *  viajes de aquí (o viceversa). */
-  acarreoPorFrente?: Record<string, { viajes?: number; viajesCant?: number; peso?: number; pesoKg?: number }>;
+  acarreoPorFrente?: Record<string, {
+    viajes?: number;
+    viajesCant?: number;
+    peso?: number;
+    pesoKg?: number;
+    viajesDia?: number;
+    viajesNoche?: number;
+    pesoDiaKg?: number;
+    pesoNocheKg?: number;
+    diasActivos?: number;
+  }>;
+  /** ☀️🌙 Desglose acumulado por turno (Día 7am–7pm / Noche 7pm–7am) del rango,
+   *  para mostrar columnas Día, Noche, Total y Promedio por equipo (14-dic-2026). */
+  desgloseTurnos?: DesgloseTurnosConsolidado;
   /** ☀️🌙 Desglose por turno del día (solo en `DiaCrudoConsolidado.filas`). */
   turnos?: DetalleTurnosConsolidado;
   /** Marca interna puesta por `rellenoAutomaticoDia`: indica que `montos.jornadas`
    *  contiene únicamente los días/turnos sin horómetro (sin solape), de modo que
    *  `costoPorTonelada` y `solapesConsolidado` saben que no hay pago doble. */
   rellenadoSinSolape?: boolean;
+};
+
+export type DesgloseTurnosConsolidado = {
+  horoDia?: number;
+  horoNoche?: number;
+  horoDiasActivos?: number;
+  jornadaDia?: number;
+  jornadaNoche?: number;
+  jornadaDiasActivos?: number;
+  viajesDia?: number;
+  viajesNoche?: number;
+  pesoDiaKg?: number;
+  pesoNocheKg?: number;
+  acarreoDiasActivos?: number;
 };
 
 /** La cantidad en palabras del jefe: «36 h», «11,37 h», «12 viajes», «48,50 t». */
@@ -336,6 +363,10 @@ export type OpcionesConsolidado = {
   tituloDoc?: string;
   /** 🚫 Sin título en el encabezado del documento. Nace apagada. */
   sinTitulo?: boolean;
+  /** ☀️🌙 Columnas ☀️ Día, 🌙 Noche y Total (Día + Noche) por equipo y en cabeceras (14-dic-2026). Nace apagada. */
+  desgloseTurnos?: boolean;
+  /** 📊 Columna de Promedio por equipo (Ton/viaje en camiones; horas/día o turno y Ton/h frente en maquinaria). Nace apagada. */
+  promedioEquipo?: boolean;
 };
 
 export const OPCIONES_CONSOLIDADO_POR_DEFECTO: OpcionesConsolidado = {
@@ -375,6 +406,8 @@ export const OPCIONES_CONSOLIDADO_POR_DEFECTO: OpcionesConsolidado = {
   incluirCamionesAcarreo: false,
   sinPagos: false,
   sinTitulo: false,
+  desgloseTurnos: false,
+  promedioEquipo: false,
 };
 
 export const usd = (n: number) => `$${Number(n || 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -499,9 +532,27 @@ type ItemHuecoMaquina = {
 function huecosDeMaquina(
   id: string,
   dias: readonly DiaCrudoConsolidado[] | null | undefined,
-): { horas: number; monto: number; porDia: ItemHuecoMaquina[] } {
+): { horas: number; monto: number; horasDia: number; horasNoche: number; diasActivos: number; porDia: ItemHuecoMaquina[] } {
   const porDia: ItemHuecoMaquina[] = [];
-  let horas = 0, monto = 0;
+  let horas = 0, monto = 0, horasDia = 0, horasNoche = 0;
+  const repartirDiaCompleto = (f: FilaConsolidada, hJ: number) => {
+    const dt = f.desgloseTurnos;
+    const sumDt = (dt?.jornadaDia ?? 0) + (dt?.jornadaNoche ?? 0);
+    if (sumDt > 0) {
+      const jd = r2(hJ * ((dt?.jornadaDia ?? 0) / sumDt));
+      horasDia = r2(horasDia + jd);
+      horasNoche = r2(horasNoche + r2(hJ - jd));
+      return;
+    }
+    const sumT = (f.turnos?.jornadaSoloDiaHoras ?? 0) + (f.turnos?.jornadaSoloNocheHoras ?? 0);
+    if (sumT > 0) {
+      const jd = r2(hJ * ((f.turnos?.jornadaSoloDiaHoras ?? 0) / sumT));
+      horasDia = r2(horasDia + jd);
+      horasNoche = r2(horasNoche + r2(hJ - jd));
+      return;
+    }
+    horasDia = r2(horasDia + hJ);
+  };
   for (const d of dias ?? []) {
     const f = (d?.filas ?? []).find((x) => x.id === id);
     if (!f) continue;
@@ -522,6 +573,7 @@ function huecosDeMaquina(
         const motivoDiaNoche = [t.motivoHoroDia, t.motivoHoroNoche].filter(Boolean).join(' · ');
         horas = r2(horas + hJ);
         monto = r2(monto + mJ);
+        repartirDiaCompleto(f, hJ);
         porDia.push({
           jornada: fechaIso,
           horas: r2(hJ),
@@ -538,6 +590,7 @@ function huecosDeMaquina(
         if (mN === 0 && hN === 0) continue;
         horas = r2(horas + hN);
         monto = r2(monto + mN);
+        horasNoche = r2(horasNoche + hN);
         porDia.push({
           jornada: fechaIso,
           turno: 'night',
@@ -555,6 +608,7 @@ function huecosDeMaquina(
         if (mD === 0 && hD === 0) continue;
         horas = r2(horas + hD);
         monto = r2(monto + mD);
+        horasDia = r2(horasDia + hD);
         porDia.push({
           jornada: fechaIso,
           turno: 'day',
@@ -572,9 +626,11 @@ function huecosDeMaquina(
     if (mJ === 0 && hJ === 0) continue; // tampoco hay jornada ese día: no hay nada que rellenar
     horas = r2(horas + hJ);
     monto = r2(monto + mJ);
+    repartirDiaCompleto(f, hJ);
     porDia.push({ jornada: fechaIso, horas: r2(hJ), monto: r2(mJ) });
   }
-  return { horas, monto, porDia };
+  const diasActivos = new Set(porDia.map((x) => x.jornada)).size;
+  return { horas, monto, horasDia, horasNoche, diasActivos, porDia };
 }
 
 /**
@@ -669,7 +725,10 @@ function conSeleccionAutomatica(
           montosJ[k] = 0;
           if (cantJ) cantJ[k] = 0;
         }
-        f = { ...f, montos: montosJ, cant: cantJ, descartadoPorJornada: descJ };
+        const dtJ = f.desgloseTurnos
+          ? { ...f.desgloseTurnos, viajesDia: 0, viajesNoche: 0, pesoDiaKg: 0, pesoNocheKg: 0, acarreoDiasActivos: 0 }
+          : undefined;
+        f = { ...f, montos: montosJ, cant: cantJ, descartadoPorJornada: descJ, ...(dtJ ? { desgloseTurnos: dtJ } : {}) };
       } else {
         const sobran: FuenteKey[] = (['viajes', 'jornadas', 'horometros'] as FuenteKey[])
           .filter((k) => (f.montos[k] ?? 0) !== 0 || (f.cant?.[k] ?? 0) !== 0);
@@ -682,7 +741,10 @@ function conSeleccionAutomatica(
           montos[k] = 0;
           if (cant) cant[k] = 0;
         }
-        return { ...f, montos, cant, descartadoPorPeso: descartado };
+        const dtP = f.desgloseTurnos
+          ? { ...f.desgloseTurnos, horoDia: 0, horoNoche: 0, horoDiasActivos: 0, jornadaDia: 0, jornadaNoche: 0, jornadaDiasActivos: 0 }
+          : undefined;
+        return { ...f, montos, cant, descartadoPorPeso: descartado, ...(dtP ? { desgloseTurnos: dtP } : {}) };
       }
     }
     if (op.fuentes.horometros !== 'suma') return f;
@@ -695,20 +757,28 @@ function conSeleccionAutomatica(
       const hueco = huecosDeMaquina(f.id, dias);
       const descartado = r2(Math.max(0, mJor - hueco.monto));
       const horasDesc = r2(Math.max(0, (f.cant?.jornadas ?? 0) - hueco.horas));
+      const dtRel = f.desgloseTurnos
+        ? { ...f.desgloseTurnos, jornadaDia: hueco.horasDia, jornadaNoche: hueco.horasNoche, jornadaDiasActivos: hueco.diasActivos }
+        : undefined;
       return {
         ...f,
         montos: { ...f.montos, jornadas: hueco.monto },
         cant: f.cant ? { ...f.cant, jornadas: hueco.horas } : (hueco.horas > 0 ? { jornadas: hueco.horas } : f.cant),
         rellenadoSinSolape: hueco.monto > 0 || hueco.horas > 0,
+        ...(dtRel ? { desgloseTurnos: dtRel } : {}),
         ...(descartado > 0 ? { jornadaDescartada: descartado } : {}),
         ...(horasDesc > 0 ? { jornadaHorasDescartadas: horasDesc } : {}),
       };
     }
     const horasDesc = r2(f.cant?.jornadas ?? 0);
+    const dtSinJ = f.desgloseTurnos
+      ? { ...f.desgloseTurnos, jornadaDia: 0, jornadaNoche: 0, jornadaDiasActivos: 0 }
+      : undefined;
     return {
       ...f,
       montos: { ...f.montos, jornadas: 0 },
       cant: f.cant ? { ...f.cant, jornadas: 0 } : f.cant,
+      ...(dtSinJ ? { desgloseTurnos: dtSinJ } : {}),
       jornadaDescartada: r2(mJor),
       ...(horasDesc > 0 ? { jornadaHorasDescartadas: horasDesc } : {}),
     };
@@ -771,6 +841,8 @@ export function filasElegidas(filas: readonly FilaConsolidada[], op: OpcionesCon
       const descJor = (f.descartadoPorJornada?.peso ?? 0) !== 0 || (f.descartadoPorJornada?.viajes ?? 0) !== 0;
       const nuevoAcarreo: NonNullable<FilaConsolidada['acarreoPorFrente']> = {};
       let sumPeso = 0, sumPesoKg = 0, sumViajes = 0, sumViajesCant = 0;
+      let sumViajesDia = 0, sumViajesNoche = 0, sumPesoDiaKg = 0, sumPesoNocheKg = 0, sumDiasAc = 0;
+      let tieneTurnosFrente = false;
 
       for (const [fr, sl] of Object.entries(f.acarreoPorFrente!)) {
         if (!frentes.has(idxF.clave(fr || SIN_FRENTE))) continue;
@@ -785,6 +857,14 @@ export function filasElegidas(filas: readonly FilaConsolidada[], op: OpcionesCon
         sumPesoKg = r2(sumPesoKg + cp);
         sumViajes = r2(sumViajes + mv);
         sumViajesCant += cv;
+        if (!descJor && (sl.viajesDia != null || sl.viajesNoche != null || sl.pesoDiaKg != null || sl.pesoNocheKg != null)) {
+          tieneTurnosFrente = true;
+          sumViajesDia += Math.round(sl.viajesDia ?? 0);
+          sumViajesNoche += Math.round(sl.viajesNoche ?? 0);
+          sumPesoDiaKg = r2(sumPesoDiaKg + (sl.pesoDiaKg ?? 0));
+          sumPesoNocheKg = r2(sumPesoNocheKg + (sl.pesoNocheKg ?? 0));
+          sumDiasAc = Math.max(sumDiasAc, Math.round(sl.diasActivos ?? 0));
+        }
       }
 
       const tieneAcarreoEnFrente = Object.keys(nuevoAcarreo).length > 0;
@@ -804,6 +884,30 @@ export function filasElegidas(filas: readonly FilaConsolidada[], op: OpcionesCon
       if (sumPeso !== 0) montos.peso = sumPeso;
       if (sumPesoKg !== 0) cant.peso = sumPesoKg;
 
+      const dtFiltrado: DesgloseTurnosConsolidado | undefined = (f.desgloseTurnos || tieneTurnosFrente)
+        ? {
+            ...(tieneMaq || (descJor && tieneAcarreoEnFrente)
+              ? {
+                  horoDia: f.desgloseTurnos?.horoDia,
+                  horoNoche: f.desgloseTurnos?.horoNoche,
+                  horoDiasActivos: f.desgloseTurnos?.horoDiasActivos,
+                  jornadaDia: f.desgloseTurnos?.jornadaDia,
+                  jornadaNoche: f.desgloseTurnos?.jornadaNoche,
+                  jornadaDiasActivos: f.desgloseTurnos?.jornadaDiasActivos,
+                }
+              : {}),
+            ...(tieneTurnosFrente
+              ? {
+                  viajesDia: sumViajesDia,
+                  viajesNoche: sumViajesNoche,
+                  pesoDiaKg: sumPesoDiaKg,
+                  pesoNocheKg: sumPesoNocheKg,
+                  acarreoDiasActivos: sumDiasAc,
+                }
+              : {}),
+          }
+        : undefined;
+
       const primerFrente = Object.keys(nuevoAcarreo)[0];
       return {
         ...f,
@@ -811,6 +915,7 @@ export function filasElegidas(filas: readonly FilaConsolidada[], op: OpcionesCon
         sinTarifaAcarreo: f.sinTarifaAcarreo && sumPeso === 0 && sumViajes === 0,
         montos,
         cant: Object.keys(cant).length > 0 ? cant : undefined,
+        ...(dtFiltrado ? { desgloseTurnos: dtFiltrado } : { desgloseTurnos: undefined }),
         acarreoPorFrente: nuevoAcarreo,
       };
     })
@@ -1784,25 +1889,64 @@ export function cuerpoConsolidado(d: {
 
   // ── La matriz máquina × columna (Maquinaria/Acarreo, o una por fuente) ──
   const sinPagos = !!op.sinPagos;
+  const conTurnos = !!op.desgloseTurnos;
+  const conPromedio = !!op.promedioEquipo;
+  const diasP = Math.max(1, diasDelPeriodo(d.desde, d.hasta) || 1);
+  const idxFrentesRef = indiceFrentesConsolidado(elegidas, d.viajesTon, op);
+  const tonPorFrenteMap = new Map<string, number>();
+  for (const v of d.viajesTon ?? []) {
+    const kg = Number(v.peso_neto_kg);
+    if (!Number.isFinite(kg) || kg <= 0) continue;
+    const fk = idxFrentesRef.clave(String(v.frente_nombre ?? '').trim() || SIN_FRENTE);
+    tonPorFrenteMap.set(fk, r2((tonPorFrenteMap.get(fk) ?? 0) + kg / 1000));
+  }
+  const ctxTurnos: ContextoTurnosConsolidado = {
+    diasPeriodo: diasP,
+    tonPorFrente: tonPorFrenteMap,
+    idxFrentes: idxFrentesRef,
+  };
+
   const colTotalLabel = sinPagos ? 'TOTAL HORAS' : 'TOTAL';
-  const cab = `<tr><th>Máquina</th>${op.sinPlaca ? '' : '<th>Placa / serial</th>'}${op.sinMarcaModelo ? '' : '<th>Marca / modelo</th>'}${op.sinEmpresas || op.agruparPor === 'empresa' ? '' : '<th>Empresa</th>'}${colsP.map((c) => `<th class="r">${c.th}</th>`).join('')}<th class="r">${colTotalLabel}</th></tr>`;
+  const thTurnos = conTurnos ? '<th class="r">☀️ Día</th><th class="r">🌙 Noche</th><th class="r">Total Día+Noche</th>' : '';
+  const thPromedio = conPromedio ? '<th class="r">📊 Promedio</th>' : '';
+  const cab = `<tr><th>Máquina</th>${op.sinPlaca ? '' : '<th>Placa / serial</th>'}${op.sinMarcaModelo ? '' : '<th>Marca / modelo</th>'}${op.sinEmpresas || op.agruparPor === 'empresa' ? '' : '<th>Empresa</th>'}${thTurnos}${thPromedio}${colsP.map((c) => `<th class="r">${c.th}</th>`).join('')}<th class="r">${colTotalLabel}</th></tr>`;
+
+  const celdasTurnosFila = (f: FilaConsolidada): string => {
+    if (!conTurnos && !conPromedio) return '';
+    const mt = metricasTurnosFila(f, op, ctxTurnos);
+    let out = '';
+    if (conTurnos) {
+      out += `<td class="r">${mt.htmlDia}</td><td class="r">${mt.htmlNoche}</td><td class="r b">${mt.htmlTotal}</td>`;
+    }
+    if (conPromedio) {
+      const p1 = mt.promedioPrincipal ? esc(mt.promedioPrincipal) : '—';
+      const p2 = mt.promedioSecundario ? `<div class="q">${esc(mt.promedioSecundario)}</div>` : '';
+      out += `<td class="r">${p1}${p2}</td>`;
+    }
+    return out;
+  };
+
   const filaTd = (f: FilaConsolidada) => {
     const celdas = colsP.map((c) => `<td class="${clsCol(c)}">${celdaColumna(c, f.montos, f.cant, conCant, false, sinPagos)}</td>`).join('');
     const warn = solapeIds.has(f.id) && op.solapes && !sinPagos;
     const totVal = sinPagos ? cantTotalFila(f, op) : usd(totalFila(f, op));
-    return `<tr><td>${warn ? '⚠️ ' : ''}${esc(f.code)}${f.sinPrecio && !sinPagos ? '<div class="q">💲 sin precio en Control</div>' : ''}${f.sinTarifaAcarreo && !sinPagos ? '<div class="q">💲 sin tarifa de acarreo</div>' : ''}</td>${op.sinPlaca ? '' : `<td>${esc(f.placa || '—')}</td>`}${op.sinMarcaModelo ? '' : `<td>${esc([f.marca, f.modelo].filter(Boolean).join(' ') || '—')}</td>`}${op.sinEmpresas || op.agruparPor === 'empresa' ? '' : `<td>${esc(f.empresa)}</td>`}${celdas}<td class="r b">${totVal}</td></tr>`;
+    return `<tr><td>${warn ? '⚠️ ' : ''}${esc(f.code)}${f.sinPrecio && !sinPagos ? '<div class="q">💲 sin precio en Control</div>' : ''}${f.sinTarifaAcarreo && !sinPagos ? '<div class="q">💲 sin tarifa de acarreo</div>' : ''}</td>${op.sinPlaca ? '' : `<td>${esc(f.placa || '—')}</td>`}${op.sinMarcaModelo ? '' : `<td>${esc([f.marca, f.modelo].filter(Boolean).join(' ') || '—')}</td>`}${op.sinEmpresas || op.agruparPor === 'empresa' ? '' : `<td>${esc(f.empresa)}</td>`}${celdasTurnosFila(f)}${celdas}<td class="r b">${totVal}</td></tr>`;
   };
   const filaTotales = (lista: FilaConsolidada[], etiqueta: string, clase: string) => {
     const cols = 1 + (op.sinPlaca ? 0 : 1) + (op.sinMarcaModelo ? 0 : 1) + (op.sinEmpresas || op.agruparPor === 'empresa' ? 0 : 1);
     const sM = sumaRec(lista, (f) => f.montos);
     const sQ = sumaRec(lista, (f) => f.cant);
+    const rt = (conTurnos || conPromedio) ? resumenTurnosLista(lista, op, ctxTurnos) : null;
+    const tdTurnosPie = rt
+      ? `${conTurnos ? `<td class="r">${rt.htmlDia}</td><td class="r">${rt.htmlNoche}</td><td class="r">${rt.htmlTotal}</td>` : ''}${conPromedio ? `<td class="r">${rt.htmlPromedio}</td>` : ''}`
+      : '';
     const porF = colsP.map((c) => `<td class="${clsCol(c)}">${celdaColumna(c, sM, sQ, conCant, true, sinPagos)}</td>`).join('');
     if (sinPagos) {
       const totH = r2((sQ.jornadas ?? 0) + (sQ.horometros ?? 0));
-      return `<tr class="${clase}"><td colspan="${cols}">${esc(etiqueta)}</td>${porF}<td class="r">${totH > 0 ? `${totH.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h` : '—'}</td></tr>`;
+      return `<tr class="${clase}"><td colspan="${cols}">${esc(etiqueta)}</td>${tdTurnosPie}${porF}<td class="r">${totH > 0 ? `${totH.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h` : '—'}</td></tr>`;
     }
     const tot = r2(lista.reduce((s, f) => s + totalFila(f, op), 0));
-    return `<tr class="${clase}"><td colspan="${cols}">${esc(etiqueta)}</td>${porF}<td class="r">${usd(tot)}</td></tr>`;
+    return `<tr class="${clase}"><td colspan="${cols}">${esc(etiqueta)}</td>${tdTurnosPie}${porF}<td class="r">${usd(tot)}</td></tr>`;
   };
 
   // ── El detalle, partido según «Agrupar» (20-oct-2026: + categoría y frente).
@@ -1840,6 +1984,23 @@ export function cuerpoConsolidado(d: {
             ex.cant[fk] = r2((ex.cant[fk] ?? 0) + (item.cant[fk] ?? 0));
           }
         }
+        if (item.desgloseTurnos) {
+          const a = ex.desgloseTurnos ?? {};
+          const it = item.desgloseTurnos;
+          ex.desgloseTurnos = {
+            ...(a.horoDia != null || it.horoDia != null ? { horoDia: r2((a.horoDia ?? 0) + (it.horoDia ?? 0)) } : {}),
+            ...(a.horoNoche != null || it.horoNoche != null ? { horoNoche: r2((a.horoNoche ?? 0) + (it.horoNoche ?? 0)) } : {}),
+            ...(a.horoDiasActivos != null || it.horoDiasActivos != null ? { horoDiasActivos: Math.max(a.horoDiasActivos ?? 0, it.horoDiasActivos ?? 0) } : {}),
+            ...(a.jornadaDia != null || it.jornadaDia != null ? { jornadaDia: r2((a.jornadaDia ?? 0) + (it.jornadaDia ?? 0)) } : {}),
+            ...(a.jornadaNoche != null || it.jornadaNoche != null ? { jornadaNoche: r2((a.jornadaNoche ?? 0) + (it.jornadaNoche ?? 0)) } : {}),
+            ...(a.jornadaDiasActivos != null || it.jornadaDiasActivos != null ? { jornadaDiasActivos: Math.max(a.jornadaDiasActivos ?? 0, it.jornadaDiasActivos ?? 0) } : {}),
+            ...(a.viajesDia != null || it.viajesDia != null ? { viajesDia: (a.viajesDia ?? 0) + (it.viajesDia ?? 0) } : {}),
+            ...(a.viajesNoche != null || it.viajesNoche != null ? { viajesNoche: (a.viajesNoche ?? 0) + (it.viajesNoche ?? 0) } : {}),
+            ...(a.pesoDiaKg != null || it.pesoDiaKg != null ? { pesoDiaKg: r2((a.pesoDiaKg ?? 0) + (it.pesoDiaKg ?? 0)) } : {}),
+            ...(a.pesoNocheKg != null || it.pesoNocheKg != null ? { pesoNocheKg: r2((a.pesoNocheKg ?? 0) + (it.pesoNocheKg ?? 0)) } : {}),
+            ...(a.acarreoDiasActivos != null || it.acarreoDiasActivos != null ? { acarreoDiasActivos: Math.max(a.acarreoDiasActivos ?? 0, it.acarreoDiasActivos ?? 0) } : {}),
+          };
+        }
       } else {
         b.lista.push(item);
       }
@@ -1853,6 +2014,16 @@ export function cuerpoConsolidado(d: {
             ...f,
             montos: { jornadas: f.montos.jornadas, horometros: f.montos.horometros },
             cant: f.cant ? { jornadas: f.cant.jornadas, horometros: f.cant.horometros } : undefined,
+            desgloseTurnos: f.desgloseTurnos
+              ? {
+                  horoDia: f.desgloseTurnos.horoDia,
+                  horoNoche: f.desgloseTurnos.horoNoche,
+                  horoDiasActivos: f.desgloseTurnos.horoDiasActivos,
+                  jornadaDia: f.desgloseTurnos.jornadaDia,
+                  jornadaNoche: f.desgloseTurnos.jornadaNoche,
+                  jornadaDiasActivos: f.desgloseTurnos.jornadaDiasActivos,
+                }
+              : undefined,
             acarreoPorFrente: undefined,
           });
         }
@@ -1867,12 +2038,22 @@ export function cuerpoConsolidado(d: {
           const cv = ocultarViajesPorPeso ? 0 : Math.round(sl.viajesCant ?? 0);
           const tieneAlgo = mv !== 0 || mp !== 0 || cv !== 0 || cp !== 0;
           if (!tieneAlgo) continue;
+          const hayTurnosSl = !descJor && (sl.viajesDia != null || sl.viajesNoche != null || sl.pesoDiaKg != null || sl.pesoNocheKg != null);
           agregarAlBloque(frNom || SIN_FRENTE, {
             ...f,
             frente: frNom || SIN_FRENTE,
             sinTarifaAcarreo: f.sinTarifaAcarreo && mp === 0 && mv === 0,
             montos: { ...(mv ? { viajes: mv } : {}), ...(mp ? { peso: mp } : {}) },
             cant: (cv || cp) ? { ...(cv ? { viajes: cv } : {}), ...(cp ? { peso: cp } : {}) } : undefined,
+            desgloseTurnos: hayTurnosSl
+              ? {
+                  viajesDia: Math.round(sl.viajesDia ?? 0),
+                  viajesNoche: Math.round(sl.viajesNoche ?? 0),
+                  pesoDiaKg: r2(sl.pesoDiaKg ?? 0),
+                  pesoNocheKg: r2(sl.pesoNocheKg ?? 0),
+                  acarreoDiasActivos: Math.round(sl.diasActivos ?? 0),
+                }
+              : undefined,
             descartadoPorPeso: undefined,
             descartadoPorJornada: undefined,
             jornadaDescartada: undefined,
@@ -1909,11 +2090,13 @@ export function cuerpoConsolidado(d: {
           }
         }
       }
-      html += `<h3>${porBloques.icon} ${esc(b.nombre)}</h3><table><thead>${cab}</thead><tbody>${b.lista.map(filaTd).join('')}${filaTotales(b.lista, `Subtotal ${b.nombre}`, 'sub')}</tbody></table>${notaFrente}`;
+      const resCab = conTurnos ? etiquetaResumenTurnosBloque(b.lista, op, ctxTurnos) : '';
+      html += `<h3>${porBloques.icon} ${esc(b.nombre)}${resCab ? ` — ${esc(resCab)}` : ''}</h3><table><thead>${cab}</thead><tbody>${b.lista.map(filaTd).join('')}${filaTotales(b.lista, `Subtotal ${b.nombre}`, 'sub')}</tbody></table>${notaFrente}`;
     }
     html += `<table><tbody>${filaTotales(listaParaTotal, 'TOTAL GENERAL', 'tot')}</tbody></table>`;
   } else {
-    html += `<h3>${op.agruparPor === 'maquina' ? '🚜 Por máquina' : '📋 Todas las máquinas'}</h3><table><thead>${cab}</thead><tbody>${elegidas.map(filaTd).join('')}${filaTotales(elegidas, 'TOTAL GENERAL', 'tot')}</tbody></table>`;
+    const resCabGlobal = conTurnos ? etiquetaResumenTurnosBloque(elegidas, op, ctxTurnos) : '';
+    html += `<h3>${op.agruparPor === 'maquina' ? '🚜 Por máquina' : '📋 Todas las máquinas'}${resCabGlobal ? ` — ${esc(resCabGlobal)}` : ''}</h3><table><thead>${cab}</thead><tbody>${elegidas.map(filaTd).join('')}${filaTotales(elegidas, 'TOTAL GENERAL', 'tot')}</tbody></table>`;
   }
 
   return `${html}</div>`;
@@ -1985,7 +2168,363 @@ export function sufijoArchivoConsolidado(op: OpcionesConsolidado): string {
     if (op.sinCostoTonDia) partes.push('sin $/t por día');
   }
   if (op.sinCantidades) partes.push('sin cantidades');
+  if (op.desgloseTurnos && op.promedioEquipo) partes.push('con día-noche y promedio');
+  else if (op.desgloseTurnos) partes.push('con día-noche');
+  else if (op.promedioEquipo) partes.push('con promedio');
   return partes.length ? ` (${partes.join(', ')})` : '';
+}
+
+// ── ☀️🌙📊 MÉTRICAS DE TURNO (DÍA / NOCHE / TOTAL) Y PROMEDIO POR EQUIPO ─────
+export type ContextoTurnosConsolidado = {
+  diasPeriodo?: number;
+  tonPorFrente?: ReadonlyMap<string, number>;
+  idxFrentes?: IndiceFrentes;
+};
+
+export type MetricasTurnosFila = {
+  tieneHoras: boolean;
+  tieneDesgloseHoras: boolean;
+  horasDia: number;
+  horasNoche: number;
+  horasTotal: number;
+  diasActivosMaq: number;
+  tieneAcarreo: boolean;
+  tieneDesgloseAcarreo: boolean;
+  viajesDia: number;
+  viajesNoche: number;
+  viajesTotal: number;
+  pesoDiaTon: number;
+  pesoNocheTon: number;
+  pesoTotalTon: number;
+  diasActivosAcarreo: number;
+  promedioPrincipal: string;
+  promedioSecundario: string;
+  promTonPorViaje: number | null;
+  promHorasPorDia: number | null;
+  promTonPorHoraFrente: number | null;
+  htmlDia: string;
+  htmlNoche: string;
+  htmlTotal: string;
+};
+
+const fmtNum = (n: number) => r2(n).toLocaleString('es-VE', { maximumFractionDigits: 2 });
+
+export function metricasTurnosFila(
+  f: FilaConsolidada,
+  op: OpcionesConsolidado,
+  ctx?: ContextoTurnosConsolidado,
+): MetricasTurnosFila {
+  const suman = fuentesQueSuman(op);
+  const activas = suman.length ? suman : fuentesVisibles(op);
+  const usaHoro = activas.includes('horometros');
+  const usaJor = activas.includes('jornadas');
+  const usaViajes = activas.includes('viajes');
+  const usaPeso = activas.includes('peso');
+
+  const hH = usaHoro ? r2(f.cant?.horometros ?? 0) : 0;
+  const hJ = usaJor ? r2(f.cant?.jornadas ?? 0) : 0;
+  const horasTotal = r2(hH + hJ);
+  const dt = f.desgloseTurnos;
+
+  const hayDtH = hH === 0 || (dt != null && (dt.horoDia != null || dt.horoNoche != null));
+  const hayDtJ = hJ === 0 || (dt != null && (dt.jornadaDia != null || dt.jornadaNoche != null));
+  const tieneDesgloseHoras = dt != null && hayDtH && hayDtJ && horasTotal > 0;
+
+  let horasDia = 0;
+  let horasNoche = 0;
+  if (tieneDesgloseHoras) {
+    const hd = hH > 0 ? Math.min(hH, Math.max(0, r2(dt?.horoDia ?? 0))) : 0;
+    const hn = hH > 0 ? r2(hH - hd) : 0;
+    const jd = hJ > 0 ? Math.min(hJ, Math.max(0, r2(dt?.jornadaDia ?? 0))) : 0;
+    const jn = hJ > 0 ? r2(hJ - jd) : 0;
+    horasDia = r2(hd + jd);
+    horasNoche = r2(hn + jn);
+  }
+  const diasActivosMaq = f.rellenadoSinSolape
+    ? (usaHoro ? (dt?.horoDiasActivos ?? 0) : 0) + (usaJor ? (dt?.jornadaDiasActivos ?? 0) : 0)
+    : Math.max(usaHoro ? (dt?.horoDiasActivos ?? 0) : 0, usaJor ? (dt?.jornadaDiasActivos ?? 0) : 0);
+
+  const puedeAc = usaViajes || usaPeso;
+  const tieneDtAc = puedeAc && dt != null && (dt.viajesDia != null || dt.viajesNoche != null || dt.pesoDiaKg != null || dt.pesoNocheKg != null);
+  const viajesDia = tieneDtAc ? Math.max(0, Math.round(dt?.viajesDia ?? 0)) : 0;
+  const viajesNoche = tieneDtAc ? Math.max(0, Math.round(dt?.viajesNoche ?? 0)) : 0;
+  const viajesTotal = tieneDtAc
+    ? viajesDia + viajesNoche
+    : (usaViajes ? Math.max(0, Math.round(f.cant?.viajes ?? 0)) : 0);
+
+  const kgTotal = usaPeso && (f.cant?.peso ?? 0) > 0
+    ? r2(f.cant!.peso!)
+    : (tieneDtAc && usaViajes ? r2((dt?.pesoDiaKg ?? 0) + (dt?.pesoNocheKg ?? 0)) : 0);
+  const kgDia = tieneDtAc && kgTotal > 0 ? Math.min(kgTotal, Math.max(0, r2(dt?.pesoDiaKg ?? 0))) : 0;
+  const kgNoche = tieneDtAc && kgTotal > 0 ? r2(kgTotal - kgDia) : 0;
+
+  const pesoTotalTon = r2(kgTotal / 1000);
+  const pesoDiaTon = r2(kgDia / 1000);
+  const pesoNocheTon = r2(kgNoche / 1000);
+  const tieneHoras = horasTotal > 0;
+  const tieneAcarreo = viajesTotal > 0 || pesoTotalTon > 0;
+  const tieneDesgloseAcarreo = tieneDtAc && tieneAcarreo;
+  const diasActivosAcarreo = tieneDtAc ? Math.max(0, Math.round(dt?.acarreoDiasActivos ?? 0)) : 0;
+
+  const diasP = Math.max(1, ctx?.diasPeriodo ?? 1);
+  let promTonPorViaje: number | null = null;
+  let promHorasPorDia: number | null = null;
+  let promTonPorHoraFrente: number | null = null;
+  let promedioPrincipal = '';
+  let promedioSecundario = '';
+
+  if (tieneAcarreo && !tieneHoras) {
+    if (pesoTotalTon > 0 && viajesTotal > 0) {
+      promTonPorViaje = r2(pesoTotalTon / viajesTotal);
+      promedioPrincipal = `${tons(promTonPorViaje)}/viaje`;
+      if (diasP > 1) {
+        promedioSecundario = `${fmtNum(viajesTotal / diasP)} v/día · ${tons(r2(pesoTotalTon / diasP))}/día`;
+      }
+    } else if (viajesTotal > 0) {
+      promedioPrincipal = `${fmtNum(viajesTotal / diasP)} viajes/día`;
+    } else if (pesoTotalTon > 0) {
+      promedioPrincipal = `${tons(r2(pesoTotalTon / diasP))}/día`;
+    }
+  } else if (tieneHoras) {
+    promHorasPorDia = r2(horasTotal / diasP);
+    if (diasP === 1) {
+      const turnosTrab = tieneDesgloseHoras ? (horasDia > 0 ? 1 : 0) + (horasNoche > 0 ? 1 : 0) : 0;
+      if (turnosTrab === 2) {
+        promedioPrincipal = `${fmtNum(horasTotal / 2)} h/turno`;
+        promedioSecundario = `2 turnos (${fmtNum(horasTotal)} h/día)`;
+      } else {
+        promedioPrincipal = `${fmtNum(horasTotal)} h/día`;
+      }
+    } else {
+      promedioPrincipal = `${fmtNum(promHorasPorDia)} h/día`;
+      if (diasActivosMaq > 0 && diasActivosMaq < diasP) {
+        promedioSecundario = `${fmtNum(horasTotal / diasActivosMaq)} h/día act. (${diasActivosMaq} d)`;
+      }
+    }
+    if (!esCamionDeViajes(f.code) && ctx?.tonPorFrente) {
+      const fk = ctx.idxFrentes ? ctx.idxFrentes.clave(frenteDe(f)) : norm(frenteDe(f));
+      const tonFr = ctx.tonPorFrente.get(fk) ?? 0;
+      if (tonFr > 0) {
+        promTonPorHoraFrente = r2(tonFr / horasTotal);
+        const txTh = `${tons(promTonPorHoraFrente)}/h frente`;
+        promedioSecundario = promedioSecundario ? `${promedioSecundario} · ${txTh}` : txTh;
+      }
+    }
+    if (tieneAcarreo && pesoTotalTon > 0 && viajesTotal > 0) {
+      promTonPorViaje = r2(pesoTotalTon / viajesTotal);
+      const txTv = `${tons(promTonPorViaje)}/viaje`;
+      promedioSecundario = promedioSecundario ? `${promedioSecundario} · ${txTv}` : txTv;
+    }
+  }
+
+  // HTML de las 3 celdas de turno (Día, Noche, Total)
+  const partesDia: string[] = [];
+  const partesNoche: string[] = [];
+  const partesTotal: string[] = [];
+
+  if (tieneHoras) {
+    if (tieneDesgloseHoras) {
+      if (horasDia > 0) partesDia.push(`${fmtNum(horasDia)} h`);
+      if (horasNoche > 0) partesNoche.push(`${fmtNum(horasNoche)} h`);
+    }
+    partesTotal.push(`${fmtNum(horasTotal)} h`);
+  }
+  if (tieneAcarreo) {
+    if (tieneDesgloseAcarreo) {
+      if (viajesDia > 0) {
+        partesDia.push(`${viajesDia} viaje${viajesDia === 1 ? '' : 's'}${pesoDiaTon > 0 ? `<div class="q">${esc(tons(pesoDiaTon))}</div>` : ''}`);
+      } else if (pesoDiaTon > 0) {
+        partesDia.push(esc(tons(pesoDiaTon)));
+      }
+      if (viajesNoche > 0) {
+        partesNoche.push(`${viajesNoche} viaje${viajesNoche === 1 ? '' : 's'}${pesoNocheTon > 0 ? `<div class="q">${esc(tons(pesoNocheTon))}</div>` : ''}`);
+      } else if (pesoNocheTon > 0) {
+        partesNoche.push(esc(tons(pesoNocheTon)));
+      }
+    }
+    if (viajesTotal > 0 && pesoTotalTon > 0) {
+      partesTotal.push(`${viajesTotal} viaje${viajesTotal === 1 ? '' : 's'}<div class="q">${esc(tons(pesoTotalTon))}</div>`);
+    } else if (viajesTotal > 0) {
+      partesTotal.push(`${viajesTotal} viaje${viajesTotal === 1 ? '' : 's'}`);
+    } else if (pesoTotalTon > 0) {
+      partesTotal.push(esc(tons(pesoTotalTon)));
+    }
+  }
+
+  return {
+    tieneHoras,
+    tieneDesgloseHoras,
+    horasDia,
+    horasNoche,
+    horasTotal,
+    diasActivosMaq,
+    tieneAcarreo,
+    tieneDesgloseAcarreo,
+    viajesDia,
+    viajesNoche,
+    viajesTotal,
+    pesoDiaTon,
+    pesoNocheTon,
+    pesoTotalTon,
+    diasActivosAcarreo,
+    promedioPrincipal,
+    promedioSecundario,
+    promTonPorViaje,
+    promHorasPorDia,
+    promTonPorHoraFrente,
+    htmlDia: partesDia.length ? partesDia.join('<br/>') : '—',
+    htmlNoche: partesNoche.length ? partesNoche.join('<br/>') : '—',
+    htmlTotal: partesTotal.length ? partesTotal.join('<br/>') : '—',
+  };
+}
+
+export type ResumenTurnosGrupo = {
+  maquinasHoras: number;
+  camionesAcarreo: number;
+  horasDia: number;
+  horasNoche: number;
+  horasTotal: number;
+  hayDesgloseHoras: boolean;
+  viajesDia: number;
+  viajesNoche: number;
+  viajesTotal: number;
+  pesoDiaTon: number;
+  pesoNocheTon: number;
+  pesoTotalTon: number;
+  hayDesgloseAcarreo: boolean;
+  promTonPorViaje: number | null;
+  promHorasPorDia: number | null;
+  htmlDia: string;
+  htmlNoche: string;
+  htmlTotal: string;
+  htmlPromedio: string;
+};
+
+export function resumenTurnosLista(
+  lista: readonly FilaConsolidada[],
+  op: OpcionesConsolidado,
+  ctx?: ContextoTurnosConsolidado,
+): ResumenTurnosGrupo {
+  let maquinasHoras = 0, camionesAcarreo = 0;
+  let horasDia = 0, horasNoche = 0, horasTotal = 0, hayDesgloseHoras = false;
+  let viajesDia = 0, viajesNoche = 0, viajesTotal = 0, hayDesgloseAcarreo = false;
+  let pesoDiaTon = 0, pesoNocheTon = 0, pesoTotalTon = 0;
+
+  for (const f of lista) {
+    const m = metricasTurnosFila(f, op, ctx);
+    if (m.tieneHoras) {
+      maquinasHoras += 1;
+      horasTotal = r2(horasTotal + m.horasTotal);
+      if (m.tieneDesgloseHoras) {
+        hayDesgloseHoras = true;
+        horasDia = r2(horasDia + m.horasDia);
+        horasNoche = r2(horasNoche + m.horasNoche);
+      }
+    }
+    if (m.tieneAcarreo) {
+      camionesAcarreo += 1;
+      viajesTotal += m.viajesTotal;
+      pesoTotalTon = r2(pesoTotalTon + m.pesoTotalTon);
+      if (m.tieneDesgloseAcarreo) {
+        hayDesgloseAcarreo = true;
+        viajesDia += m.viajesDia;
+        viajesNoche += m.viajesNoche;
+        pesoDiaTon = r2(pesoDiaTon + m.pesoDiaTon);
+        pesoNocheTon = r2(pesoNocheTon + m.pesoNocheTon);
+      }
+    }
+  }
+
+  const diasP = Math.max(1, ctx?.diasPeriodo ?? 1);
+  const promTonPorViaje = pesoTotalTon > 0 && viajesTotal > 0 ? r2(pesoTotalTon / viajesTotal) : null;
+  const promHorasPorDia = horasTotal > 0 ? r2(horasTotal / diasP) : null;
+
+  const pDia: string[] = [];
+  const pNoche: string[] = [];
+  const pTotal: string[] = [];
+  const pProm: string[] = [];
+
+  if (horasTotal > 0) {
+    if (hayDesgloseHoras) {
+      if (horasDia > 0) pDia.push(`${fmtNum(horasDia)} h`);
+      if (horasNoche > 0) pNoche.push(`${fmtNum(horasNoche)} h`);
+    }
+    pTotal.push(`${fmtNum(horasTotal)} h`);
+    if (promHorasPorDia != null) {
+      pProm.push(`${fmtNum(promHorasPorDia)} h/día`);
+    }
+  }
+  if (viajesTotal > 0 || pesoTotalTon > 0) {
+    if (hayDesgloseAcarreo) {
+      if (viajesDia > 0) pDia.push(`${viajesDia} viaje${viajesDia === 1 ? '' : 's'}${pesoDiaTon > 0 ? `<div class="q">${esc(tons(pesoDiaTon))}</div>` : ''}`);
+      else if (pesoDiaTon > 0) pDia.push(esc(tons(pesoDiaTon)));
+      if (viajesNoche > 0) pNoche.push(`${viajesNoche} viaje${viajesNoche === 1 ? '' : 's'}${pesoNocheTon > 0 ? `<div class="q">${esc(tons(pesoNocheTon))}</div>` : ''}`);
+      else if (pesoNocheTon > 0) pNoche.push(esc(tons(pesoNocheTon)));
+    }
+    if (viajesTotal > 0 && pesoTotalTon > 0) {
+      pTotal.push(`${viajesTotal} viaje${viajesTotal === 1 ? '' : 's'}<div class="q">${esc(tons(pesoTotalTon))}</div>`);
+    } else if (viajesTotal > 0) {
+      pTotal.push(`${viajesTotal} viaje${viajesTotal === 1 ? '' : 's'}`);
+    } else if (pesoTotalTon > 0) {
+      pTotal.push(esc(tons(pesoTotalTon)));
+    }
+    if (promTonPorViaje != null) {
+      pProm.push(`${esc(tons(promTonPorViaje))}/viaje`);
+    } else if (viajesTotal > 0) {
+      pProm.push(`${fmtNum(viajesTotal / diasP)} viajes/día`);
+    }
+  }
+
+  return {
+    maquinasHoras,
+    camionesAcarreo,
+    horasDia,
+    horasNoche,
+    horasTotal,
+    hayDesgloseHoras,
+    viajesDia,
+    viajesNoche,
+    viajesTotal,
+    pesoDiaTon,
+    pesoNocheTon,
+    pesoTotalTon,
+    hayDesgloseAcarreo,
+    promTonPorViaje,
+    promHorasPorDia,
+    htmlDia: pDia.length ? pDia.join('<br/>') : '—',
+    htmlNoche: pNoche.length ? pNoche.join('<br/>') : '—',
+    htmlTotal: pTotal.length ? pTotal.join('<br/>') : '—',
+    htmlPromedio: pProm.length ? pProm.join('<br/>') : '—',
+  };
+}
+
+/**
+ * Resumen estilo cabecera («10 viaje(s) · 10 camión(es) · ☀️ Día 10 · 🌙 Noche 0 · A pagar 302,60 t»
+ * o «6 máquina(s) · ☀️ Día 60,02 h · 🌙 Noche 39 h · Total 99,02 h») para el `<h3>` de cada bloque.
+ */
+export function etiquetaResumenTurnosBloque(
+  lista: readonly FilaConsolidada[],
+  op: OpcionesConsolidado,
+  ctx?: ContextoTurnosConsolidado,
+): string {
+  const r = resumenTurnosLista(lista, op, ctx);
+  const tramos: string[] = [];
+  if (r.horasTotal > 0) {
+    const base = `${r.maquinasHoras} máquina(s)`;
+    const dn = r.hayDesgloseHoras ? ` · ☀️ Día ${fmtNum(r.horasDia)} h · 🌙 Noche ${fmtNum(r.horasNoche)} h` : '';
+    tramos.push(`${base}${dn} · Total ${fmtNum(r.horasTotal)} h`);
+  }
+  if (r.viajesTotal > 0 || r.pesoTotalTon > 0) {
+    const partesAc: string[] = [];
+    if (r.viajesTotal > 0) partesAc.push(`${r.viajesTotal} viaje(s)`);
+    partesAc.push(`${r.camionesAcarreo} camión(es)`);
+    if (r.hayDesgloseAcarreo && r.viajesTotal > 0) {
+      partesAc.push(`☀️ Día ${r.viajesDia} · 🌙 Noche ${r.viajesNoche}`);
+    }
+    if (r.pesoTotalTon > 0) partesAc.push(`A pagar ${tons(r.pesoTotalTon)}`);
+    tramos.push(partesAc.join(' · '));
+  }
+  return tramos.join('  |  ');
 }
 
 export function nombreArchivoConsolidado(desde: string, hasta: string, op: OpcionesConsolidado): string {

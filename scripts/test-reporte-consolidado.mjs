@@ -924,6 +924,134 @@ const DG = { filas: FG, desde: '2026-10-12', hasta: '2026-10-18' };
     [Math.round(dsA.reduce((a, d) => a + (d.cant.jornadas ?? 0), 0) * 100) / 100, C.totalesConsolidado(RANGO_H, AUTO_H, DIAS_H).cantPorFuente.jornadas], [0, 0]);
 }
 
+// ═══ ☀️🌙📊 14-dic-2026: Desglose Día / Noche, Total Día+Noche y Promedio por equipo ═══
+{
+  // 1) pagoJornadas: horasTurnosJornadaPorMaquina cuadra exacto Día + Noche === horas
+  const roundsT = [
+    ronda(maq('mJ1', 'JUMBO 1', 1200), '2026-12-10', { day_hours: 10, night_hours: 0, hours_stopped: 1, overtime_hours: 0 }), // 9 h solo día
+    ronda(maq('mJ1', 'JUMBO 1', 1200), '2026-12-11', { day_hours: 0, night_hours: 8, hours_stopped: 0, overtime_hours: 0 }),  // 8 h solo noche
+    ronda(maq('mJ2', 'JUMBO 2', 1200), '2026-12-10', { day_hours: 12, night_hours: 12, hours_stopped: 2, overtime_hours: 0 }), // 22 h -> 11 día + 11 noche
+  ];
+  const totJ = J.montosJornadaPorMaquina({ rounds: roundsT, hist: new Map(), desde: '2026-12-10', hasta: '2026-12-11' });
+  const turJ = J.horasTurnosJornadaPorMaquina({ rounds: roundsT, desde: '2026-12-10', hasta: '2026-12-11' });
+  eq('☀️🌙 jornada: mJ1 separa 9 h Día + 8 h Noche = 17 h en 2 días',
+    [turJ.get('mJ1').horasDia, turJ.get('mJ1').horasNoche, turJ.get('mJ1').diasActivos, totJ.find((x) => x.id === 'mJ1').horas],
+    [9, 8, 2, 17]);
+  eq('☀️🌙 jornada: mJ2 reparte paradas proporcionalmente (11 h Día + 11 h Noche = 22 h)',
+    [turJ.get('mJ2').horasDia, turJ.get('mJ2').horasNoche, turJ.get('mJ2').horasDia + turJ.get('mJ2').horasNoche],
+    [11, 11, totJ.find((x) => x.id === 'mJ2').horas]);
+
+  // 2) pagoHorometro: horasTurnosHorometroPorMaquina cuadra Día + Noche === fila.horas
+  const H = cargar('src/lib/pagoHorometro.ts');
+  const maqsH = [{ id: 'h1', code: 'EXC-01', placa: 'PL-01', empresa: 'GOLDEN', clasificacion: 'EXCAVADORA', marca: 'CAT', modelo: '320' }];
+  const preciosH = [{ id: 'p1', machinery_id: 'h1', precio_hora: 100, desde: '2026-12-01', hasta: null }];
+  const lectsH = [
+    { machineryId: 'h1', roundDate: '2026-12-10', shift: 'day', inicial: 100, final: 110.5, valida: true },
+    { machineryId: 'h1', roundDate: '2026-12-10', shift: 'night', inicial: 110.5, final: 118.5, valida: true },
+  ];
+  const filasH = H.filasPagoHorometro({ maquinas: maqsH, lecturas: lectsH, precios: preciosH, desde: '2026-12-10', hasta: '2026-12-10' });
+  const turH = H.horasTurnosHorometroPorMaquina({ maquinas: maqsH, lecturas: lectsH, precios: preciosH, desde: '2026-12-10', hasta: '2026-12-10' });
+  eq('☀️🌙 horómetro: 10,5 h Día + 8 h Noche = 18,5 h',
+    [turH.get('h1').horasDia, turH.get('h1').horasNoche, filasH[0].horas],
+    [10.5, 8, 18.5]);
+
+  // 3) Caso imagen GOLF PARK SUITES: camiones con peso, viajes Día/Noche, Total Ton y Prom. por viaje (Ton)
+  const camionesGolf = [
+    {
+      id: 'c1', code: 'CAMION VOLTEO TORONTO', placa: 'A90BJ5R', empresa: 'GOLDEN', frente: 'GOLF PARK SUITES',
+      montos: { peso: 62.8 }, cant: { peso: 31400 },
+      acarreoPorFrente: { 'GOLF PARK SUITES': { peso: 62.8, pesoKg: 31400, viajesDia: 1, viajesNoche: 0, pesoDiaKg: 31400, pesoNocheKg: 0, diasActivos: 1 } },
+      desgloseTurnos: { viajesDia: 1, viajesNoche: 0, pesoDiaKg: 31400, pesoNocheKg: 0, acarreoDiasActivos: 1 },
+    },
+    {
+      id: 'c2', code: 'CAMION VOLTEO TORONTO', placa: 'A90BH2R', empresa: 'GOLDEN', frente: 'GOLF PARK SUITES',
+      montos: { peso: 117.6 }, cant: { peso: 58800 },
+      acarreoPorFrente: { 'GOLF PARK SUITES': { peso: 117.6, pesoKg: 58800, viajesDia: 1, viajesNoche: 1, pesoDiaKg: 29400, pesoNocheKg: 29400, diasActivos: 1 } },
+      desgloseTurnos: { viajesDia: 1, viajesNoche: 1, pesoDiaKg: 29400, pesoNocheKg: 29400, acarreoDiasActivos: 1 },
+    },
+  ];
+  const opBase = C.OPCIONES_CONSOLIDADO_POR_DEFECTO;
+  const opTurnos = { ...opBase, agruparPor: 'frente', desgloseTurnos: true, promedioEquipo: true };
+
+  // Apagado por defecto: ni deja rastro en el papel ni cambia el nombre del archivo.
+  eq('☀️🌙 apagado por defecto: sufijo sigue vacío', C.sufijoArchivoConsolidado(opBase), '');
+  const htmlApagado = C.cuerpoConsolidado({ filas: camionesGolf, desde: '2026-12-10', hasta: '2026-12-10' }, { ...opBase, agruparPor: 'frente' });
+  ok('☀️🌙 apagado por defecto: no salen columnas Día / Noche / Promedio en el papel',
+    !htmlApagado.includes('Total Día+Noche') && !htmlApagado.includes('📊 Promedio'));
+
+  // Encendido: sufijo del archivo nombra lo activado
+  ok('☀️🌙 encendido: el nombre del archivo lo anuncia',
+    /con día-noche y promedio/.test(C.sufijoArchivoConsolidado(opTurnos))
+    && /con día-noche/.test(C.sufijoArchivoConsolidado({ ...opBase, desgloseTurnos: true }))
+    && /con promedio/.test(C.sufijoArchivoConsolidado({ ...opBase, promedioEquipo: true })));
+
+  const mtC1 = C.metricasTurnosFila(camionesGolf[0], opTurnos, { diasPeriodo: 1 });
+  const mtC2 = C.metricasTurnosFila(camionesGolf[1], opTurnos, { diasPeriodo: 1 });
+  eq('☀️🌙📊 camión 1: 1 viaje Día, 0 Noche, Total 1, Peso 31,40 t y Promedio 31,40 t/viaje',
+    [mtC1.viajesDia, mtC1.viajesNoche, mtC1.viajesTotal, mtC1.pesoTotalTon, mtC1.promTonPorViaje],
+    [1, 0, 1, 31.4, 31.4]);
+  eq('☀️🌙📊 camión 2: 1 viaje Día + 1 Noche = 2 viajes, Peso 58,80 t y Promedio 29,40 t/viaje',
+    [mtC2.viajesDia, mtC2.viajesNoche, mtC2.viajesTotal, mtC2.pesoTotalTon, mtC2.promTonPorViaje],
+    [1, 1, 2, 58.8, 29.4]);
+
+  const htmlGolf = C.cuerpoConsolidado({ filas: camionesGolf, desde: '2026-12-10', hasta: '2026-12-10' }, opTurnos);
+  ok('☀️🌙📊 PDF agrupado por frente incluye cabecera con viajes, camiones, Día, Noche y Ton a pagar + columnas',
+    htmlGolf.includes('GOLF PARK SUITES — 3 viaje(s) · 2 camión(es) · ☀️ Día 2 · 🌙 Noche 1 · A pagar 90,20 t')
+    && htmlGolf.includes('<th class="r">☀️ Día</th>')
+    && htmlGolf.includes('<th class="r">🌙 Noche</th>')
+    && htmlGolf.includes('<th class="r">Total Día+Noche</th>')
+    && htmlGolf.includes('<th class="r">📊 Promedio</th>')
+    && htmlGolf.includes('31,40 t/viaje')
+    && htmlGolf.includes('30,07 t/viaje')); // 90,20 t / 3 viajes en el subtotal ponderado
+
+  // 4) Maquinaria en 1 día con ambos turnos + toneladas de acarreo en su frente (promedio del día y t/h)
+  const maqPalma = [{
+    id: 'j1', code: 'JUMBO 320', placa: 'CAT00320CPAB0582', empresa: 'GOLDEN', frente: 'RESIDENCIA PALMA REAL',
+    montos: { horometros: 1541.67 }, cant: { horometros: 18.5 },
+    desgloseTurnos: { horoDia: 10.5, horoNoche: 8, horoDiasActivos: 1 },
+  }];
+  const viajesPalma = [{ frente_nombre: 'RESIDENCIA PALMA REAL', peso_neto_kg: 366340 }];
+  const htmlPalma = C.cuerpoConsolidado(
+    { filas: maqPalma, viajesTon: viajesPalma, desde: '2026-12-10', hasta: '2026-12-10' },
+    opTurnos,
+  );
+  ok('☀️🌙📊 maquinaria en 1 día muestra 10,5 h Día, 8 h Noche, 18,5 h Total, promedio 9,25 h/turno y 19,80 t/h en frente',
+    htmlPalma.includes('1 máquina(s) · ☀️ Día 10,5 h · 🌙 Noche 8 h · Total 18,5 h')
+    && htmlPalma.includes('10,5 h')
+    && htmlPalma.includes('8 h')
+    && htmlPalma.includes('18,5 h')
+    && htmlPalma.includes('9,25 h/turno')
+    && htmlPalma.includes('19,80 t/h frente'));
+
+  // 5) Interacción con rellenoAutomaticoDia por turno: Día con horómetro (10 h) + Noche rellenada con jornada (8 h)
+  const diasMixto = [{
+    jornada: '2026-12-10',
+    filas: [{
+      id: 'mMix', code: 'EXC-99', placa: 'PL-99', empresa: 'ALFA',
+      montos: { horometros: 1000, jornadas: 1600 },
+      cant: { horometros: 10, jornadas: 16 },
+      desgloseTurnos: { horoDia: 10, horoNoche: 0, horoDiasActivos: 1, jornadaDia: 8, jornadaNoche: 8, jornadaDiasActivos: 1 },
+      turnos: {
+        horoDiaCubierto: true, horoNocheCubierto: false,
+        jornadaSoloDiaHoras: 8, jornadaSoloDiaMonto: 800,
+        jornadaSoloNocheHoras: 8, jornadaSoloNocheMonto: 800,
+      },
+    }],
+  }];
+  const rangoMixto = [{
+    id: 'mMix', code: 'EXC-99', placa: 'PL-99', empresa: 'ALFA',
+    montos: { horometros: 1000, jornadas: 1600 },
+    cant: { horometros: 10, jornadas: 16 },
+    desgloseTurnos: { horoDia: 10, horoNoche: 0, horoDiasActivos: 1, jornadaDia: 8, jornadaNoche: 8, jornadaDiasActivos: 1 },
+  }];
+  const opRelTurnos = { ...opTurnos, rellenoAutomaticoDia: true };
+  const elegMix = C.filasElegidas(rangoMixto, opRelTurnos, diasMixto);
+  const mtMix = C.metricasTurnosFila(elegMix[0], opRelTurnos, { diasPeriodo: 1 });
+  eq('☀️🌙🔁 con relleno por turno: 10 h Día (horómetro) + 8 h Noche (jornada rellenada) = 18 h sin duplicar el Día',
+    [mtMix.horasDia, mtMix.horasNoche, mtMix.horasTotal],
+    [10, 8, 18]);
+}
+
 if (fail) {
   console.error(failures.join('\n'));
   console.error(`\n✗ reporte consolidado: ${fail} fallo(s), ${pass} ok`);

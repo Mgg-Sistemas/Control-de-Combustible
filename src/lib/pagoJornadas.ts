@@ -270,3 +270,62 @@ export function desgloseTurnosJornadaPorDia(opts: {
 
   return out;
 }
+
+export type HorasTurnoJornada = {
+  horasDia: number;
+  horasNoche: number;
+  diasActivos: number;
+};
+
+/**
+ * Desglose acumulado por máquina en [desde, hasta] de las horas cobrables de
+ * jornada separadas en ☀️ Día y 🌙 Noche (garantiza horasDia + horasNoche === horas).
+ */
+export function horasTurnosJornadaPorMaquina(opts: {
+  rounds: readonly RondaJornada[] | null | undefined;
+  desde: string;
+  hasta: string;
+}): Map<string, HorasTurnoJornada> {
+  const { desde, hasta } = opts;
+  const out = new Map<string, HorasTurnoJornada>();
+  const porMaquina = new Map<string, Record<string, DiaJ>>();
+
+  for (const r of opts.rounds ?? []) {
+    const m = r.machinery;
+    const fecha = String(r.round_date ?? '').slice(0, 10);
+    if (!m?.id || !fecha || fecha < INICIO_JORNADAS || fecha < desde || fecha > hasta) continue;
+    const perDay = porMaquina.get(m.id) ?? {};
+    const prev = perDay[fecha] ?? { day: 0, night: 0, stopped: 0, overtime: 0 };
+    perDay[fecha] = {
+      day: Math.max(prev.day, num(r.day_hours)),
+      night: Math.max(prev.night, num(r.night_hours)),
+      stopped: Math.max(prev.stopped, num(r.hours_stopped)),
+      overtime: Math.max(prev.overtime, num(r.overtime_hours)),
+    };
+    porMaquina.set(m.id, perDay);
+  }
+
+  porMaquina.forEach((perDay, mid) => {
+    let sumTotal = 0;
+    let sumDia = 0;
+    let diasActivos = 0;
+    for (const d of Object.values(perDay)) {
+      const h = horasCobrables(d);
+      if (h <= 0) continue;
+      diasActivos += 1;
+      sumTotal += h;
+      if (d.day > 0 && d.night <= 0) {
+        sumDia += h;
+      } else if (d.day > 0 && d.night > 0) {
+        sumDia += h * (d.day / (d.day + d.night));
+      }
+    }
+    const totalR = r2(sumTotal);
+    if (totalR <= 0) return;
+    const diaR = Math.min(totalR, Math.max(0, r2(sumDia)));
+    const nocheR = Math.max(0, r2(totalR - diaR));
+    out.set(mid, { horasDia: diaR, horasNoche: nocheR, diasActivos });
+  });
+
+  return out;
+}

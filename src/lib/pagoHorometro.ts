@@ -745,12 +745,107 @@ export function coberturaTurnosHorometro(opts: {
 
     const resDia = evalTurno('day', ccT.day);
     const resNoche = evalTurno('night', ccT.night);
-    out.set(k, {
+  out.set(k, {
       diaCubierto: resDia.cubierto,
       nocheCubierto: resNoche.cubierto,
       motivoDia: resDia.motivo,
       motivoNoche: resNoche.motivo,
     });
+  }
+
+  return out;
+}
+
+export type HorasTurnoHorometro = {
+  horasDia: number;
+  horasNoche: number;
+  diasActivos: number;
+};
+
+/**
+ * Desglose acumulado por máquina en [desde, hasta] de las horas pagables de
+ * horómetro separadas en ☀️ Día y 🌙 Noche, cuadrando exactamente con `fila.horas`
+ * de `filasPagoHorometro` (incluidos cierres, ajustes y cambios de horómetro).
+ */
+export function horasTurnosHorometroPorMaquina(opts: {
+  maquinas: readonly MaquinaPago[];
+  lecturas: readonly LecturaDia[];
+  precios: readonly PrecioHorometro[];
+  desde: string;
+  hasta: string;
+  ajustes?: readonly AjusteHorometro[] | null;
+  cierres?: readonly CierreHorometro[] | null;
+  cambios?: readonly CambioHorometro[] | null;
+}): Map<string, HorasTurnoHorometro> {
+  const out = new Map<string, HorasTurnoHorometro>();
+  const filas = filasPagoHorometro(opts);
+  if (!filas.length) return out;
+
+  const dias = diasDelRango(opts.desde, opts.hasta);
+  const enRango = new Set(dias);
+
+  const porClaveLect = new Map<string, LecturaEfectiva[]>();
+  for (const l of lecturasEfectivas(opts.lecturas, opts.ajustes)) {
+    if (!l) continue;
+    const f = dia(l.roundDate);
+    if (!enRango.has(f)) continue;
+    const k = `${l.machineryId}|${f}`;
+    const arr = porClaveLect.get(k);
+    if (arr) arr.push(l);
+    else porClaveLect.set(k, [l]);
+  }
+
+  const porCambioTurno = new Map<string, { day: number; night: number }>();
+  for (const c of opts.cambios ?? []) {
+    if (!c || c.anulada_at) continue;
+    const f = dia(c.round_date);
+    if (!enRango.has(f)) continue;
+    const k = `${c.machinery_id}|${f}`;
+    const prev = porCambioTurno.get(k) ?? { day: 0, night: 0 };
+    if (c.shift === 'night') prev.night = r2(prev.night + num(c.horas_ajuste));
+    else prev.day = r2(prev.day + num(c.horas_ajuste));
+    porCambioTurno.set(k, prev);
+  }
+
+  for (const fila of filas) {
+    if (fila.horas <= 0) continue;
+    let sumDia = 0;
+    let diasActivos = 0;
+    for (const d of fila.dias) {
+      if (d.horas <= 0) continue;
+      diasActivos += 1;
+      const k = `${fila.maquina.id}|${d.fecha}`;
+      const ls = porClaveLect.get(k) ?? [];
+      const malas = ls.some((l) => !l.valida);
+      const cc = porCambioTurno.get(k) ?? { day: 0, night: 0 };
+
+      let rawDia = 0;
+      let rawNoche = 0;
+      if (!malas) {
+        for (const l of ls) {
+          if (l.inicial != null && l.final != null) {
+            const h = Math.max(0, num(l.final) - num(l.inicial));
+            if (l.shift === 'night') rawNoche += h;
+            else rawDia += h;
+          }
+        }
+      }
+      if (!d.cerrado) {
+        rawDia += cc.day;
+        rawNoche += cc.night;
+      }
+      const posDia = Math.max(0, rawDia);
+      const posNoche = Math.max(0, rawNoche);
+      if (posDia + posNoche > 0) {
+        sumDia += d.horas * (posDia / (posDia + posNoche));
+      } else {
+        // Día cerrado histórico sin lecturas sueltas por turno: se asigna a Día sin inventar partición.
+        sumDia += d.horas;
+      }
+    }
+    const diaR = Math.min(fila.horas, Math.max(0, r2(sumDia)));
+    const nocheR = Math.max(0, r2(fila.horas - diaR));
+    out.set(fila.maquina.id, { horasDia: diaR, horasNoche: nocheR, diasActivos });
   }
 
   return out;
