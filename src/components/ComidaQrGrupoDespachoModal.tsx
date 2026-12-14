@@ -18,6 +18,8 @@ import {
   resolverIntegrantesGrupoQr,
 } from '../lib/comidaQrGrupos';
 import { cargarGruposQrComida, despacharGrupoQrComida } from '../lib/comidaQrGruposDb';
+import { DEFAULT_GRUPOS_APARTADOS, type GrupoApartadoConfig } from '../lib/nominaGrupos';
+import { leerGruposApartados } from '../lib/nominaGruposStorage';
 
 type Props = {
   grupoId: string | null;
@@ -61,6 +63,7 @@ export function ComidaQrGrupoDespachoModal({
   const [grupo, setGrupo] = useState<ComidaQrGrupo | null>(null);
   const [miembros, setMiembros] = useState<ComidaQrGrupoMiembro[]>([]);
   const [empleados, setEmpleados] = useState<EmpleadoGrupoQr[]>([]);
+  const [gruposApartados, setGruposApartados] = useState<GrupoApartadoConfig[]>(DEFAULT_GRUPOS_APARTADOS);
   const [entregasHoy, setEntregasHoy] = useState<EntregaDiaMin[]>([]);
   const [desmarcados, setDesmarcados] = useState<Set<string>>(new Set());
 
@@ -70,11 +73,17 @@ export function ComidaQrGrupoDespachoModal({
     setError(null);
     setDesmarcados(new Set());
     try {
-      const [gRes, empRows, distRows] = await Promise.all([
+      const [gRes, empRows, distRows, payCos, grpsAp] = await Promise.all([
         cargarGruposQrComida(),
-        selectAllRows('employees', 'id, first_name, last_name, cedula, cargo, department, status'),
+        selectAllRows('employees', 'id, first_name, last_name, cedula, cargo, department, status, payroll_company_id'),
         selectAllRows('food_distributions', 'employee_id, meal_type, delivered_at', (q) => q.eq('distribution_date', hoy)),
+        selectAllRows('payroll_companies', 'id, name').catch(() => []),
+        leerGruposApartados().catch(() => DEFAULT_GRUPOS_APARTADOS),
       ]);
+      const payMap = new Map<string, string>();
+      (payCos as any[]).forEach((p) => {
+        if (p?.id && p?.name) payMap.set(String(p.id), String(p.name));
+      });
       const found = gRes.grupos.find((x) => x.id === grupoId) ?? null;
       if (!found) {
         setGrupo(null);
@@ -86,7 +95,13 @@ export function ComidaQrGrupoDespachoModal({
         setGrupo(found);
       }
       setMiembros(gRes.miembros);
-      setEmpleados(empRows as EmpleadoGrupoQr[]);
+      setGruposApartados(grpsAp);
+      setEmpleados(
+        (empRows as any[]).map((e) => ({
+          ...e,
+          payroll_company_name: e.payroll_company_id ? (payMap.get(String(e.payroll_company_id)) ?? null) : null,
+        })) as EmpleadoGrupoQr[],
+      );
       setEntregasHoy(distRows as EntregaDiaMin[]);
     } catch (e: any) {
       setError(`No se pudo cargar el grupo: ${e?.message ?? 'revisa la conexión'}`);
@@ -103,8 +118,8 @@ export function ComidaQrGrupoDespachoModal({
   }, [grupoId, comidaInicial, cargar]);
 
   const integrantes = useMemo(
-    () => (grupo ? resolverIntegrantesGrupoQr(grupo, empleados, miembros) : []),
-    [grupo, empleados, miembros],
+    () => (grupo ? resolverIntegrantesGrupoQr(grupo, empleados, miembros, gruposApartados) : []),
+    [grupo, empleados, miembros, gruposApartados],
   );
 
   const { listos, yaRetiraron } = useMemo(

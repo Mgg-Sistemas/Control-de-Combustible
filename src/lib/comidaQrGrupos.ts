@@ -8,8 +8,25 @@
 //   · modo 'manual': lista 100% manual.
 // Al escanear el QR en Cocina, marca cada integrante en `food_distributions`
 // evitando duplicidades si ya retiró esa comida ese día.
+import { grupoApartado, type GrupoApartadoConfig } from './nominaGrupos';
 
 export type ModoGrupoQr = 'auto_cargo' | 'auto_depto' | 'manual';
+export const PREFIX_FILTRO_APARTE = 'APARTE:';
+
+export function codificarFiltroAparte(aparteId: string): string {
+  return `${PREFIX_FILTRO_APARTE}${String(aparteId ?? '').trim()}`;
+}
+
+export function extraerIdAparteDeFiltro(filtro?: string | null): string | null {
+  const s = String(filtro ?? '').trim();
+  if (!s.toUpperCase().startsWith(PREFIX_FILTRO_APARTE)) return null;
+  const id = s.slice(PREFIX_FILTRO_APARTE.length).trim();
+  return id || null;
+}
+
+export function esGrupoPorAparte(modo: ModoGrupoQr, filtro?: string | null): boolean {
+  return modo === 'auto_depto' && Boolean(extraerIdAparteDeFiltro(filtro));
+}
 
 export type ComidaQrGrupo = {
   id: string;
@@ -36,6 +53,8 @@ export type EmpleadoGrupoQr = {
   cargo?: string | null;
   department?: string | null;
   status?: string | null;
+  payroll_company_id?: string | null;
+  payroll_company_name?: string | null;
 };
 
 export type EntregaDiaMin = {
@@ -75,6 +94,7 @@ export function resolverIntegrantesGrupoQr(
   grupo: ComidaQrGrupo,
   empleados: readonly EmpleadoGrupoQr[] | null | undefined,
   miembros: readonly ComidaQrGrupoMiembro[] | null | undefined,
+  gruposApartados?: readonly GrupoApartadoConfig[] | null,
 ): EmpleadoGrupoQr[] {
   const incluidos = new Set<string>();
   const excluidos = new Set<string>();
@@ -86,6 +106,9 @@ export function resolverIntegrantesGrupoQr(
     else incluidos.add(eid);
   }
 
+  const aparteId = esGrupoPorAparte(grupo.modo, grupo.filtro_valor)
+    ? extraerIdAparteDeFiltro(grupo.filtro_valor)
+    : null;
   const filtroNorm = normalizarTextoQrGrupo(grupo.filtro_valor);
   const res: EmpleadoGrupoQr[] = [];
   for (const emp of empleados ?? []) {
@@ -93,7 +116,15 @@ export function resolverIntegrantesGrupoQr(
     if (excluidos.has(emp.id)) continue;
 
     let entra = incluidos.has(emp.id);
-    if (!entra && grupo.modo === 'auto_cargo' && filtroNorm) {
+    if (!entra && aparteId) {
+      const grpEmp = grupoApartado(
+        emp.payroll_company_name ?? null,
+        emp.cargo ?? null,
+        emp.department ?? null,
+        gruposApartados ? [...gruposApartados] : undefined,
+      );
+      entra = grpEmp === aparteId;
+    } else if (!entra && grupo.modo === 'auto_cargo' && filtroNorm) {
       entra = normalizarTextoQrGrupo(emp.cargo).includes(filtroNorm);
     } else if (!entra && grupo.modo === 'auto_depto' && filtroNorm) {
       entra = normalizarTextoQrGrupo(emp.department) === filtroNorm
@@ -159,7 +190,16 @@ export function validarGrupoQr(
   return null;
 }
 
-export function etiquetaModoGrupoQr(modo: ModoGrupoQr, filtro?: string | null): string {
+export function etiquetaModoGrupoQr(
+  modo: ModoGrupoQr,
+  filtro?: string | null,
+  gruposApartados?: readonly GrupoApartadoConfig[] | null,
+): string {
+  if (esGrupoPorAparte(modo, filtro)) {
+    const id = extraerIdAparteDeFiltro(filtro);
+    const cfg = (gruposApartados ?? []).find((g) => g.id === id);
+    return `Pestaña aparte (Nómina): ${cfg?.label || id || '—'}`;
+  }
   if (modo === 'auto_cargo') return `Automático por cargo: ${limpio(filtro) || '—'}`;
   if (modo === 'auto_depto') return `Automático por departamento: ${limpio(filtro) || '—'}`;
   return 'Lista manual';

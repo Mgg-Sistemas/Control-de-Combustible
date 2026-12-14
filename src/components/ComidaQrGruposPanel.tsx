@@ -13,13 +13,18 @@ import {
   ComidaQrGrupoMiembro,
   EmpleadoGrupoQr,
   ModoGrupoQr,
+  codificarFiltroAparte,
   empleadoActivoParaQrGrupo,
+  esGrupoPorAparte,
   etiquetaModoGrupoQr,
+  extraerIdAparteDeFiltro,
   nombreCompletoEmpleadoQr,
   normalizarTextoQrGrupo,
   resolverIntegrantesGrupoQr,
   validarGrupoQr,
 } from '../lib/comidaQrGrupos';
+import { DEFAULT_GRUPOS_APARTADOS, grupoApartado, type GrupoApartadoConfig } from '../lib/nominaGrupos';
+import { leerGruposApartados } from '../lib/nominaGruposStorage';
 import {
   actualizarGrupoQrComida,
   cargarGruposQrComida,
@@ -41,22 +46,26 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
   const [grupos, setGrupos] = useState<ComidaQrGrupo[]>([]);
   const [miembros, setMiembros] = useState<ComidaQrGrupoMiembro[]>([]);
   const [empleados, setEmpleados] = useState<EmpleadoGrupoQr[]>([]);
+  const [gruposApartados, setGruposApartados] = useState<GrupoApartadoConfig[]>(DEFAULT_GRUPOS_APARTADOS);
   const [sinTabla, setSinTabla] = useState(false);
   const [errorTabla, setErrorTabla] = useState<string | null>(null);
   const [cargando, setCargando] = useState(false);
   const [aviso, setAviso] = useState<string | null>(null);
 
+  type ModoUi = ModoGrupoQr | 'auto_aparte';
   const [nuevoOpen, setNuevoOpen] = useState(false);
   const [nombre, setNombre] = useState('');
-  const [modo, setModo] = useState<ModoGrupoQr>('auto_cargo');
+  const [modo, setModo] = useState<ModoUi>('auto_cargo');
   const [filtroValor, setFiltroValor] = useState('OPERADORES DE MAQUINARIA');
+  const [busqAparte, setBusqAparte] = useState('');
   const [ocupado, setOcupado] = useState(false);
   const [qrBusy, setQrBusy] = useState<string | null>(null);
 
   const [editGrupoId, setEditGrupoId] = useState<string | null>(null);
   const [editNombre, setEditNombre] = useState('');
-  const [editModo, setEditModo] = useState<ModoGrupoQr>('auto_cargo');
+  const [editModo, setEditModo] = useState<ModoUi>('auto_cargo');
   const [editFiltroValor, setEditFiltroValor] = useState('');
+  const [editBusqAparte, setEditBusqAparte] = useState('');
   const [confirmEliminarId, setConfirmEliminarId] = useState<string | null>(null);
 
   const [grupoAbiertoId, setGrupoAbiertoId] = useState<string | null>(null);
@@ -65,15 +74,27 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
   const cargar = useCallback(async () => {
     setCargando(true);
     try {
-      const [gRes, empRows] = await Promise.all([
+      const [gRes, empRows, payCos, grpsAp] = await Promise.all([
         cargarGruposQrComida(),
-        selectAllRows('employees', 'id, first_name, last_name, cedula, cargo, department, status').catch(() => []),
+        selectAllRows('employees', 'id, first_name, last_name, cedula, cargo, department, status, payroll_company_id').catch(() => []),
+        selectAllRows('payroll_companies', 'id, name').catch(() => []),
+        leerGruposApartados().catch(() => DEFAULT_GRUPOS_APARTADOS),
       ]);
+      const payMap = new Map<string, string>();
+      (payCos as any[]).forEach((p) => {
+        if (p?.id && p?.name) payMap.set(String(p.id), String(p.name));
+      });
       setGrupos(gRes.grupos);
       setMiembros(gRes.miembros);
       setSinTabla(gRes.sinTabla);
       setErrorTabla(gRes.errorDetalle ?? null);
-      setEmpleados(empRows as EmpleadoGrupoQr[]);
+      setGruposApartados(grpsAp);
+      setEmpleados(
+        (empRows as any[]).map((e) => ({
+          ...e,
+          payroll_company_name: e.payroll_company_id ? (payMap.get(String(e.payroll_company_id)) ?? null) : null,
+        })) as EmpleadoGrupoQr[],
+      );
     } catch (e: any) {
       setAviso(`❌ No se pudieron cargar los QR grupales: ${e?.message ?? 'revisa la conexión'}`);
     } finally {
@@ -109,6 +130,19 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
       .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
   }, [empleadosActivos]);
 
+  const apartesUnicos = useMemo(() => {
+    const conteo = new Map<string, number>();
+    empleadosActivos.forEach((e) => {
+      const gid = grupoApartado(e.payroll_company_name ?? null, e.cargo ?? null, e.department ?? null, gruposApartados);
+      if (gid) conteo.set(gid, (conteo.get(gid) ?? 0) + 1);
+    });
+    return gruposApartados.map((g) => ({
+      id: g.id,
+      label: g.label.toUpperCase(),
+      count: conteo.get(g.id) ?? 0,
+    }));
+  }, [empleadosActivos, gruposApartados]);
+
   const filtrarOpciones = (lista: { nombre: string; count: number }[], texto: string) => {
     const q = normalizarTextoQrGrupo(texto);
     const filtradas = q ? lista.filter((x) => normalizarTextoQrGrupo(x.nombre).includes(q)) : lista;
@@ -117,13 +151,15 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
 
   const crear = async () => {
     setAviso(null);
-    const err = validarGrupoQr({ nombre, modo, filtroValor }, grupos);
+    const modoDb: ModoGrupoQr = modo === 'auto_aparte' ? 'auto_depto' : modo;
+    const valorDb = modo === 'manual' ? null : (modo === 'auto_aparte' ? (filtroValor ? codificarFiltroAparte(filtroValor) : '') : filtroValor);
+    const err = validarGrupoQr({ nombre, modo: modoDb, filtroValor: valorDb }, grupos);
     if (err) { setAviso(`❌ ${err}`); return; }
     setOcupado(true);
     const res = await crearGrupoQrComida({
       nombre,
-      modo,
-      filtroValor: modo === 'manual' ? null : filtroValor,
+      modo: modoDb,
+      filtroValor: valorDb,
       usuarioId,
       usuarioNombre,
     });
@@ -150,19 +186,27 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
     if (editGrupoId === g.id) { setEditGrupoId(null); return; }
     setEditGrupoId(g.id);
     setEditNombre(g.nombre);
-    setEditModo(g.modo);
-    setEditFiltroValor(g.filtro_valor ?? '');
+    if (esGrupoPorAparte(g.modo, g.filtro_valor)) {
+      setEditModo('auto_aparte');
+      setEditFiltroValor(extraerIdAparteDeFiltro(g.filtro_valor) ?? '');
+      setEditBusqAparte('');
+    } else {
+      setEditModo(g.modo);
+      setEditFiltroValor(g.filtro_valor ?? '');
+    }
   };
 
   const guardarEdicionGrupo = async (g: ComidaQrGrupo) => {
     setAviso(null);
-    const err = validarGrupoQr({ nombre: editNombre, modo: editModo, filtroValor: editFiltroValor }, grupos, g.id);
+    const modoDb: ModoGrupoQr = editModo === 'auto_aparte' ? 'auto_depto' : editModo;
+    const valorDb = editModo === 'manual' ? null : (editModo === 'auto_aparte' ? (editFiltroValor ? codificarFiltroAparte(editFiltroValor) : '') : editFiltroValor);
+    const err = validarGrupoQr({ nombre: editNombre, modo: modoDb, filtroValor: valorDb }, grupos, g.id);
     if (err) { setAviso(`❌ ${err}`); return; }
     setOcupado(true);
     const res = await actualizarGrupoQrComida(g.id, {
       nombre: editNombre,
-      modo: editModo,
-      filtroValor: editModo === 'manual' ? null : editFiltroValor,
+      modo: modoDb,
+      filtroValor: valorDb,
     });
     setOcupado(false);
     if (res.error) { setAviso(`❌ ${res.error}`); return; }
@@ -360,14 +404,21 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
                 {([
                   ['auto_cargo', '🏷️ Automático por Cargo'],
                   ['auto_depto', '🗂️ Automático por Departamento'],
+                  ['auto_aparte', '📂 Pestaña Aparte (Nómina)'],
                   ['manual', '✋ Lista manual'],
                 ] as const).map(([k, lbl]) => (
                   <TouchableOpacity
                     key={k}
                     onPress={() => {
                       setModo(k);
-                      if (k === 'auto_cargo' && !filtroValor) setFiltroValor('OPERADORES DE MAQUINARIA');
+                      if (k === 'auto_cargo') setFiltroValor('OPERADORES DE MAQUINARIA');
                       if (k === 'auto_depto') setFiltroValor(deptosUnicos[0]?.nombre ?? '');
+                      if (k === 'auto_aparte') {
+                        setBusqAparte('');
+                        const first = apartesUnicos[0];
+                        setFiltroValor(first?.id ?? '');
+                        if (first && !nombre.trim()) setNombre(first.label);
+                      }
                     }}
                     style={chip(modo === k)}
                   >
@@ -404,6 +455,32 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
                 </View>
               ) : null}
 
+              {modo === 'auto_aparte' ? (
+                <View style={{ gap: 4 }}>
+                  <Text style={{ color: colors.muted, fontSize: 11 }}>Elige la pestaña «Aparte» de Nómina (se sincroniza automáticamente con Empleados)</Text>
+                  <TextInput value={busqAparte} onChangeText={setBusqAparte} placeholder="Escribe para buscar pestaña aparte (ej. Carbozulia, Nómina CDT…)" placeholderTextColor={colors.muted} style={input} />
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
+                    {apartesUnicos
+                      .filter((a) => !busqAparte.trim() || normalizarTextoQrGrupo(a.label).includes(normalizarTextoQrGrupo(busqAparte)))
+                      .map((a) => {
+                        const on = filtroValor === a.id;
+                        return (
+                          <TouchableOpacity
+                            key={a.id}
+                            onPress={() => {
+                              setFiltroValor(a.id);
+                              if (!nombre.trim()) setNombre(a.label);
+                            }}
+                            style={chip(on)}
+                          >
+                            <Text style={chipTxt(on)}>{a.label} ({a.count})</Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                  </View>
+                </View>
+              ) : null}
+
               <TouchableOpacity
                 disabled={ocupado}
                 onPress={crear}
@@ -420,7 +497,7 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
             <Text style={{ color: colors.muted, fontSize: 12 }}>Aún no hay QR grupales creados.</Text>
           ) : (
             grupos.map((g) => {
-              const integrantes = resolverIntegrantesGrupoQr(g, empleados, miembros);
+              const integrantes = resolverIntegrantesGrupoQr(g, empleados, miembros, gruposApartados);
               const excluidosIds = miembros.filter((m) => m.grupo_id === g.id && m.tipo === 'excluir').map((m) => m.employee_id);
               const abierto = grupoAbiertoId === g.id;
               const qEmp = normalizarTextoQrGrupo(busqEmp);
@@ -440,7 +517,7 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
                         👥 {g.nombre}{!g.active ? ' (INACTIVO)' : ''}
                       </Text>
                       <Text style={{ color: colors.muted, fontSize: 11 }}>
-                        {etiquetaModoGrupoQr(g.modo, g.filtro_valor)} · {integrantes.length} integrante(s) activo(s)
+                        {etiquetaModoGrupoQr(g.modo, g.filtro_valor, gruposApartados)} · {integrantes.length} integrante(s) activo(s)
                       </Text>
                     </View>
                     <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' }}>
@@ -498,6 +575,7 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
                         {([
                           ['auto_cargo', '🏷️ Por Cargo'],
                           ['auto_depto', '🗂️ Por Departamento'],
+                          ['auto_aparte', '📂 Pestaña Aparte'],
                           ['manual', '✋ Lista manual'],
                         ] as const).map(([k, lbl]) => (
                           <TouchableOpacity
@@ -506,6 +584,12 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
                               setEditModo(k);
                               if (k === 'auto_cargo' && !editFiltroValor) setEditFiltroValor('OPERADORES DE MAQUINARIA');
                               if (k === 'auto_depto' && !editFiltroValor) setEditFiltroValor(deptosUnicos[0]?.nombre ?? '');
+                              if (k === 'auto_aparte') {
+                                setEditBusqAparte('');
+                                if (!apartesUnicos.some((a) => a.id === editFiltroValor)) {
+                                  setEditFiltroValor(apartesUnicos[0]?.id ?? '');
+                                }
+                              }
                             }}
                             style={chip(editModo === k)}
                           >
@@ -536,6 +620,21 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
                                 <Text style={chipTxt(normalizarTextoQrGrupo(editFiltroValor) === normalizarTextoQrGrupo(d.nombre))}>{d.nombre} ({d.count})</Text>
                               </TouchableOpacity>
                             ))}
+                          </View>
+                        </View>
+                      ) : null}
+                      {editModo === 'auto_aparte' ? (
+                        <View style={{ gap: 4 }}>
+                          <Text style={{ color: colors.muted, fontSize: 11 }}>Elige la pestaña «Aparte» de Nómina</Text>
+                          <TextInput value={editBusqAparte} onChangeText={setEditBusqAparte} placeholder="Escribe para buscar pestaña aparte…" placeholderTextColor={colors.muted} style={input} />
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
+                            {apartesUnicos
+                              .filter((a) => !editBusqAparte.trim() || normalizarTextoQrGrupo(a.label).includes(normalizarTextoQrGrupo(editBusqAparte)))
+                              .map((a) => (
+                                <TouchableOpacity key={a.id} onPress={() => setEditFiltroValor(a.id)} style={chip(editFiltroValor === a.id)}>
+                                  <Text style={chipTxt(editFiltroValor === a.id)}>{a.label} ({a.count})</Text>
+                                </TouchableOpacity>
+                              ))}
                           </View>
                         </View>
                       ) : null}

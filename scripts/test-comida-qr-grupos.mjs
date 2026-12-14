@@ -5,15 +5,38 @@ import path from 'node:path';
 import vm from 'node:vm';
 import ts from 'typescript';
 
+const tsCache = new Map();
 function loadTs(relPath) {
   const full = path.resolve(relPath);
+  if (tsCache.has(full)) return tsCache.get(full);
   const src = fs.readFileSync(full, 'utf8');
   const out = ts.transpileModule(src, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
     fileName: full,
   }).outputText;
   const mod = { exports: {} };
-  vm.runInNewContext(out, { module: mod, exports: mod.exports, console, Intl, Map, Set, Number, Math, String, Array, Object, Boolean });
+  const localRequire = (spec) => {
+    const target = path.resolve(path.dirname(full), spec);
+    const tsPath = target.endsWith('.ts') ? target : `${target}.ts`;
+    return loadTs(tsPath);
+  };
+  vm.runInNewContext(out, {
+    module: mod,
+    exports: mod.exports,
+    require: localRequire,
+    console,
+    Intl,
+    Map,
+    Set,
+    Number,
+    Math,
+    String,
+    Array,
+    Object,
+    Boolean,
+    RegExp,
+  });
+  tsCache.set(full, mod.exports);
   return mod.exports;
 }
 
@@ -97,6 +120,28 @@ const cocSrc = fs.readFileSync(path.resolve('src/screens/CocinaScreen.tsx'), 'ut
 check('ScanQrScreen exporta parseComidaGrupoId', /export function parseComidaGrupoId/.test(scanSrc));
 check('CocinaScreen integra parseComidaGrupoId y ComidaQrGrupoDespachoModal',
   /parseComidaGrupoId/.test(cocSrc) && /ComidaQrGrupoDespachoModal/.test(cocSrc));
+
+// 8. Modo Pestaña Aparte (Nómina)
+const gruposAp = [
+  { id: 'carbozulia', label: 'Carbozulia', color: '#7C3AED', tipo: 'empresa', valor: 'carbozul', builtin: true },
+  { id: 'seguridad', label: 'Seguridad', color: '#0891B2', tipo: 'cargo', valor: 'SEGURIDAD', builtin: true },
+  { id: 'nomina_cdt', label: 'NOMINA CDT', color: '#0F766E', tipo: 'empresa', valor: 'NOMINA CDT' },
+];
+const empsAp = [
+  { id: 'a1', first_name: 'Juan', last_name: 'CDT', status: 'activo', payroll_company_name: 'NOMINA CDT', cargo: 'OBRERO' },
+  { id: 'a2', first_name: 'Maria', last_name: 'Carbo', status: 'activo', payroll_company_name: 'CARBOZULIA C.A.', cargo: 'ANALISTA' },
+  { id: 'a3', first_name: 'Pedro', last_name: 'Inactivo', status: 'inactivo', payroll_company_name: 'NOMINA CDT', cargo: 'OBRERO' },
+];
+const grpAp = { id: 'gap1', nombre: 'Nómina CDT', modo: 'auto_depto', filtro_valor: Q.codificarFiltroAparte('nomina_cdt'), active: true };
+const intsAp = Q.resolverIntegrantesGrupoQr(grpAp, empsAp, [], gruposAp);
+check('Modo Pestaña Aparte resuelve solo activos de esa pestaña (a1)',
+  intsAp.length === 1 && intsAp[0].id === 'a1',
+  JSON.stringify(intsAp.map((x) => x.id)),
+);
+check('etiquetaModoGrupoQr muestra Pestaña aparte (Nómina): NOMINA CDT',
+  Q.etiquetaModoGrupoQr(grpAp.modo, grpAp.filtro_valor, gruposAp) === 'Pestaña aparte (Nómina): NOMINA CDT',
+  Q.etiquetaModoGrupoQr(grpAp.modo, grpAp.filtro_valor, gruposAp),
+);
 
 console.log(`test-comida-qr-grupos: ${ok} ok, ${fail} fail`);
 if (fail > 0) process.exit(1);
