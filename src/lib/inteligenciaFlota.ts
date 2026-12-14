@@ -19,6 +19,7 @@ import type {
   ServicioRecord,
   TipoGastoServicio,
 } from '../types/database';
+import { esCompraDirectaAnulada } from './comprasDirectas';
 import {
   detectarEquipoEnTextoLibre,
   detectarSistemaYTipoGasto,
@@ -432,7 +433,7 @@ export function consolidarEventosFlota(
 
   // ── 3. COMPRAS DIRECTAS (CD-####) ───────────────────────────────────────────
   for (const cd of directPurchases) {
-    if (!cd) continue;
+    if (!cd || esCompraDirectaAnulada(cd)) continue;
     const ctaVinc =
       cuentasPorPagar.find(
         (c) =>

@@ -1,4 +1,4 @@
-import type { DirectPurchase, PurchaseLine } from '../types/database';
+import type { DirectPurchase, PurchaseLine, RequirementLine } from '../types/database';
 
 export interface FotoProductoData {
   url: string;
@@ -124,10 +124,19 @@ export function empaquetarNotaConFotoProducto(
 export function limpiarNotaFotoProducto(nota?: string | null): string {
   if (!nota) return '';
   return nota
+    .replace(/\[\[HISTORIAL_COMPRA:[\s\S]*?:FIN_HISTORIAL\]\]/gi, '')
     .replace(/\[FOTO PRODUCTO:[^\]]+\]/gi, '')
     .replace(/\[CONDICIONES_PAGO:[^\]]*\]/gi, '')
     .replace(/\[CONTADO_META:[^\]]*\]/gi, '')
+    .replace(/\[CONTADO_ANULADA:[^\]]*\]/gi, '')
+    .replace(/\[CONTADO_ITEMS_BACKUP:[\s\S]*?:FIN_ITEMS_BACKUP\]/gi, '')
     .replace(/\[RECIBO_PAGO:[^\]]+\]/gi, '')
+    .replace(/\[FACTURA_CUENTA:[^\]]+\]/gi, '')
+    .replace(/\[SIN_FACTURA_JUSTIFICADA:[^\]]+\]/gi, '')
+    .replace(/\[APROBACION_CXP:[^\]]+\]/gi, '')
+    .replace(/\[REVISION_CONTADO_CXP:[^\]]+\]/gi, '')
+    .replace(/\[EMPRESA_ID:[^\]]+\]/gi, '')
+    .replace(/\[IVA_CUENTA:[^\]]+\]/gi, '')
     .trim();
 }
 
@@ -543,5 +552,167 @@ export function construirPayloadContadoDesdeRequerimiento(
     vehicle_id: req.vehicle_id ?? null,
     meta,
   };
+}
+
+// ── ⛔ ANULACIÓN AUDITABLE (SIN DELETE) Y ESTADO DE LIQUIDACIÓN DE CONTADO ───
+
+export interface ContadoAnuladaInfo {
+  anulada: true;
+  por: string;
+  fecha: string;
+  motivo: string;
+  montoOriginalUsd: number;
+  itemsOriginales: PurchaseLine[];
+}
+
+export function inyectarAnulacionContadoEnNota(
+  notaActual: string | null | undefined,
+  info: Omit<ContadoAnuladaInfo, 'anulada'> | null,
+): string | null {
+  const limpia = String(notaActual ?? '')
+    .replace(/\[CONTADO_ANULADA:[^\]]*\]/gi, '')
+    .replace(/\[CONTADO_ITEMS_BACKUP:[\s\S]*?:FIN_ITEMS_BACKUP\]/gi, '')
+    .trim();
+  if (!info) return limpia || null;
+
+  const por = cleanMetaField(info.por) || 'USUARIO';
+  const fecha = cleanMetaField(info.fecha) || new Date().toISOString();
+  const motivo = cleanMetaField(info.motivo) || 'ANULADA';
+  const monto = Math.round((Number(info.montoOriginalUsd) || 0) * 100) / 100;
+  const tag = `[CONTADO_ANULADA: Por: ${por} | Fecha: ${fecha} | Motivo: ${motivo} | MontoOriginal: ${monto}]`;
+  let backupTag = '';
+  if (Array.isArray(info.itemsOriginales) && info.itemsOriginales.length > 0) {
+    try {
+      backupTag = `[CONTADO_ITEMS_BACKUP:${encodeURIComponent(JSON.stringify(info.itemsOriginales))}:FIN_ITEMS_BACKUP]`;
+    } catch {
+      backupTag = '';
+    }
+  }
+  return [limpia, tag, backupTag].filter(Boolean).join('\n');
+}
+
+export function extraerAnulacionContado(nota?: string | null): ContadoAnuladaInfo | null {
+  if (!nota) return null;
+  const s = String(nota);
+  const m = s.match(/\[CONTADO_ANULADA:\s*([^\]]*)\]/i);
+  if (!m || !m[1]) return null;
+  const kv: Record<string, string> = {};
+  for (const par of m[1].split('|')) {
+    const idx = par.indexOf(':');
+    if (idx <= 0) continue;
+    kv[par.slice(0, idx).trim().toLowerCase()] = par.slice(idx + 1).trim();
+  }
+  let itemsOriginales: PurchaseLine[] = [];
+  const mb = s.match(/\[CONTADO_ITEMS_BACKUP:([\s\S]*?):FIN_ITEMS_BACKUP\]/i);
+  if (mb && mb[1]) {
+    try {
+      const parsed = JSON.parse(decodeURIComponent(mb[1].trim()));
+      if (Array.isArray(parsed)) itemsOriginales = parsed;
+    } catch {
+      itemsOriginales = [];
+    }
+  }
+  return {
+    anulada: true,
+    por: kv['por'] || 'Usuario',
+    fecha: kv['fecha'] || '',
+    motivo: kv['motivo'] || 'Anulada',
+    montoOriginalUsd: Number(kv['montooriginal']) || 0,
+    itemsOriginales,
+  };
+}
+
+export function esCompraDirectaAnulada(
+  c?: Pick<DirectPurchase, 'note'> | null,
+  ctaEspejo?: { estado?: string | null } | null,
+): boolean {
+  if (!c) return false;
+  if (extraerAnulacionContado(c.note)) return true;
+  if (ctaEspejo?.estado === 'anulada') return true;
+  return false;
+}
+
+export type SituacionPagoContado = 'pendiente' | 'abonada' | 'pagada' | 'anulada';
+
+export interface EstadoLiquidacionContado {
+  situacion: SituacionPagoContado;
+  totalUsd: number;
+  abonadoUsd: number;
+  saldoUsd: number;
+  tieneCuentaEspejo: boolean;
+}
+
+/**
+ * Resuelve el estado real de pago de una Compra de Contado / Urgente cruzándola
+ * con su cuenta espejo en `cuentas` (`[COMPRA_DIRECTA_ID:<id>]`) y sus `cuenta_abonos`.
+ * Si es una compra histórica sin cuenta espejo, se considera pagada de contado ($0 saldo).
+ */
+export function resolverEstadoLiquidacionContado(
+  compra: Pick<DirectPurchase, 'total' | 'note'>,
+  cuentaEspejo?: { estado?: string | null; monto?: number | null } | null,
+  abonos?: readonly { monto?: number | null }[] | null,
+): EstadoLiquidacionContado {
+  const r2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+  const infoAnul = extraerAnulacionContado(compra.note);
+  if (infoAnul || cuentaEspejo?.estado === 'anulada') {
+    const montoOrig = infoAnul?.montoOriginalUsd || r2(Number(compra.total) || Number(cuentaEspejo?.monto) || 0);
+    return {
+      situacion: 'anulada',
+      totalUsd: montoOrig,
+      abonadoUsd: 0,
+      saldoUsd: 0,
+      tieneCuentaEspejo: Boolean(cuentaEspejo),
+    };
+  }
+
+  const totalUsd = r2(Number(cuentaEspejo?.monto) > 0 ? Number(cuentaEspejo?.monto) : Number(compra.total) || 0);
+  if (!cuentaEspejo) {
+    return {
+      situacion: 'pagada',
+      totalUsd,
+      abonadoUsd: totalUsd,
+      saldoUsd: 0,
+      tieneCuentaEspejo: false,
+    };
+  }
+
+  const sumaAbonos = r2((abonos || []).reduce((s, a) => s + (Number(a?.monto) || 0), 0));
+  if (cuentaEspejo.estado === 'pagada' || (totalUsd > 0 && sumaAbonos >= totalUsd - 0.005)) {
+    return {
+      situacion: 'pagada',
+      totalUsd,
+      abonadoUsd: sumaAbonos > 0 ? Math.min(totalUsd, sumaAbonos) : totalUsd,
+      saldoUsd: 0,
+      tieneCuentaEspejo: true,
+    };
+  }
+
+  const saldoUsd = Math.max(0, r2(totalUsd - sumaAbonos));
+  return {
+    situacion: sumaAbonos > 0.005 ? 'abonada' : 'pendiente',
+    totalUsd,
+    abonadoUsd: sumaAbonos,
+    saldoUsd,
+    tieneCuentaEspejo: true,
+  };
+}
+
+/**
+ * Convierte `PurchaseLine[]` al formato `RequirementLine[]` esperado por `calcularDiffItemsCompra`
+ * para reutilizar exactamente el mismo motor de auditoría de modificación de ítems de Por Pagar.
+ */
+export function purchaseLinesARequirementLines(items?: readonly PurchaseLine[] | null): RequirementLine[] {
+  return (items || [])
+    .filter((l) => l && String(l.description || '').trim() && (Number(l.qty) || 0) > 0)
+    .map((l) => ({
+      product_id: l.item_id ?? null,
+      name: String(l.description || '').trim().toUpperCase(),
+      qty: Number(l.qty) || 0,
+      unit: String(l.unit || 'UND').trim().toUpperCase(),
+      price_usd: Number(l.price) || 0,
+      est_price: Number(l.price) || 0,
+      currency: l.currency || 'USD',
+      exento: Boolean(l.exento),
+    }));
 }
 

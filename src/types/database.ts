@@ -2169,6 +2169,7 @@ export interface Cuenta {
   fecha_vencimiento: string | null; // date — sin ella la cuenta nunca vence
   estado: CuentaEstado;
   nota: string | null;
+  plan_pago?: unknown | null;
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -2185,6 +2186,7 @@ export interface CuentaAbono {
   metodo: string | null;          // efectivo / transferencia / cheque…
   referencia: string | null;
   nota: string | null;
+  parte_id?: string | null;
   created_by: string | null;
   created_at: string;
 }

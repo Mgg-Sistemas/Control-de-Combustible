@@ -129,8 +129,10 @@ export const COLUMNAS_REQUERIMIENTOS: readonly ColumnaKanbanDef[] = [
 ];
 
 export const COLUMNAS_DIRECTAS: readonly ColumnaKanbanDef[] = [
+  { id: 'pendiente_pago', titulo: 'Pendientes / Abonadas', icono: '⏳', tono: 'info' },
   { id: 'por_revision', titulo: 'Pagadas · Por revisión', icono: '🔎', tono: 'warning' },
   { id: 'revisada', titulo: 'Revisadas', icono: '✅', tono: 'success' },
+  { id: 'anulada', titulo: 'Anuladas', icono: '⛔', tono: 'neutral' },
 ];
 
 export const COLUMNAS_POR_PAGAR: readonly ColumnaKanbanDef[] = [

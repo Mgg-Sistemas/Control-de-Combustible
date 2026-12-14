@@ -33,6 +33,7 @@ import { resolverEmpresaDeCuenta } from '../lib/cuentasEmpresa';
 import { montosBsCuenta, tasaDeNotaCuenta } from '../lib/cuentasBs';
 import { esEntregaDirecta, tieneReciboPagoReq } from '../lib/requerimientoFlujo';
 import { extraerResponsableCompras } from '../lib/comprasRolesYTiempo';
+import { esCompraDirectaAnulada } from '../lib/comprasDirectas';
 import type { Company, Supplier, Machinery, PurchaseOrder } from '../types/database';
 
 interface Props {
@@ -196,10 +197,13 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
 
         const resultado: CompraParaReporte[] = [];
         const reqIdsProcesados = new Set<string>();
+        const cdIdsProcesados = new Set<string>();
 
         // ── 1. Procesar Cuentas por Pagar (Compras oficiales de SOS) ────────
         if (ambito !== 'directas' && ambito !== 'requerimientos') {
           for (const c of cuentas) {
+            const mCd = String(c.nota || '').match(/\[COMPRA_DIRECTA_ID:([^\]]+)\]/i);
+            if (mCd && mCd[1]) cdIdsProcesados.add(mCd[1].trim());
             const reqVinc = c.inventory_requirement_id ? reqMap.get(c.inventory_requirement_id) : null;
             // Si el requerimiento vinculado está rechazado o anulado, descartar esta cuenta del reporte
             if (reqVinc && (reqVinc.status === 'rechazado' || reqVinc.status === 'anulado' || reqVinc.status === 'cancelado')) {
@@ -363,6 +367,7 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
         // ── 3. Procesar Compras Directas (Caja Chica / Contado) ─────────────
         if (ambito !== 'cuentas' && ambito !== 'requerimientos') {
           for (const cd of directPurchases) {
+            if (esCompraDirectaAnulada(cd) || cdIdsProcesados.has(cd.id)) continue;
             const sup = cd.supplier_id ? supMap.get(cd.supplier_id) : null;
             const empresaMatched = companies.find((co) => co.id === cd.company_id);
 

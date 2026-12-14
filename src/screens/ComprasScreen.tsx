@@ -35,10 +35,15 @@ import {
   inyectarAprobacionCxpEnNota,
   extraerRevisionContadoCxp,
   inyectarRevisionContadoCxpEnNota,
+  extraerFacturaCuenta,
   inyectarFacturaEnCuentaNota,
   extraerReciboPagoCuenta,
   inyectarReciboPagoEnNota,
 } from '../lib/cuentasPago';
+import {
+  extraerSinFacturaJustificada,
+  aplicarSinFacturaJustificadaEnNota,
+} from '../lib/cuentasFactura';
 import { fmtFechaAprobacionLegible, inyectarEmpresaEnNota } from '../lib/cuentasEmpresa';
 import { exportPdf } from '../lib/pdf';
 import { FIRMA_CHELY_INFO, requerimientoHtml, resolverFirmanteCompra } from '../lib/requerimiento';
@@ -80,9 +85,20 @@ import {
   calcularResumenCompraContado,
   calcularDeltasSalidaInmediataContado,
   construirMotivoSalidaContado,
+  esCompraDirectaAnulada,
+  extraerAnulacionContado,
+  resolverEstadoLiquidacionContado,
+  purchaseLinesARequirementLines,
 } from '../lib/comprasDirectas';
+import {
+  anexarEventoHistorial,
+  preservarHistorialYEnvioEnTexto,
+  calcularDiffItemsCompra,
+  resumirCambiosCabeceraCompra,
+  type EntradaEventoHistorialCompra,
+} from '../lib/comprasHistorico';
 import { PRIORIDAD_COMPRA_INFO, esPrioridadCompra, colorPrioridad } from '../lib/prioridadCompra';
-import { Supplier, PurchaseRequest, PurchaseOrder, PurchaseLine, Company, InventoryLevel, HoseService, Encargado, HoseEmpresa, DirectPurchase, InventoryRequirement, Machinery, Vehicle, Cuenta } from '../types/database';
+import { Supplier, PurchaseRequest, PurchaseOrder, PurchaseLine, Company, InventoryLevel, HoseService, Encargado, HoseEmpresa, DirectPurchase, InventoryRequirement, Machinery, Vehicle, Cuenta, CuentaAbono } from '../types/database';
 import { generalCompanies } from '../lib/companies';
 import { spacing, radius } from '../theme';
 import { useTheme } from '../theme/ThemeContext';
@@ -93,6 +109,7 @@ import { ComprasViewToggle, useComprasVista } from '../components/compras/Compra
 import { ComprasListaTable } from '../components/compras/ComprasListaTable';
 import { ComprasKanbanBoard } from '../components/compras/ComprasKanbanBoard';
 import { ComprasDetalleModal } from '../components/compras/ComprasDetalleModal';
+import { CompraContadoAccionesBlock } from '../components/compras/CompraContadoAccionesBlock';
 import { AreaDepartmentPicker, SupplierListPicker } from '../components/SelectoresComprasList';
 import { construirCatalogoAreas } from '../lib/selectoresCompras';
 import { OrdenVistaItem, construirFilasLista, construirColumnasKanban } from '../lib/comprasVista';
@@ -1339,9 +1356,10 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   const toast = useToast();
   const { data: compras, loading, refetch } = useTable<DirectPurchase>('direct_purchases', { orderBy: 'created_at', ascending: false, realtimeFrom: 'direct_purchases' });
   const { data: cuentasDirectas, refetch: refetchCuentasDirectas } = useTable<Cuenta>('cuentas', { orderBy: 'created_at', ascending: false });
+  const { data: abonosDirectas, refetch: refetchAbonosDirectas } = useTable<CuentaAbono>('cuenta_abonos', { orderBy: 'fecha', ascending: false });
   const { data: companies } = useTable<Company>('companies', { orderBy: 'name' });
   const { data: suppliers, refetch: refetchSuppliers } = useTable<Supplier>('suppliers', { orderBy: 'name' });
-  const { data: catalog } = useTable<InventoryLevel>('inventory_levels', { orderBy: 'name' });
+  const { data: catalog, refetch: refetchCatalog } = useTable<InventoryLevel>('inventory_levels', { orderBy: 'name' });
   const { data: machinery } = useTable<Machinery>('machinery', { orderBy: 'code' });
   const { data: vehicles } = useTable<Vehicle>('vehicles', { orderBy: 'plate' });
   const companyName = (id: string | null) => (id ? companies.find((c) => c.id === id)?.name ?? 'Empresa' : 'Sin empresa');
@@ -1351,6 +1369,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   const [editingId, setEditingId] = useState<string | null>(null); // null = nueva; id = editando una ya cargada
   const [modoVista, setModoVista] = useComprasVista('directas', session?.user?.id, ['actual', 'kanban', 'lista']);
   const [qDirectas, setQDirectas] = useState('');
+  const [cdFiltroEstado, setCdFiltroEstado] = useState<'activas' | 'pendientes' | 'pagadas' | 'anuladas' | 'todas'>('activas');
   // 🏢 Filtro por Empresa (una o varias) para las compras de contado / urgentes.
   const [cdEmpresaSel, setCdEmpresaSel] = useState<string[]>([]);
   const [cdEmpresasOpen, setCdEmpresasOpen] = useState(false);
@@ -1361,6 +1380,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   const cdEmpresaCounts = useMemo(() => {
     const mapa = new Map<string, number>();
     for (const c of compras) {
+      if (cdFiltroEstado !== 'anuladas' && cdFiltroEstado !== 'todas' && esCompraDirectaAnulada(c)) continue;
       const k = c.company_id || '__sin_empresa__';
       mapa.set(k, (mapa.get(k) || 0) + 1);
     }
@@ -1371,7 +1391,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         count,
       }))
       .sort((a, b) => cmpText(a.name, b.name));
-  }, [compras, companies]);
+  }, [compras, companies, cdFiltroEstado]);
   const [detalleDirectaId, setDetalleDirectaId] = useState<string | null>(null);
   const [formKey, setFormKey] = useState(0); // remonta el editor de renglones en cada apertura (limpia texto a medio escribir)
   const [company, setCompany] = useState('');
@@ -1406,6 +1426,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
 
   const [subiendoItemIndex, setSubiendoItemIndex] = useState<number | null>(null);
   const [enviarARevisionChely, setEnviarARevisionChely] = useState(true);
+  const [cdEstadoPagoInicial, setCdEstadoPagoInicial] = useState<'pagada' | 'pendiente'>('pagada');
   const [cdAutorizado, setCdAutorizado] = useState<PersonaElegida>(SIN_PERSONA);
   const [cdPagadoPor, setCdPagadoPor] = useState<PersonaElegida>(SIN_PERSONA);
   const [cdFrente, setCdFrente] = useState('');
@@ -1515,8 +1536,24 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     return (
       cuentasDirectas.find(
         (cta) => cta.tipo === 'por_pagar' && cta.estado !== 'anulada' && String(cta.nota || '').includes(tag),
-      ) || null
+      ) ||
+      cuentasDirectas.find(
+        (cta) => cta.tipo === 'por_pagar' && String(cta.nota || '').includes(tag),
+      ) ||
+      null
     );
+  };
+
+  const abonosDeCuentaDirecta = (ctaId?: string | null): CuentaAbono[] => {
+    if (!ctaId) return [];
+    return abonosDirectas.filter((a) => a.cuenta_id === ctaId);
+  };
+
+  const refrescarTodoDirectas = () => {
+    refetch();
+    refetchCuentasDirectas();
+    refetchAbonosDirectas();
+    refetchCatalog();
   };
 
   const resetForm = () => {
@@ -1524,7 +1561,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setCategory('repuestos'); setCdDestino(null); setCdMachineryId(null); setCdVehicleId(null); setCdPickOpen(false); setCdBusqEq('');
     setCondicionesPago(''); setNote(''); setItems([{ description: '', qty: 1, unit: '', price: 0 }]);
     setAlicuota(String(IVA_POR_DEFECTO)); setFactura(null); setFotoProducto(null); setSubiendoItemIndex(null);
-    setEnviarARevisionChely(true);
+    setEnviarARevisionChely(true); setCdEstadoPagoInicial('pagada');
     setCdAutorizado(SIN_PERSONA); setCdPagadoPor(SIN_PERSONA); setCdFrente('');
     setCdMoneda('USD'); setCdTasaTexto(tasaBcv ? String(tasaBcv) : '');
     setCdSalidaInmediata(false); setCdSalidaTouched(false);
@@ -1554,7 +1591,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setCondicionesPago(''); setNote('');
     setItems([{ description: '', qty: 1, unit: '', price: 0 }]); setAlicuota(String(IVA_POR_DEFECTO));
     setFactura(null); setFotoProducto(null); setSubiendoItemIndex(null);
-    setEnviarARevisionChely(true);
+    setEnviarARevisionChely(true); setCdEstadoPagoInicial('pagada');
     setCdAutorizado(SIN_PERSONA); setCdPagadoPor(SIN_PERSONA); setCdFrente('');
     setCdMoneda('USD'); setCdTasaTexto(tasaBcv ? String(tasaBcv) : '');
     setCdSalidaInmediata(false); setCdSalidaTouched(false);
@@ -1609,7 +1646,8 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setFactura(c.factura_url ? { url: c.factura_url, kind: (c.factura_type as 'image' | 'pdf') ?? 'image', name: c.factura_name ?? 'factura' } : null);
     setFotoProducto(extraerFotoProducto(c));
     setSubiendoItemIndex(null);
-    setEnviarARevisionChely(Boolean(ctaPrev));
+    setCdEstadoPagoInicial(ctaPrev?.estado === 'pendiente' ? 'pendiente' : 'pagada');
+    setEnviarARevisionChely(ctaPrev ? true : true);
     setFormKey((k) => k + 1); setOpen(true);
   };
 
@@ -1780,25 +1818,104 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
       tasaBcv: tasaEfectivaCd > 0 ? tasaEfectivaCd : null,
       salidaInmediata: cdSalidaInmediata,
     };
+    const compraAnterior = editingId ? compras.find((x) => x.id === editingId) ?? null : null;
+    const ctaAnterior = editingId ? buscarCuentaEspejoDirecta(editingId) : null;
+    const reciboPrevEdicion = compraAnterior
+      ? extraerReciboPagoCuenta({ nota: compraAnterior.note }) || (ctaAnterior ? extraerReciboPagoCuenta(ctaAnterior) : null)
+      : null;
+    const facPrevEdicion = compraAnterior
+      ? extraerFacturaCuenta({ nota: compraAnterior.note }) || (ctaAnterior ? extraerFacturaCuenta(ctaAnterior) : null)
+      : null;
+    const sinFacPrevEdicion = compraAnterior
+      ? extraerSinFacturaJustificada(compraAnterior.note) || (ctaAnterior ? extraerSinFacturaJustificada(ctaAnterior.nota) : null)
+      : null;
     const reciboContadoObj =
       comprobantePago?.url || cdRefPago.trim()
         ? {
+            ...(reciboPrevEdicion && comprobantePago?.url && reciboPrevEdicion.url === comprobantePago.url
+              ? reciboPrevEdicion
+              : {}),
             url: comprobantePago?.url ?? null,
             tipo: comprobantePago?.kind ?? ('image' as const),
             nombre: comprobantePago?.name ?? 'Comprobante de pago',
-            fecha: hoyMetaYmd,
+            fecha: reciboPrevEdicion?.fecha || hoyMetaYmd,
             referencia: cdRefPago.trim().toUpperCase() || null,
-            subidoPor: autorActual,
-            subidoAt: ahoraMetaIso,
+            subidoPor: reciboPrevEdicion?.subidoPor || autorActual,
+            subidoAt: reciboPrevEdicion?.subidoAt || ahoraMetaIso,
           }
         : null;
+    const totalCalculado = Math.round((linesTotal(clean) + ivaDe(clean, alic)) * 100) / 100;
     const notaConFoto = empaquetarNotaConFotoProducto(note.trim().toUpperCase(), fotoDefinitiva);
     let notaGuardar = inyectarCondicionesPagoEnNota(notaConFoto, condicionesPago.trim().toUpperCase());
     notaGuardar = inyectarContadoMetaEnNota(notaGuardar, metaContado);
     notaGuardar = inyectarReciboPagoEnNota(notaGuardar, reciboContadoObj);
+    if (factura?.url) {
+      if (facPrevEdicion && compraAnterior?.factura_url === factura.url) {
+        notaGuardar = inyectarFacturaEnCuentaNota(notaGuardar, facPrevEdicion) || notaGuardar;
+      }
+    } else if (sinFacPrevEdicion) {
+      notaGuardar = aplicarSinFacturaJustificadaEnNota(notaGuardar, sinFacPrevEdicion);
+    }
+    if (compraAnterior || ctaAnterior) {
+      notaGuardar = preservarHistorialYEnvioEnTexto(compraAnterior?.note || ctaAnterior?.nota, notaGuardar) || notaGuardar;
+    }
+    const eventosHistorialGuardar: EntradaEventoHistorialCompra[] = [];
+    if (!editingId) {
+      eventosHistorialGuardar.push({
+        tipo: 'req_creado',
+        fecha: ahoraMetaIso,
+        usuarioNombre: autorActual,
+        usuarioId: session?.user?.id ?? null,
+        origen: 'por_pagar',
+        titulo: '⚡ Compra de contado / urgente registrada',
+        detalle: `Compra de contado / urgente registrada (${clean.length} ítem(s) · ${usd(totalCalculado)} · ${cdEstadoPagoInicial === 'pendiente' ? 'Pendiente por pagar' : 'Pagada'})`,
+        montoDespuesUsd: totalCalculado,
+      });
+    } else if (compraAnterior) {
+      const diffItemsEd = calcularDiffItemsCompra(
+        purchaseLinesARequirementLines(compraAnterior.items),
+        purchaseLinesARequirementLines(clean),
+      );
+      if (diffItemsEd.hayCambios) {
+        eventosHistorialGuardar.push({
+          tipo: 'items_modificados',
+          fecha: ahoraMetaIso,
+          usuarioNombre: autorActual,
+          usuarioId: session?.user?.id ?? null,
+          origen: 'por_pagar',
+          titulo: `✏️ Ítems modificados (${compraAnterior.code || 'Contado'})`,
+          detalle: diffItemsEd.resumenTexto,
+          montoAntesUsd: Number(compraAnterior.total) || 0,
+          montoDespuesUsd: totalCalculado,
+          cambiosItems: diffItemsEd.cambiosItems,
+        });
+      }
+      const cambiosCab = resumirCambiosCabeceraCompra([
+        { etiqueta: 'Empresa', antes: companyName(compraAnterior.company_id), despues: companyName(company) },
+        { etiqueta: 'Proveedor', antes: supplierName(compraAnterior.supplier_id), despues: supplierName(supplier) },
+        { etiqueta: 'Total', antes: usd(compraAnterior.total), despues: usd(totalCalculado) },
+        { etiqueta: 'Nota', antes: limpiarNotaFotoProducto(compraAnterior.note), despues: note.trim().toUpperCase() },
+      ]);
+      if (cambiosCab.length > 0) {
+        eventosHistorialGuardar.push({
+          tipo: 'solicitud_editada',
+          fecha: ahoraMetaIso,
+          usuarioNombre: autorActual,
+          usuarioId: session?.user?.id ?? null,
+          origen: 'por_pagar',
+          titulo: `✏️ Datos editados (${compraAnterior.code || 'Contado'})`,
+          detalle: `Datos editados: ${cambiosCab.join(' · ')}`,
+          montoAntesUsd: Number(compraAnterior.total) || 0,
+          montoDespuesUsd: totalCalculado,
+        });
+      }
+    }
+    for (const ev of eventosHistorialGuardar) {
+      notaGuardar = anexarEventoHistorial(notaGuardar, ev);
+    }
     const payload = {
       company_id: company, supplier_id: supplier, category,
-      items: clean, total: Math.round((linesTotal(clean) + ivaDe(clean, alic)) * 100) / 100,
+      items: clean, total: totalCalculado,
       alicuota_iva: alic,
       factura_url: factura?.url ?? null, factura_type: factura?.kind ?? null, factura_name: factura?.name ?? null,
       // Sin foto_producto_url / foto_producto_name: direct_purchases NO tiene esas columnas y
@@ -1908,16 +2025,17 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
       avisoSalidaInv = `La compra se guardó, pero no se pudo registrar la salida inmediata: ${invSyncErr?.message || invSyncErr}`;
     }
 
-    // 🔎 Sincronización con «Pagadas — Por revisión de Chely» (saldo $0.00, estado pagada):
-    // Registra la compra de contado con su factura, comprobante, Bs y responsables en `cuentas` sin generar deuda pendiente.
+    // 🔎 Sincronización con Cuentas por Pagar (`Pagadas — Por revisión de Chely` o `Pendiente urgente`):
+    // Registra la compra de contado/urgente con su factura, comprobante, Bs y responsables en `cuentas`.
     let avisoSyncCxp: string | null = null;
-    if (enviarARevisionChely && supplier && payload.total > 0) {
+    const existenteCtaPrevia = buscarCuentaEspejoDirecta(savedCd.id);
+    if ((enviarARevisionChely || cdEstadoPagoInicial === 'pendiente' || Boolean(existenteCtaPrevia)) && supplier && payload.total > 0) {
       try {
         const ahoraSync = ahoraMetaIso;
         const hoySync = hoyMetaYmd;
         const autorCd = autorActual;
         const compSel = companies.find((co) => co.id === company);
-        const existenteCta = buscarCuentaEspejoDirecta(savedCd.id);
+        const existenteCta = existenteCtaPrevia && existenteCtaPrevia.estado !== 'anulada' ? existenteCtaPrevia : null;
         const apPrevia = existenteCta ? extraerAprobacionCxp(existenteCta.nota) : null;
         const revPrevio = existenteCta ? extraerRevisionContadoCxp(existenteCta.nota) : null;
         const yaRevisada = apPrevia?.estado === 'aprobado' || revPrevio?.estado === 'revisado' || Boolean(puedeAprobarPagos);
@@ -1930,16 +2048,22 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         const condContado = !condBase ? 'CONTADO' : norm(condBase).includes('contado') ? condBase : `CONTADO · ${condBase}`;
         notaCta = inyectarCondicionesPagoEnNota(notaCta, condContado) || notaCta;
         if (factura?.url) {
-          notaCta = inyectarFacturaEnCuentaNota(notaCta, {
-            numero: savedCd.code || 'CONTADO',
-            empresa: supplierName(supplier),
-            fecha: hoySync,
-            url: factura.url,
-            tipo: factura.kind,
-            nombre: factura.name || 'Factura compra de contado',
-            subidaPor: autorCd,
-            subidaAt: ahoraSync,
-          }) || notaCta;
+          if (facPrevEdicion && compraAnterior?.factura_url === factura.url) {
+            notaCta = inyectarFacturaEnCuentaNota(notaCta, facPrevEdicion) || notaCta;
+          } else {
+            notaCta = inyectarFacturaEnCuentaNota(notaCta, {
+              numero: savedCd.code || 'CONTADO',
+              empresa: supplierName(supplier),
+              fecha: hoySync,
+              url: factura.url,
+              tipo: factura.kind,
+              nombre: factura.name || 'Factura compra de contado',
+              subidaPor: autorCd,
+              subidaAt: ahoraSync,
+            }) || notaCta;
+          }
+        } else if (sinFacPrevEdicion) {
+          notaCta = aplicarSinFacturaJustificadaEnNota(notaCta, sinFacPrevEdicion);
         }
         if (reciboContadoObj) {
           notaCta = inyectarReciboPagoEnNota(notaCta, reciboContadoObj) || notaCta;
@@ -1967,7 +2091,14 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                 fecha: ahoraSync,
               },
         ) || notaCta;
+        if (existenteCta || compraAnterior) {
+          notaCta = preservarHistorialYEnvioEnTexto(existenteCta?.nota || compraAnterior?.note, notaCta) || notaCta;
+        }
+        for (const ev of eventosHistorialGuardar) {
+          notaCta = anexarEventoHistorial(notaCta, ev);
+        }
 
+        const esPagadaInicial = cdEstadoPagoInicial === 'pagada';
         const destinoConcepto = [equipoDestinoLbl, metaContado.frente ? `Frente ${metaContado.frente}` : ''].filter(Boolean).join(' · ');
         const resumenConcepto = `Compra de contado ${savedCd.code ? `(${savedCd.code}) ` : ''}· ${clean.map((l) => `${l.qty} ${l.unit || ''} ${l.description}`.trim()).join(', ')}${destinoConcepto ? ` para ${destinoConcepto}` : ''}`.slice(0, 480);
         const filaCxpContado: Record<string, any> = {
@@ -1983,17 +2114,17 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           nota: notaCta,
           machinery_id: payload.machinery_id,
           vehicle_id: payload.vehicle_id,
-          estado: 'pagada',
-          settled_by: session?.user?.id ?? null,
-          settled_at: existenteCta?.settled_at || ahoraSync,
+          estado: esPagadaInicial ? 'pagada' : 'pendiente',
+          settled_by: esPagadaInicial ? (session?.user?.id ?? null) : null,
+          settled_at: esPagadaInicial ? (existenteCta?.settled_at || ahoraSync) : null,
         };
         const resCta = existenteCta
           ? await supabase.from('cuentas').update({ ...filaCxpContado, updated_at: ahoraSync }).eq('id', existenteCta.id).select('id')
           : await supabase.from('cuentas').insert({ ...filaCxpContado, created_by: session?.user?.id ?? null }).select('id');
         if (resCta.error) {
-          avisoSyncCxp = `No se pudo sincronizar con la bandeja de revisión en Por Pagar: ${resCta.error.message}`;
+          avisoSyncCxp = `No se pudo sincronizar con Por Pagar: ${resCta.error.message}`;
         } else if (!resCta.data || resCta.data.length === 0) {
-          avisoSyncCxp = 'Tu usuario no tiene permiso de escritura en Cuentas por Pagar para enviarla a la bandeja de revisión.';
+          avisoSyncCxp = 'Tu usuario no tiene permiso de escritura en Cuentas por Pagar para sincronizar esta compra.';
         } else {
           invalidateTableCache('cuentas');
           refetchCuentasDirectas();
@@ -2040,9 +2171,15 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   };
 
   const verFactura = (c: DirectPurchase) => {
-    if (!c.factura_url) return;
-    if (Platform.OS === 'web') { setDetalleDirectaId(null); setPreview(c); return; }
-    Linking.openURL(c.factura_url);
+    const ctaVinc = buscarCuentaEspejoDirecta(c.id);
+    const urlFac = c.factura_url || ctaVinc?.factura_url || null;
+    if (!urlFac) return;
+    if (Platform.OS === 'web') {
+      setDetalleDirectaId(null);
+      setPreview({ ...c, factura_url: urlFac, factura_type: c.factura_type || (urlFac.toLowerCase().includes('.pdf') ? 'pdf' : 'image') });
+      return;
+    }
+    Linking.openURL(urlFac);
   };
 
   const verComprobanteCompra = (c: DirectPurchase) => {
@@ -2060,9 +2197,13 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   const exportarPdfCompraDirecta = async (c: DirectPurchase) => {
     try {
       const ctaVinc = buscarCuentaEspejoDirecta(c.id);
+      const abonosPdf = abonosDeCuentaDirecta(ctaVinc?.id);
+      const estPdf = resolverEstadoLiquidacionContado(c, ctaVinc, abonosPdf);
+      const esAnulPdf = estPdf.situacion === 'anulada';
+      const infoAnulPdf = extraerAnulacionContado(c.note) || (ctaVinc ? extraerAnulacionContado(ctaVinc.nota) : null);
       const apCta = ctaVinc ? extraerAprobacionCxp(ctaVinc.nota) : null;
       const revCta = ctaVinc ? extraerRevisionContadoCxp(ctaVinc.nota) : null;
-      const estaAprobada = apCta?.estado === 'aprobado' || revCta?.estado === 'revisado';
+      const estaAprobada = !esAnulPdf && (apCta?.estado === 'aprobado' || revCta?.estado === 'revisado');
       const porNombre = String(apCta?.aprobadoPor || revCta?.revisadoPor || '').trim();
       const firmanteCxp = estaAprobada ? (resolverFirmanteCompra(porNombre) ?? FIRMA_CHELY_INFO) : null;
       const metaPdf = extraerContadoMeta(c.note) || (ctaVinc ? extraerContadoMeta(ctaVinc.nota) : null);
@@ -2075,7 +2216,17 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         : vehObj
           ? `Vehículo · ${etiquetaVehiculoConPlaca(vehObj)}`
           : null;
+      const statusPdf = esAnulPdf
+        ? `ANULADA${infoAnulPdf?.motivo ? ` (${infoAnulPdf.motivo})` : ''}`
+        : estPdf.situacion === 'abonada'
+          ? `Abonada (Abonado ${usd(estPdf.abonadoUsd)} · Saldo ${usd(estPdf.saldoUsd)})`
+          : estPdf.situacion === 'pendiente'
+            ? `Pendiente por pagar (Saldo ${usd(estPdf.saldoUsd)})`
+            : estaAprobada
+              ? 'Pagada (Contado · Revisada)'
+              : 'Pagada (Contado · Por revisión)';
       const obsExtra = [
+        esAnulPdf && infoAnulPdf?.motivo ? `ANULADA: ${infoAnulPdf.motivo} (por ${infoAnulPdf.por})` : '',
         metaPdf?.pagadoPor ? `Pagado por: ${metaPdf.pagadoPor}` : '',
         recPdf?.referencia ? `Ref. pago: ${recPdf.referencia}` : '',
         metaPdf?.moneda === 'VES' && metaPdf?.totalBs
@@ -2090,6 +2241,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
       const d = new Date(String(c.created_at || new Date().toISOString()));
       const p2 = (n: number) => String(n).padStart(2, '0');
       const fechaDmy = Number.isNaN(d.getTime()) ? '' : `${p2(d.getDate())}/${p2(d.getMonth() + 1)}/${d.getFullYear()}`;
+      const renglonesPdf = (c.items && c.items.length > 0) ? c.items : (infoAnulPdf?.itemsOriginales || []);
       const html = requerimientoHtml({
         code: c.code || 'CONTADO',
         fecha: fechaDmy,
@@ -2102,7 +2254,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         solicitante: metaPdf?.pagadoPor ? `Pagó: ${metaPdf.pagadoPor}` : null,
         destino: destinoTxt,
         area: metaPdf?.frente ?? null,
-        statusLabel: estaAprobada ? 'Pagada (Contado · Revisada)' : 'Pagada (Contado · Por revisión)',
+        statusLabel: statusPdf,
         rate: metaPdf?.tasaBcv ?? tasaBcv ?? null,
         ivaAlicuota: Number(c.alicuota_iva) || 0,
         approved: estaAprobada,
@@ -2111,7 +2263,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           ? (resolverFirmanteCompra(porNombre) ? porNombre : (porNombre ? `${porNombre} · JESÚS LOZADA` : 'JESÚS LOZADA'))
           : null,
         aprobadoFecha: estaAprobada ? fmtFechaAprobacionLegible(apCta?.fecha || revCta?.fecha) : null,
-        items: (c.items || []).map((it) => ({
+        items: renglonesPdf.map((it) => ({
           name: it.description,
           unit: it.unit || 'und',
           qty: Number(it.qty) || 0,
@@ -2310,9 +2462,11 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         const comprasPorEmpresa = cdEmpresaSel.length === 0
           ? compras
           : compras.filter((c) => cdEmpresaSel.includes(c.company_id || '__sin_empresa__'));
-        const comprasFiltradas = nq
+        const comprasPorTexto = nq
           ? comprasPorEmpresa.filter((c) => {
               const eqTxt = etiquetaEquipoCd(c) || '';
+              const infoAnul = extraerAnulacionContado(c.note);
+              const itemsBusq = (c.items && c.items.length > 0) ? c.items : (infoAnul?.itemsOriginales || []);
               const hay = [
                 c.code,
                 companyName(c.company_id),
@@ -2320,38 +2474,135 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                 catInfo(c.category).label,
                 eqTxt,
                 c.note,
-                ...(c.items || []).map((l) => l.description),
+                ...itemsBusq.map((l) => l.description),
               ].filter(Boolean).join(' ');
               return norm(hay).includes(nq);
             })
           : comprasPorEmpresa;
+
+        const estadoDeCompraCd = (c: DirectPurchase) => {
+          const cta = buscarCuentaEspejoDirecta(c.id);
+          return resolverEstadoLiquidacionContado(c, cta, abonosDeCuentaDirecta(cta?.id));
+        };
+
+        const conteosEstadoCd = {
+          activas: 0,
+          pendientes: 0,
+          pagadas: 0,
+          anuladas: 0,
+          todas: comprasPorTexto.length,
+        };
+        for (const c of comprasPorTexto) {
+          const st = estadoDeCompraCd(c);
+          if (st.situacion === 'anulada') {
+            conteosEstadoCd.anuladas += 1;
+          } else {
+            conteosEstadoCd.activas += 1;
+            if (st.situacion === 'pagada') conteosEstadoCd.pagadas += 1;
+            else conteosEstadoCd.pendientes += 1;
+          }
+        }
+
+        const comprasFiltradas = comprasPorTexto.filter((c) => {
+          const st = estadoDeCompraCd(c);
+          if (cdFiltroEstado === 'todas') return true;
+          if (cdFiltroEstado === 'anuladas') return st.situacion === 'anulada';
+          if (st.situacion === 'anulada') return false;
+          if (cdFiltroEstado === 'pendientes') return st.situacion === 'pendiente' || st.situacion === 'abonada';
+          if (cdFiltroEstado === 'pagadas') return st.situacion === 'pagada';
+          return true;
+        });
+
+        const chipsEstadoCd: { id: typeof cdFiltroEstado; label: string; count: number }[] = [
+          { id: 'activas', label: '⚡ Activas', count: conteosEstadoCd.activas },
+          { id: 'pendientes', label: '⏳ Pendientes / Abonadas', count: conteosEstadoCd.pendientes },
+          { id: 'pagadas', label: '✅ Pagadas', count: conteosEstadoCd.pagadas },
+          { id: 'anuladas', label: '⛔ Anuladas', count: conteosEstadoCd.anuladas },
+          { id: 'todas', label: '📋 Todas', count: conteosEstadoCd.todas },
+        ];
+
+        const barraChipsEstado = (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.sm }}>
+            {chipsEstadoCd.map((ch) => {
+              const on = cdFiltroEstado === ch.id;
+              return (
+                <TouchableOpacity
+                  key={ch.id}
+                  onPress={() => setCdFiltroEstado(ch.id)}
+                  style={{
+                    borderRadius: radius.pill,
+                    borderWidth: 1,
+                    borderColor: on ? colors.brand : colors.border,
+                    backgroundColor: on ? colors.brand : colors.surface,
+                    paddingHorizontal: spacing.sm,
+                    paddingVertical: 5,
+                  }}
+                >
+                  <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 11.5 }}>
+                    {ch.label} ({ch.count})
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        );
 
         const renderTarjetaDirecta = (c: DirectPurchase, forzarExpandida = false) => {
           const condPago = extraerCondicionesPago(c.note);
           const notaLimpia = limpiarNotaFotoProducto(c.note);
           const fotoObj = extraerFotoProducto(c);
           const ctaEspejo = buscarCuentaEspejoDirecta(c.id);
+          const abonosCard = abonosDeCuentaDirecta(ctaEspejo?.id);
+          const estLiq = resolverEstadoLiquidacionContado(c, ctaEspejo, abonosCard);
+          const esAnulada = estLiq.situacion === 'anulada';
+          const infoAnulCard = extraerAnulacionContado(c.note) || (ctaEspejo ? extraerAnulacionContado(ctaEspejo.nota) : null);
+          const renglonesCard = (c.items && c.items.length > 0) ? c.items : (infoAnulCard?.itemsOriginales || []);
           const metaCard = extraerContadoMeta(c.note) || (ctaEspejo ? extraerContadoMeta(ctaEspejo.nota) : null);
           const reciboCard = extraerReciboPagoCuenta({ nota: c.note }) || (ctaEspejo ? extraerReciboPagoCuenta(ctaEspejo) : null);
+          const facMetaCard = extraerFacturaCuenta({ nota: c.note }) || (ctaEspejo ? extraerFacturaCuenta(ctaEspejo) : null);
+          const sinFacCard = extraerSinFacturaJustificada(c.note) || (ctaEspejo ? extraerSinFacturaJustificada(ctaEspejo.nota) : null);
+          const tieneFacturaCard = Boolean(c.factura_url || ctaEspejo?.factura_url || facMetaCard?.url || (facMetaCard?.archivos && facMetaCard.archivos.length > 0));
           const equipoTxt = etiquetaEquipoCd(c);
           const apEspejo = ctaEspejo ? extraerAprobacionCxp(ctaEspejo.nota) : null;
           const revEspejo = ctaEspejo ? extraerRevisionContadoCxp(ctaEspejo.nota) : null;
           const revisadaChely = apEspejo?.estado === 'aprobado' || revEspejo?.estado === 'revisado';
+          const montoMostrar = esAnulada && infoAnulCard?.montoOriginalUsd ? infoAnulCard.montoOriginalUsd : estLiq.totalUsd;
           const bsMostrar =
             metaCard?.moneda === 'VES' && (Number(metaCard.totalBs) || 0) > 0
               ? Number(metaCard.totalBs) || 0
               : tasaBcv
-                ? bsFromUsd(Number(c.total) || 0, tasaBcv)
+                ? bsFromUsd(Number(montoMostrar) || 0, tasaBcv)
                 : 0;
           return (
             <ExpandableCard
               key={c.id}
               defaultOpen={forzarExpandida}
               summary={
-                  <View>
+                  <View style={{ opacity: esAnulada ? 0.82 : 1 }}>
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.xs, flexWrap: 'wrap' }}>
-                      <Text style={{ fontWeight: '800', fontSize: 15, color: colors.brandText, flex: 1 }} numberOfLines={1}>⚡ {c.code}</Text>
-                      {ctaEspejo ? (
+                      <Text
+                        style={{
+                          fontWeight: '800',
+                          fontSize: 15,
+                          color: esAnulada ? colors.danger : colors.brandText,
+                          textDecorationLine: esAnulada ? 'line-through' : 'none',
+                          flex: 1,
+                        }}
+                        numberOfLines={1}
+                      >
+                        ⚡ {c.code}
+                      </Text>
+                      {esAnulada ? (
+                        <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: radius.pill, backgroundColor: colors.dangerSoftBg, borderWidth: 1, borderColor: colors.dangerSoftBorder }}>
+                          <Text style={{ color: colors.dangerSoftText, fontSize: 10.5, fontWeight: '900' }}>⛔ ANULADA</Text>
+                        </View>
+                      ) : estLiq.situacion === 'pendiente' || estLiq.situacion === 'abonada' ? (
+                        <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: radius.pill, backgroundColor: estLiq.situacion === 'abonada' ? colors.infoSoftBg : colors.warningSoftBg, borderWidth: 1, borderColor: estLiq.situacion === 'abonada' ? colors.infoSoftBorder : colors.warningSoftBorder }}>
+                          <Text style={{ color: estLiq.situacion === 'abonada' ? colors.infoSoftText : colors.warningSoftText, fontSize: 10.5, fontWeight: '900' }}>
+                            {estLiq.situacion === 'abonada' ? `💵 Abonada · Saldo ${usd(estLiq.saldoUsd)}` : `⏳ Pendiente · Saldo ${usd(estLiq.saldoUsd)}`}
+                          </Text>
+                        </View>
+                      ) : ctaEspejo ? (
                         <View
                           style={{
                             paddingHorizontal: 8,
@@ -2366,9 +2617,13 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                             {revisadaChely ? `✅ Revisada por ${aprobadoresLabel}` : `🔎 Por revisión de ${aprobadoresLabel}`}
                           </Text>
                         </View>
-                      ) : null}
+                      ) : (
+                        <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: radius.pill, backgroundColor: colors.successSoftBg, borderWidth: 1, borderColor: colors.successSoftBorder }}>
+                          <Text style={{ color: colors.successSoftText, fontSize: 10.5, fontWeight: '900' }}>✅ Pagada</Text>
+                        </View>
+                      )}
                       <View style={{ alignItems: 'flex-end' }}>
-                        <Text style={{ color: colors.brandText, fontSize: 14, fontWeight: '800', fontVariant: ['tabular-nums'] as any }}>{usd(c.total)}</Text>
+                        <Text style={{ color: esAnulada ? colors.muted : colors.brandText, fontSize: 14, fontWeight: '800', textDecorationLine: esAnulada ? 'line-through' : 'none', fontVariant: ['tabular-nums'] as any }}>{usd(montoMostrar)}</Text>
                         {bsMostrar > 0 ? (
                           <Text style={{ color: metaCard?.moneda === 'VES' ? colors.text : colors.muted, fontSize: 11, fontWeight: '800', fontVariant: ['tabular-nums'] as any }}>
                             {metaCard?.moneda === 'VES' ? '' : '≈ '}{fmtBs(bsMostrar)}
@@ -2377,14 +2632,14 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                       </View>
                     </View>
                     {(() => {
-                      const totalFotos = (c.items || []).filter((l) => Boolean(l.image_url)).length;
+                      const totalFotos = renglonesCard.filter((l) => Boolean(l.image_url)).length;
                       return (
                         <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>
-                          {catInfo(c.category).icon} {catInfo(c.category).label} · {(c.items || []).length} renglón(es) · 🏭 {supplierName(c.supplier_id)}{totalFotos > 0 ? ` · 📷 ${totalFotos} con foto` : fotoObj ? ' · 📷 Con foto' : ''}
+                          {catInfo(c.category).icon} {catInfo(c.category).label} · {renglonesCard.length} renglón(es) · 🏭 {supplierName(c.supplier_id)}{totalFotos > 0 ? ` · 📷 ${totalFotos} con foto` : fotoObj ? ' · 📷 Con foto' : ''}
                         </Text>
                       );
                     })()}
-                    {(equipoTxt || metaCard?.frente || metaCard?.autorizadoPor || metaCard?.pagadoPor || reciboCard?.url || c.factura_url) ? (
+                    {(equipoTxt || metaCard?.frente || metaCard?.autorizadoPor || metaCard?.pagadoPor || reciboCard?.url || tieneFacturaCard || sinFacCard) ? (
                       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 5 }}>
                         {equipoTxt ? (
                           <Text style={{ color: colors.brandText, fontSize: 11.5, fontWeight: '800' }}>🚜 {equipoTxt}</Text>
@@ -2404,16 +2659,31 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                             <Text style={{ fontWeight: '800' }}>{metaCard.pagadoPor}</Text>
                           </Text>
                         ) : null}
-                        {c.factura_url ? (
+                        {tieneFacturaCard ? (
                           <View style={{ backgroundColor: colors.successSoftBg, borderWidth: 1, borderColor: colors.successSoftBorder, borderRadius: radius.pill, paddingHorizontal: 7, paddingVertical: 1 }}>
-                            <Text style={{ color: colors.successSoftText, fontSize: 10, fontWeight: '800' }}>🧾 Factura</Text>
+                            <Text style={{ color: colors.successSoftText, fontSize: 10, fontWeight: '800' }}>
+                              🧾 Factura{facMetaCard?.archivos && facMetaCard.archivos.length > 1 ? ` (${facMetaCard.archivos.length})` : ''}
+                            </Text>
+                          </View>
+                        ) : sinFacCard ? (
+                          <View style={{ backgroundColor: colors.warningSoftBg, borderWidth: 1, borderColor: colors.warningSoftBorder, borderRadius: radius.pill, paddingHorizontal: 7, paddingVertical: 1 }}>
+                            <Text style={{ color: colors.warningSoftText, fontSize: 10, fontWeight: '800' }}>🚫 Sin factura justificada</Text>
                           </View>
                         ) : null}
-                        {reciboCard?.url ? (
+                        {reciboCard?.url || (reciboCard?.archivos && reciboCard.archivos.length > 0) ? (
                           <View style={{ backgroundColor: colors.infoSoftBg, borderWidth: 1, borderColor: colors.infoSoftBorder, borderRadius: radius.pill, paddingHorizontal: 7, paddingVertical: 1 }}>
-                            <Text style={{ color: colors.infoSoftText, fontSize: 10, fontWeight: '800' }}>💳 Comprobante</Text>
+                            <Text style={{ color: colors.infoSoftText, fontSize: 10, fontWeight: '800' }}>
+                              💳 Comprobante{reciboCard?.archivos && reciboCard.archivos.length > 1 ? ` (${reciboCard.archivos.length})` : ''}
+                            </Text>
                           </View>
                         ) : null}
+                      </View>
+                    ) : null}
+                    {esAnulada && infoAnulCard?.motivo ? (
+                      <View style={{ marginTop: 5, paddingHorizontal: 8, paddingVertical: 4, borderRadius: radius.sm, backgroundColor: colors.dangerSoftBg, borderLeftWidth: 3, borderLeftColor: colors.danger }}>
+                        <Text style={{ color: colors.dangerSoftText, fontSize: 11.5, fontWeight: '800' }}>
+                          ⛔ Motivo de anulación: {infoAnulCard.motivo}
+                        </Text>
                       </View>
                     ) : null}
                     {condPago || notaLimpia ? (
@@ -2436,7 +2706,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                 }
                 detail={
                   <>
-                    {(c.items || []).map((l, i) => {
+                    {renglonesCard.map((l, i) => {
                       const subUsdL = (Number(l.qty) || 0) * (Number(l.price) || 0);
                       const subBsL =
                         l.currency === 'VES' && ((Number(l.total_bs) || 0) > 0 || (Number(l.price_bs) || 0) > 0)
@@ -2450,9 +2720,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                                 <Image source={{ uri: l.image_url }} style={{ width: 32, height: 32, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.brand }} resizeMode="cover" />
                               </TouchableOpacity>
                             ) : null}
-                            <Text style={{ color: colors.muted, fontSize: 12, flex: 1 }}>
-                              {i + 1}. {l.qty} {l.unit || ''} {l.description} — {subBsL > 0 ? `${fmtBs(subBsL)} (${usd(subUsdL)})` : usd(subUsdL)}{l.exento ? ' · EXENTO DE IVA' : ''}
-                            </Text>
+                            <Text style={{ flex: 1, color: colors.muted, fontSize: 12 }}>{i + 1}. {l.qty} {l.unit || ''} {l.description} — {subBsL > 0 ? `${fmtBs(subBsL)} (${usd(subUsdL)})` : usd(subUsdL)}{l.exento ? ' · EXENTO DE IVA' : ''}</Text>
                           </View>
                           {l.image_url ? (
                             <TouchableOpacity
@@ -2467,7 +2735,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                     })}
                     {(Number(c.alicuota_iva) || 0) > 0 ? (
                       <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>
-                        Subtotal {usd(linesTotal(c.items || []))} · IVA ({Number(c.alicuota_iva)}%) {usd(Math.max(0, Math.round(((Number(c.total) || 0) - linesTotal(c.items || [])) * 100) / 100))} = {usd(c.total)}
+                        Subtotal {usd(linesTotal(renglonesCard))} · IVA ({Number(c.alicuota_iva)}%) {usd(Math.max(0, Math.round(((Number(montoMostrar) || 0) - linesTotal(renglonesCard)) * 100) / 100))} = {usd(montoMostrar)}
                       </Text>
                     ) : null}
                     {metaCard?.moneda === 'VES' && metaCard?.totalBs ? (
@@ -2498,38 +2766,36 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                         </View>
                       </View>
                     ) : null}
-                    <Text style={{ color: colors.success, fontSize: 12, fontWeight: '700', marginTop: 4 }}>
-                      {metaCard?.salidaInmediata
-                        ? '⚡ Entró y salió del inventario (consumido directo en equipo / frente · no queda en estante)'
-                        : '📦 Cargada al stock disponible del inventario'}
+                    <Text style={{ color: esAnulada ? colors.danger : colors.success, fontSize: 12, fontWeight: '700', marginTop: 4 }}>
+                      {esAnulada
+                        ? '⛔ Inventario y cuenta revertidos en 0 por anulación (sin borrar el registro histórico)'
+                        : metaCard?.salidaInmediata
+                          ? '⚡ Entró y salió del inventario (consumido directo en equipo / frente · no queda en estante)'
+                          : '📦 Cargada al stock disponible del inventario'}
                     </Text>
-                    <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: spacing.sm, flexWrap: 'wrap' }}>
-                      {c.factura_url ? (
-                        <TouchableOpacity onPress={() => verFactura(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
-                          <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>📎 Ver factura{c.factura_type === 'pdf' ? ' (PDF)' : ''}</Text>
-                        </TouchableOpacity>
-                      ) : (
-                        <Text style={{ color: colors.muted, fontSize: 12, alignSelf: 'center' }}>Sin factura adjunta.</Text>
-                      )}
-                      {reciboCard?.url ? (
-                        <TouchableOpacity onPress={() => verComprobanteCompra(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
-                          <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>💳 Ver comprobante{reciboCard.tipo === 'pdf' ? ' (PDF)' : ''}</Text>
-                        </TouchableOpacity>
-                      ) : null}
-                      {fotoObj?.url ? (
-                        <TouchableOpacity onPress={() => setPreviewFoto({ url: fotoObj.url, title: `Foto · ${c.code || 'Compra'}` })} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
-                          <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>📷 Ver foto objeto</Text>
-                        </TouchableOpacity>
-                      ) : null}
-                      <TouchableOpacity onPress={() => void exportarPdfCompraDirecta(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
-                        <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>📄 PDF Compra{revisadaChely ? ' (Firmado)' : ''}</Text>
-                      </TouchableOpacity>
-                      {canWrite ? (
-                        <TouchableOpacity onPress={() => abrirEditar(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.accent, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
-                          <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>✏️ Editar</Text>
-                        </TouchableOpacity>
-                      ) : null}
-                    </View>
+
+                    {/* ⚡ Bloque homologado de acciones de Por Pagar (Plan de pago, Histórico, Soportes, Ítems, Recibo, Mensaje/PDF, Abonos, Pagada y Anular) */}
+                    <CompraContadoAccionesBlock
+                      compra={c}
+                      cuentaEspejo={ctaEspejo}
+                      abonosCuenta={abonosCard}
+                      canWrite={canWrite}
+                      puedeAprobarPagos={Boolean(puedeAprobarPagos)}
+                      aprobadoresLabel={aprobadoresLabel}
+                      tasaBcv={tasaBcv}
+                      companies={companies}
+                      suppliers={suppliers}
+                      catalog={catalog}
+                      machinery={machinery}
+                      vehicles={vehicles}
+                      onVerFactura={() => verFactura(c)}
+                      onVerComprobante={() => verComprobanteCompra(c)}
+                      onVerFotoObjeto={fotoObj?.url ? () => setPreviewFoto({ url: fotoObj.url, title: `Foto · ${c.code || 'Compra'}` }) : undefined}
+                      tieneFotoObjeto={Boolean(fotoObj?.url)}
+                      onExportarPdfCompra={() => void exportarPdfCompraDirecta(c)}
+                      onAbrirEditar={() => abrirEditar(c)}
+                      onRefrescarTodo={refrescarTodoDirectas}
+                    />
                   </>
                 }
               />
@@ -2539,10 +2805,13 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         if (loading) return <Loading />;
         if (comprasFiltradas.length === 0) {
           return (
-            <EmptyState
-              title="Sin compras de contado / urgentes"
-              subtitle={qDirectas ? 'Ninguna compra de contado coincide con tu búsqueda.' : 'Registra aquí compras urgentes o de contado ya pagadas para auditarlas en «🔎 Pagadas — Por revisión».'}
-            />
+            <>
+              {barraChipsEstado}
+              <EmptyState
+                title="Sin compras de contado / urgentes"
+                subtitle={qDirectas || cdFiltroEstado !== 'activas' ? 'Ninguna compra coincide con el filtro o búsqueda actual.' : 'Registra aquí compras urgentes o de contado para sincronizarlas con Inventario y Por Pagar.'}
+              />
+            </>
           );
         }
 
@@ -2552,29 +2821,67 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           const metaV = extraerContadoMeta(c.note);
           const eqV = etiquetaEquipoCd(c);
           const ctaV = buscarCuentaEspejoDirecta(c.id);
+          const abonosV = abonosDeCuentaDirecta(ctaV?.id);
+          const estV = resolverEstadoLiquidacionContado(c, ctaV, abonosV);
+          const infoAnulV = extraerAnulacionContado(c.note);
+          const renglonesV = (c.items && c.items.length > 0) ? c.items : (infoAnulV?.itemsOriginales || []);
           const revisadaV = ctaV
             ? extraerAprobacionCxp(ctaV.nota)?.estado === 'aprobado' || extraerRevisionContadoCxp(ctaV.nota)?.estado === 'revisado'
             : false;
+          const esAnulV = estV.situacion === 'anulada';
+          const esPendV = estV.situacion === 'pendiente' || estV.situacion === 'abonada';
+          const estadoCodigo = esAnulV
+            ? 'anulada'
+            : esPendV
+              ? estV.situacion
+              : revisadaV
+                ? 'revisada'
+                : 'por_revision';
+          const estadoLabel = esAnulV
+            ? '⛔ Anulada'
+            : estV.situacion === 'abonada'
+              ? `💵 Abonada (Saldo ${usd(estV.saldoUsd)})`
+              : estV.situacion === 'pendiente'
+                ? '⏳ Pendiente pago'
+                : revisadaV
+                  ? '✅ Revisada'
+                  : '🔎 Por revisión';
+          const estadoTono = esAnulV
+            ? 'danger'
+            : estV.situacion === 'abonada'
+              ? 'info'
+              : estV.situacion === 'pendiente'
+                ? 'warning'
+                : revisadaV
+                  ? 'success'
+                  : 'warning';
+          const columnaId = esAnulV
+            ? 'anulada'
+            : esPendV
+              ? 'pendiente_pago'
+              : revisadaV
+                ? 'revisada'
+                : 'por_revision';
           return {
             id: c.id,
             origen: 'directas',
             codigo: c.code || 'CD',
-            titulo: c.items?.[0]?.description || catInfo(c.category).label,
+            titulo: renglonesV[0]?.description || catInfo(c.category).label,
             empresaNombre: companyName(c.company_id),
             solicitanteNombre: metaV?.pagadoPor || metaV?.autorizadoPor || '',
             proveedorNombre: supplierName(c.supplier_id),
             maquinariaTexto: [eqV, metaV?.frente].filter(Boolean).join(' · ') || null,
-            itemsCount: c.items?.length || 0,
-            estadoCodigo: revisadaV ? 'revisada' : 'por_revision',
-            estadoLabel: revisadaV ? '✅ Revisada' : '🔎 Por revisión',
-            estadoTono: revisadaV ? 'success' : 'warning',
-            columnaId: revisadaV ? 'revisada' : 'por_revision',
-            montoUsd: Number(c.total) || 0,
-            saldoUsd: 0,
+            itemsCount: renglonesV.length,
+            estadoCodigo,
+            estadoLabel,
+            estadoTono,
+            columnaId,
+            montoUsd: esAnulV && infoAnulV?.montoOriginalUsd ? infoAnulV.montoOriginalUsd : estV.totalUsd,
+            saldoUsd: estV.saldoUsd,
             monedaBadge: c.factura_url ? '📎 Factura' : null,
             montoBsTexto: metaV?.moneda === 'VES' && metaV?.totalBs ? fmtBs(metaV.totalBs) : null,
             prioridad: null,
-            esUrgente: true,
+            esUrgente: !esAnulV,
             motivoUrgencia: metaV?.autorizadoPor ? `Autorizó: ${metaV.autorizadoPor}` : null,
             fechaIso,
             fechaCorta,
@@ -2586,6 +2893,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
 
         return (
           <>
+            {barraChipsEstado}
             {modoVista === 'kanban' ? (
               <ComprasKanbanBoard
                 columnas={construirColumnasKanban('directas', itemsVistaDirectas).columnas}
@@ -3102,32 +3410,77 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
               <TextInput value={note} onChangeText={setNote} autoCapitalize="sentences" placeholder="Observación…" placeholderTextColor={colors.muted} style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, color: colors.text }} />
             </Card>
             <Card>
-              <TouchableOpacity
-                onPress={() => setEnviarARevisionChely((v) => !v)}
-                activeOpacity={0.85}
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 10,
-                  padding: spacing.sm,
-                  borderRadius: radius.md,
-                  backgroundColor: enviarARevisionChely ? colors.warningSoftBg : colors.surfaceAlt,
-                  borderWidth: 1.5,
-                  borderColor: enviarARevisionChely ? colors.warningSoftBorder : colors.border,
-                }}
-              >
-                <Text style={{ fontSize: 18, color: enviarARevisionChely ? colors.warningSoftText : colors.muted }}>
-                  {enviarARevisionChely ? '☑' : '☐'}
-                </Text>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ color: enviarARevisionChely ? colors.warningSoftText : colors.text, fontWeight: '900', fontSize: 13 }}>
-                    🔎 Enviar compra de contado a «Pagadas — Por revisión de {aprobadoresLabel}» (saldo $0.00)
+              <Text style={{ color: colors.brandText, fontSize: 12.5, fontWeight: '800', marginBottom: 6 }}>
+                💵 Estado de liquidación de la compra urgente
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: spacing.sm }}>
+                <TouchableOpacity
+                  onPress={() => setCdEstadoPagoInicial('pagada')}
+                  style={{
+                    flex: 1,
+                    minWidth: 165,
+                    padding: spacing.sm,
+                    borderRadius: radius.md,
+                    borderWidth: 1.5,
+                    borderColor: cdEstadoPagoInicial === 'pagada' ? colors.successSoftBorder : colors.border,
+                    backgroundColor: cdEstadoPagoInicial === 'pagada' ? colors.successSoftBg : colors.surfaceAlt,
+                  }}
+                >
+                  <Text style={{ color: cdEstadoPagoInicial === 'pagada' ? colors.successSoftText : colors.text, fontWeight: '900', fontSize: 12.5 }}>
+                    {cdEstadoPagoInicial === 'pagada' ? '● ' : '○ '}✅ Ya pagada (contado)
                   </Text>
-                  <Text style={{ color: colors.muted, fontSize: 11.5, marginTop: 2 }}>
-                    Queda registrada como pagada de contado con su factura para que {aprobadoresLabel} pueda auditarla y marcarla como revisada sin inflar la deuda por pagar.
+                  <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>
+                    Queda en saldo $0.00 y pasa a revisión post-pago.
                   </Text>
-                </View>
-              </TouchableOpacity>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => { setCdEstadoPagoInicial('pendiente'); setEnviarARevisionChely(true); }}
+                  style={{
+                    flex: 1,
+                    minWidth: 165,
+                    padding: spacing.sm,
+                    borderRadius: radius.md,
+                    borderWidth: 1.5,
+                    borderColor: cdEstadoPagoInicial === 'pendiente' ? colors.warningSoftBorder : colors.border,
+                    backgroundColor: cdEstadoPagoInicial === 'pendiente' ? colors.warningSoftBg : colors.surfaceAlt,
+                  }}
+                >
+                  <Text style={{ color: cdEstadoPagoInicial === 'pendiente' ? colors.warningSoftText : colors.text, fontWeight: '900', fontSize: 12.5 }}>
+                    {cdEstadoPagoInicial === 'pendiente' ? '● ' : '○ '}⏳ Pendiente por pagar / Abonar
+                  </Text>
+                  <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>
+                    Habilita plan de pago, mensaje a Tesorería, abonos y marcar pagada.
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              {cdEstadoPagoInicial === 'pagada' ? (
+                <TouchableOpacity
+                  onPress={() => setEnviarARevisionChely((v) => !v)}
+                  activeOpacity={0.85}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: spacing.sm,
+                    borderRadius: radius.md,
+                    backgroundColor: enviarARevisionChely ? colors.warningSoftBg : colors.surfaceAlt,
+                    borderWidth: 1.5,
+                    borderColor: enviarARevisionChely ? colors.warningSoftBorder : colors.border,
+                  }}
+                >
+                  <Text style={{ fontSize: 18, color: enviarARevisionChely ? colors.warningSoftText : colors.muted }}>
+                    {enviarARevisionChely ? '☑' : '☐'}
+                  </Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: enviarARevisionChely ? colors.warningSoftText : colors.text, fontWeight: '900', fontSize: 13 }}>
+                      🔎 Enviar compra de contado a «Pagadas — Por revisión de {aprobadoresLabel}» (saldo $0.00)
+                    </Text>
+                    <Text style={{ color: colors.muted, fontSize: 11.5, marginTop: 2 }}>
+                      Queda registrada como pagada de contado con su factura para que {aprobadoresLabel} pueda auditarla y marcarla como revisada sin inflar la deuda por pagar.
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              ) : null}
             </Card>
             <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
               <TouchableOpacity onPress={resetForm} style={{ flex: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center' }}><Text style={{ color: colors.text, fontWeight: '700' }}>Cancelar</Text></TouchableOpacity>
