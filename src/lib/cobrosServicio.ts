@@ -96,6 +96,13 @@ export type CobroRegistrado = {
   usuario: string | null;
 };
 
+export type MaquinaServicioCobro = {
+  maquinaId: string | null;
+  code: string;
+  placa: string;
+  servicio: string;
+};
+
 export type FilaCobroServicio = {
   cuentaId: string;
   ventaId: string | null;
@@ -110,6 +117,10 @@ export type FilaCobroServicio = {
   concepto: string;
   /** «EX-012 · MANTENIMIENTO» — lo que se le hizo y a qué máquina. */
   servicios: string;
+  /** Detalle estructurado con código + placa de cada máquina atendida. */
+  maquinasDetalle: MaquinaServicioCobro[];
+  /** Nota original de la cuenta (para anexar historial al cobrar sin perder etiquetas). */
+  notaCuenta: string | null;
   /** ¿Nació de una venta de servicio puro? false = cuenta manual («otros»). */
   esServicio: boolean;
   /** Se marcó «pagada» a mano, sin abonos que la respalden (datos viejos). */
@@ -214,19 +225,63 @@ function empresaDe(
   );
   if (deTexto.id !== ID_SIN_EMPRESA) return deTexto;
 
+  // 4. Si el contacto o contraparte lleva literalmente el nombre de la empresa del catálogo.
+  const textoCliente = `${c.contraparte ?? ''} ${venta?.client_name ?? ''}`.trim();
+  if (textoCliente) {
+    const deClienteTexto = resolverEmpresaDeCuenta(
+      { concepto: textoCliente },
+      { companies: companies as any },
+    );
+    if (deClienteTexto.id !== ID_SIN_EMPRESA) return deClienteTexto;
+  }
+
   return { id: ID_SIN_EMPRESA, name: NOMBRE_SIN_EMPRESA };
 }
 
-/** «EX-012 · MANTENIMIENTO» para cada renglón de servicio, sin repetir. */
-export function serviciosDeVenta(venta: VentaCobroMin | null | undefined): string {
+/** Detalle estructurado de máquinas (código + placa) y servicios de una venta. */
+export function detalleMaquinasDeVenta(
+  venta: VentaCobroMin | null | undefined,
+  placasPorMaquina?: ReadonlyMap<string, string> | null,
+): MaquinaServicioCobro[] {
   const items = renglonesDeServicio((venta ?? null) as VentaRow | null);
+  if (!items.length) return [];
+  const vistos = new Set<string>();
+  const out: MaquinaServicioCobro[] = [];
+  for (const it of items) {
+    const maqId = it.maquina_id ? String(it.maquina_id).trim() : null;
+    const code = String(it.maquina ?? '').trim();
+    const placaCatalogo =
+      (maqId && placasPorMaquina?.get(maqId)) ||
+      (code && placasPorMaquina?.get(`code:${norm(code)}`)) ||
+      '';
+    const placa =
+      String(it.maquina_placa ?? '').trim() ||
+      String(placaCatalogo).trim() ||
+      String(it.maquina_serial ?? '').trim();
+    const servicio = String(it.name ?? '').trim();
+    const key = `${code}|${placa}|${servicio}`;
+    if (!code && !servicio) continue;
+    if (vistos.has(key)) continue;
+    vistos.add(key);
+    out.push({ maquinaId: maqId, code, placa, servicio });
+  }
+  return out;
+}
+
+/** «EX-012 · MANTENIMIENTO» para cada renglón de servicio, sin repetir. */
+export function serviciosDeVenta(
+  venta: VentaCobroMin | null | undefined,
+  placasPorMaquina?: ReadonlyMap<string, string> | null,
+): string {
+  const items = detalleMaquinasDeVenta(venta, placasPorMaquina);
   if (!items.length) return '';
   const vistos = new Set<string>();
   const partes: string[] = [];
   for (const it of items) {
-    const maquina = String(it.maquina ?? '').trim();
-    const nombre = String(it.name ?? '').trim();
-    const txt = [maquina, nombre].filter(Boolean).join(' · ');
+    const maqConPlaca = it.code
+      ? (it.placa && !norm(it.code).includes(norm(it.placa)) ? `${it.code} (${it.placa})` : it.code)
+      : '';
+    const txt = [maqConPlaca, it.servicio].filter(Boolean).join(' · ');
     if (!txt || vistos.has(txt)) continue;
     vistos.add(txt);
     partes.push(txt);
@@ -241,6 +296,8 @@ export type EntradaCobrosServicio = {
   ventas: readonly VentaCobroMin[];
   companies?: readonly EmpresaMin[];
   contactos?: readonly ContactoMin[];
+  /** Mapa opcional id o `code:<norm>` -> placa/serial del catálogo de maquinaria. */
+  placasPorMaquina?: ReadonlyMap<string, string> | null;
   /** false (por defecto) = solo servicios. true = suma también las cuentas manuales. */
   incluirOtros?: boolean;
 };
@@ -317,7 +374,9 @@ export function construirCobrosServicio(entrada: EntradaCobrosServicio): FilaCob
       fecha: dia(c.fecha_emision) || dia(venta?.sale_date),
       vencimiento: c.fecha_vencimiento ? dia(c.fecha_vencimiento) : null,
       concepto: String(c.concepto ?? '').trim(),
-      servicios: esServicio ? serviciosDeVenta(venta) : '',
+      servicios: esServicio ? serviciosDeVenta(venta, entrada.placasPorMaquina) : '',
+      maquinasDetalle: esServicio ? detalleMaquinasDeVenta(venta, entrada.placasPorMaquina) : [],
+      notaCuenta: c.nota ?? null,
       esServicio,
       pagadaAMano: c.estado === 'pagada' && abonado <= EPS,
       monto,
@@ -350,6 +409,7 @@ export type FiltrosCobros = {
 export function haystackCobro(f: FilaCobroServicio): string {
   return norm([
     f.ventaCodigo, f.documento, f.cliente, f.empresaNombre, f.concepto, f.servicios,
+    ...(f.maquinasDetalle ?? []).map((m) => `${m.code} ${m.placa} ${m.servicio}`),
     f.ultimoCobro?.referencia, f.ultimoCobro?.metodo,
   ].filter(Boolean).join(' '));
 }

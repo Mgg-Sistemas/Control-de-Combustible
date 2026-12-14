@@ -319,6 +319,42 @@ eq('pagada a mano sin abonos no revive como deuda al cierre',
 eq('pagada a mano no suma saldo al cierre',
   S.saldoAlCierre(pagadaSinAbonos, '2026-11-30'), 0);
 
+// ── 10. PLACA DE MAQUINARIA Y RESPALDO DE EMPRESA POR CONTRAPARTE (14-dic) ─
+const placasMap = new Map([
+  ['m1', 'A90BJ5R'],
+  ['code:vq-003', 'A07CW5J'],
+]);
+const filasConPlacas = base({ placasPorMaquina: placasMap });
+const c1Placas = filasConPlacas.find((f) => f.cuentaId === 'cta-1');
+ok('serviciosDeVenta incluye la placa del catálogo por id y por código',
+  c1Placas.servicios.includes('EX-012 (A90BJ5R) · MANTENIMIENTO')
+  && c1Placas.servicios.includes('VQ-003 (A07CW5J) · TRASLADO'));
+eq('maquinasDetalle conserva código + placa estructurados',
+  c1Placas.maquinasDetalle.map((m) => [m.code, m.placa]),
+  [['EX-012', 'A90BJ5R'], ['VQ-003', 'A07CW5J']]);
+ok('haystackCobro permite buscar directo por la placa de la máquina',
+  S.haystackCobro(c1Placas).includes('a90bj5r'));
+
+const filasPorContraparte = S.construirCobrosServicio({
+  cuentas: [{
+    id: 'cta-fer-nom', tipo: 'por_cobrar', company_id: null, client_id: 'cli-nada', sale_id: 'v-fer-nom',
+    contraparte: 'FERRECONSTRUCCIONES 3-G', concepto: 'Reparación hidráulica', documento: 'NE-0099',
+    monto: 240, fecha_emision: '2026-12-10', estado: 'pendiente', nota: null,
+  }],
+  abonos: [],
+  ventas: [{
+    id: 'v-fer-nom', code: 'VTA-0099', doc_number: 'NE-0099', client_id: 'cli-nada',
+    client_name: 'FERRECONSTRUCCIONES 3-G', sale_date: '2026-12-10', cuenta_id: 'cta-fer-nom', total: 240,
+    items: [{ kind: 'servicio', service_id: 's1', name: 'CAMBIO SELLOS', unit: 'SERV', qty: 1, price: 240, maquina_id: 'm1', maquina: 'PAYLOADER', maquina_placa: 'CAT-950' }],
+  }],
+  companies: COMPANIES,
+  contactos: CONTACTOS,
+});
+eq('resuelve empresa cuando el nombre de la contraparte coincide con companies',
+  filasPorContraparte[0].empresaId, 'co-fer');
+eq('usa maquina_placa congelada en el renglón de venta',
+  filasPorContraparte[0].maquinasDetalle[0].placa, 'CAT-950');
+
 // ── RESULTADO ───────────────────────────────────────────────────────────────
 console.log(`\n💵 Cobros de servicio: ${pass} bien, ${fail} mal`);
 if (fail) { console.log('\n' + failures.join('\n')); process.exit(1); }

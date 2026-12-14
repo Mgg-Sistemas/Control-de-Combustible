@@ -18,8 +18,18 @@ import { View, Text, TouchableOpacity, TextInput, ScrollView } from 'react-nativ
 import { useTheme } from '../theme/ThemeContext';
 import { spacing, radius } from '../theme';
 import { useToast } from './ToastProvider';
+import { useConfirm } from './ConfirmProvider';
 import { useAuth } from '../context/AuthContext';
 import { levelMeets } from '../lib/permissions';
+import { usePermisosAprobacion } from '../lib/permisosAprobacion';
+import { invalidateTableCache } from '../lib/tableCache';
+import { anexarEventoHistorial } from '../lib/comprasHistorico';
+import { ID_SIN_EMPRESA, NOMBRE_SIN_EMPRESA } from '../lib/cuentasEmpresa';
+import {
+  construirCobrosServicio,
+  haystackCobro,
+  type FilaCobroServicio,
+} from '../lib/cobrosServicio';
 import { Toggle } from './CubicajeTab';
 import { DateField } from './DateField';
 import { pdfDocument, exportPdf, dateRangeLabel } from '../lib/pdf';
@@ -53,6 +63,7 @@ import {
   costoPorTonelada, totalFila, pctParticipacion,
   MATERIALES_CONSOLIDADO_META, MATERIALES_CONSOLIDADO_ORDEN, clasificarMaterialViaje,
   pasaFiltroMaterialViaje, type TipoMaterialConsolidado,
+  calcularAjusteCxcConsolidado, type CuentaPorCobrarConsolidado, type ModoCxcConsolidado,
 } from '../lib/reporteConsolidado';
 import { norm } from '../lib/text';
 import { EDICION_RESUMEN_VACIA, edicionAlCambiarDeDia, type EdicionResumen, type TarjetaPropia } from '../lib/frentesReporte';
@@ -78,8 +89,14 @@ const TARJETAS_EDITABLES: { k: string; label: string }[] = [
 export function ReporteConsolidadoCard() {
   const { colors } = useTheme();
   const toast = useToast();
-  const { moduleLevel } = useAuth();
+  const confirm = useConfirm();
+  const { moduleLevel, session, fullName } = useAuth();
+  const esAprobador = usePermisosAprobacion(session?.user?.id).puedeAprobar;
   const puedeVer = levelMeets(moduleLevel('control_pagos'), 'lectura');
+  const puedeCobrarCxc =
+    levelMeets(moduleLevel('cuentas'), 'escritura') ||
+    levelMeets(moduleLevel('control_pagos'), 'escritura') ||
+    esAprobador;
 
   const hoy = caracasBusinessToday();
   const [desde, setDesde] = useState(weekStartISO(hoy));
@@ -110,10 +127,145 @@ export function ReporteConsolidadoCard() {
   const [verDetalleTurnosVivo, setVerDetalleTurnosVivo] = useState(false);
   const [propiaTitulo, setPropiaTitulo] = useState('');
   const [propiaValor, setPropiaValor] = useState('');
+  // 🧰 Cuentas por cobrar de servicios / mantenimiento por empresa en el Consolidado (14-dic-2026)
+  const [cxcServicioRows, setCxcServicioRows] = useState<FilaCobroServicio[]>([]);
+  const [cxcConOtrosRows, setCxcConOtrosRows] = useState<FilaCobroServicio[]>([]);
+  const [cxcIncluirOtros, setCxcIncluirOtros] = useState(false);
+  const [cxcVerCobradas, setCxcVerCobradas] = useState(false);
+  const [cxcBusca, setCxcBusca] = useState('');
+  const [cxcSelIds, setCxcSelIds] = useState<string[]>([]);
+  const [cxcCobrandoBusy, setCxcCobrandoBusy] = useState(false);
+  const placasCatalogoRef = useRef<Map<string, string>>(new Map());
+
+  const formatearMaquinasCxc = (f: FilaCobroServicio): string => {
+    if (f.maquinasDetalle?.length) {
+      return f.maquinasDetalle
+        .map((m) => {
+          const cod = m.code || 'SIN CÓDIGO';
+          const pl = m.placa ? `PLACA ${m.placa}` : 'SIN PLACA';
+          return `${cod} · ${pl}`;
+        })
+        .filter((v, i, arr) => arr.indexOf(v) === i)
+        .join(' / ');
+    }
+    return f.esServicio ? 'SIN MÁQUINA · SIN PLACA' : 'Cuenta general (sin máquina)';
+  };
+
+  const formatearServiciosCxc = (f: FilaCobroServicio): string => {
+    if (f.maquinasDetalle?.length) {
+      return f.maquinasDetalle
+        .map((m) => {
+          const maq = m.code ? `${m.code} (${m.placa || 'SIN PLACA'})` : '';
+          return [maq, m.servicio].filter(Boolean).join(' · ');
+        })
+        .filter(Boolean)
+        .join('; ');
+    }
+    return f.servicios || f.concepto || 'Servicio';
+  };
+
+  const recargarCxcConsolidado = async (placasPorMaquina?: ReadonlyMap<string, string>) => {
+    const mapaPlacas = placasPorMaquina ?? placasCatalogoRef.current;
+    try {
+      const [cuentasRaw, abonosRaw, ventasRaw, companiesRaw, contactosRaw, maqPlacasRaw] = await Promise.all([
+        selectAllRows(
+          'cuentas',
+          'id, tipo, company_id, client_id, sale_id, contraparte, concepto, documento, monto, fecha_emision, fecha_vencimiento, estado, nota',
+          (q: any) => q.eq('tipo', 'por_cobrar'),
+        ),
+        selectAllRows(
+          'cuenta_abonos',
+          'id, cuenta_id, monto, fecha, created_at, metodo, referencia, nota, created_by',
+        ),
+        selectAllRows(
+          'sales',
+          'id, code, doc_number, client_id, client_name, sale_date, items, total, cuenta_id',
+        ),
+        selectAllRows('companies', 'id, name'),
+        selectAllRows('contactos', 'id, company_id'),
+        selectAllRows('machinery', 'id, code, plate, serial').catch(() => [] as any[]),
+      ]);
+      const mapaCompleto = new Map<string, string>(mapaPlacas);
+      for (const m of maqPlacasRaw as any[]) {
+        const pl = String(m?.plate ?? m?.serial ?? '').trim();
+        if (!pl) continue;
+        if (m?.id) mapaCompleto.set(String(m.id), pl);
+        if (m?.code) mapaCompleto.set(`code:${norm(String(m.code))}`, pl);
+      }
+      placasCatalogoRef.current = mapaCompleto;
+      const baseInput = {
+        cuentas: cuentasRaw as any[],
+        abonos: abonosRaw as any[],
+        ventas: ventasRaw as any[],
+        companies: companiesRaw as any[],
+        contactos: contactosRaw as any[],
+        placasPorMaquina: mapaCompleto,
+      };
+      const soloServ = construirCobrosServicio({ ...baseInput, incluirOtros: false });
+      const conOtros = construirCobrosServicio({ ...baseInput, incluirOtros: true });
+      setCxcServicioRows(soloServ);
+      setCxcConOtrosRows(conOtros);
+      const abiertasIds = new Set(
+        conOtros
+          .filter((r) => (r.estado === 'pendiente' || r.estado === 'abonada') && r.saldo > 0.005)
+          .map((r) => r.cuentaId),
+      );
+      setCxcSelIds((prev) => prev.filter((id) => abiertasIds.has(id)));
+    } catch {
+      setCxcServicioRows([]);
+      setCxcConOtrosRows([]);
+    }
+  };
+
+  const cxcUniverso = cxcIncluirOtros ? cxcConOtrosRows : cxcServicioRows;
+
+  const cxcPorId = useMemo(() => {
+    const m = new Map<string, FilaCobroServicio>();
+    for (const r of cxcConOtrosRows) m.set(r.cuentaId, r);
+    for (const r of cxcServicioRows) m.set(r.cuentaId, r);
+    return m;
+  }, [cxcConOtrosRows, cxcServicioRows]);
+
+  const cxcSeleccionadasParaConsolidado = useMemo<CuentaPorCobrarConsolidado[]>(() => {
+    const out: CuentaPorCobrarConsolidado[] = [];
+    for (const id of cxcSelIds) {
+      const f = cxcPorId.get(id);
+      if (!f || f.estado === 'anulada' || !(f.saldo > 0.005)) continue;
+      const empNombre = f.empresaId === ID_SIN_EMPRESA ? 'Sin empresa' : f.empresaNombre;
+      const serviciosLimpios = f.maquinasDetalle?.length
+        ? Array.from(new Set(f.maquinasDetalle.map((m) => m.servicio).filter(Boolean))).join('; ')
+        : (f.concepto || f.servicios || 'Servicio');
+      out.push({
+        cuentaId: f.cuentaId,
+        empresa: empNombre,
+        codigo: f.ventaCodigo ?? f.documento ?? 'Cuenta',
+        documento: f.documento,
+        fecha: f.fecha,
+        cliente: f.cliente,
+        maquinas: formatearMaquinasCxc(f),
+        concepto: serviciosLimpios || f.concepto || 'Servicio',
+        montoOriginal: f.monto,
+        abonado: f.abonado,
+        saldo: f.saldo,
+      });
+    }
+    return out;
+  }, [cxcSelIds, cxcPorId]);
 
   // Las opciones del usuario MÁS el catálogo de frentes (que no es una opción
   // suya: es el dato con el que se juntan los nombres repetidos).
-  const opFull = useMemo(() => ({ ...op, catalogoFrentes }), [op, catalogoFrentes]);
+  const opBaseFull = useMemo(() => ({ ...op, catalogoFrentes }), [op, catalogoFrentes]);
+  const cxcAjusteVivo = useMemo(
+    () => (filas ? calcularAjusteCxcConsolidado(filas, opBaseFull, cxcSeleccionadasParaConsolidado, porDia) : null),
+    [filas, opBaseFull, cxcSeleccionadasParaConsolidado, porDia],
+  );
+  const opFull = useMemo(
+    () => ({
+      ...opBaseFull,
+      cxcAplicadasCount: cxcAjusteVivo?.activas.length ?? 0,
+    }),
+    [opBaseFull, cxcAjusteVivo?.activas.length],
+  );
 
   const setFuente = (k: FuenteKey) => {
     // Tres posiciones en rueda: suma → muestra (sin sumar) → oculta → suma.
@@ -190,6 +342,25 @@ export function ReporteConsolidadoCard() {
       fichasV?.forEach((v: any, k: string) => { if (v?.code) codePorId.set(String(k), String(v.code)); });
       fichasP?.forEach((v: any, k: string) => { if (v?.code && !codePorId.has(String(k))) codePorId.set(String(k), String(v.code)); });
       (catalogo as any[]).forEach((m: any) => { if (m?.id && m?.code && !codePorId.has(String(m.id))) codePorId.set(String(m.id), String(m.code)); });
+      const placasMap = new Map<string, string>();
+      (catalogo as any[]).forEach((m: any) => {
+        const pl = String(m?.plate ?? m?.serial ?? '').trim();
+        if (!pl) return;
+        if (m?.id) placasMap.set(String(m.id), pl);
+        if (m?.code) placasMap.set(`code:${norm(String(m.code))}`, pl);
+      });
+      fichasV?.forEach((v: any, k: string) => {
+        const pl = String(v?.placa ?? v?.serial ?? '').trim();
+        if (pl && !placasMap.has(String(k))) placasMap.set(String(k), pl);
+        if (pl && v?.code && !placasMap.has(`code:${norm(String(v.code))}`)) placasMap.set(`code:${norm(String(v.code))}`, pl);
+      });
+      fichasP?.forEach((v: any, k: string) => {
+        const pl = String(v?.placa ?? v?.serial ?? '').trim();
+        if (pl && !placasMap.has(String(k))) placasMap.set(String(k), pl);
+        if (pl && v?.code && !placasMap.has(`code:${norm(String(v.code))}`)) placasMap.set(`code:${norm(String(v.code))}`, pl);
+      });
+      placasCatalogoRef.current = placasMap;
+      await recargarCxcConsolidado(placasMap);
       const frenteMaqPorId = new Map<string, string>(
         vigentesAlDia((asigsFrente as any).asignaciones ?? [], hasta).map((a: any) => [String(a.machineryId), String(a.frenteNombre ?? '').trim()]),
       );
@@ -875,13 +1046,13 @@ export function ReporteConsolidadoCard() {
         : (op.tituloDoc?.trim() || (op.sinPagos ? 'Reporte de horas trabajadas de maquinaria' : 'Reporte consolidado de pagos'));
       const html = pdfDocument({
         title: tituloFinal,
-        subtitle: subtituloConsolidado(rangoCalculado, op, filtrado),
+        subtitle: subtituloConsolidado(rangoCalculado, opFull, filtrado),
         extraCss: CSS_CONSOLIDADO,
-        body: cuerpoConsolidado({ filas, filasAnterior: filasAnt, desde: rangoCalculado.desde, hasta: rangoCalculado.hasta, viajesTon, dias: porDia }, opFull, edicion),
+        body: cuerpoConsolidado({ filas, filasAnterior: filasAnt, desde: rangoCalculado.desde, hasta: rangoCalculado.hasta, viajesTon, dias: porDia, cxcSeleccionadas: cxcSeleccionadasParaConsolidado }, opFull, edicion),
         logos,
         marcaTexto: false,
       });
-      await exportPdf(html, nombreArchivoConsolidado(rangoCalculado.desde, rangoCalculado.hasta, op));
+      await exportPdf(html, nombreArchivoConsolidado(rangoCalculado.desde, rangoCalculado.hasta, opFull));
     } catch (e: any) {
       toast.error(`No se pudo generar el PDF: ${String(e?.message ?? e)}`);
     } finally {
@@ -985,6 +1156,199 @@ export function ReporteConsolidadoCard() {
   const camionesPeso = useMemo(() => camionesConPeso(filas), [filas]);
   const porJornadaSel = new Set(op.camionesPorJornada ?? []);
 
+  const dmyCxc = (iso?: string | null): string => {
+    const [y, m, d] = String(iso ?? '').slice(0, 10).split('-');
+    return y && m && d ? `${d}/${m}/${y}` : '—';
+  };
+
+  const nombreEmpresaCxc = (f: FilaCobroServicio): string =>
+    f.empresaId === ID_SIN_EMPRESA ? 'Sin empresa' : (f.empresaNombre || 'Sin empresa');
+
+  const empresasParaPastillas = useMemo(() => {
+    const porClave = new Map<string, string>();
+    for (const f of filas ?? []) {
+      const k = norm(f.empresa);
+      if (k && !porClave.has(k)) porClave.set(k, f.empresa);
+    }
+    for (const c of cxcUniverso) {
+      const abierta = (c.estado === 'pendiente' || c.estado === 'abonada') && c.saldo > 0.005;
+      if (!abierta && !cxcVerCobradas) continue;
+      const nom = nombreEmpresaCxc(c);
+      const k = norm(nom);
+      if (k && !porClave.has(k)) porClave.set(k, nom);
+    }
+    return Array.from(porClave.values()).sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' }));
+  }, [filas, cxcUniverso, cxcVerCobradas]);
+
+  const panelCxcDatos = useMemo(() => {
+    const qCxc = norm(cxcBusca.trim());
+    const soloEmps = (op.soloEmpresas ?? []).map((e) => e.trim()).filter(Boolean);
+    const soloClaves = new Set(soloEmps.map((e) => norm(e)));
+    const empresasObjetivo = soloEmps.length > 0 ? soloEmps : empresasParaPastillas;
+
+    const cuentasFiltradas = cxcUniverso.filter((f) => {
+      if (f.estado === 'anulada') return false;
+      const abierta = (f.estado === 'pendiente' || f.estado === 'abonada') && f.saldo > 0.005;
+      if (!cxcVerCobradas && !abierta) return false;
+      const empNom = nombreEmpresaCxc(f);
+      if (soloClaves.size > 0 && !soloClaves.has(norm(empNom))) return false;
+      if (qCxc && !haystackCobro(f).includes(qCxc)) return false;
+      return true;
+    });
+
+    const porEmpresaMap = new Map<string, { empresa: string; filas: FilaCobroServicio[]; saldoAbierto: number }>();
+    for (const f of cuentasFiltradas) {
+      const empNom = nombreEmpresaCxc(f);
+      const k = norm(empNom);
+      const cur = porEmpresaMap.get(k) ?? { empresa: empNom, filas: [], saldoAbierto: 0 };
+      cur.filas.push(f);
+      if ((f.estado === 'pendiente' || f.estado === 'abonada') && f.saldo > 0.005) {
+        cur.saldoAbierto = Math.round((cur.saldoAbierto + f.saldo) * 100) / 100;
+      }
+      porEmpresaMap.set(k, cur);
+    }
+
+    const empresasConCxc = Array.from(porEmpresaMap.values())
+      .map((g) => ({
+        ...g,
+        filas: g.filas.slice().sort((a, b) => (a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0)),
+      }))
+      .sort((a, b) => b.saldoAbierto - a.saldoAbierto || a.empresa.localeCompare(b.empresa, 'es', { sensitivity: 'base' }));
+
+    const empresasEnCero = empresasObjetivo.filter((e) => !porEmpresaMap.has(norm(e)));
+    const abiertasVisibles = cuentasFiltradas.filter(
+      (f) => (f.estado === 'pendiente' || f.estado === 'abonada') && f.saldo > 0.005,
+    );
+    const abiertasSeleccionadas = abiertasVisibles.filter((f) => cxcSelIds.includes(f.cuentaId));
+    const totalSaldoVisibles = Math.round(abiertasVisibles.reduce((s, f) => s + f.saldo, 0) * 100) / 100;
+    const totalSaldoSelVisibles = Math.round(abiertasSeleccionadas.reduce((s, f) => s + f.saldo, 0) * 100) / 100;
+
+    return {
+      empresasConCxc,
+      empresasEnCero,
+      abiertasVisibles,
+      abiertasSeleccionadas,
+      totalSaldoVisibles,
+      totalSaldoSelVisibles,
+    };
+  }, [cxcUniverso, cxcVerCobradas, cxcBusca, op.soloEmpresas, empresasParaPastillas, cxcSelIds]);
+
+  const toggleCxcCuenta = (cuentaId: string) => {
+    setCxcSelIds((prev) =>
+      prev.includes(cuentaId) ? prev.filter((x) => x !== cuentaId) : [...prev, cuentaId],
+    );
+  };
+
+  const cambiarModoCxc = (nuevoModo: ModoCxcConsolidado) => {
+    setOp((p) => ({ ...p, modoCxc: nuevoModo }));
+  };
+
+  const marcarCxcComoCobradas = async (lista: FilaCobroServicio[]) => {
+    if (!puedeCobrarCxc || cxcCobrandoBusy) return;
+    const abiertas = lista.filter(
+      (f) => (f.estado === 'pendiente' || f.estado === 'abonada') && f.saldo > 0.005,
+    );
+    if (!abiertas.length) {
+      toast.error('No hay cuentas pendientes seleccionadas para marcar como cobradas.');
+      return;
+    }
+    const suma = Math.round(abiertas.reduce((s, f) => s + f.saldo, 0) * 100) / 100;
+    const modoActual: ModoCxcConsolidado = op.modoCxc === 'descontar' ? 'descontar' : 'sumar';
+    const resumenLineas = abiertas
+      .slice(0, 6)
+      .map(
+        (f) =>
+          `• ${f.ventaCodigo ?? f.documento ?? 'Cuenta'} (${nombreEmpresaCxc(f)}) · ${formatearMaquinasCxc(f)} → ${usd(f.saldo)}`,
+      )
+      .join('\n');
+    const ok = await confirm({
+      title: abiertas.length === 1 ? '💵 Marcar cuenta como cobrada' : `💵 Marcar ${abiertas.length} cuentas como cobradas`,
+      message:
+        `¿Confirmas registrar el cobro total de ${abiertas.length === 1 ? 'esta cuenta' : `estas ${abiertas.length} cuentas`} por ${usd(suma)}?\n\n` +
+        `${resumenLineas}${abiertas.length > 6 ? `\n• …y ${abiertas.length - 6} cuenta(s) más` : ''}\n\n` +
+        `La cuenta NO se borra: quedará en $0,00 (🟢 COBRADA) con su abono e historial sincronizados en Compras → 💰 Por cobrar.`,
+      confirmText: `💵 Sí, marcar cobrada${abiertas.length === 1 ? '' : 's'} (${usd(suma)})`,
+    });
+    if (!ok) return;
+
+    setCxcCobrandoBusy(true);
+    const autor = fullName || session?.user?.email || 'Tesorería';
+    const autorId = session?.user?.id ?? null;
+    const fechaCobro = caracasBusinessToday();
+    const metodoCobro =
+      modoActual === 'descontar' ? 'DESCUENTO EN CONSOLIDADO' : 'COBRO EN CONSOLIDADO';
+    const refCobro = rangoCalculado
+      ? `CONSOLIDADO ${rangoCalculado.desde}..${rangoCalculado.hasta}`
+      : 'CONSOLIDADO';
+    let exitos = 0;
+    let ultimoError = '';
+
+    try {
+      for (const fila of abiertas) {
+        const importe = Math.round(fila.saldo * 100) / 100;
+        const notaAbono = `Aplicado desde Reportes → Consolidado (${metodoCobro}) · Registrado por ${autor}`;
+        const { error } = await supabase.from('cuenta_abonos').insert({
+          cuenta_id: fila.cuentaId,
+          monto: importe,
+          fecha: fechaCobro,
+          metodo: metodoCobro,
+          referencia: refCobro,
+          nota: notaAbono,
+          created_by: autorId,
+        });
+        if (error) {
+          ultimoError = error.message;
+          continue;
+        }
+        exitos += 1;
+        try {
+          const now = new Date().toISOString();
+          const notaConEvento = anexarEventoHistorial(fila.notaCuenta, {
+            tipo: 'pagado_completo',
+            fecha: now,
+            usuarioNombre: autor,
+            usuarioId: autorId,
+            origen: 'por_cobrar',
+            titulo: `Cobro que salda la cuenta desde Consolidado (${usd(importe)})`,
+            detalle: `Método: ${metodoCobro} · Ref: ${refCobro} · Saldo restante: $0,00`,
+            montoAntesUsd: importe,
+            montoDespuesUsd: 0,
+            cuentaId: fila.cuentaId,
+            empresaNombre: fila.empresaId === ID_SIN_EMPRESA ? NOMBRE_SIN_EMPRESA : fila.empresaNombre,
+          });
+          await supabase
+            .from('cuentas')
+            .update({
+              estado: 'pagada',
+              settled_at: now,
+              settled_by: autorId,
+              nota: notaConEvento,
+              updated_at: now,
+            })
+            .eq('id', fila.cuentaId);
+        } catch {
+          // El abono ya quedó registrado y los triggers sincronizaron la venta.
+        }
+      }
+      invalidateTableCache('cuentas');
+      invalidateTableCache('cuenta_abonos');
+      invalidateTableCache('sales');
+      await recargarCxcConsolidado();
+      if (exitos > 0) {
+        toast.success(
+          exitos === 1
+            ? '✅ Cuenta marcada como cobrada ($0,00 🟢). Ya quedó sincronizada en Por cobrar.'
+            : `✅ ${exitos} cuentas marcadas como cobradas ($0,00 🟢). Ya quedaron sincronizadas en Por cobrar.`,
+        );
+      }
+      if (ultimoError) {
+        toast.error(`Alguna cuenta no se pudo actualizar: ${ultimoError}`);
+      }
+    } finally {
+      setCxcCobrandoBusy(false);
+    }
+  };
+
   const Pastilla = ({ on, label, onPress, warn }: { on: boolean; label: string; onPress: () => void; warn?: boolean }) => (
     <TouchableOpacity onPress={onPress} style={{ paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? (warn ? colors.warning : colors.primary) : colors.border, backgroundColor: on ? (warn ? colors.warning : colors.primary) : 'transparent' }}>
       <Text style={{ color: on ? colors.primaryContrast : colors.muted, fontWeight: '700', fontSize: 11 }}>{label}</Text>
@@ -1084,6 +1448,18 @@ export function ReporteConsolidadoCard() {
             <Text style={{ color: colors.text, fontWeight: '900', fontSize: 16 }}>
               ⏱️ {((t.cantPorFuente.jornadas ?? 0) + (t.cantPorFuente.horometros ?? 0)).toLocaleString('es-VE', { maximumFractionDigits: 1 })} h trabajadas (maquinaria)
             </Text>
+          ) : cxcAjusteVivo && cxcAjusteVivo.activas.length > 0 ? (
+            <View style={{ gap: 2, marginBottom: 2 }}>
+              <Text style={{ color: colors.muted, fontWeight: '700', fontSize: 12 }}>
+                Subtotal operación: {usd(t.total)}{'  ·  '}
+                <Text style={{ color: cxcAjusteVivo.modo === 'descontar' ? colors.danger : colors.primary, fontWeight: '800' }}>
+                  {cxcAjusteVivo.modo === 'descontar' ? '➖ CxC descontadas' : '➕ CxC sumadas'} ({cxcAjusteVivo.activas.length}): {cxcAjusteVivo.modo === 'descontar' ? '−' : '+'}{usd(cxcAjusteVivo.totalCxc)}
+                </Text>
+              </Text>
+              <Text style={{ color: colors.text, fontWeight: '900', fontSize: 16 }}>
+                💰 {cxcAjusteVivo.modo === 'descontar' ? 'Total neto a pagar: ' : 'Total consolidado + CxC: '}{usd(cxcAjusteVivo.totalFinal)}
+              </Text>
+            </View>
           ) : (
             <Text style={{ color: colors.text, fontWeight: '900', fontSize: 16 }}>💰 {usd(t.total)}</Text>
           )}
@@ -1206,7 +1582,7 @@ export function ReporteConsolidadoCard() {
           <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>🏢 SOLO ESTAS EMPRESAS (vacío = todas)</Text>
           <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginTop: 4 }}>
             <Pastilla on={(op.soloEmpresas ?? []).length === 0} label="⬛ Todas" onPress={() => setOp((p) => ({ ...p, soloEmpresas: [] }))} />
-            {Array.from(new Set(filas.map((f) => f.empresa))).sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' })).map((e) => {
+            {empresasParaPastillas.map((e) => {
               const on = (op.soloEmpresas ?? []).includes(e);
               return (
                 <Pastilla key={`emp-${e}`} on={on} label={`${on ? '☑️' : '⬜'} ${e}`} onPress={() =>
@@ -1229,6 +1605,309 @@ export function ReporteConsolidadoCard() {
               onPress={() => setOp((p) => ({ ...p, incluirCamionesAcarreo: !p.incluirCamionesAcarreo }))}
             />
           </View>
+        </View>
+      ) : null}
+
+      {/* 🧰 14-dic-2026, a pedido: Cuentas por cobrar de servicios / mantenimiento
+          directo dentro del Consolidado por empresa. Tildar ☑️ solo incluye en el
+          cálculo y PDF; el botón aparte 💵 Marcar cobrada (con confirmación) la pasa
+          a 🟢 Cobrada ($0,00) en firme. */}
+      {filas && !op.sinPagos ? (
+        <View
+          style={{
+            backgroundColor: colors.surfaceAlt,
+            borderWidth: 1,
+            borderColor: colors.border,
+            borderRadius: radius.md,
+            padding: spacing.sm,
+            gap: spacing.xs,
+          }}
+        >
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs }}>
+            <View style={{ flexShrink: 1 }}>
+              <Text style={{ color: colors.text, fontSize: 12, fontWeight: '900' }}>
+                🧰 CUENTAS POR COBRAR (SERVICIOS / MANTENIMIENTO)
+              </Text>
+              <Text style={{ color: colors.muted, fontSize: 10.5 }}>
+                Tilda (☑️) las cuentas que quieras reflejar en este Consolidado y su PDF (no modifica la base de datos). Usa «💵 Marcar cobrada» solo cuando ya esté pagada/descontada en firme.
+              </Text>
+            </View>
+            {cxcAjusteVivo && cxcAjusteVivo.activas.length > 0 ? (
+              <View
+                style={{
+                  backgroundColor: colors.primary,
+                  borderRadius: radius.pill,
+                  paddingHorizontal: spacing.sm,
+                  paddingVertical: 4,
+                }}
+              >
+                <Text style={{ color: colors.primaryContrast, fontSize: 11, fontWeight: '800' }}>
+                  ☑️ {cxcAjusteVivo.activas.length} en PDF ({cxcAjusteVivo.modo === 'descontar' ? '−' : '+'}{usd(cxcAjusteVivo.totalCxc)})
+                </Text>
+              </View>
+            ) : null}
+          </View>
+
+          {/* Modo Sumar / Descontar + filtros rápidos (flexWrap para PC y teléfono) */}
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, alignItems: 'center', marginTop: 2 }}>
+            <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700' }}>En el reporte:</Text>
+            <Pastilla
+              on={(op.modoCxc ?? 'sumar') === 'sumar'}
+              label="➕ Sumar al consolidado"
+              onPress={() => cambiarModoCxc('sumar')}
+            />
+            <Pastilla
+              on={op.modoCxc === 'descontar'}
+              warn={op.modoCxc === 'descontar'}
+              label="➖ Descontar del pago"
+              onPress={() => cambiarModoCxc('descontar')}
+            />
+            <Pastilla
+              on={cxcVerCobradas}
+              label={cxcVerCobradas ? '🟢 Mostrando también cobradas ($0,00)' : '🟠 Solo pendientes / abonadas'}
+              onPress={() => setCxcVerCobradas((v) => !v)}
+            />
+            <Pastilla
+              on={cxcIncluirOtros}
+              label={cxcIncluirOtros ? '📋 Servicios + otras CxC' : '🔧 Solo servicios'}
+              onPress={() => setCxcIncluirOtros((v) => !v)}
+            />
+          </View>
+
+          {/* Buscador + acciones masivas */}
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, alignItems: 'center' }}>
+            <TextInput
+              value={cxcBusca}
+              onChangeText={setCxcBusca}
+              placeholder="🔎 Buscar cuenta por código, factura, máquina, placa, empresa o servicio…"
+              placeholderTextColor={colors.muted}
+              autoCorrect={false}
+              style={{
+                flex: 1,
+                minWidth: 220,
+                backgroundColor: colors.surface,
+                borderWidth: 1,
+                borderColor: colors.border,
+                borderRadius: radius.md,
+                paddingHorizontal: spacing.sm,
+                paddingVertical: 6,
+                color: colors.text,
+                fontSize: 12,
+              }}
+            />
+            {panelCxcDatos.abiertasVisibles.length > 0 ? (
+              <Pastilla
+                on={false}
+                label={`☑️ Tildar abiertas visibles (${panelCxcDatos.abiertasVisibles.length} · ${usd(panelCxcDatos.totalSaldoVisibles)})`}
+                onPress={() => {
+                  const s = new Set(cxcSelIds);
+                  for (const f of panelCxcDatos.abiertasVisibles) s.add(f.cuentaId);
+                  setCxcSelIds(Array.from(s));
+                }}
+              />
+            ) : null}
+            {cxcSelIds.length > 0 ? (
+              <Pastilla
+                on={false}
+                warn
+                label="⬜ Destildar todas"
+                onPress={() => setCxcSelIds([])}
+              />
+            ) : null}
+            {puedeCobrarCxc && panelCxcDatos.abiertasSeleccionadas.length > 0 ? (
+              <TouchableOpacity
+                disabled={cxcCobrandoBusy}
+                onPress={() => marcarCxcComoCobradas(panelCxcDatos.abiertasSeleccionadas)}
+                style={{
+                  backgroundColor: '#15803D',
+                  borderRadius: radius.pill,
+                  paddingHorizontal: spacing.sm + 2,
+                  paddingVertical: 5,
+                  opacity: cxcCobrandoBusy ? 0.6 : 1,
+                }}
+              >
+                <Text style={{ color: '#fff', fontWeight: '800', fontSize: 11 }}>
+                  {cxcCobrandoBusy
+                    ? 'Registrando…'
+                    : `💵 Marcar cobrada(s) (${panelCxcDatos.abiertasSeleccionadas.length} · ${usd(panelCxcDatos.totalSaldoSelVisibles)})`}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+
+          {/* Empresas CON cuentas por cobrar */}
+          {panelCxcDatos.empresasConCxc.map((grupo) => {
+            const abiertasEmp = grupo.filas.filter(
+              (f) => (f.estado === 'pendiente' || f.estado === 'abonada') && f.saldo > 0.005,
+            );
+            const todasEmpTildadas =
+              abiertasEmp.length > 0 && abiertasEmp.every((f) => cxcSelIds.includes(f.cuentaId));
+            return (
+              <View
+                key={`cxc-emp-${grupo.empresa}`}
+                style={{
+                  backgroundColor: colors.surface,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  borderRadius: radius.md,
+                  padding: spacing.sm,
+                  gap: 6,
+                }}
+              >
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                  <Text style={{ color: colors.text, fontWeight: '900', fontSize: 12, flexShrink: 1 }}>
+                    🏢 {grupo.empresa}{' '}
+                    <Text style={{ color: grupo.saldoAbierto > 0.005 ? '#B45309' : '#15803D', fontWeight: '800' }}>
+                      · {grupo.saldoAbierto > 0.005 ? `🟠 Por cobrar: ${usd(grupo.saldoAbierto)}` : '🟢 $0,00 (Al día)'}
+                    </Text>
+                    <Text style={{ color: colors.muted, fontWeight: '600', fontSize: 11 }}>
+                      {' '}({grupo.filas.length} cuenta{grupo.filas.length === 1 ? '' : 's'})
+                    </Text>
+                  </Text>
+                  {abiertasEmp.length > 0 ? (
+                    <Pastilla
+                      on={todasEmpTildadas}
+                      label={todasEmpTildadas ? '☑️ Tildadas en PDF' : `⬜ Tildar empresa (${abiertasEmp.length})`}
+                      onPress={() => {
+                        const s = new Set(cxcSelIds);
+                        if (todasEmpTildadas) {
+                          for (const f of abiertasEmp) s.delete(f.cuentaId);
+                        } else {
+                          for (const f of abiertasEmp) s.add(f.cuentaId);
+                        }
+                        setCxcSelIds(Array.from(s));
+                      }}
+                    />
+                  ) : null}
+                </View>
+
+                {grupo.filas.map((f) => {
+                  const abierta = (f.estado === 'pendiente' || f.estado === 'abonada') && f.saldo > 0.005;
+                  const marcada = abierta && cxcSelIds.includes(f.cuentaId);
+                  const badge =
+                    f.estado === 'cobrada' || !abierta
+                      ? { icon: '🟢', txt: 'COBRADA · $0,00', color: '#15803D' }
+                      : f.estado === 'abonada'
+                        ? { icon: '🟡', txt: 'ABONADA', color: '#B45309' }
+                        : { icon: '🟠', txt: 'PENDIENTE', color: '#C2410C' };
+                  return (
+                    <View
+                      key={`cxc-row-${f.cuentaId}`}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: spacing.xs,
+                        paddingVertical: 6,
+                        paddingHorizontal: 6,
+                        borderTopWidth: 1,
+                        borderTopColor: colors.border,
+                        backgroundColor: marcada ? colors.surfaceAlt : 'transparent',
+                        borderRadius: radius.sm,
+                      }}
+                    >
+                      <TouchableOpacity
+                        disabled={!abierta}
+                        onPress={() => toggleCxcCuenta(f.cuentaId)}
+                        activeOpacity={0.75}
+                        style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 6, flex: 1, minWidth: 220 }}
+                      >
+                        <Text style={{ fontSize: 14, marginTop: 1 }}>
+                          {!abierta ? '✅' : marcada ? '☑️' : '⬜'}
+                        </Text>
+                        <View style={{ flex: 1, gap: 1 }}>
+                          <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>
+                            {f.ventaCodigo ?? 'Cuenta'}
+                            {f.documento && f.documento !== f.ventaCodigo ? ` · ${f.documento}` : ''}
+                            {'  '}
+                            <Text style={{ color: badge.color, fontSize: 10.5, fontWeight: '800' }}>
+                              {badge.icon} {badge.txt}
+                            </Text>
+                          </Text>
+                          <Text style={{ color: colors.text, fontSize: 11.5, fontWeight: '700' }}>
+                            🚜 {formatearMaquinasCxc(f)}
+                          </Text>
+                          <Text style={{ color: colors.muted, fontSize: 11 }}>
+                            🔧 {formatearServiciosCxc(f)}
+                          </Text>
+                          <Text style={{ color: colors.muted, fontSize: 10.5 }}>
+                            Emitida {dmyCxc(f.fecha)} · Cliente: {f.cliente}
+                            {f.abonado > 0 ? ` · Total ${usd(f.monto)} (Abonado ${usd(f.abonado)})` : ''}
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
+                        <Text
+                          style={{
+                            color: abierta ? colors.text : '#15803D',
+                            fontWeight: '900',
+                            fontSize: 13.5,
+                          }}
+                        >
+                          {abierta
+                            ? `${(op.modoCxc ?? 'sumar') === 'descontar' && marcada ? '−' : marcada ? '+' : ''}${usd(f.saldo)}`
+                            : usd(0)}
+                        </Text>
+                        {puedeCobrarCxc && abierta ? (
+                          <TouchableOpacity
+                            disabled={cxcCobrandoBusy}
+                            onPress={() => marcarCxcComoCobradas([f])}
+                            style={{
+                              backgroundColor: colors.primary,
+                              borderRadius: radius.pill,
+                              paddingHorizontal: spacing.sm,
+                              paddingVertical: 4,
+                              opacity: cxcCobrandoBusy ? 0.6 : 1,
+                            }}
+                          >
+                            <Text style={{ color: colors.primaryContrast, fontWeight: '800', fontSize: 11 }}>
+                              💵 Marcar cobrada
+                            </Text>
+                          </TouchableOpacity>
+                        ) : null}
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            );
+          })}
+
+          {/* Empresas en $0,00 (Sin cuentas por cobrar pendientes) */}
+          {panelCxcDatos.empresasEnCero.length > 0 ? (
+            <View style={{ marginTop: 2 }}>
+              <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800', marginBottom: 4 }}>
+                EMPRESAS EN $0,00 (SIN CUENTAS POR COBRAR PENDIENTES):
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {panelCxcDatos.empresasEnCero.map((emp) => (
+                  <View
+                    key={`cxc-cero-${emp}`}
+                    style={{
+                      backgroundColor: colors.surface,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                      borderRadius: radius.pill,
+                      paddingHorizontal: spacing.sm,
+                      paddingVertical: 4,
+                    }}
+                  >
+                    <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700' }}>
+                      🏢 {emp}: <Text style={{ color: '#15803D', fontWeight: '800' }}>$0,00</Text> (sin cuentas)
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+          ) : null}
+
+          {panelCxcDatos.empresasConCxc.length === 0 && panelCxcDatos.empresasEnCero.length === 0 ? (
+            <Text style={{ color: colors.muted, fontSize: 11 }}>
+              🟢 $0,00 — Sin cuentas por cobrar pendientes para los filtros actuales.
+            </Text>
+          ) : null}
         </View>
       ) : null}
 

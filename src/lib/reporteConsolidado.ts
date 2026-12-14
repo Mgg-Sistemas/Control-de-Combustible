@@ -453,6 +453,45 @@ export type OpcionesConsolidado = {
   /** 🧱🪨 Qué material de operación entra al reporte: 'escombros' (por defecto, sin ligar
    *  frentes de triturado como Castromán/TFI), 'triturado' o 'ambos' (14-dic-2026). */
   tipoMaterial?: TipoMaterialConsolidado;
+  /** 🧰 Cómo aplican las Cuentas por Cobrar tildadas en el Consolidado: 'sumar' (por defecto) o 'descontar' (14-dic-2026). */
+  modoCxc?: ModoCxcConsolidado;
+  /** Cantidad de CxC activas aplicadas (solo para reflejarlo en el nombre del archivo cuando > 0). */
+  cxcAplicadasCount?: number;
+};
+
+export type ModoCxcConsolidado = 'sumar' | 'descontar';
+
+export type CuentaPorCobrarConsolidado = {
+  cuentaId: string;
+  empresa: string;
+  codigo: string;
+  documento?: string | null;
+  fecha?: string | null;
+  cliente?: string | null;
+  /** Código + placa de cada máquina («PAYLOADER XCMG · PLACA A90BJ5R»). */
+  maquinas: string;
+  concepto: string;
+  montoOriginal: number;
+  abonado: number;
+  saldo: number;
+};
+
+export type ResumenCxcEmpresaConsolidado = {
+  claveEmpresa: string;
+  empresa: string;
+  cuentas: CuentaPorCobrarConsolidado[];
+  totalCxc: number;
+};
+
+export type AjusteCxcConsolidado = {
+  modo: ModoCxcConsolidado;
+  signo: 1 | -1;
+  activas: CuentaPorCobrarConsolidado[];
+  porEmpresa: Map<string, ResumenCxcEmpresaConsolidado>;
+  totalOperacion: number;
+  totalCxc: number;
+  deltaTotal: number;
+  totalFinal: number;
 };
 
 export const OPCIONES_CONSOLIDADO_POR_DEFECTO: OpcionesConsolidado = {
@@ -1525,8 +1564,11 @@ export function resumenConsolidado(d: {
    *  ⚠️ de huecos de horómetro. Sin esto, los dos se portan como si no
    *  hubiera huecos que avisar (no hay cómo distinguir el día). */
   dias?: readonly DiaCrudoConsolidado[] | null;
+  /** 🧰 Cuentas por cobrar tildadas para aplicar en este consolidado (14-dic-2026). */
+  cxcSeleccionadas?: readonly CuentaPorCobrarConsolidado[] | null;
 }, op: OpcionesConsolidado): ResumenFrentes {
   const t = totalesConsolidado(d.filas, op, d.dias);
+  const cxcAj = calcularAjusteCxcConsolidado(d.filas, op, d.cxcSeleccionadas, d.dias);
   const tarjetas: ResumenFrentes['tarjetas'] = [];
   const cuadros: ResumenFrentes['cuadros'] = [];
 
@@ -1534,7 +1576,29 @@ export function resumenConsolidado(d: {
     const totH = r2((t.cantPorFuente.jornadas ?? 0) + (t.cantPorFuente.horometros ?? 0));
     tarjetas.push({ k: 'total', titulo: '⏱️ TOTAL HORAS', valor: totH > 0 ? `${totH.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h` : '—', nota: `Del ${dmy(d.desde)} al ${dmy(d.hasta)}` });
   } else {
-    tarjetas.push({ k: 'total', titulo: '💰 TOTAL GENERAL', valor: usd(t.total), nota: `Del ${dmy(d.desde)} al ${dmy(d.hasta)}` });
+    tarjetas.push({
+      k: 'total',
+      titulo: '💰 TOTAL GENERAL',
+      valor: usd(t.total),
+      nota: cxcAj.activas.length > 0
+        ? `Subtotal operación · Del ${dmy(d.desde)} al ${dmy(d.hasta)}`
+        : `Del ${dmy(d.desde)} al ${dmy(d.hasta)}`,
+    });
+    if (cxcAj.activas.length > 0) {
+      const esDesc = cxcAj.modo === 'descontar';
+      tarjetas.push({
+        k: 'cxc_servicios',
+        titulo: esDesc ? '➖ CUENTAS POR COBRAR (DESCUENTO)' : '➕ CUENTAS POR COBRAR (SERVICIOS)',
+        valor: `${esDesc ? '−' : '+'}${usd(cxcAj.totalCxc)}`,
+        nota: `${cxcAj.activas.length} cuenta(s) de servicio ${esDesc ? 'descontada(s) del pago' : 'sumada(s) al consolidado'}`,
+      });
+      tarjetas.push({
+        k: 'total_con_cxc',
+        titulo: esDesc ? '💰 TOTAL NETO A PAGAR' : '💰 TOTAL CONSOLIDADO + CXC',
+        valor: usd(cxcAj.totalFinal),
+        nota: `Operación ${usd(t.total)} ${esDesc ? '−' : '+'} CxC ${usd(cxcAj.totalCxc)}`,
+      });
+    }
   }
   if (op.tarjetasFuente) {
     const totHorasFuentes = r2((t.cantPorFuente.jornadas ?? 0) + (t.cantPorFuente.horometros ?? 0));
@@ -1682,10 +1746,22 @@ export function resumenConsolidado(d: {
   }
 
   if (op.cuadroEmpresas && !op.sinEmpresas) {
+    const empsBase = porEmpresaConsolidado(d.filas, op, d.dias);
+    const tieneExtrasCxc = !op.sinPagos && Array.from(cxcAj.porEmpresa.keys()).some(
+      (k) => !empsBase.some((e) => norm(e.empresa) === k),
+    );
+    const filasCuadroEmp = empsBase.map((e) => ({ clave: `${e.empresa} (${e.maquinas})`, n: e.total }));
+    if (tieneExtrasCxc) {
+      for (const g of cxcAj.porEmpresa.values()) {
+        if (!empsBase.some((e) => norm(e.empresa) === g.claveEmpresa)) {
+          filasCuadroEmp.push({ clave: `${g.empresa} (0)`, n: 0 });
+        }
+      }
+    }
     cuadros.push({
       k: 'por_empresa',
       titulo: '🏢 Cuánto se le paga a cada empresa',
-      filas: porEmpresaConsolidado(d.filas, op, d.dias).map((e) => ({ clave: `${e.empresa} (${e.maquinas})`, n: e.total })),
+      filas: filasCuadroEmp,
     });
   }
   // 🏗️🚛 Con columnas agrupadas, el top 5 dice el GRUPO (no la fuente suelta).
@@ -1840,7 +1916,79 @@ export const CSS_CONSOLIDADO = `
   .cj td.ref{color:#8a8f98;font-style:italic}
   .cj td.warn{color:#9A3412;font-weight:700}
   .cj .nota{font-size:9.5px;color:#555;margin:4px 0 8px}
+  .cj tr.cxc-row td{background:#FFFBEB;color:#78350F}
+  .cj tr.cxc-neto td{background:#0F2942;color:#fff;font-weight:800}
 `;
+
+/**
+ * Calcula las Cuentas por Cobrar tildadas que aplican al Consolidado (respetando
+ * `soloEmpresas` si está activo y `sinPagos`) y su impacto `+` o `−` por empresa y global.
+ */
+export function calcularAjusteCxcConsolidado(
+  filas: readonly FilaConsolidada[],
+  op: OpcionesConsolidado,
+  cxcSeleccionadas?: readonly CuentaPorCobrarConsolidado[] | null,
+  dias?: readonly DiaCrudoConsolidado[] | null,
+): AjusteCxcConsolidado {
+  const modo: ModoCxcConsolidado = op.modoCxc === 'descontar' ? 'descontar' : 'sumar';
+  const signo: 1 | -1 = modo === 'descontar' ? -1 : 1;
+  const totalOperacion = totalesConsolidado(filas, op, dias).total;
+  const porEmpresa = new Map<string, ResumenCxcEmpresaConsolidado>();
+  if (op.sinPagos || !cxcSeleccionadas?.length) {
+    return {
+      modo,
+      signo,
+      activas: [],
+      porEmpresa,
+      totalOperacion,
+      totalCxc: 0,
+      deltaTotal: 0,
+      totalFinal: totalOperacion,
+    };
+  }
+  const soloEmps = new Set((op.soloEmpresas ?? []).map((e) => norm(e)).filter(Boolean));
+  const activas: CuentaPorCobrarConsolidado[] = [];
+  const vistos = new Set<string>();
+  for (const raw of cxcSeleccionadas) {
+    if (!raw?.cuentaId || vistos.has(raw.cuentaId)) continue;
+    const saldo = r2(Number(raw.saldo) || 0);
+    if (!(saldo > 0)) continue;
+    const empNom = String(raw.empresa ?? '').trim() || 'Sin empresa';
+    const kEmp = norm(empNom);
+    if (soloEmps.size > 0 && !soloEmps.has(kEmp)) continue;
+    vistos.add(raw.cuentaId);
+    const item: CuentaPorCobrarConsolidado = {
+      ...raw,
+      empresa: empNom,
+      montoOriginal: r2(Number(raw.montoOriginal) || saldo),
+      abonado: r2(Number(raw.abonado) || 0),
+      saldo,
+    };
+    activas.push(item);
+    const g = porEmpresa.get(kEmp) ?? {
+      claveEmpresa: kEmp,
+      empresa: empNom,
+      cuentas: [],
+      totalCxc: 0,
+    };
+    g.cuentas.push(item);
+    g.totalCxc = r2(g.totalCxc + saldo);
+    porEmpresa.set(kEmp, g);
+  }
+  const totalCxc = r2(activas.reduce((s, x) => s + x.saldo, 0));
+  const deltaTotal = r2(signo * totalCxc);
+  const totalFinal = r2(totalOperacion + deltaTotal);
+  return {
+    modo,
+    signo,
+    activas,
+    porEmpresa,
+    totalOperacion,
+    totalCxc,
+    deltaTotal,
+    totalFinal,
+  };
+}
 
 /** El cuerpo del PDF (sin membrete). */
 export function cuerpoConsolidado(d: {
@@ -1854,8 +2002,12 @@ export function cuerpoConsolidado(d: {
   /** 📅 El día por día, ya armado por la pantalla con los mismos motores
    *  (rango de un solo día). Sin esto, la sección simplemente no sale. */
   dias?: readonly DiaCrudoConsolidado[] | null;
+  /** 🧰 Cuentas por cobrar de servicios tildadas para incluir en el Consolidado (14-dic-2026). */
+  cxcSeleccionadas?: readonly CuentaPorCobrarConsolidado[] | null;
 }, op: OpcionesConsolidado, edicion?: EdicionResumen): string {
   const elegidas = filasElegidas(d.filas, op, d.dias);
+  const cxcAj = calcularAjusteCxcConsolidado(d.filas, op, d.cxcSeleccionadas, d.dias);
+  const hayCxc = cxcAj.activas.length > 0 && !op.sinPagos;
   // 🏗️🚛 Las columnas de plata (Maquinaria/Acarreo, o una por fuente): UNA lista
   //    para todas las tablas del papel.
   const colsP = columnasPapel(op);
@@ -1867,7 +2019,7 @@ export function cuerpoConsolidado(d: {
   // «(ref)» ya se marca en la cabecera de su columna, y la regla del horómetro
   // no se anuncia (regla de la casa: las opciones no se anuncian en el papel) —
   // su desglose, si se quiere, está en el cuadro 🤖 del resumen.
-  if (elegidas.length === 0) return `${html}<p class="nota">Sin montos en el rango con las fuentes elegidas.</p></div>`;
+  if (elegidas.length === 0 && !hayCxc) return `${html}<p class="nota">Sin montos en el rango con las fuentes elegidas.</p></div>`;
 
   const conCant = !op.sinCantidades;
   const clsCol = (c: ColumnaPapel) => `r${c.ref ? ' ref' : ''}`;
@@ -1900,6 +2052,32 @@ export function cuerpoConsolidado(d: {
           html += `<h3>${esc(c.titulo)}</h3><table><thead><tr><th>Empresa</th><th class="r">Máquinas</th>${colsP.map((col) => `<th class="r">${col.th}</th>`).join('')}<th class="r">TOTAL HORAS</th>${thPctEmp}</tr></thead><tbody>${empresas.map((e) => {
             const eh = r2((e.cantPorFuente.jornadas ?? 0) + (e.cantPorFuente.horometros ?? 0));
             return `<tr><td>${esc(e.empresa)}</td><td class="r">${e.maquinas}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, e.porFuente, e.cantPorFuente, conCant, false, true)}</td>`).join('')}<td class="r b">${eh > 0 ? `${eh.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h` : '—'}</td>${conParticipacion ? `<td class="r">${pctParticipacion(eh, totHGen)}</td>` : ''}</tr>`;
+          }).join('')}${filaTotEmp}</tbody></table>`;
+        } else if (hayCxc) {
+          const esDesc = cxcAj.modo === 'descontar';
+          const signoPref = esDesc ? '−' : '+';
+          const ceroPorFuente = { jornadas: 0, horometros: 0, viajes: 0, peso: 0 } as Record<FuenteKey, number>;
+          const empresasConExtras = [...empresas];
+          for (const g of cxcAj.porEmpresa.values()) {
+            if (!empresasConExtras.some((e) => norm(e.empresa) === g.claveEmpresa)) {
+              empresasConExtras.push({
+                empresa: g.empresa,
+                maquinas: 0,
+                porFuente: { ...ceroPorFuente },
+                cantPorFuente: { ...ceroPorFuente },
+                total: 0,
+              });
+            }
+          }
+          empresasConExtras.sort((a, b) => cmpTx(a.empresa, b.empresa));
+          const thPctEmp = conParticipacion ? '<th class="r">Participación Porcentual (%)</th>' : '';
+          const thCxc = `<th class="r">${esDesc ? '➖ CxC Servicios' : '➕ CxC Servicios'}</th><th class="r">${esDesc ? 'TOTAL NETO' : 'TOTAL CON CXC'}</th>`;
+          const filaTotEmp = `<tr class="tot"><td>TOTAL</td><td class="r">${totMaqEmp}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, sMEmp, sQEmp, conCant, true, false)}</td>`).join('')}<td class="r b">${usd(t.total)}</td><td class="r b">${signoPref}${usd(cxcAj.totalCxc)}</td><td class="r b">${usd(cxcAj.totalFinal)}</td>${conParticipacion ? `<td class="r">${t.total > 0 ? '100,00%' : '—'}</td>` : ''}</tr>`;
+          html += `<h3>${esc(c.titulo)}</h3><table><thead><tr><th>Empresa</th><th class="r">Máquinas</th>${colsP.map((col) => `<th class="r">${col.th}</th>`).join('')}<th class="r">SUBTOTAL OP.</th>${thCxc}${thPctEmp}</tr></thead><tbody>${empresasConExtras.map((e) => {
+            const cxcEmp = cxcAj.porEmpresa.get(norm(e.empresa))?.totalCxc ?? 0;
+            const netoEmp = r2(e.total + cxcAj.signo * cxcEmp);
+            const txtCxc = cxcEmp > 0 ? `${signoPref}${usd(cxcEmp)}` : usd(0);
+            return `<tr><td>${esc(e.empresa)}</td><td class="r">${e.maquinas}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, e.porFuente, e.cantPorFuente, conCant)}</td>`).join('')}<td class="r b">${usd(e.total)}</td><td class="r">${txtCxc}</td><td class="r b">${usd(netoEmp)}</td>${conParticipacion ? `<td class="r">${pctParticipacion(e.total, t.total)}</td>` : ''}</tr>`;
           }).join('')}${filaTotEmp}</tbody></table>`;
         } else {
           const thPctEmp = conParticipacion ? '<th class="r">Participación Porcentual (%)</th>' : '';
@@ -2292,15 +2470,55 @@ export function cuerpoConsolidado(d: {
         }
       }
       const resCab = conTurnos ? etiquetaResumenTurnosBloque(b.lista, op, ctxTurnos) : '';
-      html += `<h3>${porBloques.icon} ${esc(b.nombre)}${resCab ? ` — ${esc(resCab)}` : ''}</h3><table><thead>${cab}</thead><tbody>${b.lista.map((f) => filaTd(f, tonRefBloque, denomDetalleGen)).join('')}${filaTotales(b.lista, `Subtotal ${b.nombre}`, 'sub', tonRefBloque, denomDetalleGen, false)}</tbody></table>${notaFrente}`;
+      const cxcBloqueEmp = (hayCxc && op.agruparPor === 'empresa' && !op.sinEmpresas)
+        ? cxcAj.porEmpresa.get(norm(b.nombre))
+        : undefined;
+      let htmlCxcEmp = '';
+      if (cxcBloqueEmp && cxcBloqueEmp.cuentas.length > 0) {
+        const subOpEmp = r2(b.lista.reduce((s, f) => s + totalFila(f, op), 0));
+        const netoEmp = r2(subOpEmp + cxcAj.signo * cxcBloqueEmp.totalCxc);
+        const esDesc = cxcAj.modo === 'descontar';
+        const sig = esDesc ? '−' : '+';
+        htmlCxcEmp = `<table><thead><tr><th>🧰 CxC Servicio / Doc.</th><th>Fecha</th><th>Máquina (Código · Placa)</th><th>Servicio / Concepto</th><th class="r">${esDesc ? 'Descuento' : 'Monto CxC'}</th></tr></thead><tbody>`
+          + cxcBloqueEmp.cuentas.map((cx) => `<tr class="cxc-row"><td><b>${esc(cx.codigo)}</b>${cx.documento && cx.documento !== cx.codigo ? ` · ${esc(cx.documento)}` : ''}</td><td>${cx.fecha ? dmy(cx.fecha) : '—'}</td><td>${esc(cx.maquinas || '—')}</td><td>${esc(cx.concepto || 'Servicio')}</td><td class="r b">${sig}${usd(cx.saldo)}</td></tr>`).join('')
+          + `<tr class="sub"><td colspan="4">${esDesc ? '➖ Subtotal Cuentas por Cobrar descontadas' : '➕ Subtotal Cuentas por Cobrar sumadas'} — ${esc(b.nombre)} (${cxcBloqueEmp.cuentas.length})</td><td class="r">${sig}${usd(cxcBloqueEmp.totalCxc)}</td></tr>`
+          + `<tr class="cxc-neto"><td colspan="4">${esDesc ? '💰 TOTAL NETO A PAGAR' : '💰 TOTAL CONSOLIDADO + CXC'} — ${esc(b.nombre)} (Operación ${usd(subOpEmp)} ${sig} CxC ${usd(cxcBloqueEmp.totalCxc)})</td><td class="r">${usd(netoEmp)}</td></tr></tbody></table>`;
+      }
+      html += `<h3>${porBloques.icon} ${esc(b.nombre)}${resCab ? ` — ${esc(resCab)}` : ''}</h3><table><thead>${cab}</thead><tbody>${b.lista.map((f) => filaTd(f, tonRefBloque, denomDetalleGen)).join('')}${filaTotales(b.lista, `Subtotal ${b.nombre}`, 'sub', tonRefBloque, denomDetalleGen, false)}</tbody></table>${notaFrente}${htmlCxcEmp}`;
     }
-    html += `<table><tbody>${filaTotales(listaParaTotal, 'TOTAL GENERAL', 'tot', tonGeneralDetalle, denomDetalleGen, true)}</tbody></table>`;
-  } else {
+    if (hayCxc && op.agruparPor === 'empresa' && !op.sinEmpresas) {
+      const clavesImpresas = new Set(listaBloques.map((b) => norm(b.nombre)));
+      for (const g of cxcAj.porEmpresa.values()) {
+        if (clavesImpresas.has(g.claveEmpresa)) continue;
+        const esDesc = cxcAj.modo === 'descontar';
+        const sig = esDesc ? '−' : '+';
+        const netoEmp = r2(cxcAj.signo * g.totalCxc);
+        html += `<h3>🏢 ${esc(g.empresa)} — Sin horas/viajes en el rango (solo Cuentas por Cobrar)</h3>`
+          + `<table><thead><tr><th>🧰 CxC Servicio / Doc.</th><th>Fecha</th><th>Máquina (Código · Placa)</th><th>Servicio / Concepto</th><th class="r">${esDesc ? 'Descuento' : 'Monto CxC'}</th></tr></thead><tbody>`
+          + g.cuentas.map((cx) => `<tr class="cxc-row"><td><b>${esc(cx.codigo)}</b>${cx.documento && cx.documento !== cx.codigo ? ` · ${esc(cx.documento)}` : ''}</td><td>${cx.fecha ? dmy(cx.fecha) : '—'}</td><td>${esc(cx.maquinas || '—')}</td><td>${esc(cx.concepto || 'Servicio')}</td><td class="r b">${sig}${usd(cx.saldo)}</td></tr>`).join('')
+          + `<tr class="cxc-neto"><td colspan="4">${esDesc ? '💰 TOTAL NETO' : '💰 TOTAL CXC'} — ${esc(g.empresa)}</td><td class="r">${usd(netoEmp)}</td></tr></tbody></table>`;
+      }
+    }
+    if (elegidas.length > 0) {
+      html += `<table><tbody>${filaTotales(listaParaTotal, hayCxc ? 'TOTAL OPERACIÓN (MAQUINARIA + ACARREO)' : 'TOTAL GENERAL', 'tot', tonGeneralDetalle, denomDetalleGen, true)}</tbody></table>`;
+    }
+  } else if (elegidas.length > 0) {
     const denomDetalleGlobal = sinPagos
       ? r2(elegidas.reduce((s, f) => s + horasDeFila(f), 0))
       : r2(elegidas.reduce((s, f) => s + totalFila(f, op), 0));
     const resCabGlobal = conTurnos ? etiquetaResumenTurnosBloque(elegidas, op, ctxTurnos) : '';
-    html += `<h3>${op.agruparPor === 'maquina' ? '🚜 Por máquina' : '📋 Todas las máquinas'}${resCabGlobal ? ` — ${esc(resCabGlobal)}` : ''}</h3><table><thead>${cab}</thead><tbody>${elegidas.map((f) => filaTd(f, tonGeneralDetalle, denomDetalleGlobal)).join('')}${filaTotales(elegidas, 'TOTAL GENERAL', 'tot', tonGeneralDetalle, denomDetalleGlobal, true)}</tbody></table>`;
+    html += `<h3>${op.agruparPor === 'maquina' ? '🚜 Por máquina' : '📋 Todas las máquinas'}${resCabGlobal ? ` — ${esc(resCabGlobal)}` : ''}</h3><table><thead>${cab}</thead><tbody>${elegidas.map((f) => filaTd(f, tonGeneralDetalle, denomDetalleGlobal)).join('')}${filaTotales(elegidas, hayCxc ? 'TOTAL OPERACIÓN (MAQUINARIA + ACARREO)' : 'TOTAL GENERAL', 'tot', tonGeneralDetalle, denomDetalleGlobal, true)}</tbody></table>`;
+  }
+
+  if (hayCxc) {
+    const esDesc = cxcAj.modo === 'descontar';
+    const sig = esDesc ? '−' : '+';
+    html += `<h2>🧰 Cuentas por cobrar de servicios ${esDesc ? 'descontadas' : 'incluidas'} (${cxcAj.activas.length})</h2>`;
+    html += `<table><thead><tr>${op.sinEmpresas ? '' : '<th>Empresa</th>'}<th>Venta / Documento</th><th>Fecha</th><th>Máquina (Código · Placa)</th><th>Servicio / Concepto</th><th class="r">Total cuenta</th><th class="r">${esDesc ? 'Descuento aplicado' : 'Saldo aplicado'}</th></tr></thead><tbody>`
+      + cxcAj.activas.map((cx) => `<tr class="cxc-row">${op.sinEmpresas ? '' : `<td><b>${esc(cx.empresa)}</b></td>`}<td><b>${esc(cx.codigo)}</b>${cx.documento && cx.documento !== cx.codigo ? ` · ${esc(cx.documento)}` : ''}</td><td>${cx.fecha ? dmy(cx.fecha) : '—'}</td><td>${esc(cx.maquinas || '—')}</td><td>${esc(cx.concepto || 'Servicio')}</td><td class="r">${usd(cx.montoOriginal)}</td><td class="r b">${sig}${usd(cx.saldo)}</td></tr>`).join('')
+      + `<tr class="sub"><td colspan="${op.sinEmpresas ? 5 : 6}">SUBTOTAL OPERACIÓN (MAQUINARIA + ACARREO)</td><td class="r b">${usd(t.total)}</td></tr>`
+      + `<tr class="sub"><td colspan="${op.sinEmpresas ? 5 : 6}">${esDesc ? '➖ MENOS CUENTAS POR COBRAR DE SERVICIOS' : '➕ MÁS CUENTAS POR COBRAR DE SERVICIOS'} (${cxcAj.activas.length})</td><td class="r b">${sig}${usd(cxcAj.totalCxc)}</td></tr>`
+      + `<tr class="tot"><td colspan="${op.sinEmpresas ? 5 : 6}">${esDesc ? '💰 TOTAL GENERAL NETO A PAGAR' : '💰 TOTAL GENERAL CONSOLIDADO + CUENTAS POR COBRAR'}</td><td class="r b">${usd(cxcAj.totalFinal)}</td></tr></tbody></table>`;
   }
 
   return `${html}</div>`;
@@ -2380,6 +2598,9 @@ export function sufijoArchivoConsolidado(op: OpcionesConsolidado): string {
   const tm = op.tipoMaterial ?? 'escombros';
   if (tm === 'triturado') partes.push('solo triturado');
   else if (tm === 'ambos') partes.push('escombros y triturado');
+  if (!op.sinPagos && (op.cxcAplicadasCount ?? 0) > 0) {
+    partes.push(op.modoCxc === 'descontar' ? 'con CxC descontadas' : 'con CxC sumadas');
+  }
   return partes.length ? ` (${partes.join(', ')})` : '';
 }
 

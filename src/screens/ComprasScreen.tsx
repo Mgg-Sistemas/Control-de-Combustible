@@ -4585,6 +4585,7 @@ function ManguerasAprobarTab({ canWrite }: { canWrite: boolean }) {
 // sincronización, el Resumen de gasto y el enlace de las cuentas siguen igual.
 // Para volver a mostrarla, poner true.
 const MOSTRAR_ORDENES = false;
+const MOSTRAR_COBROS_SERVICIO = false;
 
 export default function ComprasScreen() {
   const { colors } = useTheme();
@@ -4613,9 +4614,9 @@ export default function ComprasScreen() {
     { key: 'resumen', label: 'Resumen', icon: '📊' },
     { key: 'mangueras', label: 'Mangueras', icon: '🔧' },
     ...(veCuentas ? CUENTAS_TABS : []),
-    // 💵 Las CxC de SERVICIO, por empresa, para Tesorería. Es la misma
-    // contabilidad que 💰 Por cobrar: solo agrega una puerta por servicio.
-    ...(veCuentas ? [{ key: 'cobros_servicio', label: 'Cobros de servicio', icon: '💵' }] : []),
+    // 💵 Se oculta como pestaña separada en Compras porque las CxC de servicio
+    // ahora se consultan, tildan y cobran directo dentro de Reportes → 💰 Consolidado.
+    ...(veCuentas && MOSTRAR_COBROS_SERVICIO ? [{ key: 'cobros_servicio', label: 'Cobros de servicio', icon: '💵' }] : []),
     { key: 'historico', label: 'Histórico', icon: '📜' },
   ];
   const [active, setActive] = useState('solicitudes');

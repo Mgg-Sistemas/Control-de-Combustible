@@ -1261,6 +1261,114 @@ const DG = { filas: FG, desde: '2026-10-12', hasta: '2026-10-18' };
     && !cardSrc.includes('.filter((f) => pasaFiltroMaterialFila'));
 }
 
+// ═══ 🧰 CUENTAS POR COBRAR DE SERVICIOS EN EL CONSOLIDADO (14-dic-2026) ══════
+{
+  const filasCxcTest = [
+    { id: 'm-fer', code: 'PAYLOADER XCMG', placa: 'XCMG-50', empresa: 'FERRECONSTRUCCIONES 3-G, C.A', montos: { horometros: 1500 }, cant: { horometros: 18 } },
+    { id: 'm-ajje', code: 'JUMBO 320', placa: 'CAT-320', empresa: 'INVERSIONES AJJE MAQUINARIAS, C.A.', montos: { horometros: 1000 }, cant: { horometros: 12 } },
+  ];
+  const cxcMock = [
+    {
+      cuentaId: 'cxc-1',
+      empresa: 'FERRECONSTRUCCIONES 3-G, C.A',
+      codigo: 'VTA-0003',
+      documento: 'NE-0003',
+      fecha: '2026-12-09',
+      cliente: 'FERRECONSTRUCCIONES',
+      maquinas: 'PAYLOADER XCMG · PLACA XCMG-50',
+      concepto: 'REPARACIÓN DE CAUCHO',
+      montoOriginal: 74,
+      abonado: 0,
+      saldo: 74,
+    },
+    {
+      cuentaId: 'cxc-2',
+      empresa: 'FERRECONSTRUCCIONES 3-G, C.A',
+      codigo: 'VTA-0005',
+      documento: 'NE-0005',
+      fecha: '2026-12-11',
+      cliente: 'FERRECONSTRUCCIONES',
+      maquinas: 'PAYLOADER CAT · PLACA CAT-966',
+      concepto: 'PAILAS ACEITE HIDRÁULICO',
+      montoOriginal: 240,
+      abonado: 0,
+      saldo: 240,
+    },
+  ];
+
+  // 1) Sin tildar ninguna CxC: cero impacto y sufijo vacío
+  const ajVacio = C.calcularAjusteCxcConsolidado(filasCxcTest, C.OPCIONES_CONSOLIDADO_POR_DEFECTO, []);
+  eq('🧰 sin CxC tildadas: totalCxc = 0 y totalFinal = operación ($2.500)',
+    [ajVacio.totalOperacion, ajVacio.totalCxc, ajVacio.totalFinal], [2500, 0, 2500]);
+
+  // 2) Modo por defecto «➕ Sumar al consolidado»: $2.500 + $314 = $2.814
+  const opSumar = { ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO, modoCxc: 'sumar', cxcAplicadasCount: 2 };
+  const ajSuma = C.calcularAjusteCxcConsolidado(filasCxcTest, opSumar, cxcMock);
+  eq('🧰➕ modo sumar: $2.500 operación + $314 CxC = $2.814',
+    [ajSuma.modo, ajSuma.totalOperacion, ajSuma.totalCxc, ajSuma.deltaTotal, ajSuma.totalFinal],
+    ['sumar', 2500, 314, 314, 2814]);
+  const htmlSuma = C.cuerpoConsolidado(
+    { filas: filasCxcTest, desde: '2026-12-08', hasta: '2026-12-14', cxcSeleccionadas: cxcMock },
+    opSumar,
+  );
+  ok('🧰➕ PDF en modo sumar incluye tarjetas, código + PLACA de máquina, empresa en $0,00 y total $2.814,00',
+    htmlSuma.includes('➕ CUENTAS POR COBRAR (SERVICIOS)')
+    && htmlSuma.includes('💰 TOTAL CONSOLIDADO + CXC')
+    && htmlSuma.includes('PAYLOADER XCMG · PLACA XCMG-50')
+    && htmlSuma.includes('NE-0003')
+    && htmlSuma.includes('+$314,00')
+    && htmlSuma.includes('$2.814,00')
+    && htmlSuma.includes('$1.814,00')); // Ferreconstrucciones: $1.500 + $314 = $1.814
+  ok('🧰➕ nombre de archivo indica "con CxC sumadas"',
+    C.sufijoArchivoConsolidado(opSumar).includes('con CxC sumadas'));
+
+  // 3) Modo «➖ Descontar del pago» (contratista): $1.500 − $314 = $1.186 al filtrar Ferreconstrucciones
+  const opDescontarFerre = {
+    ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO,
+    soloEmpresas: ['FERRECONSTRUCCIONES 3-G, C.A'],
+    modoCxc: 'descontar',
+    cxcAplicadasCount: 2,
+  };
+  const ajDesc = C.calcularAjusteCxcConsolidado(filasCxcTest, opDescontarFerre, cxcMock);
+  eq('🧰➖ modo descontar filtrado por Ferreconstrucciones: $1.500 − $314 = $1.186 neto a pagar',
+    [ajDesc.modo, ajDesc.totalOperacion, ajDesc.totalCxc, ajDesc.deltaTotal, ajDesc.totalFinal],
+    ['descontar', 1500, 314, -314, 1186]);
+  const htmlDesc = C.cuerpoConsolidado(
+    { filas: filasCxcTest, desde: '2026-12-08', hasta: '2026-12-14', cxcSeleccionadas: cxcMock },
+    opDescontarFerre,
+  );
+  ok('🧰➖ PDF en modo descontar muestra descuento −$314,00 y Total Neto a Pagar $1.186,00',
+    htmlDesc.includes('➖ CUENTAS POR COBRAR (DESCUENTO)')
+    && htmlDesc.includes('💰 TOTAL NETO A PAGAR')
+    && htmlDesc.includes('−$314,00')
+    && htmlDesc.includes('$1.186,00'));
+  ok('🧰➖ nombre de archivo indica "con CxC descontadas"',
+    C.sufijoArchivoConsolidado(opDescontarFerre).includes('con CxC descontadas'));
+
+  // 4) Si filtro solo AJJE (que no tiene CxC), las CxC tildadas de Ferreconstrucciones NO se filtran al PDF de AJJE
+  const opSoloAjje = {
+    ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO,
+    soloEmpresas: ['INVERSIONES AJJE MAQUINARIAS, C.A.'],
+    modoCxc: 'descontar',
+  };
+  const ajAjje = C.calcularAjusteCxcConsolidado(filasCxcTest, opSoloAjje, cxcMock);
+  eq('🧰 aislamiento por empresa: filtrar AJJE deja CxC en $0 y conserva sus $1.000 intactos',
+    [ajAjje.activas.length, ajAjje.totalCxc, ajAjje.totalFinal], [0, 0, 1000]);
+
+  // 5) Candados de UI: pestaña oculta en ComprasScreen y bloque completo en ReporteConsolidadoCard
+  const comprasSrc = leer('src/screens/ComprasScreen.tsx');
+  const cardCxcSrc = leer('src/components/ReporteConsolidadoCard.tsx');
+  ok('🧹 ComprasScreen oculta la pestaña duplicada Cobros de servicio sin borrar código',
+    comprasSrc.includes('const MOSTRAR_COBROS_SERVICIO = false;')
+    && comprasSrc.includes('veCuentas && MOSTRAR_COBROS_SERVICIO'));
+  ok('🖥️ ReporteConsolidadoCard muestra CxC por empresa, empresas en $0,00, Sumar/Descontar y botón Marcar cobrada con confirmación',
+    cardCxcSrc.includes('🧰 CUENTAS POR COBRAR (SERVICIOS / MANTENIMIENTO)')
+    && cardCxcSrc.includes('➕ Sumar al consolidado')
+    && cardCxcSrc.includes('➖ Descontar del pago')
+    && cardCxcSrc.includes('EMPRESAS EN $0,00 (SIN CUENTAS POR COBRAR PENDIENTES):')
+    && cardCxcSrc.includes('💵 Marcar cobrada'));
+}
+
 if (fail) {
   console.error(failures.join('\n'));
   console.error(`\n✗ reporte consolidado: ${fail} fallo(s), ${pass} ok`);
