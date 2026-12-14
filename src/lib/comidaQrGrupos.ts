@@ -50,6 +50,8 @@ export function normalizarTextoQrGrupo(v: unknown): string {
   return limpio(v)
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[.,;:]+$/g, '')
+    .trim()
     .toUpperCase();
 }
 

@@ -128,6 +128,19 @@ export async function quitarMiembroGrupoQr(grupoId: string, employeeId: string):
   return {};
 }
 
+export async function eliminarGrupoQrComida(id: string): Promise<{ error?: string }> {
+  const { data, error } = await supabase
+    .from('comida_qr_grupos')
+    .delete()
+    .eq('id', id)
+    .select('id');
+  if (error) return { error: error.message };
+  if (!data?.length) {
+    return { error: 'No se pudo eliminar: verifica la política DELETE de comida_qr_grupos en Supabase.' };
+  }
+  return {};
+}
+
 /**
  * Despacha la comida elegida a todos los empleados seleccionados del grupo QR.
  * Cada entrega va a `food_distributions` con su `employee_id`, nota automática del grupo

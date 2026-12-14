@@ -24,6 +24,7 @@ import {
   actualizarGrupoQrComida,
   cargarGruposQrComida,
   crearGrupoQrComida,
+  eliminarGrupoQrComida,
   guardarMiembroGrupoQr,
   quitarMiembroGrupoQr,
 } from '../lib/comidaQrGruposDb';
@@ -56,6 +57,7 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
   const [editNombre, setEditNombre] = useState('');
   const [editModo, setEditModo] = useState<ModoGrupoQr>('auto_cargo');
   const [editFiltroValor, setEditFiltroValor] = useState('');
+  const [confirmEliminarId, setConfirmEliminarId] = useState<string | null>(null);
 
   const [grupoAbiertoId, setGrupoAbiertoId] = useState<string | null>(null);
   const [busqEmp, setBusqEmp] = useState('');
@@ -86,22 +88,32 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
   const empleadosActivos = useMemo(() => empleados.filter(empleadoActivoParaQrGrupo), [empleados]);
 
   const cargosUnicos = useMemo(() => {
-    const s = new Set<string>();
+    const m = new Map<string, number>();
     empleadosActivos.forEach((e) => {
-      const c = String(e.cargo ?? '').trim();
-      if (c) s.add(c.toUpperCase());
+      const c = String(e.cargo ?? '').trim().toUpperCase();
+      if (c) m.set(c, (m.get(c) ?? 0) + 1);
     });
-    return Array.from(s).sort((a, b) => a.localeCompare(b, 'es'));
+    return Array.from(m.entries())
+      .map(([nombreCargo, count]) => ({ nombre: nombreCargo, count }))
+      .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
   }, [empleadosActivos]);
 
   const deptosUnicos = useMemo(() => {
-    const s = new Set<string>();
+    const m = new Map<string, number>();
     empleadosActivos.forEach((e) => {
-      const d = String(e.department ?? '').trim();
-      if (d) s.add(d.toUpperCase());
+      const d = String(e.department ?? '').trim().toUpperCase();
+      if (d) m.set(d, (m.get(d) ?? 0) + 1);
     });
-    return Array.from(s).sort((a, b) => a.localeCompare(b, 'es'));
+    return Array.from(m.entries())
+      .map(([nombreDepto, count]) => ({ nombre: nombreDepto, count }))
+      .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
   }, [empleadosActivos]);
+
+  const filtrarOpciones = (lista: { nombre: string; count: number }[], texto: string) => {
+    const q = normalizarTextoQrGrupo(texto);
+    const filtradas = q ? lista.filter((x) => normalizarTextoQrGrupo(x.nombre).includes(q)) : lista;
+    return filtradas.slice(0, 20);
+  };
 
   const crear = async () => {
     setAviso(null);
@@ -156,6 +168,23 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
     if (res.error) { setAviso(`❌ ${res.error}`); return; }
     setEditGrupoId(null);
     setAviso(`✅ Grupo «${editNombre.trim()}» actualizado.`);
+    await cargar();
+  };
+
+  const eliminarGrupo = async (g: ComidaQrGrupo) => {
+    if (confirmEliminarId !== g.id) {
+      setConfirmEliminarId(g.id);
+      return;
+    }
+    setOcupado(true);
+    setAviso(null);
+    const res = await eliminarGrupoQrComida(g.id);
+    setOcupado(false);
+    setConfirmEliminarId(null);
+    if (res.error) { setAviso(`❌ ${res.error}`); return; }
+    if (grupoAbiertoId === g.id) setGrupoAbiertoId(null);
+    if (editGrupoId === g.id) setEditGrupoId(null);
+    setAviso(`🗑️ Grupo «${g.nombre}» eliminado.`);
     await cargar();
   };
 
@@ -338,7 +367,7 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
                     onPress={() => {
                       setModo(k);
                       if (k === 'auto_cargo' && !filtroValor) setFiltroValor('OPERADORES DE MAQUINARIA');
-                      if (k === 'auto_depto') setFiltroValor(deptosUnicos[0] ?? '');
+                      if (k === 'auto_depto') setFiltroValor(deptosUnicos[0]?.nombre ?? '');
                     }}
                     style={chip(modo === k)}
                   >
@@ -349,12 +378,12 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
 
               {modo === 'auto_cargo' ? (
                 <View style={{ gap: 4 }}>
-                  <Text style={{ color: colors.muted, fontSize: 11 }}>Palabra clave o Cargo (ej. OPERADOR)</Text>
-                  <TextInput value={filtroValor} onChangeText={setFiltroValor} placeholder="OPERADOR" placeholderTextColor={colors.muted} style={input} />
+                  <Text style={{ color: colors.muted, fontSize: 11 }}>Busca o elige el cargo (ej. OPERADORES DE MAQUINARIA)</Text>
+                  <TextInput value={filtroValor} onChangeText={setFiltroValor} placeholder="Escribe para buscar el cargo…" placeholderTextColor={colors.muted} style={input} />
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
-                    {cargosUnicos.slice(0, 10).map((c) => (
-                      <TouchableOpacity key={c} onPress={() => setFiltroValor(c)} style={chip(normalizarTextoQrGrupo(filtroValor) === normalizarTextoQrGrupo(c))}>
-                        <Text style={chipTxt(normalizarTextoQrGrupo(filtroValor) === normalizarTextoQrGrupo(c))}>{c}</Text>
+                    {filtrarOpciones(cargosUnicos, filtroValor).map((c) => (
+                      <TouchableOpacity key={c.nombre} onPress={() => setFiltroValor(c.nombre)} style={chip(normalizarTextoQrGrupo(filtroValor) === normalizarTextoQrGrupo(c.nombre))}>
+                        <Text style={chipTxt(normalizarTextoQrGrupo(filtroValor) === normalizarTextoQrGrupo(c.nombre))}>{c.nombre} ({c.count})</Text>
                       </TouchableOpacity>
                     ))}
                   </View>
@@ -363,12 +392,12 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
 
               {modo === 'auto_depto' ? (
                 <View style={{ gap: 4 }}>
-                  <Text style={{ color: colors.muted, fontSize: 11 }}>Departamento de nómina</Text>
-                  <TextInput value={filtroValor} onChangeText={setFiltroValor} placeholder="Ej. OPERACIONES DE MAQUINARIA" placeholderTextColor={colors.muted} style={input} />
+                  <Text style={{ color: colors.muted, fontSize: 11 }}>Busca o elige el departamento de nómina</Text>
+                  <TextInput value={filtroValor} onChangeText={setFiltroValor} placeholder="Escribe para buscar el departamento…" placeholderTextColor={colors.muted} style={input} />
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
-                    {deptosUnicos.slice(0, 12).map((d) => (
-                      <TouchableOpacity key={d} onPress={() => setFiltroValor(d)} style={chip(normalizarTextoQrGrupo(filtroValor) === normalizarTextoQrGrupo(d))}>
-                        <Text style={chipTxt(normalizarTextoQrGrupo(filtroValor) === normalizarTextoQrGrupo(d))}>{d}</Text>
+                    {filtrarOpciones(deptosUnicos, filtroValor).map((d) => (
+                      <TouchableOpacity key={d.nombre} onPress={() => setFiltroValor(d.nombre)} style={chip(normalizarTextoQrGrupo(filtroValor) === normalizarTextoQrGrupo(d.nombre))}>
+                        <Text style={chipTxt(normalizarTextoQrGrupo(filtroValor) === normalizarTextoQrGrupo(d.nombre))}>{d.nombre} ({d.count})</Text>
                       </TouchableOpacity>
                     ))}
                   </View>
@@ -440,6 +469,22 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
                           <TouchableOpacity disabled={ocupado} onPress={() => toggleActivo(g)} style={chip(false)}>
                             <Text style={chipTxt(false)}>{g.active ? '🚫 Desactivar' : '↩️ Reactivar'}</Text>
                           </TouchableOpacity>
+                          <TouchableOpacity
+                            disabled={ocupado}
+                            onPress={() => eliminarGrupo(g)}
+                            style={{
+                              paddingHorizontal: spacing.md,
+                              paddingVertical: spacing.xs,
+                              borderRadius: radius.pill,
+                              borderWidth: 1,
+                              borderColor: colors.danger,
+                              backgroundColor: confirmEliminarId === g.id ? colors.danger : colors.surface,
+                            }}
+                          >
+                            <Text style={{ color: confirmEliminarId === g.id ? '#fff' : colors.danger, fontWeight: '800', fontSize: 12 }}>
+                              {confirmEliminarId === g.id ? '⚠️ Confirmar eliminar' : '🗑️ Eliminar'}
+                            </Text>
+                          </TouchableOpacity>
                         </>
                       ) : null}
                     </View>
@@ -460,7 +505,7 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
                             onPress={() => {
                               setEditModo(k);
                               if (k === 'auto_cargo' && !editFiltroValor) setEditFiltroValor('OPERADORES DE MAQUINARIA');
-                              if (k === 'auto_depto' && !editFiltroValor) setEditFiltroValor(deptosUnicos[0] ?? '');
+                              if (k === 'auto_depto' && !editFiltroValor) setEditFiltroValor(deptosUnicos[0]?.nombre ?? '');
                             }}
                             style={chip(editModo === k)}
                           >
@@ -470,12 +515,12 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
                       </View>
                       {editModo === 'auto_cargo' ? (
                         <View style={{ gap: 4 }}>
-                          <Text style={{ color: colors.muted, fontSize: 11 }}>Cargo exacto o palabra clave (ej. OPERADORES DE MAQUINARIA)</Text>
-                          <TextInput value={editFiltroValor} onChangeText={setEditFiltroValor} placeholder="OPERADORES DE MAQUINARIA" placeholderTextColor={colors.muted} style={input} />
+                          <Text style={{ color: colors.muted, fontSize: 11 }}>Busca o elige el cargo (ej. OPERADORES DE MAQUINARIA)</Text>
+                          <TextInput value={editFiltroValor} onChangeText={setEditFiltroValor} placeholder="Escribe para buscar el cargo…" placeholderTextColor={colors.muted} style={input} />
                           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
-                            {cargosUnicos.slice(0, 12).map((c) => (
-                              <TouchableOpacity key={c} onPress={() => setEditFiltroValor(c)} style={chip(normalizarTextoQrGrupo(editFiltroValor) === normalizarTextoQrGrupo(c))}>
-                                <Text style={chipTxt(normalizarTextoQrGrupo(editFiltroValor) === normalizarTextoQrGrupo(c))}>{c}</Text>
+                            {filtrarOpciones(cargosUnicos, editFiltroValor).map((c) => (
+                              <TouchableOpacity key={c.nombre} onPress={() => setEditFiltroValor(c.nombre)} style={chip(normalizarTextoQrGrupo(editFiltroValor) === normalizarTextoQrGrupo(c.nombre))}>
+                                <Text style={chipTxt(normalizarTextoQrGrupo(editFiltroValor) === normalizarTextoQrGrupo(c.nombre))}>{c.nombre} ({c.count})</Text>
                               </TouchableOpacity>
                             ))}
                           </View>
@@ -483,12 +528,12 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
                       ) : null}
                       {editModo === 'auto_depto' ? (
                         <View style={{ gap: 4 }}>
-                          <Text style={{ color: colors.muted, fontSize: 11 }}>Departamento de nómina</Text>
-                          <TextInput value={editFiltroValor} onChangeText={setEditFiltroValor} placeholder="Departamento" placeholderTextColor={colors.muted} style={input} />
+                          <Text style={{ color: colors.muted, fontSize: 11 }}>Busca o elige el departamento de nómina</Text>
+                          <TextInput value={editFiltroValor} onChangeText={setEditFiltroValor} placeholder="Escribe para buscar el departamento…" placeholderTextColor={colors.muted} style={input} />
                           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
-                            {deptosUnicos.slice(0, 12).map((d) => (
-                              <TouchableOpacity key={d} onPress={() => setEditFiltroValor(d)} style={chip(normalizarTextoQrGrupo(editFiltroValor) === normalizarTextoQrGrupo(d))}>
-                                <Text style={chipTxt(normalizarTextoQrGrupo(editFiltroValor) === normalizarTextoQrGrupo(d))}>{d}</Text>
+                            {filtrarOpciones(deptosUnicos, editFiltroValor).map((d) => (
+                              <TouchableOpacity key={d.nombre} onPress={() => setEditFiltroValor(d.nombre)} style={chip(normalizarTextoQrGrupo(editFiltroValor) === normalizarTextoQrGrupo(d.nombre))}>
+                                <Text style={chipTxt(normalizarTextoQrGrupo(editFiltroValor) === normalizarTextoQrGrupo(d.nombre))}>{d.nombre} ({d.count})</Text>
                               </TouchableOpacity>
                             ))}
                           </View>
