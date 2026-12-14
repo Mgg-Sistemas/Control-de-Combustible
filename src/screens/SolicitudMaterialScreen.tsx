@@ -19,6 +19,13 @@ import {
 } from 'react-native';
 import { Screen, Card, SectionTitle, EmptyState, Badge, SkeletonList } from '../components/ui';
 import { ConfigBanner } from '../components/ConfigBanner';
+import { IslrRetencionField } from '../components/IslrRetencionField';
+import {
+  CONCEPTO_ISLR_SERVICIO_DEFAULT,
+  ISLR_PCT_SERVICIO_DEFAULT,
+  aplicarIslrEnNota,
+  leerIslrDeNota,
+} from '../lib/islrRetencion';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { useConfirm } from '../components/ConfirmProvider';
@@ -627,6 +634,11 @@ export default function SolicitudMaterialScreen() {
   const [compraProvNombre, setCompraProvNombre] = useState('');
   const [compraProvTelefono, setCompraProvTelefono] = useState('');
   const [compraProvDireccion, setCompraProvDireccion] = useState('');
+  const [solicitudIslrCfg, setSolicitudIslrCfg] = useState({
+    activo: false,
+    codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT,
+    pct: String(ISLR_PCT_SERVICIO_DEFAULT),
+  });
 
   const abrirPedirCompra = (item?: InventoryLevel | null) => {
     if (item) {
@@ -770,6 +782,14 @@ export default function SolicitudMaterialScreen() {
         departamento: areaTexto.trim() || null,
         paraQuien: paraQuienDirigido.trim() || targetLabel,
       });
+      const pctIslrCompra = Number(String(solicitudIslrCfg.pct).replace(',', '.')) || 0;
+      if (solicitudIslrCfg.activo && pctIslrCompra > 0) {
+        obsCompra = aplicarIslrEnNota(obsCompra, {
+          activo: true,
+          pct: pctIslrCompra,
+          codigo: solicitudIslrCfg.codigo,
+        });
+      }
 
       const payload: Record<string, any> = {
         code,
@@ -811,6 +831,7 @@ export default function SolicitudMaterialScreen() {
       }
 
       toast.success(`Requerimiento de compra ${code} enviado al departamento de Compras.`);
+      setSolicitudIslrCfg({ activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) });
       setModalCompraOpen(false);
       refetchReqs();
       setTab('mis_solicitudes');
@@ -977,6 +998,14 @@ export default function SolicitudMaterialScreen() {
           departamento: areaLimpia || null,
           paraQuien: paraQuienLimpio || targetLabel,
         });
+        const pctIslrMulti = Number(String(solicitudIslrCfg.pct).replace(',', '.')) || 0;
+        if (solicitudIslrCfg.activo && pctIslrMulti > 0) {
+          obsMulti = aplicarIslrEnNota(obsMulti, {
+            activo: true,
+            pct: pctIslrMulti,
+            codigo: solicitudIslrCfg.codigo,
+          });
+        }
 
         const reqPayload: Record<string, any> = {
           code: reqCode,
@@ -1020,6 +1049,7 @@ export default function SolicitudMaterialScreen() {
 
       toast.success(`Solicitud de ${cartItems.length} repuesto(s) enviada con éxito.`);
       setCartItems([]);
+      setSolicitudIslrCfg({ activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) });
       refetchStockReqs();
       refetchReqs();
       setTab('mis_solicitudes');
@@ -2563,6 +2593,16 @@ export default function SolicitudMaterialScreen() {
                     </Text>
                   </Text>
 
+                  {cartItems.some((x) => x.tipo === 'compra') ? (
+                    <IslrRetencionField
+                      activo={solicitudIslrCfg.activo}
+                      codigo={solicitudIslrCfg.codigo}
+                      pct={solicitudIslrCfg.pct}
+                      onChange={setSolicitudIslrCfg}
+                      empresaNombre={empresasDestino.find((c) => c.id === empresaDestinoId)?.name ?? null}
+                    />
+                  ) : null}
+
                   <TouchableOpacity
                     onPress={enviarSolicitudCompleta}
                     disabled={submittingCart}
@@ -3321,6 +3361,27 @@ export default function SolicitudMaterialScreen() {
                       </Text>
                     </View>
                   </View>
+                  {(() => {
+                    const islrMisSol = leerIslrDeNota(r.observaciones);
+                    if (!islrMisSol) return null;
+                    return (
+                      <View
+                        style={{
+                          alignSelf: 'flex-start',
+                          backgroundColor: '#FFFBEB',
+                          borderColor: '#D97706',
+                          borderWidth: 1,
+                          paddingHorizontal: 8,
+                          paddingVertical: 2,
+                          borderRadius: radius.pill,
+                        }}
+                      >
+                        <Text style={{ color: '#92400E', fontWeight: '800', fontSize: 11 }}>
+                          🧾 Servicio · Retener ISLR {islrMisSol.pct}% (Cód. {islrMisSol.codigo})
+                        </Text>
+                      </View>
+                    );
+                  })()}
 
                   {/* ── Stepper de Seguimiento en Tiempo Real (Responsive Móvil y PC) ── */}
                   <View
@@ -4538,6 +4599,16 @@ export default function SolicitudMaterialScreen() {
                   placeholder="Ej: Calle 4 con Av. 5, diagonal a la bomba…"
                   placeholderTextColor={colors.muted}
                   style={[inp, { fontSize: 12.5 }]}
+                />
+              </View>
+
+              <View style={{ marginBottom: spacing.md }}>
+                <IslrRetencionField
+                  activo={solicitudIslrCfg.activo}
+                  codigo={solicitudIslrCfg.codigo}
+                  pct={solicitudIslrCfg.pct}
+                  onChange={setSolicitudIslrCfg}
+                  empresaNombre={empresasDestino.find((c) => c.id === empresaDestinoId)?.name ?? null}
                 />
               </View>
 

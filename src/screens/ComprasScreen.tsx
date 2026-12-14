@@ -1965,7 +1965,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
       codigo: islrCfg.codigo,
       baseImponibleUsd: subCdUsd,
       totalFacturaUsd: totalCalculado,
-    } : null) || notaGuardar;
+    } : null) || null;
     const payload = {
       company_id: company, supplier_id: supplier, category,
       items: clean, total: totalCalculado,
@@ -2156,7 +2156,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           codigo: islrCfg.codigo,
           baseImponibleUsd: subCdUsd,
           totalFacturaUsd: payload.total,
-        } : null) || notaCta;
+        } : null);
 
         const esPagadaInicial = cdEstadoPagoInicial === 'pagada';
         const destinoConcepto = [equipoDestinoLbl, metaContado.frente ? `Frente ${metaContado.frente}` : ''].filter(Boolean).join(' · ');

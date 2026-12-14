@@ -508,15 +508,24 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const hoy = hoyISO();
   const uid = session?.user?.id ?? null;
 
-  const { data: todas, loading, refetch } = useTable<Cuenta>('cuentas', { orderBy: 'fecha_vencimiento' });
+  // Unifica claves de caché con Solicitudes / Requerimientos / Servicios (`created_at` desc);
+  // la vista ordena en memoria con `ordenUrgencia` (línea ~3714).
+  const { data: todas, loading, refetch } = useTable<Cuenta>('cuentas', { orderBy: 'created_at', ascending: false });
   const { data: abonos, refetch: refetchAbonos } = useTable<CuentaAbono>('cuenta_abonos', { orderBy: 'fecha', ascending: false });
   // 📝 04-nov-2026: notas de «por qué no se ha pagado» (si la tabla falta, viene vacío y no se cae).
   const { data: notasEspera, refetch: refetchNotasEspera } = useTable<NotaEspera>(TABLA_NOTAS_ESPERA, { orderBy: 'created_at', ascending: false });
   const notasEsperaPorCuenta = useMemo(() => notasPorCuenta(notasEspera), [notasEspera]);
   const { data: suppliers, refetch: refetchSuppliers } = useTable<Supplier>('suppliers', { orderBy: 'name' });
   const { data: companies } = useTable<Company>('companies', { orderBy: 'name' });
-  const { data: orders } = useTable<PurchaseOrder>('purchase_orders', { orderBy: 'created_at', ascending: false });
-  const { data: requirements, refetch: refetchRequirements } = useTable<InventoryRequirement>('inventory_requirements');
+  const { data: orders } = useTable<PurchaseOrder>('purchase_orders', {
+    orderBy: 'created_at',
+    ascending: false,
+    enabled: tipo === 'por_pagar',
+  });
+  const { data: requirements, refetch: refetchRequirements } = useTable<InventoryRequirement>('inventory_requirements', {
+    orderBy: 'created_at',
+    ascending: false,
+  });
   const resolverReqIdDeCuenta = (cta: Partial<Cuenta> | null | undefined): string | null => {
     if (!cta) return null;
     if (cta.inventory_requirement_id) return cta.inventory_requirement_id;
@@ -576,6 +585,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     orderBy: 'created_at',
     ascending: false,
     realtimeFrom: 'servicios',
+    enabled: tipo === 'por_pagar',
   });
   const indiceFacturasSrv = useMemo(
     () => (tipo === 'por_pagar' ? construirIndiceFacturasServicios(servicios, todas) : null),
@@ -602,7 +612,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     if (facCta?.archivos?.length) {
       facCta.archivos.forEach((a) => add(a.url, a.tipo, a.nombre));
     }
-    const reqVinc = c.inventory_requirement_id ? requirements.find((r) => r.id === c.inventory_requirement_id) : null;
+    const reqVinc = c.inventory_requirement_id ? reqPorIdBs.get(c.inventory_requirement_id) ?? null : null;
     const facReq = reqVinc ? extraerFactura(reqVinc) : null;
     if (facReq?.archivos?.length) {
       facReq.archivos.forEach((a) => add(a.url, a.tipo, a.nombre));
@@ -623,7 +633,11 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     }
     return out;
   };
-  const { data: contactos } = useTable<Contacto>('contactos', { orderBy: 'name', realtimeFrom: 'contactos' });
+  const { data: contactos } = useTable<Contacto>('contactos', {
+    orderBy: 'name',
+    realtimeFrom: 'contactos',
+    enabled: tipo === 'por_cobrar',
+  });
 
   // 🚜 Estado para vincular/desglosar Máquina, Vehículo u Obra directo en Por Pagar
   const [desgloseEqForm, setDesgloseEqForm] = useState<CuentaEquipoDesglose[]>([]);
@@ -1417,7 +1431,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const abrirSubirFactura = (c: CuentaCalc) => {
     setFacturaDe(c);
     const facCta = extraerFacturaCuenta(c);
-    const reqVinc = c.inventory_requirement_id ? requirements.find((r) => r.id === c.inventory_requirement_id) : null;
+    const reqVinc = c.inventory_requirement_id ? reqPorIdBs.get(c.inventory_requirement_id) ?? null : null;
     const facReq = reqVinc ? extraerFactura(reqVinc) : null;
     const archivosIni = resolverArchivosFacturaCuenta(c);
     setFacArchivos(archivosIni);
@@ -1641,7 +1655,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const abrirSubirComprobante = (c: CuentaCalc) => {
     setComprobanteDe(c);
     const rp = extraerReciboPagoCuenta(c);
-    const reqVinc = c.inventory_requirement_id ? requirements.find((r) => r.id === c.inventory_requirement_id) : null;
+    const reqVinc = c.inventory_requirement_id ? reqPorIdBs.get(c.inventory_requirement_id) ?? null : null;
     const recReq = reqVinc ? extraerReciboPago(reqVinc) : null;
     const archivosIni: ArchivoSoporte[] =
       rp?.archivos && rp.archivos.length > 0
@@ -3510,7 +3524,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         if (c.tipo === 'por_pagar') {
           const apCuenta = extraerAprobacionCxp(c.nota);
           revContadoInfo = extraerRevisionContadoCxp(c.nota);
-          const reqVinc = traza.reqVinculado || (c.inventory_requirement_id ? requirements.find((r) => r.id === c.inventory_requirement_id) : null);
+          const reqVinc = traza.reqVinculado || (c.inventory_requirement_id ? reqPorIdBs.get(c.inventory_requirement_id) ?? null : null);
           const apReq = reqVinc ? extraerAprobacionCxp(reqVinc.observaciones) : null;
           apInfo = apCuenta?.estado === 'aprobado' ? apCuenta : apReq?.estado === 'aprobado' ? apReq : apCuenta || apReq || null;
           const montoNum = Number(c.monto) || 0;
@@ -6866,7 +6880,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                   {/* Soportes adjuntos: Factura(s) y Comprobante(s) de Pago (1 o más fotos/PDFs) */}
                   {(() => {
                     const rp = extraerReciboPagoCuenta(c);
-                    const reqVinc = c.inventory_requirement_id ? requirements.find((r) => r.id === c.inventory_requirement_id) : null;
+                    const reqVinc = c.inventory_requirement_id ? reqPorIdBs.get(c.inventory_requirement_id) ?? null : null;
                     const recReq = reqVinc ? extraerReciboPago(reqVinc) : null;
 
                     const listaFacturas: ArchivoSoporte[] = resolverArchivosFacturaCuenta(c);

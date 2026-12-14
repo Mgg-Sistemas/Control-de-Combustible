@@ -317,20 +317,25 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
   });
 
   const { data: suppliers } = useTable<Supplier>('suppliers', { orderBy: 'name' });
+  const suppliersById = useMemo(() => new Map((suppliers || []).map((s) => [s.id, s])), [suppliers]);
   const { data: companies } = useTable<Company>('companies', { orderBy: 'name' });
-  const { data: cuentasData } = useTable<Cuenta>('cuentas');
+  const companiesById = useMemo(() => new Map((companies || []).map((c) => [c.id, c])), [companies]);
+  const { data: cuentasData } = useTable<Cuenta>('cuentas', { orderBy: 'created_at', ascending: false });
   const syncCxpPorReqId = useMemo(
     () => indexarSincronizacionCxpPorRequerimiento(allReqs, cuentasData),
     [allReqs, cuentasData],
   );
   const { data: machines } = useTable<Machinery>('machinery', { orderBy: 'code' });
-  const { data: vehicles } = useTable<Vehicle>('vehicles', { orderBy: 'plate' });
+  const [editModalAbiertoFlag, setEditModalAbiertoFlag] = useState(false);
+  const { data: vehicles } = useTable<Vehicle>('vehicles', { orderBy: 'plate', enabled: editModalAbiertoFlag });
   const { data: employees } = useTable<Pick<Employee, 'id' | 'department' | 'grupo'>>('employees', {
     select: 'id, department, grupo',
     orderBy: 'first_name',
+    enabled: editModalAbiertoFlag,
   });
   const { data: payrollCompanies } = useTable<{ id: string; name: string; active: boolean }>('payroll_companies', {
     orderBy: 'name',
+    enabled: editModalAbiertoFlag,
   });
   const catalogoAreas = useMemo(
     () =>
@@ -481,6 +486,11 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
   const [convertRespExtra, setConvertRespExtra] = useState<string>('');
   const [convertMotoId, setConvertMotoId] = useState<string | null>(null);
   const [convertMotoNombre, setConvertMotoNombre] = useState<string>('');
+  const [convertIslrCfg, setConvertIslrCfg] = useState({
+    activo: false,
+    codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT,
+    pct: String(ISLR_PCT_SERVICIO_DEFAULT),
+  });
   const [convertBusy, setConvertBusy] = useState(false);
 
   const analistasCompras = useMemo(
@@ -600,13 +610,21 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
   // 3. Evaluación dinámica de estados sincronizada con Requerimientos y Por Pagar
   const solicitudesConEstado = useMemo(() => {
     return solicitudesBuscadas.map((r) => {
-      const provGeneral = suppliers.find((s) => s.id === r.supplier_id);
+      const provGeneral = r.supplier_id ? suppliersById.get(r.supplier_id) : undefined;
       const syncCxp = syncCxpPorReqId.get(r.id) ?? null;
       const est = calcularEstadoRequerimiento(r, rate, provGeneral, configAprobacion, syncCxp?.estaPagadaEnCxp ?? null, syncCxp);
       const yaConvertido = estaSolicitudConvertidaEnRequerimiento(r);
       return { req: r, est, provGeneral, yaConvertido };
     });
-  }, [solicitudesBuscadas, suppliers, rate, configAprobacion, syncCxpPorReqId]);
+  }, [solicitudesBuscadas, suppliersById, rate, configAprobacion, syncCxpPorReqId]);
+
+  const estadoSolicitudPorId = useMemo(() => {
+    const m = new Map<string, (typeof solicitudesConEstado)[number]>();
+    for (const item of solicitudesConEstado) {
+      m.set(item.req.id, item);
+    }
+    return m;
+  }, [solicitudesConEstado]);
 
   // Contadores reactivos precisos (separando Solicitudes sin convertir vs ya convertidas en Requerimiento)
   const countTodos = solicitudesConEstado.length;
@@ -746,11 +764,13 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
   );
 
   const itemsVistaSolicitudes = useMemo<OrdenVistaItem<InventoryRequirement>[]>(() => {
+    if (modoVista === 'actual') return [];
     return solicitudesVisibles.map((r) => {
-      const provGeneral = suppliers.find((s) => s.id === r.supplier_id);
+      const pre = estadoSolicitudPorId.get(r.id);
+      const provGeneral = pre ? pre.provGeneral : (r.supplier_id ? suppliersById.get(r.supplier_id) : undefined);
       const syncCxp = syncCxpPorReqId.get(r.id) ?? null;
-      const est = calcularEstadoRequerimiento(r, rate, provGeneral, configAprobacion, syncCxp?.estaPagadaEnCxp ?? null, syncCxp);
-      const yaConvertida = estaSolicitudConvertidaEnRequerimiento(r);
+      const est = pre ? pre.est : calcularEstadoRequerimiento(r, rate, provGeneral, configAprobacion, syncCxp?.estaPagadaEnCxp ?? null, syncCxp);
+      const yaConvertida = pre ? pre.yaConvertido : estaSolicitudConvertidaEnRequerimiento(r);
       const empInfo = resolverEmpresaRequerimiento(r, companies);
       const maqTexto = extraerDestinoDeRequerimiento(r, machines, null) || null;
       const urg = esOrdenUrgente({
@@ -791,7 +811,7 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
         raw: r,
       };
     });
-  }, [solicitudesVisibles, suppliers, rate, configAprobacion, companies, machines]);
+  }, [modoVista, solicitudesVisibles, estadoSolicitudPorId, suppliersById, syncCxpPorReqId, rate, configAprobacion, companies, machines]);
 
   const kanbanSolicitudes = useMemo(
     () => construirColumnasKanban('solicitudes', itemsVistaSolicitudes),
@@ -850,6 +870,12 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
     setConvertPrice('');
     setConvertCurrency((primerItem?.currency as 'USD' | 'VES') || 'USD');
     setConvertNote(limpiarBoilerplateNotaSolicitud(r.note));
+    const islrConv = leerIslrDeNota(r.observaciones);
+    setConvertIslrCfg(
+      islrConv
+        ? { activo: true, codigo: islrConv.codigo, pct: String(islrConv.pct) }
+        : { activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) },
+    );
 
     // Precargar proveedores individuales de los renglones si ya tenían
     const itemSups: Record<number, string | null> = {};
@@ -922,6 +948,14 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
       if (respComprasFinal) {
         obsConvertida = inyectarResponsableCompras(obsConvertida, respComprasFinal);
       }
+      const pctIslrConv = Number(String(convertIslrCfg.pct).replace(',', '.')) || 0;
+      const subConvUsd = updatedItems.reduce((acc, it) => acc + (Number(it.total_usd) || (Number(it.est_price) || 0) * (Number(it.qty) || 1)), 0);
+      obsConvertida = aplicarIslrEnNota(obsConvertida, convertIslrCfg.activo && pctIslrConv > 0 ? {
+        activo: true,
+        pct: pctIslrConv,
+        codigo: convertIslrCfg.codigo,
+        baseImponibleUsd: subConvUsd > 0 ? subConvUsd : undefined,
+      } : null) || null;
 
       const patchPayload: Record<string, any> = {
         status: yaEstabaAprobado ? convertTarget.status : 'pendiente',
@@ -1093,6 +1127,7 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
 
   // ── EDICIÓN DE SOLICITUD DE COMPRA ─────────────────────────────────────────
   const abrirEditar = (r: InventoryRequirement) => {
+    setEditModalAbiertoFlag(true);
     setEditTarget(r);
     setEditTitle(r.title || '');
     setEditSolicitante(r.solicitante_nombre || r.requested_by_name || '');
@@ -1988,10 +2023,11 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
         />
       ) : (() => {
         const renderTarjetaSolicitud = (r: InventoryRequirement, forzarExpandida = false) => {
-          const provGeneral = suppliers.find((s) => s.id === r.supplier_id);
+          const pre = estadoSolicitudPorId.get(r.id);
+          const provGeneral = pre ? pre.provGeneral : (r.supplier_id ? suppliersById.get(r.supplier_id) : undefined);
           const syncCxp = syncCxpPorReqId.get(r.id) ?? null;
-          const est = calcularEstadoRequerimiento(r, rate, provGeneral, configAprobacion, syncCxp?.estaPagadaEnCxp ?? null, syncCxp);
-          const yaConvertida = estaSolicitudConvertidaEnRequerimiento(r);
+          const est = pre ? pre.est : calcularEstadoRequerimiento(r, rate, provGeneral, configAprobacion, syncCxp?.estaPagadaEnCxp ?? null, syncCxp);
+          const yaConvertida = pre ? pre.yaConvertido : estaSolicitudConvertidaEnRequerimiento(r);
           const primerItem = r.items[0];
           // 📷 Foto GENERAL de la solicitud (28-oct-2026): con un renglón, la de ese renglón; con
           //    varios, solo un adjunto propio de la solicitud, nunca la COPIA de la foto de un
@@ -2001,7 +2037,7 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
             ? (r.attachment_url || primerItem?.image_url)
             : (r.attachment_url && !esFotoDeRenglon(r.attachment_url) ? r.attachment_url : null);
           const isAbierto = forzarExpandida || expandedIds.has(r.id);
-          const empresaPagadora = r.empresa_pagadora_nombre || companies.find((c) => c.id === r.empresa_pagadora_id)?.name;
+          const empresaPagadora = r.empresa_pagadora_nombre || (r.empresa_pagadora_id ? companiesById.get(r.empresa_pagadora_id)?.name : undefined);
 
           return (
             <Card key={r.id} style={{ gap: 8, marginBottom: spacing.sm, borderWidth: 1, borderColor: isAbierto ? colors.brand : colors.border }}>
@@ -2150,13 +2186,21 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
                   const tEnt = extraerTiempoEntrega(r.observaciones);
                   const destDet = extraerDestinoCompra(r.observaciones);
                   const respComp = extraerResponsableCompras(r.observaciones);
-                  if (!tEnt && !destDet && !respComp && !r.motorizado_nombre) return null;
+                  const islrCard = leerIslrDeNota(r.observaciones);
+                  if (!tEnt && !destDet && !respComp && !r.motorizado_nombre && !islrCard) return null;
                   return (
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
                       {tEnt ? (
                         <View style={{ backgroundColor: tEnt.bg, paddingHorizontal: 8, paddingVertical: 2, borderRadius: radius.sm }}>
                           <Text style={{ color: tEnt.text, fontSize: 11, fontWeight: '900' }}>
                             Tiempo requerido: {tEnt.label}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {islrCard ? (
+                        <View style={{ backgroundColor: '#FFFBEB', borderColor: '#D97706', borderWidth: 1, paddingHorizontal: 8, paddingVertical: 2, borderRadius: radius.sm }}>
+                          <Text style={{ color: '#92400E', fontSize: 11, fontWeight: '800' }}>
+                            🧾 Servicio · Retener ISLR {islrCard.pct}% (Cód. {islrCard.codigo})
                           </Text>
                         </View>
                       ) : null}
@@ -2186,10 +2230,11 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
                 <View style={{ flexDirection: 'row', gap: 12, flexWrap: 'wrap', marginTop: 2 }}>
                   {r.destino_tipo || r.title || r.observaciones ? (() => {
                     let destText = '';
+                    const obsSinTags = limpiarMarcadoresSolicitudDeTexto(r.observaciones);
                     if (r.title && r.title.includes('para ')) {
                       destText = r.title.split('para ')[1]?.trim();
-                    } else if (r.observaciones && r.observaciones.includes('para ')) {
-                      destText = r.observaciones.split('para ')[1]?.trim();
+                    } else if (obsSinTags && obsSinTags.includes('para ')) {
+                      destText = obsSinTags.split('para ')[1]?.trim();
                     } else if (r.destino_tipo === 'maquinaria') {
                       destText = 'Maquinaria';
                     } else if (r.destino_tipo === 'vehiculo') {
@@ -3313,8 +3358,22 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
                 placeholderTextColor={colors.muted}
                 multiline
                 numberOfLines={3}
-                style={[inp, { minHeight: 74, textAlignVertical: 'top', marginBottom: spacing.md }]}
+                style={[inp, { minHeight: 74, textAlignVertical: 'top', marginBottom: spacing.sm }]}
               />
+
+              <View style={{ marginBottom: spacing.md }}>
+                <IslrRetencionField
+                  activo={convertIslrCfg.activo}
+                  codigo={convertIslrCfg.codigo}
+                  pct={convertIslrCfg.pct}
+                  onChange={setConvertIslrCfg}
+                  empresaNombre={
+                    (convertEmpresaPagadoraId || convertCompanyId)
+                      ? (companiesById.get((convertEmpresaPagadoraId || convertCompanyId)!)?.name ?? null)
+                      : null
+                  }
+                />
+              </View>
 
               <View style={{ flexDirection: 'row', gap: spacing.sm }}>
                 <TouchableOpacity

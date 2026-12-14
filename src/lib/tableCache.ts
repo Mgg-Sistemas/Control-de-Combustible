@@ -31,6 +31,51 @@ export function getCachedTableRows<T = any>(key: string): T[] | null {
   return entry.rows as T[];
 }
 
+/**
+ * Si una pestaña ya descargó la misma tabla con las mismas columnas (`select`),
+ * pero pidió otro `orderBy` o dirección (ej. `cuentas` ordenada por `created_at`
+ * en Requerimientos vs `fecha_vencimiento` en Por Pagar), devuelve una copia
+ * ordenada compatible para pintar al instante (0 ms, sin pantalla de carga)
+ * mientras `useTable` revalida en segundo plano.
+ */
+export function getCachedTableRowsCompatible<T = any>(
+  table: string,
+  opts?: { select?: string; orderBy?: string; ascending?: boolean },
+): T[] | null {
+  const exactKey = buildTableCacheKey(table, opts);
+  const exact = getCachedTableRows<T>(exactKey);
+  if (exact !== null) return exact;
+
+  const sel = (opts?.select ?? '*').replace(/\s+/g, ' ').trim();
+  const prefix = `${table}::${sel}::`;
+  let newest: TableCacheEntry<T> | null = null;
+  for (const [k, entry] of memoryCache.entries()) {
+    if (k.startsWith(prefix)) {
+      if (!newest || entry.updatedAt >= newest.updatedAt) {
+        newest = entry as TableCacheEntry<T>;
+      }
+    }
+  }
+  if (!newest) return null;
+
+  const ord = (opts?.orderBy ?? '').trim();
+  if (!ord) return newest.rows;
+  const dir = opts?.ascending !== false ? 1 : -1;
+  const copy = [...newest.rows];
+  copy.sort((a: any, b: any) => {
+    const va = a?.[ord];
+    const vb = b?.[ord];
+    if (va == null && vb == null) return 0;
+    if (va == null) return 1;
+    if (vb == null) return -1;
+    if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir;
+    const sa = String(va);
+    const sb = String(vb);
+    return (sa < sb ? -1 : sa > sb ? 1 : 0) * dir;
+  });
+  return copy;
+}
+
 export function setCachedTableRows<T = any>(key: string, rows: T[]): void {
   if (memoryCache.has(key)) {
     memoryCache.delete(key);

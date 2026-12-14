@@ -869,6 +869,94 @@ export interface TrazabilidadPorPagar {
   salidaInmediata?: boolean | null;
 }
 
+function normDestinoStr(s?: string | null): string {
+  return String(s ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+const machinesDestinoIdxCache = new WeakMap<
+  readonly Machinery[],
+  { byId: Map<string, Machinery>; list: Array<{ m: Machinery; codeN: string; plateN: string }> }
+>();
+const vehiclesDestinoIdxCache = new WeakMap<
+  readonly Vehicle[],
+  { byId: Map<string, Vehicle>; list: Array<{ v: Vehicle; codeN: string; plateN: string }> }
+>();
+const reqsTrazaIdxCache = new WeakMap<
+  readonly InventoryRequirement[],
+  { byId: Map<string, InventoryRequirement>; byCodeUpper: Map<string, InventoryRequirement> }
+>();
+const ordersTrazaIdxCache = new WeakMap<readonly PurchaseOrder[], Map<string, PurchaseOrder>>();
+const suppliersTrazaIdxCache = new WeakMap<readonly Supplier[], Map<string, Supplier>>();
+
+function getMachinesDestinoIdx(machines: readonly Machinery[]) {
+  const hit = machinesDestinoIdxCache.get(machines);
+  if (hit) return hit;
+  const byId = new Map<string, Machinery>();
+  const list: Array<{ m: Machinery; codeN: string; plateN: string }> = [];
+  for (const m of machines) {
+    if (m.id) byId.set(m.id, m);
+    list.push({ m, codeN: normDestinoStr(m.code), plateN: normDestinoStr(m.plate) });
+  }
+  const built = { byId, list };
+  machinesDestinoIdxCache.set(machines, built);
+  return built;
+}
+
+function getVehiclesDestinoIdx(vehicles: readonly Vehicle[]) {
+  const hit = vehiclesDestinoIdxCache.get(vehicles);
+  if (hit) return hit;
+  const byId = new Map<string, Vehicle>();
+  const list: Array<{ v: Vehicle; codeN: string; plateN: string }> = [];
+  for (const v of vehicles) {
+    if (v.id) byId.set(v.id, v);
+    list.push({ v, codeN: normDestinoStr((v as any).code || v.name), plateN: normDestinoStr(v.plate) });
+  }
+  const built = { byId, list };
+  vehiclesDestinoIdxCache.set(vehicles, built);
+  return built;
+}
+
+function getReqsTrazaIdx(requirements: readonly InventoryRequirement[]) {
+  const hit = reqsTrazaIdxCache.get(requirements);
+  if (hit) return hit;
+  const byId = new Map<string, InventoryRequirement>();
+  const byCodeUpper = new Map<string, InventoryRequirement>();
+  for (const r of requirements) {
+    if (r.id) byId.set(r.id, r);
+    const cu = String(r.code || '').toUpperCase();
+    if (cu && !byCodeUpper.has(cu)) byCodeUpper.set(cu, r);
+  }
+  const built = { byId, byCodeUpper };
+  reqsTrazaIdxCache.set(requirements, built);
+  return built;
+}
+
+function getOrdersTrazaIdx(orders: readonly PurchaseOrder[]) {
+  const hit = ordersTrazaIdxCache.get(orders);
+  if (hit) return hit;
+  const byId = new Map<string, PurchaseOrder>();
+  for (const o of orders) {
+    if (o.id) byId.set(o.id, o);
+  }
+  ordersTrazaIdxCache.set(orders, byId);
+  return byId;
+}
+
+function getSuppliersTrazaIdx(suppliers: readonly Supplier[]) {
+  const hit = suppliersTrazaIdxCache.get(suppliers);
+  if (hit) return hit;
+  const byId = new Map<string, Supplier>();
+  for (const s of suppliers) {
+    if (s.id) byId.set(s.id, s);
+  }
+  suppliersTrazaIdxCache.set(suppliers, byId);
+  return byId;
+}
+
 /**
  * Enriquecedor que garantiza que si el texto de destino menciona una maquinaria o vehículo,
  * SIEMPRE lleve también su PLACA / Serial (cumpliendo la regla estricta de GEMINI.md).
@@ -881,23 +969,15 @@ export function enriquecerDestinoConPlaca(
   const raw = String(textoBase ?? '').trim();
   if (!raw) return '';
 
-  const normStr = (s?: string | null) =>
-    String(s ?? '')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .trim();
-
-  const rawNorm = normStr(raw);
+  const rawNorm = normDestinoStr(raw);
   // Si el texto ya trae explícitamente una placa ("placa: ..."), no agregar otra placa distinta encima
   if (rawNorm.includes('placa:') || rawNorm.includes('[placa')) {
     return raw;
   }
 
   if (Array.isArray(machines) && machines.length > 0) {
-    for (const m of machines) {
-      const codeN = normStr(m.code);
-      const plateN = normStr(m.plate);
+    const mIdx = getMachinesDestinoIdx(machines);
+    for (const { m, codeN, plateN } of mIdx.list) {
       if (
         (codeN && codeN.length >= 3 && rawNorm.includes(codeN)) ||
         (plateN && plateN.length >= 4 && rawNorm.includes(plateN))
@@ -912,9 +992,8 @@ export function enriquecerDestinoConPlaca(
   }
 
   if (Array.isArray(vehicles) && vehicles.length > 0) {
-    for (const v of vehicles) {
-      const codeN = normStr(v.code);
-      const plateN = normStr(v.plate);
+    const vIdx = getVehiclesDestinoIdx(vehicles);
+    for (const { v, codeN, plateN } of vIdx.list) {
       if (
         (codeN && codeN.length >= 3 && rawNorm.includes(codeN)) ||
         (plateN && plateN.length >= 4 && rawNorm.includes(plateN))
@@ -973,27 +1052,30 @@ export function resolverRequerimientoVinculadoACuenta(
   orders?: readonly PurchaseOrder[] | null
 ): InventoryRequirement | null {
   if (!c || !Array.isArray(requirements) || requirements.length === 0) return null;
+  const reqIdx = getReqsTrazaIdx(requirements);
   if (c.inventory_requirement_id) {
-    const byId = requirements.find((r) => r.id === c.inventory_requirement_id);
+    const byId = reqIdx.byId.get(c.inventory_requirement_id);
     if (byId) return byId;
   }
   if (c.order_id) {
-    const directReq = requirements.find((r) => r.id === c.order_id);
+    const directReq = reqIdx.byId.get(c.order_id);
     if (directReq) return directReq;
-    if (Array.isArray(orders)) {
-      const ord = orders.find((o) => o.id === c.order_id);
+    if (Array.isArray(orders) && orders.length > 0) {
+      const ord = getOrdersTrazaIdx(orders).get(c.order_id);
       if (ord?.inventory_requirement_id) {
-        const byOrd = requirements.find((r) => r.id === ord.inventory_requirement_id);
+        const byOrd = reqIdx.byId.get(ord.inventory_requirement_id);
         if (byOrd) return byOrd;
       }
     }
   }
   const haystack = `${c.documento || ''} ${c.concepto || ''} ${c.nota || ''}`;
-  const matchCode = haystack.match(/\b(REQ-\d+)\b/i);
-  if (matchCode) {
-    const codeUp = matchCode[1].toUpperCase();
-    const byCode = requirements.find((r) => String(r.code || '').toUpperCase() === codeUp);
-    if (byCode) return byCode;
+  if (haystack.includes('REQ-') || haystack.includes('req-')) {
+    const matchCode = haystack.match(/\b(REQ-\d+)\b/i);
+    if (matchCode) {
+      const codeUp = matchCode[1].toUpperCase();
+      const byCode = reqIdx.byCodeUpper.get(codeUp);
+      if (byCode) return byCode;
+    }
   }
   return null;
 }
@@ -1030,7 +1112,10 @@ export function resolverTrazabilidadPorPagar(
   const machines = params.machines || params.machinery || null;
 
   const req = resolverRequerimientoVinculadoACuenta(cuenta, requirements, orders);
-  const ord = cuenta?.order_id && Array.isArray(orders) ? orders.find((o) => o.id === cuenta.order_id) || null : null;
+  const ord =
+    cuenta?.order_id && Array.isArray(orders) && orders.length > 0
+      ? getOrdersTrazaIdx(orders).get(cuenta.order_id) || null
+      : null;
 
   const userFromId = (id?: string | null) => (id && usuariosMap ? usuariosMap.get(String(id)) || null : null);
 
@@ -1064,12 +1149,12 @@ export function resolverTrazabilidadPorPagar(
 
   // 3. Destino (para quién es) + Área + Empresa
   let destinoTexto = extraerDestinoDeRequerimiento(req, machines, vehicles);
-  if (!destinoTexto && cuenta?.machinery_id && Array.isArray(machines)) {
-    const mObj = machines.find((m) => m.id === cuenta.machinery_id);
+  if (!destinoTexto && cuenta?.machinery_id && Array.isArray(machines) && machines.length > 0) {
+    const mObj = getMachinesDestinoIdx(machines).byId.get(cuenta.machinery_id);
     if (mObj) destinoTexto = etiquetaMaquinariaConPlaca(mObj);
   }
-  if (!destinoTexto && cuenta?.vehicle_id && Array.isArray(vehicles)) {
-    const vObj = vehicles.find((v) => v.id === cuenta.vehicle_id);
+  if (!destinoTexto && cuenta?.vehicle_id && Array.isArray(vehicles) && vehicles.length > 0) {
+    const vObj = getVehiclesDestinoIdx(vehicles).byId.get(cuenta.vehicle_id);
     if (vObj) destinoTexto = etiquetaVehiculoConPlaca(vObj);
   }
   if (!destinoTexto && cuenta?.concepto && cuenta.concepto.includes('para ')) {
@@ -1101,10 +1186,11 @@ export function resolverTrazabilidadPorPagar(
   }
   if (!empresaNombre) empresaNombre = 'Sin empresa asignada';
 
+  const supIdx = suppliers && suppliers.length > 0 ? getSuppliersTrazaIdx(suppliers) : null;
   const proveedorNombre =
     params.contraparteFallback ||
-    (cuenta?.supplier_id && suppliers ? suppliers.find((s) => s.id === cuenta.supplier_id)?.name : null) ||
-    (req?.supplier_id && suppliers ? suppliers.find((s) => s.id === req.supplier_id)?.name : null) ||
+    (cuenta?.supplier_id && supIdx ? supIdx.get(cuenta.supplier_id)?.name : null) ||
+    (req?.supplier_id && supIdx ? supIdx.get(req.supplier_id)?.name : null) ||
     cuenta?.contraparte ||
     'Proveedor';
 

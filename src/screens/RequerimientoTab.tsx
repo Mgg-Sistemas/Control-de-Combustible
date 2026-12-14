@@ -10,12 +10,13 @@ import { View, Text, TouchableOpacity, TextInput, Modal, ScrollView, Platform, I
 import PersonaRetiroPicker from '../components/PersonaRetiroPicker';
 import { Screen, Card, SectionTitle, EmptyState, ExpandableCard, SkeletonList } from '../components/ui';
 import { ConfigBanner } from '../components/ConfigBanner';
-import { IslrRetencionField } from '../components/IslrRetencionField';
+import { IslrDesgloseCard, IslrRetencionField } from '../components/IslrRetencionField';
 import {
   CONCEPTO_ISLR_SERVICIO_DEFAULT,
   ISLR_PCT_SERVICIO_DEFAULT,
   aplicarIslrEnNota,
   leerIslrDeNota,
+  resolverDesgloseIslrCuenta,
 } from '../lib/islrRetencion';
 import { DateField } from '../components/DateField';
 import { supabase } from '../lib/supabase';
@@ -543,14 +544,17 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
   const toggleReqSel = (id: string) => setReqSelIds((prev) => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const [modoVista, setModoVista] = useComprasVista('requerimientos', uid);
   const [detalleModalId, setDetalleModalId] = useState<string | null>(null);
-  const { data: levels } = useTable<InventoryLevel>('inventory_levels', { orderBy: 'name' });
   const { data: companies } = useTable<Company>('companies', { orderBy: 'name', ascending: true });
-  const companyName = (id: string | null) => (id ? companies.find((c) => c.id === id)?.name ?? null : null);
+  const companiesById = useMemo(() => new Map((companies || []).map((c) => [c.id, c])), [companies]);
+  const companyName = (id: string | null) => (id ? companiesById.get(id)?.name ?? null : null);
   // Proveedores del catálogo (para asignar al requerimiento — opcional).
   const { data: suppliers } = useTable<Supplier>('suppliers', { orderBy: 'name' });
   const suppliersById = useMemo(() => new Map((suppliers || []).map((s) => [s.id, s])), [suppliers]);
-  // Cuentas por pagar sincronizadas (para detectar pagos y reversiones en Tesorería / Por Pagar)
-  const { data: cuentasData, refetch: refetchCuentas } = useTable<Cuenta>('cuentas');
+  // Cuentas por pagar sincronizadas (misma llave de caché que Por Pagar / Solicitudes / Servicios)
+  const { data: cuentasData, refetch: refetchCuentas } = useTable<Cuenta>('cuentas', {
+    orderBy: 'created_at',
+    ascending: false,
+  });
   const syncCxpPorReqId = useMemo(
     () => indexarSincronizacionCxpPorRequerimiento(allReqs, cuentasData),
     [allReqs, cuentasData],
@@ -1072,6 +1076,12 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
 
   // Recibir en inventario
   const [recvFor, setRecvFor] = useState<InventoryRequirement | null>(null);
+  // `inventory_levels` es una VISTA SQL pesada (GROUP BY sobre todos los movimientos de almacén)
+  // y solo se usa dentro del modal de Crear/Editar (`createOpen`) y al Recibir en almacén (`recvFor`).
+  const { data: levels } = useTable<InventoryLevel>('inventory_levels', {
+    orderBy: 'name',
+    enabled: createOpen || Boolean(recvFor),
+  });
   const [recvRows, setRecvRows] = useState<{ product_id: string | null; name: string; original_name?: string; unit: string | null; qty: string; price: string; currency: string; note?: string }[]>([]);
   const [recvBusy, setRecvBusy] = useState(false);
   // 🧾 Factura y Nota al recibir en Almacén (sincronizada con Cuentas por Pagar)
@@ -4192,6 +4202,17 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
           if (empIdItem && empNameItem) notaCta = inyectarEmpresaEnNota(notaCta, empIdItem, empNameItem) ?? notaCta;
           if (condItem) notaCta = inyectarCondicionesPagoEnNota(notaCta, condItem) ?? notaCta;
           if (alicItem != null && alicItem > 0) notaCta = inyectarIvaEnCuentaNota(notaCta, alicItem) ?? notaCta;
+          const islrItemLote = leerIslrDeNota(reqItem.observaciones);
+          if (islrItemLote) {
+            const baseLoteUsd = calcularTotalReqUsd(reqItem.items, rate, 0);
+            notaCta = aplicarIslrEnNota(notaCta, {
+              activo: true,
+              pct: islrItemLote.pct,
+              codigo: islrItemLote.codigo,
+              baseImponibleUsd: baseLoteUsd > 0 ? baseLoteUsd : islrItemLote.baseImponibleUsd,
+              totalFacturaUsd: montoConIva > 0 ? montoConIva : islrItemLote.totalFacturaUsd,
+            });
+          }
           notaCta = inyectarEnvioCxpEnTexto(notaCta, {
             enviadoPor: decName,
             enviadoPorId: uid,
@@ -5435,43 +5456,46 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
             })()}
             {(() => {
               const reqsVisibles = aplicarLimiteTarjetasVisibles(filteredReqs, limiteTarjetasReq).visibles;
-              const itemsVistaReq: OrdenVistaItem<(typeof filteredReqs)[number]>[] = reqsVisibles.map((r) => {
-                const provGeneral = suppliers.find((s) => s.id === r.supplier_id);
-                const estDin =
-                  estadoPorReqId.get(r.id) ??
-                  calcularEstadoRequerimiento(r, rate, provGeneral, configAprobacion, cuentasPagadasSet.has(r.id), syncCxpPorReqId.get(r.id) ?? null);
-                const empInfo = resolverEmpresaRequerimiento(r, companies);
-                const maqTexto = extraerDestinoDeRequerimiento(r, machines, null) || null;
-                const urg = esOrdenUrgente({ prioridad: (r as any).prioridad, urgency: (r as any).urgency });
-                const fechaIso = r.created_at || '';
-                const fechaCorta = fechaIso ? `${fechaIso.slice(8, 10)}/${fechaIso.slice(5, 7)}` : '—';
-                const totalUsd = Number(estDin.totalUSD) || 0;
-                return {
-                  id: r.id,
-                  origen: 'requerimientos',
-                  codigo: r.code ?? 'REQ',
-                  titulo: r.title || (Array.isArray(r.items) && r.items[0]?.name) || `${r.items?.length ?? 0} ítem(s)`,
-                  empresaNombre: empInfo.name,
-                  solicitanteNombre: (r as any).solicitante_nombre || r.requested_by_name || '',
-                  proveedorNombre: provGeneral?.name || estDin.proveedoresNombres.join(', ') || '',
-                  maquinariaTexto: maqTexto,
-                  itemsCount: r.items?.length || 0,
-                  estadoCodigo: estDin.codigo,
-                  estadoLabel: estDin.short || estDin.label,
-                  estadoTono: tonoDeEstadoReq(estDin.codigo),
-                  columnaId: resolverColumnaRequerimiento({ estadoCodigo: estDin.codigo, status: r.status }),
-                  montoUsd: totalUsd,
-                  saldoUsd: totalUsd,
-                  monedaBadge: null,
-                  montoBsTexto: null,
-                  prioridad: (r as any).prioridad ?? null,
-                  esUrgente: urg.esUrgente,
-                  motivoUrgencia: urg.motivoUrgencia,
-                  fechaIso,
-                  fechaCorta,
-                  raw: r,
-                };
-              });
+              const itemsVistaReq: OrdenVistaItem<(typeof filteredReqs)[number]>[] =
+                modoVista === 'actual'
+                  ? []
+                  : reqsVisibles.map((r) => {
+                      const provGeneral = r.supplier_id ? suppliersById.get(r.supplier_id) : undefined;
+                      const estDin =
+                        estadoPorReqId.get(r.id) ??
+                        calcularEstadoRequerimiento(r, rate, provGeneral, configAprobacion, cuentasPagadasSet.has(r.id), syncCxpPorReqId.get(r.id) ?? null);
+                      const empInfo = resolverEmpresaRequerimiento(r, companies);
+                      const maqTexto = extraerDestinoDeRequerimiento(r, machines, null) || null;
+                      const urg = esOrdenUrgente({ prioridad: (r as any).prioridad, urgency: (r as any).urgency });
+                      const fechaIso = r.created_at || '';
+                      const fechaCorta = fechaIso ? `${fechaIso.slice(8, 10)}/${fechaIso.slice(5, 7)}` : '—';
+                      const totalUsd = Number(estDin.totalUSD) || 0;
+                      return {
+                        id: r.id,
+                        origen: 'requerimientos',
+                        codigo: r.code ?? 'REQ',
+                        titulo: r.title || (Array.isArray(r.items) && r.items[0]?.name) || `${r.items?.length ?? 0} ítem(s)`,
+                        empresaNombre: empInfo.name,
+                        solicitanteNombre: (r as any).solicitante_nombre || r.requested_by_name || '',
+                        proveedorNombre: provGeneral?.name || estDin.proveedoresNombres.join(', ') || '',
+                        maquinariaTexto: maqTexto,
+                        itemsCount: r.items?.length || 0,
+                        estadoCodigo: estDin.codigo,
+                        estadoLabel: estDin.short || estDin.label,
+                        estadoTono: tonoDeEstadoReq(estDin.codigo),
+                        columnaId: resolverColumnaRequerimiento({ estadoCodigo: estDin.codigo, status: r.status }),
+                        montoUsd: totalUsd,
+                        saldoUsd: totalUsd,
+                        monedaBadge: null,
+                        montoBsTexto: null,
+                        prioridad: (r as any).prioridad ?? null,
+                        esUrgente: urg.esUrgente,
+                        motivoUrgencia: urg.motivoUrgencia,
+                        fechaIso,
+                        fechaCorta,
+                        raw: r,
+                      };
+                    });
               const renderTarjetaReq = (r: (typeof filteredReqs)[number], forzarExpandida = false) => {
                 const rSel = reqSelIds.has(r.id);
                 return (
@@ -5485,7 +5509,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                     ) : null}
                     <View style={{ flex: 1, minWidth: 0 }}>
                       {(() => {
-                        const provGeneral = suppliers.find((s) => s.id === r.supplier_id);
+                        const provGeneral = r.supplier_id ? suppliersById.get(r.supplier_id) : undefined;
                         const syncCxpCard = syncCxpPorReqId.get(r.id) ?? null;
                         const estDinamico =
                           estadoPorReqId.get(r.id) ??
@@ -5603,6 +5627,10 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                   )}
                                     {faltaPrecio && estDinamico.codigo !== 'esperando_cotizacion' ? <Pill label="💲 Falta Precio" color={colors.danger} /> : null}
                                     {!extraerFactura(r) ? <Pill label="🧾 Sin Factura" color="#B45309" /> : <Pill label="✅ Con Factura" color="#15803D" />}
+                                    {(() => {
+                                      const islrReqPill = leerIslrDeNota(r.observaciones);
+                                      return islrReqPill ? <Pill label={`🧾 Servicio · ISLR ${islrReqPill.pct}%`} color="#B45309" /> : null;
+                                    })()}
                                   {esPrioridadCompra(r.prioridad) ? <Pill label={`Prioridad ${PRIORIDAD_COMPRA_INFO[r.prioridad].label}`} color={colorPrioridad(colors, r.prioridad).text} /> : null}
                                   {r.status === 'pendiente' && estDinamico.codigo === 'esperando_pago' && (canWrite || puedeAprobarRequerimientos || isAdmin) ? (
                                     <TouchableOpacity
@@ -5839,6 +5867,17 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                         })()}
                                       </Text>
                                     </View>
+                                    {(() => {
+                                      const { totalBs: totBsIslr } = calcularTotalesReqBs(r.items, rate, alic);
+                                      const desgIslrReq = resolverDesgloseIslrCuenta({
+                                        nota: r.observaciones,
+                                        montoCuentaUsd: totalConIvaUsd,
+                                        alicuotaIva: alic,
+                                        tasaBs: rate,
+                                        totalBs: totBsIslr > 0 ? totBsIslr : null,
+                                      });
+                                      return desgIslrReq ? <IslrDesgloseCard desglose={desgIslrReq} compact /> : null;
+                                    })()}
                                     {/* 📋 02-nov-2026: plan de pago (pagos mixtos) definido por la analista */}
                                     {PLAN_PAGO_ACTIVO ? (() => {
                                       const plan = normalizarPlan((r as any).plan_pago);

@@ -292,6 +292,137 @@ export interface EquipoDetectado {
   esDetectadoAutomatico: boolean;
 }
 
+interface MachineryPreIndex {
+  byId: Map<string, { m: MaquinariaMin; label: string; placa: string }>;
+  serialEntries: Array<{ serAlnum: string; det: EquipoDetectado }>;
+  plateTokenEntries: Array<{ plateAlnum: string; det: EquipoDetectado }>;
+  allWithSerialNorm: Array<{ m: MaquinariaMin; serialNorm: string; label: string; placa: string }>;
+  byFamily: Map<string, Array<{ m: MaquinariaMin; serialNorm: string; label: string; placa: string }>>;
+}
+
+interface VehiclesPreIndex {
+  byId: Map<string, { v: VehiculoMin; label: string; placa: string }>;
+  plateTokenEntries: Array<{ plateAlnum: string; det: EquipoDetectado }>;
+}
+
+interface ServiciosPreIndex {
+  byId: Map<string, ServicioRecord>;
+  byCodeUpper: Map<string, ServicioRecord>;
+  prefixes: string[];
+  matchers: Array<{ srv: ServicioRecord; code: string; rx: RegExp }>;
+}
+
+const machineryPreIdxCache = new WeakMap<ReadonlyArray<MaquinariaMin>, MachineryPreIndex>();
+const vehiclesPreIdxCache = new WeakMap<ReadonlyArray<VehiculoMin>, VehiclesPreIndex>();
+const serviciosPreIdxCache = new WeakMap<ReadonlyArray<ServicioRecord>, ServiciosPreIndex>();
+
+function getMachineryPreIndex(machinery: ReadonlyArray<MaquinariaMin>): MachineryPreIndex {
+  const hit = machineryPreIdxCache.get(machinery);
+  if (hit) return hit;
+  const byId = new Map<string, { m: MaquinariaMin; label: string; placa: string }>();
+  const serialEntries: Array<{ serAlnum: string; det: EquipoDetectado }> = [];
+  const plateTokenEntries: Array<{ plateAlnum: string; det: EquipoDetectado }> = [];
+  const allWithSerialNorm: Array<{ m: MaquinariaMin; serialNorm: string; label: string; placa: string }> = [];
+  const byFamily = new Map<string, Array<{ m: MaquinariaMin; serialNorm: string; label: string; placa: string }>>();
+
+  for (const m of machinery) {
+    const label = etiquetaMaquinariaConPlaca(m);
+    const placa = placaVisible(m.plate);
+    if (m.id) byId.set(m.id, { m, label, placa });
+
+    const det: EquipoDetectado = {
+      destino_tipo: 'maquinaria',
+      machinery_id: m.id,
+      vehicle_id: null,
+      equipo_label: label,
+      placa,
+      esDetectadoAutomatico: true,
+    };
+
+    const serialNorm = normTxt(m.serial);
+    const serAlnum = serialNorm.replace(/[^A-Z0-9]/g, '');
+    if (serAlnum.length >= 6) {
+      serialEntries.push({ serAlnum, det });
+    }
+
+    const plateAlnum = placa.replace(/[^A-Z0-9]/g, '');
+    if (plateAlnum !== 'SINPLACA' && plateAlnum.length >= 5) {
+      plateTokenEntries.push({ plateAlnum, det });
+    }
+
+    const entry = { m, serialNorm, label, placa };
+    allWithSerialNorm.push(entry);
+    const fam = normalizarFamiliaEquipo(m.code, m.clasificacion);
+    const bucket = byFamily.get(fam);
+    if (bucket) bucket.push(entry);
+    else byFamily.set(fam, [entry]);
+  }
+
+  const built: MachineryPreIndex = {
+    byId,
+    serialEntries,
+    plateTokenEntries,
+    allWithSerialNorm,
+    byFamily,
+  };
+  machineryPreIdxCache.set(machinery, built);
+  return built;
+}
+
+function getVehiclesPreIndex(vehicles: ReadonlyArray<VehiculoMin>): VehiclesPreIndex {
+  const hit = vehiclesPreIdxCache.get(vehicles);
+  if (hit) return hit;
+  const byId = new Map<string, { v: VehiculoMin; label: string; placa: string }>();
+  const plateTokenEntries: Array<{ plateAlnum: string; det: EquipoDetectado }> = [];
+
+  for (const v of vehicles) {
+    const label = etiquetaVehiculoConPlaca(v);
+    const placa = placaVisible(v.plate);
+    if (v.id) byId.set(v.id, { v, label, placa });
+    const plateAlnum = placa.replace(/[^A-Z0-9]/g, '');
+    if (plateAlnum !== 'SINPLACA' && plateAlnum.length >= 5) {
+      plateTokenEntries.push({
+        plateAlnum,
+        det: {
+          destino_tipo: 'vehiculo',
+          machinery_id: null,
+          vehicle_id: v.id,
+          equipo_label: label,
+          placa,
+          esDetectadoAutomatico: true,
+        },
+      });
+    }
+  }
+
+  const built: VehiclesPreIndex = { byId, plateTokenEntries };
+  vehiclesPreIdxCache.set(vehicles, built);
+  return built;
+}
+
+function getServiciosPreIndex(servicios: ReadonlyArray<ServicioRecord>): ServiciosPreIndex {
+  const hit = serviciosPreIdxCache.get(servicios);
+  if (hit) return hit;
+  const byId = new Map<string, ServicioRecord>();
+  const byCodeUpper = new Map<string, ServicioRecord>();
+  const prefixSet = new Set<string>();
+  const matchers: Array<{ srv: ServicioRecord; code: string; rx: RegExp }> = [];
+
+  for (const srv of servicios) {
+    if (srv.id) byId.set(srv.id, srv);
+    const code = String(srv.code ?? '').trim().toUpperCase();
+    if (!code || code === 'SRV' || code === 'AC-CATALOG-MASTER') continue;
+    if (!byCodeUpper.has(code)) byCodeUpper.set(code, srv);
+    prefixSet.add(code.slice(0, Math.min(3, code.length)));
+    const rx = new RegExp(`(?:^|[^A-Z0-9])${code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^A-Z0-9])`, 'i');
+    matchers.push({ srv, code, rx });
+  }
+
+  const built: ServiciosPreIndex = { byId, byCodeUpper, prefixes: Array.from(prefixSet), matchers };
+  serviciosPreIdxCache.set(servicios, built);
+  return built;
+}
+
 /**
  * Resuelve referencias libres a equipos en cuentas/requerimientos históricos
  * (p. ej. "PAYLODER XCMG 0889", "PAYLODER 1422", "Serial: XUG0050GNRKL10889", "PLACA A06CW9J").
@@ -304,82 +435,64 @@ export function detectarEquipoEnTextoLibre(
   const t = normTxt(texto);
   if (!t || t.length < 4) return null;
 
+  const mIdx = machinery.length > 0 ? getMachineryPreIndex(machinery) : null;
+  const vIdx = vehicles.length > 0 ? getVehiclesPreIndex(vehicles) : null;
+  const tAlnum = t.replace(/[^A-Z0-9]/g, '');
+
   // 1. Coincidencia exacta por serial completo (>= 6 caracteres alfanuméricos)
-  for (const m of machinery) {
-    const ser = normTxt(m.serial).replace(/[^A-Z0-9]/g, '');
-    if (ser.length >= 6 && t.replace(/[^A-Z0-9]/g, '').includes(ser)) {
-      return {
-        destino_tipo: 'maquinaria',
-        machinery_id: m.id,
-        vehicle_id: null,
-        equipo_label: etiquetaMaquinariaConPlaca(m),
-        placa: placaVisible(m.plate),
-        esDetectadoAutomatico: true,
-      };
+  if (mIdx && tAlnum.length >= 6) {
+    for (const { serAlnum, det } of mIdx.serialEntries) {
+      if (tAlnum.includes(serAlnum)) return det;
     }
   }
 
   // 2. Coincidencia exacta por placa válida (>= 5 caracteres alfanuméricos, ignorando SIN PLACA)
   const palabras = new Set(t.split(/[^A-Z0-9]+/).filter(Boolean));
-  for (const m of machinery) {
-    const p = placaVisible(m.plate).replace(/[^A-Z0-9]/g, '');
-    if (p !== 'SINPLACA' && p.length >= 5 && palabras.has(p)) {
-      return {
-        destino_tipo: 'maquinaria',
-        machinery_id: m.id,
-        vehicle_id: null,
-        equipo_label: etiquetaMaquinariaConPlaca(m),
-        placa: placaVisible(m.plate),
-        esDetectadoAutomatico: true,
-      };
+  if (mIdx) {
+    for (const { plateAlnum, det } of mIdx.plateTokenEntries) {
+      if (palabras.has(plateAlnum)) return det;
     }
   }
-  for (const v of vehicles) {
-    const p = placaVisible(v.plate).replace(/[^A-Z0-9]/g, '');
-    if (p !== 'SINPLACA' && p.length >= 5 && palabras.has(p)) {
-      return {
-        destino_tipo: 'vehiculo',
-        machinery_id: null,
-        vehicle_id: v.id,
-        equipo_label: etiquetaVehiculoConPlaca(v),
-        placa: placaVisible(v.plate),
-        esDetectadoAutomatico: true,
-      };
+  if (vIdx) {
+    for (const { plateAlnum, det } of vIdx.plateTokenEntries) {
+      if (palabras.has(plateAlnum)) return det;
     }
   }
 
   // 3. Familia de máquina mencionada + últimos 4+ dígitos únicos del serial (ej. "PAYLODER XCMG 0889" o "PAYLODER 1422")
-  const familiaTexto = (() => {
-    if (/\b(PAYLOADER|PAYLODER)\b/.test(t)) return 'PAYLOADER';
-    if (/\b(RETROEXCAVADORA|RETRO)\b/.test(t)) return 'RETROEXCAVADORA';
-    if (/\b(EXCAVADORA|JUMBO)\b/.test(t)) return 'EXCAVADORA';
-    if (/\b(MINICARGADOR|BOBCAT)\b/.test(t)) return 'MINICARGADOR';
-    if (/\b(MOTONIVELADORA|PATROL)\b/.test(t)) return 'MOTONIVELADORA';
-    if (/\b(VIBROCOMPACTADOR)\b/.test(t)) return 'VIBROCOMPACTADOR';
-    return null;
-  })();
+  if (mIdx) {
+    const familiaTexto = (() => {
+      if (/\b(PAYLOADER|PAYLODER)\b/.test(t)) return 'PAYLOADER';
+      if (/\b(RETROEXCAVADORA|RETRO)\b/.test(t)) return 'RETROEXCAVADORA';
+      if (/\b(EXCAVADORA|JUMBO)\b/.test(t)) return 'EXCAVADORA';
+      if (/\b(MINICARGADOR|BOBCAT)\b/.test(t)) return 'MINICARGADOR';
+      if (/\b(MOTONIVELADORA|PATROL)\b/.test(t)) return 'MOTONIVELADORA';
+      if (/\b(VIBROCOMPACTADOR)\b/.test(t)) return 'VIBROCOMPACTADOR';
+      return null;
+    })();
 
-  const tokensNumericos = Array.from(t.matchAll(/\b(\d{4,8})\b/g))
-    .map((m) => m[1])
-    .filter((num) => !(Number(num) >= 2020 && Number(num) <= 2035)); // ignorar años como 2026
+    const tokensNumericos = Array.from(t.matchAll(/\b(\d{4,8})\b/g))
+      .map((m) => m[1])
+      .filter((num) => !(Number(num) >= 2020 && Number(num) <= 2035)); // ignorar años como 2026
 
-  if (tokensNumericos.length > 0) {
-    const candidatas = familiaTexto
-      ? machinery.filter((m) => normalizarFamiliaEquipo(m.code, m.clasificacion) === familiaTexto)
-      : machinery;
+    if (tokensNumericos.length > 0) {
+      const candidatas = familiaTexto
+        ? mIdx.byFamily.get(familiaTexto) ?? []
+        : mIdx.allWithSerialNorm;
 
-    for (const suf of tokensNumericos) {
-      const porSerial = candidatas.filter((m) => normTxt(m.serial).endsWith(suf));
-      if (porSerial.length === 1) {
-        const m = porSerial[0];
-        return {
-          destino_tipo: 'maquinaria',
-          machinery_id: m.id,
-          vehicle_id: null,
-          equipo_label: etiquetaMaquinariaConPlaca(m),
-          placa: placaVisible(m.plate),
-          esDetectadoAutomatico: true,
-        };
+      for (const suf of tokensNumericos) {
+        const porSerial = candidatas.filter((entry) => entry.serialNorm.endsWith(suf));
+        if (porSerial.length === 1) {
+          const hit = porSerial[0];
+          return {
+            destino_tipo: 'maquinaria',
+            machinery_id: hit.m.id,
+            vehicle_id: null,
+            equipo_label: hit.label,
+            placa: hit.placa,
+            esDetectadoAutomatico: true,
+          };
+        }
       }
     }
   }
@@ -582,8 +695,46 @@ export function resolverDesgloseMaquinasDeCuenta(
     return c.equipos_desglose;
   }
 
-  // 2. Servicio vinculado
-  const srvVinc = servicios.find((s) => cuentaEsDeServicio(c, s));
+  // 2. Servicio vinculado (índice O(1) por FK / documento + RegExp precompilados)
+  let srvVinc: ServicioRecord | undefined;
+  if (c.tipo === 'por_pagar' && servicios.length > 0) {
+    const sIdx = getServiciosPreIndex(servicios);
+    if (c.servicio_id) {
+      srvVinc = sIdx.byId.get(c.servicio_id);
+    }
+    if (!srvVinc) {
+      const docUp = String(c.documento ?? '').trim().toUpperCase();
+      if (docUp) srvVinc = sIdx.byCodeUpper.get(docUp);
+      if (!srvVinc) {
+        const conceptoUp = String(c.concepto ?? '').toUpperCase();
+        // Si ni el documento ni el concepto contienen el prefijo de ningún código de servicio (ej. "SRV"),
+        // ningún RegExp de servicio puede coincidir: evita evaluar N expresiones regulares en cuentas REQ-####.
+        const puedeTenerCodigoSrv = sIdx.prefixes.some(
+          (pref) => (docUp && docUp.includes(pref)) || (conceptoUp && conceptoUp.includes(pref)),
+        );
+        if (puedeTenerCodigoSrv) {
+          const tokens = `${docUp} ${conceptoUp}`.match(/[A-Z0-9]+(?:-[A-Z0-9]+)+/g);
+          if (tokens) {
+            for (const tok of tokens) {
+              const direct = sIdx.byCodeUpper.get(tok);
+              if (direct) {
+                srvVinc = direct;
+                break;
+              }
+            }
+          }
+          if (!srvVinc) {
+            for (const { srv, rx } of sIdx.matchers) {
+              if ((docUp && rx.test(docUp)) || (conceptoUp && rx.test(conceptoUp))) {
+                srvVinc = srv;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
   if (srvVinc && Array.isArray(srvVinc.items) && srvVinc.items.length > 0) {
     return construirDesgloseEquiposDeServicio(srvVinc.items, montoCta, srvVinc.numero_factura ?? c.documento);
   }
@@ -594,9 +745,9 @@ export function resolverDesgloseMaquinasDeCuenta(
   const subRenglones = extraerRenglonesDeConceptoLibre(c.concepto, montoCta);
 
   if (machId) {
-    const m = machinery.find((x) => x.id === machId);
-    const label = m ? etiquetaMaquinariaConPlaca(m) : 'MAQUINARIA ASIGNADA · Placa: SIN PLACA';
-    const placa = m ? placaVisible(m.plate) : 'SIN PLACA';
+    const mHit = machinery.length > 0 ? getMachineryPreIndex(machinery).byId.get(machId) : undefined;
+    const label = mHit ? mHit.label : 'MAQUINARIA ASIGNADA · Placa: SIN PLACA';
+    const placa = mHit ? mHit.placa : 'SIN PLACA';
     return (subRenglones.length ? subRenglones : [{ detalle: c.concepto, sistema: 'SERVICIO GENERAL', tipoGasto: 'mano_obra' as const, montoUsd: montoCta }]).map((sr) => ({
       destino_tipo: 'maquinaria',
       machinery_id: machId,
@@ -612,9 +763,9 @@ export function resolverDesgloseMaquinasDeCuenta(
   }
 
   if (vehId) {
-    const v = vehicles.find((x) => x.id === vehId);
-    const label = v ? etiquetaVehiculoConPlaca(v) : 'VEHÍCULO ASIGNADO · Placa: SIN PLACA';
-    const placa = v ? placaVisible(v.plate) : 'SIN PLACA';
+    const vHit = vehicles.length > 0 ? getVehiclesPreIndex(vehicles).byId.get(vehId) : undefined;
+    const label = vHit ? vHit.label : 'VEHÍCULO ASIGNADO · Placa: SIN PLACA';
+    const placa = vHit ? vHit.placa : 'SIN PLACA';
     return (subRenglones.length ? subRenglones : [{ detalle: c.concepto, sistema: 'SERVICIO GENERAL', tipoGasto: 'mano_obra' as const, montoUsd: montoCta }]).map((sr) => ({
       destino_tipo: 'vehiculo',
       machinery_id: null,

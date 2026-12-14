@@ -41,6 +41,85 @@ export function limpiarEmpresaDeNota(nota?: string | null): string {
   return nota.replace(/\[EMPRESA:[^\]]+\]/gi, '').trim();
 }
 
+interface CompaniesLookupIdx {
+  byId: Map<string, Company>;
+  byNormName: Map<string, Company>;
+  sortedNorm: Array<{
+    co: Company;
+    nName: string;
+    hasGolden: boolean;
+    hasLiccione: boolean;
+    hasIlusiones: boolean;
+    hasGuaira: boolean;
+    hasCantera: boolean;
+  }>;
+}
+
+const companiesIdxCache = new WeakMap<readonly Company[], CompaniesLookupIdx>();
+const reqsEmpresaIdxCache = new WeakMap<
+  readonly InventoryRequirement[],
+  { byId: Map<string, InventoryRequirement>; byCodeUpper: Map<string, InventoryRequirement> }
+>();
+const ordersEmpresaIdxCache = new WeakMap<readonly PurchaseOrder[], Map<string, PurchaseOrder>>();
+
+function getCompaniesIdx(companies: readonly Company[]): CompaniesLookupIdx {
+  const hit = companiesIdxCache.get(companies);
+  if (hit) return hit;
+  const byId = new Map<string, Company>();
+  const byNormName = new Map<string, Company>();
+  for (const co of companies) {
+    if (co.id) byId.set(co.id, co);
+    if (co.name) {
+      const nn = norm(co.name);
+      if (nn && !byNormName.has(nn)) byNormName.set(nn, co);
+    }
+  }
+  const sortedNorm = [...companies]
+    .filter((co) => Boolean(co.name) && !co.hidden && !co.food_only)
+    .sort((a, b) => (b.name || '').length - (a.name || '').length)
+    .map((co) => {
+      const nName = norm(co.name);
+      return {
+        co,
+        nName,
+        hasGolden: nName.includes('golden'),
+        hasLiccione: nName.includes('liccione'),
+        hasIlusiones: nName.includes('ilusiones'),
+        hasGuaira: nName.includes('guaira'),
+        hasCantera: nName.includes('cantera'),
+      };
+    });
+  const built: CompaniesLookupIdx = { byId, byNormName, sortedNorm };
+  companiesIdxCache.set(companies, built);
+  return built;
+}
+
+function getReqsEmpresaIdx(reqs: readonly InventoryRequirement[]) {
+  const hit = reqsEmpresaIdxCache.get(reqs);
+  if (hit) return hit;
+  const byId = new Map<string, InventoryRequirement>();
+  const byCodeUpper = new Map<string, InventoryRequirement>();
+  for (const r of reqs) {
+    if (r.id) byId.set(r.id, r);
+    const cu = (r.code || '').toUpperCase();
+    if (cu && !byCodeUpper.has(cu)) byCodeUpper.set(cu, r);
+  }
+  const built = { byId, byCodeUpper };
+  reqsEmpresaIdxCache.set(reqs, built);
+  return built;
+}
+
+function getOrdersEmpresaIdx(orders: readonly PurchaseOrder[]) {
+  const hit = ordersEmpresaIdxCache.get(orders);
+  if (hit) return hit;
+  const byId = new Map<string, PurchaseOrder>();
+  for (const o of orders) {
+    if (o.id) byId.set(o.id, o);
+  }
+  ordersEmpresaIdxCache.set(orders, byId);
+  return byId;
+}
+
 /**
  * Resuelve la empresa asociada a una Cuenta considerando:
  * 1. Etiqueta [EMPRESA:id:nombre] en nota
@@ -63,13 +142,12 @@ export function resolverEmpresaDeCuenta(
   const requirements = contexto?.requirements || [];
   const orders = contexto?.orders || [];
 
+  const compIdx = companies.length > 0 ? getCompaniesIdx(companies) : null;
+
   const buscarCompany = (idOrName?: string | null): Company | undefined => {
-    if (!idOrName) return undefined;
+    if (!idOrName || !compIdx) return undefined;
     const clean = idOrName.trim();
-    return (
-      companies.find((co) => co.id === clean) ||
-      companies.find((co) => norm(co.name) === norm(clean))
-    );
+    return compIdx.byId.get(clean) || compIdx.byNormName.get(norm(clean));
   };
 
   // 1. Etiqueta explícita en nota
@@ -86,14 +164,25 @@ export function resolverEmpresaDeCuenta(
     if (matched) return { id: matched.id, name: matched.name };
   }
 
+  const reqIdx = requirements.length > 0 ? getReqsEmpresaIdx(requirements) : null;
+
+  // 2b. inventory_requirement_id directo en la cuenta
+  if (c.inventory_requirement_id && reqIdx) {
+    const reqDir = reqIdx.byId.get(c.inventory_requirement_id);
+    if (reqDir?.company_id) {
+      const matched = buscarCompany(reqDir.company_id);
+      if (matched) return { id: matched.id, name: matched.name };
+    }
+  }
+
   // 3. order_id cruzado con Requerimientos o PurchaseOrders
   if (c.order_id) {
-    const req = requirements.find((r) => r.id === c.order_id);
+    const req = reqIdx?.byId.get(c.order_id);
     if (req?.company_id) {
       const matched = buscarCompany(req.company_id);
       if (matched) return { id: matched.id, name: matched.name };
     }
-    const ord = orders.find((o) => o.id === c.order_id);
+    const ord = orders.length > 0 ? getOrdersEmpresaIdx(orders).get(c.order_id) : undefined;
     if (ord?.company_id) {
       const matched = buscarCompany(ord.company_id);
       if (matched) return { id: matched.id, name: matched.name };
@@ -102,43 +191,35 @@ export function resolverEmpresaDeCuenta(
 
   // 4. Mención de código de requerimiento REQ-#### en concepto o nota
   const textoCompleto = `${c.concepto || ''} ${c.nota || ''}`;
-  const reqMatch = textoCompleto.match(/REQ-\d+/i);
-  if (reqMatch) {
-    const reqCode = reqMatch[0].toUpperCase();
-    const req = requirements.find((r) => (r.code || '').toUpperCase() === reqCode);
-    if (req?.company_id) {
-      const matched = buscarCompany(req.company_id);
-      if (matched) return { id: matched.id, name: matched.name };
+  if (reqIdx && (textoCompleto.includes('REQ-') || textoCompleto.includes('req-'))) {
+    const reqMatch = textoCompleto.match(/REQ-\d+/i);
+    if (reqMatch) {
+      const reqCode = reqMatch[0].toUpperCase();
+      const req = reqIdx.byCodeUpper.get(reqCode);
+      if (req?.company_id) {
+        const matched = buscarCompany(req.company_id);
+        if (matched) return { id: matched.id, name: matched.name };
+      }
     }
   }
 
   // 5. Mención textual del nombre de alguna de las empresas del catálogo
-  if (textoCompleto.trim() && companies.length > 0) {
+  if (textoCompleto.trim() && compIdx && compIdx.sortedNorm.length > 0) {
     const nTexto = norm(textoCompleto);
-    // Ordenar empresas por longitud de nombre descendente para que "CONSTRUCCIONES LICCIONE" coincida antes que "LICCIONE"
-    const sorted = [...companies].sort((a, b) => (b.name || '').length - (a.name || '').length);
-    for (const co of sorted) {
-      if (!co.name || co.hidden || co.food_only) continue;
-      const nName = norm(co.name);
-      if (nName.length >= 3 && nTexto.includes(nName)) {
-        return { id: co.id, name: co.name };
+    const tGolden = nTexto.includes('golden');
+    const tLiccione = nTexto.includes('liccione');
+    const tIlusiones = nTexto.includes('ilusiones');
+    const tGuaira = nTexto.includes('guaira');
+    const tCantera = nTexto.includes('cantera');
+    for (const item of compIdx.sortedNorm) {
+      if (item.nName.length >= 3 && nTexto.includes(item.nName)) {
+        return { id: item.co.id, name: item.co.name };
       }
-      // Casos comunes de alias abreviados en almacén / taller
-      if (nName.includes('golden') && nTexto.includes('golden')) {
-        return { id: co.id, name: co.name };
-      }
-      if (nName.includes('liccione') && nTexto.includes('liccione')) {
-        return { id: co.id, name: co.name };
-      }
-      if (nName.includes('ilusiones') && nTexto.includes('ilusiones')) {
-        return { id: co.id, name: co.name };
-      }
-      if (nName.includes('guaira') && nTexto.includes('guaira')) {
-        return { id: co.id, name: co.name };
-      }
-      if (nName.includes('cantera') && nTexto.includes('cantera')) {
-        return { id: co.id, name: co.name };
-      }
+      if (tGolden && item.hasGolden) return { id: item.co.id, name: item.co.name };
+      if (tLiccione && item.hasLiccione) return { id: item.co.id, name: item.co.name };
+      if (tIlusiones && item.hasIlusiones) return { id: item.co.id, name: item.co.name };
+      if (tGuaira && item.hasGuaira) return { id: item.co.id, name: item.co.name };
+      if (tCantera && item.hasCantera) return { id: item.co.id, name: item.co.name };
     }
   }
 

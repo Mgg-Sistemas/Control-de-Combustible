@@ -477,6 +477,7 @@ export function preservarMarcadoresSolicitudEnObservaciones(
     /\[TIEMPO_ENTREGA:[^\]]*\]/i,
     /\[DESTINO_DETALLE:[^\]]*\]/i,
     /\[COMPRAS_RESPONSABLE:[^\]]*\]/i,
+    /\[ISLR:[^\]]*\]/i,
   ]) {
     const mTag = orig.match(tagRe);
     if (mTag && !tagRe.test(res)) {
@@ -540,6 +541,7 @@ export function limpiarMarcadoresSolicitudDeTexto(texto?: string | null): string
     .replace(/\[TIEMPO_ENTREGA:[^\]]*\]/gi, '')
     .replace(/\[DESTINO_DETALLE:[^\]]*\]/gi, '')
     .replace(/\[COMPRAS_RESPONSABLE:[^\]]*\]/gi, '')
+    .replace(/\[ISLR:[^\]]*\]/gi, '')
     .replace(/\[\[HISTORIAL_COMPRA:[\s\S]*?:FIN_HISTORIAL\]\]/gi, '')
     .trim();
 }

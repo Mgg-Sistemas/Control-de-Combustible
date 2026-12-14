@@ -416,6 +416,7 @@ export function limpiarNotaCuentasVisual(nota?: string | null): string {
     .replace(/\[\[COTIZACIONES_COMPLETAS:[\s\S]*?:FIN_COTIZACIONES\]\]/gi, '')
     .replace(/\[PRESUPUESTO_CUENTA:[^\]]*\]/gi, '')
     .replace(/\[IVA_CUENTA:[^\]]*\]/gi, '')
+    .replace(/\[ISLR:[^\]]*\]/gi, '')
     .replace(/\[COMPROBANTE_ABONO:[^\]]+\]/gi, '')
     .replace(/\[EMPRESA:[^\]]+\]/gi, '')
     .replace(/\[CONDICIONES_PAGO:[^\]]*\]/gi, '')
@@ -572,7 +573,64 @@ function limpiarTextoRequerimientoBasico(obs?: string | null): string {
     .replace(/\[\[HISTORIAL_COMPRA:[\s\S]*?:FIN_HISTORIAL\]\]/gi, '')
     .replace(/\[PRESUPUESTO_CUENTA:[^\]]*\]/gi, '')
     .replace(/\[IVA_CUENTA:[^\]]*\]/gi, '')
+    .replace(/\[ISLR:[^\]]*\]/gi, '')
     .trim();
+}
+
+const reqsCondIdxCache = new WeakMap<
+  readonly any[],
+  { byId: Map<string, any>; byCodeUpper: Map<string, any> }
+>();
+const ordersCondIdxCache = new WeakMap<readonly any[], Map<string, any>>();
+const suppliersPagoIdxCache = new WeakMap<
+  readonly Supplier[],
+  {
+    byId: Map<string, Supplier>;
+    byNormName: Map<string, Supplier>;
+    datosBancariosById: Map<string, DatosBancariosResumen>;
+  }
+>();
+
+function getReqsCondIdx(reqs: readonly any[]) {
+  const hit = reqsCondIdxCache.get(reqs);
+  if (hit) return hit;
+  const byId = new Map<string, any>();
+  const byCodeUpper = new Map<string, any>();
+  for (const r of reqs) {
+    if (r?.id) byId.set(r.id, r);
+    const cu = String(r?.code || '').toUpperCase();
+    if (cu && !byCodeUpper.has(cu)) byCodeUpper.set(cu, r);
+  }
+  const built = { byId, byCodeUpper };
+  reqsCondIdxCache.set(reqs, built);
+  return built;
+}
+
+function getOrdersCondIdx(orders: readonly any[]) {
+  const hit = ordersCondIdxCache.get(orders);
+  if (hit) return hit;
+  const byId = new Map<string, any>();
+  for (const o of orders) {
+    if (o?.id) byId.set(o.id, o);
+  }
+  ordersCondIdxCache.set(orders, byId);
+  return byId;
+}
+
+function getSuppliersPagoIdx(suppliers: readonly Supplier[]) {
+  const hit = suppliersPagoIdxCache.get(suppliers);
+  if (hit) return hit;
+  const byId = new Map<string, Supplier>();
+  const byNormName = new Map<string, Supplier>();
+  const datosBancariosById = new Map<string, DatosBancariosResumen>();
+  for (const s of suppliers) {
+    if (s.id) byId.set(s.id, s);
+    const nk = normNameKey(s.name);
+    if (nk && !byNormName.has(nk)) byNormName.set(nk, s);
+  }
+  const built = { byId, byNormName, datosBancariosById };
+  suppliersPagoIdxCache.set(suppliers, built);
+  return built;
 }
 
 /**
@@ -602,18 +660,21 @@ export function resolverCondicionesYNotaCuenta(
   // Buscar requerimiento vinculado
   const reqs = contexto?.requirements ?? [];
   if (reqs.length > 0) {
+    const reqIdx = getReqsCondIdx(reqs);
     let req = c.inventory_requirement_id
-      ? reqs.find((r) => r.id === c.inventory_requirement_id)
+      ? reqIdx.byId.get(c.inventory_requirement_id)
       : undefined;
     if (!req && c.order_id) {
-      req = reqs.find((r) => r.id === c.order_id);
+      req = reqIdx.byId.get(c.order_id);
     }
     if (!req) {
       const textoBusqueda = `${c.documento || ''} ${c.concepto || ''} ${c.nota || ''}`;
-      const matchReq = textoBusqueda.match(/\b(REQ-\d+)\b/i);
-      if (matchReq) {
-        const codeUpper = matchReq[1].toUpperCase();
-        req = reqs.find((r) => String(r.code || '').toUpperCase() === codeUpper);
+      if (textoBusqueda.includes('REQ-') || textoBusqueda.includes('req-')) {
+        const matchReq = textoBusqueda.match(/\b(REQ-\d+)\b/i);
+        if (matchReq) {
+          const codeUpper = matchReq[1].toUpperCase();
+          req = reqIdx.byCodeUpper.get(codeUpper);
+        }
       }
     }
     if (req) {
@@ -633,7 +694,7 @@ export function resolverCondicionesYNotaCuenta(
 
   // Fallback a orden de compra vinculada
   if (!condicionesPago && c.order_id && contexto?.orders?.length) {
-    const ord = contexto.orders.find((o) => o.id === c.order_id);
+    const ord = getOrdersCondIdx(contexto.orders).get(c.order_id);
     if (ord) {
       condicionesPago = ((ord as any).condiciones_pago ?? '').trim() || extraerCondicionesPago(ord.note);
     }
@@ -766,36 +827,55 @@ export function resolverInfoMetodoPagoPorPagar(
   // 1. Localizar requerimiento vinculado
   let req: any = null;
   if (c && requirements.length > 0) {
+    const reqIdx = getReqsCondIdx(requirements);
     if (c.inventory_requirement_id) {
-      req = requirements.find((r) => r.id === c.inventory_requirement_id) || null;
+      req = reqIdx.byId.get(c.inventory_requirement_id) || null;
     }
     if (!req && c.order_id) {
-      req = requirements.find((r) => r.id === c.order_id) || null;
+      req = reqIdx.byId.get(c.order_id) || null;
     }
     if (!req) {
       const textoBusqueda = `${c.documento || ''} ${c.concepto || ''} ${c.nota || ''}`;
-      const matchReq = textoBusqueda.match(/\b(REQ-\d+)\b/i);
-      if (matchReq) {
-        const codeUpper = matchReq[1].toUpperCase();
-        req = requirements.find((r) => String(r.code || '').toUpperCase() === codeUpper) || null;
+      if (textoBusqueda.includes('REQ-') || textoBusqueda.includes('req-')) {
+        const matchReq = textoBusqueda.match(/\b(REQ-\d+)\b/i);
+        if (matchReq) {
+          const codeUpper = matchReq[1].toUpperCase();
+          req = reqIdx.byCodeUpper.get(codeUpper) || null;
+        }
       }
     }
   }
 
   // 2. Localizar proveedor principal en `suppliers` (por ID o por nombre normalizado)
+  const supIdx = suppliers.length > 0 ? getSuppliersPagoIdx(suppliers) : null;
   let supplierPrincipal: Supplier | undefined;
   const supIdCandidato = c?.supplier_id || req?.supplier_id || null;
-  if (supIdCandidato) {
-    supplierPrincipal = suppliers.find((s) => s.id === supIdCandidato);
+  if (supIdCandidato && supIdx) {
+    supplierPrincipal = supIdx.byId.get(supIdCandidato);
   }
-  if (!supplierPrincipal && contraparte) {
+  if (!supplierPrincipal && contraparte && supIdx) {
     const keyTarget = normNameKey(contraparte);
     if (keyTarget && keyTarget !== 'SIN CONTRAPARTE' && keyTarget !== 'PROVEEDOR') {
-      supplierPrincipal = suppliers.find((s) => normNameKey(s.name) === keyTarget);
+      supplierPrincipal = supIdx.byNormName.get(keyTarget);
     }
   }
 
-  const datosBancarios = construirDatosBancariosDeSupplier(supplierPrincipal, contraparte);
+  // Nota: `datosBancarios` se puede mutar más abajo si el proveedor no tenía teléfono/RIF/cuenta
+  // y vienen escritos en `notaStr`, por lo que clonamos superficialmente desde el caché por proveedor.
+  const baseBancarios =
+    supplierPrincipal && supIdx
+      ? (() => {
+          let cached = supIdx.datosBancariosById.get(supplierPrincipal.id);
+          if (!cached) {
+            cached = construirDatosBancariosDeSupplier(supplierPrincipal, supplierPrincipal.name);
+            supIdx.datosBancariosById.set(supplierPrincipal.id, cached);
+          }
+          return cached;
+        })()
+      : null;
+  const datosBancarios: DatosBancariosResumen = baseBancarios
+    ? { ...baseBancarios, proveedorNombre: (supplierPrincipal?.name || contraparte || 'Proveedor').trim() }
+    : construirDatosBancariosDeSupplier(supplierPrincipal, contraparte);
 
   // 3. Detectar proveedores secundarios en ítems del requerimiento (si aplica)
   const proveedoresSecundarios: DatosBancariosResumen[] = [];
@@ -822,11 +902,15 @@ export function resolverInfoMetodoPagoPorPagar(
       }
     }
     const itSupId = it?.supplier_id ? String(it.supplier_id) : null;
-    if (itSupId && !seenSupIds.has(itSupId)) {
-      const secSup = suppliers.find((s) => s.id === itSupId);
+    if (itSupId && !seenSupIds.has(itSupId) && supIdx) {
+      const secSup = supIdx.byId.get(itSupId);
       if (secSup) {
         seenSupIds.add(itSupId);
-        const secDatos = construirDatosBancariosDeSupplier(secSup, secSup.name);
+        let secDatos = supIdx.datosBancariosById.get(secSup.id);
+        if (!secDatos) {
+          secDatos = construirDatosBancariosDeSupplier(secSup, secSup.name);
+          supIdx.datosBancariosById.set(secSup.id, secDatos);
+        }
         if (tieneCoordenadasBancarias(secDatos)) {
           proveedoresSecundarios.push(secDatos);
         }

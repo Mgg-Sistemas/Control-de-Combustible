@@ -710,7 +710,7 @@ export function ServiciosTab({
       codigo: islrSrv.codigo,
       baseImponibleUsd: islrSrv.baseImponibleUsd,
       totalFacturaUsd: islrSrv.totalFacturaUsd ?? montoTotal,
-    } : null) || notaCxp;
+    } : null);
 
     if (srv.factura_url) {
       const esPdfFac = /\.pdf($|\?|#)/i.test(srv.factura_url);
@@ -985,7 +985,7 @@ export function ServiciosTab({
       codigo: islrCfg.codigo,
       baseImponibleUsd: sub,
       totalFacturaUsd: totalSrv,
-    } : null) || notaFinal;
+    } : null);
     const bloquesFormatosPrevios = extraerBloquesRawFormatosAdjuntos(editingNoteRaw);
     if (bloquesFormatosPrevios.length > 0) {
       notaFinal = [notaFinal, ...bloquesFormatosPrevios].filter(Boolean).join('\n');

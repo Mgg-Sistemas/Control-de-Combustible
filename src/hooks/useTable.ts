@@ -5,6 +5,7 @@ import {
   buildTableCacheKey,
   dedupeInFlightTableFetch,
   getCachedTableRows,
+  getCachedTableRowsCompatible,
   setCachedTableRows,
 } from '../lib/tableCache';
 
@@ -33,8 +34,12 @@ export function useTable<T = any>(
     () => buildTableCacheKey(table, { select, orderBy, ascending }),
     [table, select, orderBy, ascending],
   );
-  const [data, setData] = useState<T[]>(() => (enabled ? getCachedTableRows<T>(cacheKey) ?? [] : []));
-  const [loading, setLoading] = useState(() => (enabled ? getCachedTableRows<T>(cacheKey) === null : false));
+  const readCacheSeed = useCallback(
+    () => getCachedTableRows<T>(cacheKey) ?? getCachedTableRowsCompatible<T>(table, { select, orderBy, ascending }),
+    [cacheKey, table, select, orderBy, ascending],
+  );
+  const [data, setData] = useState<T[]>(() => (enabled ? readCacheSeed() ?? [] : []));
+  const [loading, setLoading] = useState(() => (enabled ? readCacheSeed() === null : false));
   const [error, setError] = useState<string | null>(null);
   const lastFetchAt = useRef(0);
 
@@ -52,7 +57,8 @@ export function useTable<T = any>(
       setError('Supabase no está configurado.');
       return;
     }
-    const cachedNow = getCachedTableRows<T>(cacheKey);
+    const cachedExact = getCachedTableRows<T>(cacheKey);
+    const cachedNow = cachedExact ?? getCachedTableRowsCompatible<T>(table, { select, orderBy, ascending });
     if (cachedNow !== null && data.length === 0 && cachedNow.length > 0) {
       setData(cachedNow);
     }
@@ -76,6 +82,12 @@ export function useTable<T = any>(
         if (qErr) { errObj = qErr; break; }
         const pageRows = page ?? [];
         acc.push(...pageRows);
+        // Pintado progresivo: si la tabla supera 1.000 filas y es la primera carga sin caché,
+        // entrega la primera página de inmediato para no bloquear la pantalla esperando el resto.
+        if (from === 0 && pageRows.length === PAGE_SIZE && !effectiveSilent) {
+          setData([...acc] as T[]);
+          setLoading(false);
+        }
         if (pageRows.length < PAGE_SIZE) break;
       }
       return { rows: acc, fetchError: errObj };

@@ -107,5 +107,43 @@ check('lineasTextoIslrTesoreria incluye Total Factura, Retención ISLR y NETO A 
   JSON.stringify(lineas),
 );
 
+// 7. Desmarcar ISLR cuando la nota solo tenía el tag devuelve string limpio sin reinyectar [ISLR:...]
+const soloIslr = I.aplicarIslrEnNota('', { activo: true, pct: 2, codigo: '004' });
+const desmarcado = I.aplicarIslrEnNota(soloIslr, null);
+check('Desmarcar ISLR sobre nota sin texto adicional deja la nota completamente vacía',
+  desmarcado === '' && I.leerIslrDeNota(desmarcado) === null,
+  JSON.stringify({ soloIslr, desmarcado }),
+);
+
+// 8. Integración completa en pantallas de entrada, conversión, envío en lote y limpiadores visuales
+const leerSrc = (rel) => fs.readFileSync(path.resolve(rel), 'utf8');
+const srcSolMat = leerSrc('src/screens/SolicitudMaterialScreen.tsx');
+const srcSolTab = leerSrc('src/screens/SolicitudesCompraTab.tsx');
+const srcReqTab = leerSrc('src/screens/RequerimientoTab.tsx');
+const srcCompras = leerSrc('src/screens/ComprasScreen.tsx');
+const srcServicios = leerSrc('src/screens/ServiciosTab.tsx');
+const srcCuentasPago = leerSrc('src/lib/cuentasPago.ts');
+const srcReqFlujo = leerSrc('src/lib/requerimientoFlujo.ts');
+
+check('SolicitudMaterialScreen permite marcar retención ISLR al montar nueva solicitud',
+  srcSolMat.includes('IslrRetencionField') && srcSolMat.includes('solicitudIslrCfg') && srcSolMat.includes('aplicarIslrEnNota'),
+);
+check('SolicitudesCompraTab permite marcar/editar ISLR tanto en Edición como en Convertir a Requerimiento',
+  srcSolTab.includes('editIslrCfg') && srcSolTab.includes('convertIslrCfg') && srcSolTab.includes('onChange={setConvertIslrCfg}'),
+);
+check('RequerimientoTab propaga ISLR tanto en envío individual como en aprobarLote y muestra IslrDesgloseCard',
+  srcReqTab.includes('islrItemLote = leerIslrDeNota(reqItem.observaciones)') && srcReqTab.includes('<IslrDesgloseCard desglose={desgIslrReq} compact />'),
+);
+check('ComprasDirectas y ServiciosTab no reinyectan el tag viejo con || nota al desmarcar ISLR',
+  !srcCompras.includes('} : null) || notaGuardar') &&
+  !srcCompras.includes('} : null) || notaCta') &&
+  !srcServicios.includes('} : null) || notaCxp') &&
+  !srcServicios.includes('} : null) || notaFinal'),
+);
+check('cuentasPago y requerimientoFlujo limpian el tag técnico [ISLR:...] de notas visuales',
+  srcCuentasPago.includes('.replace(/\\[ISLR:[^\\]]*\\]/gi') &&
+  srcReqFlujo.includes('/\\[ISLR:[^\\]]*\\]/i'),
+);
+
 console.log(`test-islr-retencion: ${ok} ok, ${fail} fail`);
 if (fail > 0) process.exit(1);
