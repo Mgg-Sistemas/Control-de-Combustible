@@ -49,6 +49,7 @@ import {
 } from '../lib/ventas';
 import { SelectorEstadoVentaInline, VentaEstadoModal } from '../components/VentaEstadoModal';
 import { VentaDocOpciones, ventaDocumentoHtml } from '../lib/ventaDocumento';
+import { descargarVentasExcel } from '../lib/ventasExcel';
 import { ContactoForm } from '../components/ContactoForm';
 import { MaquinaPicker } from '../components/MaquinaPicker';
 import {
@@ -1413,6 +1414,7 @@ function HistorialTab() {
   const [metodo, setMetodo] = useState<MetodoPago | 'todos'>('todos');
   const [clientId, setClientId] = useState<string>('');
   const [pdfBusy, setPdfBusy] = useState(false);
+  const [excelBusy, setExcelBusy] = useState(false);
 
   const filtro: VentaFiltro = { desde, hasta, texto, docKind, cobranza, metodo, clientId: clientId || null };
   const rows = useMemo(() => filtrarVentas(ventas, filtro), [ventas, desde, hasta, texto, docKind, cobranza, metodo, clientId]);
@@ -1461,6 +1463,27 @@ function HistorialTab() {
       `, `Historial de ventas (${desde || 'inicio'} a ${hasta || 'hoy'})`);
     } catch (e: any) { toast.error('No se pudo generar el PDF: ' + (e?.message ?? e)); }
     finally { setPdfBusy(false); }
+  };
+
+  const excel = () => {
+    if (rows.length === 0) {
+      toast.info('No hay ventas para exportar con los filtros actuales.');
+      return;
+    }
+    setExcelBusy(true);
+    try {
+      const clienteNombre = clientId ? (clientes.find((c) => c.id === clientId)?.name ?? null) : null;
+      const res = descargarVentasExcel(rows, { filtro, clienteNombre });
+      if (res.ok) {
+        toast.success(`Excel descargado (${res.count} venta(s)).`);
+      } else {
+        toast.error('La descarga directa de Excel está disponible desde el navegador web.');
+      }
+    } catch (e: any) {
+      toast.error('No se pudo generar el Excel: ' + (e?.message ?? e));
+    } finally {
+      setExcelBusy(false);
+    }
   };
 
   const input = { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, color: colors.text } as const;
@@ -1519,12 +1542,15 @@ function HistorialTab() {
           {clientes.slice(0, 30).map((c) => chip(c.name, clientId === c.id, () => setClientId(c.id)))}
         </View>
 
-        <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
-          <TouchableOpacity onPress={limpiar} style={{ flex: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.sm }}>
+          <TouchableOpacity onPress={limpiar} style={{ flexGrow: 1, minWidth: 100, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
             <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>✕ Limpiar</Text>
           </TouchableOpacity>
-          <TouchableOpacity onPress={pdf} disabled={pdfBusy} style={{ flex: 2, backgroundColor: '#B91C1C', borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center', opacity: pdfBusy ? 0.6 : 1 }}>
+          <TouchableOpacity onPress={pdf} disabled={pdfBusy} style={{ flexGrow: 2, minWidth: 150, backgroundColor: '#B91C1C', borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center', opacity: pdfBusy ? 0.6 : 1 }}>
             <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>{pdfBusy ? 'Generando…' : '📄 Descargar PDF'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={excel} disabled={excelBusy} style={{ flexGrow: 2, minWidth: 155, backgroundColor: '#15803D', borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center', opacity: excelBusy ? 0.6 : 1 }}>
+            <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>{excelBusy ? 'Generando…' : '📥 Descargar Excel'}</Text>
           </TouchableOpacity>
         </View>
       </Card>
