@@ -51,7 +51,20 @@ export function parseComidaId(text: string): string | null {
     const id = u.searchParams.get('comida');
     if (id) return id;
   } catch {}
-  const m = text.match(/comida=([\w-]+)/i);
+  const m = text.match(/(?:^|[?&])comida=([\w-]+)/i);
+  if (m) return m[1];
+  return null;
+}
+
+/** Extrae el id de grupo del QR grupal de comida (URL con ?comida_grupo=…). */
+export function parseComidaGrupoId(text: string): string | null {
+  if (!text) return null;
+  try {
+    const u = new URL(text);
+    const id = u.searchParams.get('comida_grupo');
+    if (id) return id;
+  } catch {}
+  const m = text.match(/(?:^|[?&])comida_grupo=([\w-]+)/i);
   if (m) return m[1];
   return null;
 }

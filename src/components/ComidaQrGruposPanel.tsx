@@ -1,0 +1,484 @@
+// Panel de gestión y descarga de QR grupales (Operadores / Departamentos) en Distribución de comida (14-dic-2026).
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Card } from './ui';
+import { useTheme } from '../theme/ThemeContext';
+import { spacing, radius } from '../theme';
+import { selectAllRows } from '../lib/supabase';
+import { comidaGrupoQrUrl, qrPngDataUri } from '../lib/qr';
+import { LOGO_DATA_URI } from '../lib/logoData';
+import { exportCardImage } from '../lib/pdf';
+import {
+  ComidaQrGrupo,
+  ComidaQrGrupoMiembro,
+  EmpleadoGrupoQr,
+  ModoGrupoQr,
+  empleadoActivoParaQrGrupo,
+  etiquetaModoGrupoQr,
+  nombreCompletoEmpleadoQr,
+  normalizarTextoQrGrupo,
+  resolverIntegrantesGrupoQr,
+  validarGrupoQr,
+} from '../lib/comidaQrGrupos';
+import {
+  actualizarGrupoQrComida,
+  cargarGruposQrComida,
+  crearGrupoQrComida,
+  guardarMiembroGrupoQr,
+  quitarMiembroGrupoQr,
+} from '../lib/comidaQrGruposDb';
+
+type Props = {
+  canEdit: boolean;
+  usuarioId?: string | null;
+  usuarioNombre?: string | null;
+};
+
+export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props) {
+  const { colors } = useTheme();
+  const [abiertoPanel, setAbiertoPanel] = useState(false);
+  const [grupos, setGrupos] = useState<ComidaQrGrupo[]>([]);
+  const [miembros, setMiembros] = useState<ComidaQrGrupoMiembro[]>([]);
+  const [empleados, setEmpleados] = useState<EmpleadoGrupoQr[]>([]);
+  const [sinTabla, setSinTabla] = useState(false);
+  const [cargando, setCargando] = useState(false);
+  const [aviso, setAviso] = useState<string | null>(null);
+
+  const [nuevoOpen, setNuevoOpen] = useState(false);
+  const [nombre, setNombre] = useState('');
+  const [modo, setModo] = useState<ModoGrupoQr>('auto_cargo');
+  const [filtroValor, setFiltroValor] = useState('OPERADOR');
+  const [ocupado, setOcupado] = useState(false);
+  const [qrBusy, setQrBusy] = useState<string | null>(null);
+
+  const [grupoAbiertoId, setGrupoAbiertoId] = useState<string | null>(null);
+  const [busqEmp, setBusqEmp] = useState('');
+
+  const cargar = useCallback(async () => {
+    setCargando(true);
+    try {
+      const [gRes, empRows] = await Promise.all([
+        cargarGruposQrComida(),
+        selectAllRows('employees', 'id, first_name, last_name, cedula, cargo, department, status').catch(() => []),
+      ]);
+      setGrupos(gRes.grupos);
+      setMiembros(gRes.miembros);
+      setSinTabla(gRes.sinTabla);
+      setEmpleados(empRows as EmpleadoGrupoQr[]);
+    } catch (e: any) {
+      setAviso(`❌ No se pudieron cargar los QR grupales: ${e?.message ?? 'revisa la conexión'}`);
+    } finally {
+      setCargando(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (abiertoPanel) cargar();
+  }, [abiertoPanel, cargar]);
+
+  const empleadosActivos = useMemo(() => empleados.filter(empleadoActivoParaQrGrupo), [empleados]);
+
+  const cargosUnicos = useMemo(() => {
+    const s = new Set<string>();
+    empleadosActivos.forEach((e) => {
+      const c = String(e.cargo ?? '').trim();
+      if (c) s.add(c.toUpperCase());
+    });
+    return Array.from(s).sort((a, b) => a.localeCompare(b, 'es'));
+  }, [empleadosActivos]);
+
+  const deptosUnicos = useMemo(() => {
+    const s = new Set<string>();
+    empleadosActivos.forEach((e) => {
+      const d = String(e.department ?? '').trim();
+      if (d) s.add(d.toUpperCase());
+    });
+    return Array.from(s).sort((a, b) => a.localeCompare(b, 'es'));
+  }, [empleadosActivos]);
+
+  const crear = async () => {
+    setAviso(null);
+    const err = validarGrupoQr({ nombre, modo, filtroValor }, grupos);
+    if (err) { setAviso(`❌ ${err}`); return; }
+    setOcupado(true);
+    const res = await crearGrupoQrComida({
+      nombre,
+      modo,
+      filtroValor: modo === 'manual' ? null : filtroValor,
+      usuarioId,
+      usuarioNombre,
+    });
+    setOcupado(false);
+    if (res.error) { setAviso(`❌ ${res.error}`); return; }
+    setNombre('');
+    setNuevoOpen(false);
+    if (res.grupo) setGrupoAbiertoId(res.grupo.id);
+    setAviso(`✅ QR grupal «${res.grupo?.nombre}» creado. Ya puedes descargar su imagen QR.`);
+    await cargar();
+  };
+
+  const toggleActivo = async (g: ComidaQrGrupo) => {
+    setOcupado(true);
+    setAviso(null);
+    const res = await actualizarGrupoQrComida(g.id, { active: !g.active });
+    setOcupado(false);
+    if (res.error) { setAviso(`❌ ${res.error}`); return; }
+    setAviso(g.active ? `✅ Grupo «${g.nombre}» desactivado.` : `✅ Grupo «${g.nombre}» reactivado.`);
+    await cargar();
+  };
+
+  const descargarQrGrupo = async (g: ComidaQrGrupo, totalIntegrantes: number) => {
+    setQrBusy(g.id);
+    try {
+      const qr = await qrPngDataUri(comidaGrupoQrUrl(g.id), 520);
+      const styles = `
+        *{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+        html,body{margin:0;padding:0}
+        .qcard{width:90mm;height:54mm;background:#fff;font-family:Tahoma,Geneva,Verdana,sans-serif;
+          display:flex;flex-direction:column;align-items:center;justify-content:center;padding:4mm}
+        .qrow{display:flex;align-items:center;gap:7mm}
+        .qlogo{height:28mm;width:auto}
+        .qimg{width:36mm;height:36mm}
+        .qname{margin-top:2.5mm;font-weight:800;font-size:4.8mm;color:#16324F;text-align:center;letter-spacing:.2mm}
+        .qsub{margin-top:0.8mm;font-weight:700;font-size:2.9mm;color:#475569;text-align:center;text-transform:uppercase}`;
+      const safeName = g.nombre.replace(/[&<>]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch] as string));
+      const card = `<div class="qcard"><div class="qrow"><img class="qlogo" src="${LOGO_DATA_URI}"/><img class="qimg" src="${qr}"/></div><div class="qname">👥 ${safeName}</div><div class="qsub">QR GRUPAL DE COMIDA · ${totalIntegrantes} ACTIVO(S)</div></div>`;
+      await exportCardImage({
+        styles,
+        card,
+        mmW: 90,
+        mmH: 54,
+        dpi: 300,
+        fileName: `QR comida grupo - ${g.nombre}`,
+        htmlForFallback: `<!doctype html><html><head><meta charset="utf-8"/><style>${styles}</style></head><body>${card}</body></html>`,
+      });
+    } finally {
+      setQrBusy(null);
+    }
+  };
+
+  const incluirPersona = async (g: ComidaQrGrupo, emp: EmpleadoGrupoQr) => {
+    setOcupado(true);
+    setAviso(null);
+    const res = await guardarMiembroGrupoQr(g.id, emp.id, 'incluir');
+    setOcupado(false);
+    if (res.error) { setAviso(`❌ ${res.error}`); return; }
+    setBusqEmp('');
+    setAviso(`✅ ${nombreCompletoEmpleadoQr(emp)} incluido en «${g.nombre}».`);
+    await cargar();
+  };
+
+  const quitarPersona = async (g: ComidaQrGrupo, emp: EmpleadoGrupoQr) => {
+    setOcupado(true);
+    setAviso(null);
+    // Si es grupo manual, borramos la fila; si es automático, guardamos una exclusión para que no entre por cargo/depto.
+    const res = g.modo === 'manual'
+      ? await quitarMiembroGrupoQr(g.id, emp.id)
+      : await guardarMiembroGrupoQr(g.id, emp.id, 'excluir');
+    setOcupado(false);
+    if (res.error) { setAviso(`❌ ${res.error}`); return; }
+    setAviso(`✅ ${nombreCompletoEmpleadoQr(emp)} quitado de «${g.nombre}».`);
+    await cargar();
+  };
+
+  const restaurarExcluido = async (g: ComidaQrGrupo, empId: string) => {
+    setOcupado(true);
+    const res = await quitarMiembroGrupoQr(g.id, empId);
+    setOcupado(false);
+    if (res.error) { setAviso(`❌ ${res.error}`); return; }
+    await cargar();
+  };
+
+  const input = {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 8,
+    color: colors.text,
+    fontSize: 13,
+  } as const;
+  const chip = (activo: boolean) => ({
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: activo ? colors.brand : colors.border,
+    backgroundColor: activo ? colors.brand : colors.surface,
+  });
+  const chipTxt = (activo: boolean) => ({
+    color: activo ? colors.brandContrast : colors.text,
+    fontWeight: '700' as const,
+    fontSize: 12,
+  });
+
+  return (
+    <View style={{ gap: spacing.xs }}>
+      <TouchableOpacity
+        onPress={() => setAbiertoPanel((v) => !v)}
+        style={{ backgroundColor: colors.accent, borderRadius: radius.md, padding: spacing.md, alignItems: 'center' }}
+      >
+        <Text style={{ color: colors.accentContrast, fontWeight: '800' }}>
+          {abiertoPanel ? '▲ Ocultar QR grupales (Operadores / Departamentos)' : '👥 QR grupales (Operadores / Departamentos)'}
+        </Text>
+      </TouchableOpacity>
+
+      {abiertoPanel ? (
+        <Card>
+          <Text style={{ color: colors.text, fontWeight: '800', fontSize: 14, marginBottom: 4 }}>
+            👥 QR grupales de comida (un solo QR para todo un grupo)
+          </Text>
+          <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.sm }}>
+            Agrupa a los Operadores (o a cualquier departamento) en un solo código QR. Al escanearlo en Cocina, se marca la comida despachada a todos los integrantes activos del grupo sin duplicar a quien ya retiró hoy.
+          </Text>
+
+          {aviso ? (
+            <TouchableOpacity
+              onPress={() => setAviso(null)}
+              style={{
+                marginBottom: spacing.sm,
+                backgroundColor: colors.surfaceAlt,
+                borderLeftWidth: 4,
+                borderLeftColor: aviso.startsWith('❌') ? colors.danger : colors.success,
+                borderRadius: radius.sm,
+                padding: spacing.xs,
+              }}
+            >
+              <Text style={{ color: colors.text, fontSize: 12 }}>{aviso}</Text>
+            </TouchableOpacity>
+          ) : null}
+
+          {sinTabla ? (
+            <View style={{ borderWidth: 1, borderColor: colors.warning, backgroundColor: colors.warning + '18', borderRadius: radius.md, padding: spacing.sm, marginBottom: spacing.sm }}>
+              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>
+                ⚠️ Falta correr el SQL de QR grupales (`comida_qr_grupos` y `comida_qr_grupo_miembros`) en Supabase para crear y guardar grupos.
+              </Text>
+            </View>
+          ) : null}
+
+          {canEdit && !sinTabla ? (
+            <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginBottom: spacing.sm }}>
+              <TouchableOpacity onPress={() => setNuevoOpen((v) => !v)} style={chip(nuevoOpen)}>
+                <Text style={chipTxt(nuevoOpen)}>{nuevoOpen ? '✕ Cerrar formulario' : '➕ Nuevo QR grupal'}</Text>
+              </TouchableOpacity>
+              {!grupos.some((g) => normalizarTextoQrGrupo(g.nombre) === 'OPERADORES') ? (
+                <TouchableOpacity
+                  onPress={() => {
+                    setNombre('Operadores');
+                    setModo('auto_cargo');
+                    setFiltroValor('OPERADOR');
+                    setNuevoOpen(true);
+                  }}
+                  style={chip(false)}
+                >
+                  <Text style={chipTxt(false)}>🚜 Plantilla rápida: Operadores</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          ) : null}
+
+          {nuevoOpen && canEdit ? (
+            <View style={{ padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceAlt, gap: spacing.xs, marginBottom: spacing.sm }}>
+              <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700' }}>NOMBRE DEL QR GRUPAL</Text>
+              <TextInput
+                value={nombre}
+                onChangeText={setNombre}
+                placeholder="Ej. Operadores, Taller Mecánico, Administración…"
+                placeholderTextColor={colors.muted}
+                style={input}
+              />
+              <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700', marginTop: 4 }}>¿CÓMO SE LLENA ESTE GRUPO?</Text>
+              <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' }}>
+                {([
+                  ['auto_cargo', '🏷️ Automático por Cargo'],
+                  ['auto_depto', '🗂️ Automático por Departamento'],
+                  ['manual', '✋ Lista manual'],
+                ] as const).map(([k, lbl]) => (
+                  <TouchableOpacity
+                    key={k}
+                    onPress={() => {
+                      setModo(k);
+                      if (k === 'auto_cargo' && !filtroValor) setFiltroValor('OPERADOR');
+                      if (k === 'auto_depto') setFiltroValor(deptosUnicos[0] ?? '');
+                    }}
+                    style={chip(modo === k)}
+                  >
+                    <Text style={chipTxt(modo === k)}>{lbl}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              {modo === 'auto_cargo' ? (
+                <View style={{ gap: 4 }}>
+                  <Text style={{ color: colors.muted, fontSize: 11 }}>Palabra clave o Cargo (ej. OPERADOR)</Text>
+                  <TextInput value={filtroValor} onChangeText={setFiltroValor} placeholder="OPERADOR" placeholderTextColor={colors.muted} style={input} />
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
+                    {cargosUnicos.slice(0, 10).map((c) => (
+                      <TouchableOpacity key={c} onPress={() => setFiltroValor(c)} style={chip(normalizarTextoQrGrupo(filtroValor) === normalizarTextoQrGrupo(c))}>
+                        <Text style={chipTxt(normalizarTextoQrGrupo(filtroValor) === normalizarTextoQrGrupo(c))}>{c}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </View>
+              ) : null}
+
+              {modo === 'auto_depto' ? (
+                <View style={{ gap: 4 }}>
+                  <Text style={{ color: colors.muted, fontSize: 11 }}>Departamento de nómina</Text>
+                  <TextInput value={filtroValor} onChangeText={setFiltroValor} placeholder="Ej. OPERACIONES DE MAQUINARIA" placeholderTextColor={colors.muted} style={input} />
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
+                    {deptosUnicos.slice(0, 12).map((d) => (
+                      <TouchableOpacity key={d} onPress={() => setFiltroValor(d)} style={chip(normalizarTextoQrGrupo(filtroValor) === normalizarTextoQrGrupo(d))}>
+                        <Text style={chipTxt(normalizarTextoQrGrupo(filtroValor) === normalizarTextoQrGrupo(d))}>{d}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </View>
+              ) : null}
+
+              <TouchableOpacity
+                disabled={ocupado}
+                onPress={crear}
+                style={{ backgroundColor: colors.brand, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center', marginTop: 4, opacity: ocupado ? 0.6 : 1 }}
+              >
+                <Text style={{ color: colors.brandContrast, fontWeight: '800' }}>💾 Crear QR grupal</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+
+          {cargando && grupos.length === 0 ? (
+            <Text style={{ color: colors.muted, fontSize: 12 }}>Cargando grupos…</Text>
+          ) : grupos.length === 0 ? (
+            <Text style={{ color: colors.muted, fontSize: 12 }}>Aún no hay QR grupales creados.</Text>
+          ) : (
+            grupos.map((g) => {
+              const integrantes = resolverIntegrantesGrupoQr(g, empleados, miembros);
+              const excluidosIds = miembros.filter((m) => m.grupo_id === g.id && m.tipo === 'excluir').map((m) => m.employee_id);
+              const abierto = grupoAbiertoId === g.id;
+              const qEmp = normalizarTextoQrGrupo(busqEmp);
+              const idsYa = new Set(integrantes.map((x) => x.id));
+              const candidatos = abierto && qEmp
+                ? empleadosActivos
+                    .filter((e) => !idsYa.has(e.id))
+                    .filter((e) => normalizarTextoQrGrupo(`${nombreCompletoEmpleadoQr(e)} ${e.cedula ?? ''} ${e.cargo ?? ''}`).includes(qEmp))
+                    .slice(0, 15)
+                : [];
+
+              return (
+                <View key={g.id} style={{ paddingVertical: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border, gap: spacing.xs }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs }}>
+                    <View style={{ flex: 1, minWidth: 170 }}>
+                      <Text style={{ color: colors.text, fontWeight: '800', fontSize: 14 }}>
+                        👥 {g.nombre}{!g.active ? ' (INACTIVO)' : ''}
+                      </Text>
+                      <Text style={{ color: colors.muted, fontSize: 11 }}>
+                        {etiquetaModoGrupoQr(g.modo, g.filtro_valor)} · {integrantes.length} integrante(s) activo(s)
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' }}>
+                      {g.active ? (
+                        <TouchableOpacity
+                          onPress={() => descargarQrGrupo(g, integrantes.length)}
+                          disabled={qrBusy === g.id}
+                          style={{ backgroundColor: colors.brand, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, opacity: qrBusy === g.id ? 0.6 : 1 }}
+                        >
+                          <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12 }}>
+                            {qrBusy === g.id ? 'Generando…' : '🖼️ Descargar QR'}
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
+                      <TouchableOpacity
+                        onPress={() => { setGrupoAbiertoId(abierto ? null : g.id); setBusqEmp(''); }}
+                        style={chip(abierto)}
+                      >
+                        <Text style={chipTxt(abierto)}>{abierto ? '▲ Cerrar lista' : `👥 Integrantes (${integrantes.length})`}</Text>
+                      </TouchableOpacity>
+                      {canEdit ? (
+                        <TouchableOpacity disabled={ocupado} onPress={() => toggleActivo(g)} style={chip(false)}>
+                          <Text style={chipTxt(false)}>{g.active ? '🚫 Desactivar' : '↩️ Reactivar'}</Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+                  </View>
+
+                  {abierto ? (
+                    <View style={{ marginTop: 4, padding: spacing.xs, borderRadius: radius.md, backgroundColor: colors.surfaceAlt, gap: 6 }}>
+                      {canEdit ? (
+                        <View style={{ gap: 4 }}>
+                          <TextInput
+                            value={busqEmp}
+                            onChangeText={setBusqEmp}
+                            placeholder="➕ Buscar empleado por nombre, cédula o cargo para incluir…"
+                            placeholderTextColor={colors.muted}
+                            style={input}
+                          />
+                          {busqEmp.trim().length > 0 ? (
+                            candidatos.length === 0 ? (
+                              <Text style={{ color: colors.muted, fontSize: 11 }}>Sin empleados disponibles.</Text>
+                            ) : (
+                              candidatos.map((emp) => (
+                                <TouchableOpacity
+                                  key={emp.id}
+                                  disabled={ocupado}
+                                  onPress={() => incluirPersona(g, emp)}
+                                  style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 6, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, backgroundColor: colors.surface }}
+                                >
+                                  <View style={{ flex: 1 }}>
+                                    <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>{nombreCompletoEmpleadoQr(emp)}</Text>
+                                    <Text style={{ color: colors.muted, fontSize: 10 }}>{[emp.cedula ? `C.I. ${emp.cedula}` : '', emp.cargo, emp.department].filter(Boolean).join(' · ')}</Text>
+                                  </View>
+                                  <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11 }}>➕ Incluir</Text>
+                                </TouchableOpacity>
+                              ))
+                            )
+                          ) : null}
+                        </View>
+                      ) : null}
+
+                      {integrantes.length === 0 ? (
+                        <Text style={{ color: colors.muted, fontSize: 12 }}>Sin integrantes activos en este grupo.</Text>
+                      ) : (
+                        integrantes.map((emp) => (
+                          <View key={emp.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 4, borderTopWidth: 1, borderTopColor: colors.border, gap: 6 }}>
+                            <View style={{ flex: 1 }}>
+                              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>{nombreCompletoEmpleadoQr(emp)}</Text>
+                              <Text style={{ color: colors.muted, fontSize: 10 }}>{[emp.cedula ? `C.I. ${emp.cedula}` : '', emp.cargo].filter(Boolean).join(' · ')}</Text>
+                            </View>
+                            {canEdit ? (
+                              <TouchableOpacity disabled={ocupado} onPress={() => quitarPersona(g, emp)} style={{ borderWidth: 1, borderColor: colors.danger, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}>
+                                <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 10 }}>✕ Quitar</Text>
+                              </TouchableOpacity>
+                            ) : null}
+                          </View>
+                        ))
+                      )}
+
+                      {canEdit && excluidosIds.length > 0 ? (
+                        <View style={{ paddingTop: 6, borderTopWidth: 1, borderTopColor: colors.border, gap: 4 }}>
+                          <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700' }}>Excluidos manualmente ({excluidosIds.length}):</Text>
+                          {excluidosIds.map((eid) => {
+                            const emp = empleados.find((x) => x.id === eid);
+                            if (!emp) return null;
+                            return (
+                              <View key={eid} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                                <Text style={{ color: colors.muted, fontSize: 11 }}>{nombreCompletoEmpleadoQr(emp)}</Text>
+                                <TouchableOpacity disabled={ocupado} onPress={() => restaurarExcluido(g, eid)}>
+                                  <Text style={{ color: colors.brandText, fontWeight: '700', fontSize: 11 }}>↩️ Volver a incluir</Text>
+                                </TouchableOpacity>
+                              </View>
+                            );
+                          })}
+                        </View>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+              );
+            })
+          )}
+        </Card>
+      ) : null}
+    </View>
+  );
+}

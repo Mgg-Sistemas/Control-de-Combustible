@@ -21,6 +21,7 @@ import { levelMeets } from '../lib/permissions';
 import { CobroComidasResumen } from '../components/CobroComidasResumen';
 import { ComidaEditor } from '../components/ComidaEditor';
 import { ComidaHieloAguaCard } from '../components/ComidaHieloAguaCard';
+import { ComidaQrGruposPanel } from '../components/ComidaQrGruposPanel';
 import { ComidaMovimientos } from '../components/ComidaMovimientos';
 import { ComidaReporteModal } from '../components/ComidaReporteModal';
 import { cargarPreciosComida } from '../lib/cobroComidasDb';
@@ -692,6 +693,13 @@ export default function ComidaScreen() {
           )}
         </Card>
       ) : null}
+
+      {/* ── QR grupales / por departamento (Operadores, etc.) ── */}
+      <ComidaQrGruposPanel
+        canEdit={canHieloAgua}
+        usuarioId={session?.user?.id ?? null}
+        usuarioNombre={fullName ?? null}
+      />
 
       {/* ── Por empresa (desayuno / almuerzo / cena) ── */}
       <SectionTitle>🏢 Por empresa</SectionTitle>

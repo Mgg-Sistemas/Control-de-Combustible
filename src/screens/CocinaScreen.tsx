@@ -21,7 +21,8 @@ import { cargarPlatos, crearOReusarPlato } from '../lib/comidaPlatosDb';
 import { ContactoCocinaForm } from '../components/ContactoCocinaForm';
 import { MEALS, OTROS_MEAL, OTROS_TITULO, mealLabel } from '../lib/foodCompanyMeals';
 import QrScanner from '../components/QrScanner';
-import { parseEmployeeId, parseComidaId } from './ScanQrScreen';
+import { parseEmployeeId, parseComidaId, parseComidaGrupoId } from './ScanQrScreen';
+import { ComidaQrGrupoDespachoModal } from '../components/ComidaQrGrupoDespachoModal';
 import { mensajeBloqueo, mensajeDeErrorInactivo, puedeRecibirComida } from '../lib/empleadoEstado';
 import { norm } from '../lib/text';
 import { useTheme } from '../theme/ThemeContext';
@@ -108,6 +109,7 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [scanOpen, setScanOpen] = useState(false);
+  const [qrGrupoIdActivo, setQrGrupoIdActivo] = useState<string | null>(null);
   const [person, setPerson] = useState<Person | null>(null);
   const [todayList, setTodayList] = useState<FoodDistribution[]>([]);
   const [savingMeal, setSavingMeal] = useState<MealType | null>(null);
@@ -938,6 +940,14 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
           <QrScanner
             onClose={() => setScanOpen(false)}
             onDetected={(text) => {
+              // ¿Es un QR GRUPAL (ej. Operadores / Departamento)? Abre confirmación rápida de despacho masivo.
+              const grupoId = parseComidaGrupoId(text);
+              if (grupoId) {
+                setScanOpen(false);
+                if (!cook) { setNotice('❌ Primero verifícate escaneando tu carnet de cocina.'); return; }
+                setQrGrupoIdActivo(grupoId);
+                return;
+              }
               const id = parseEmployeeId(text);
               if (id) {
                 if (scanMode === 'cook') verifyCook(id);
@@ -949,11 +959,28 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
               const companyId = parseComidaId(text);
               if (companyId) { setScanOpen(false); if (!openCompanyFood(companyId)) setNotice('❌ No se pudo abrir la empresa desde este dispositivo.'); return; }
               setScanOpen(false);
-              setNotice('❌ Ese QR no es un carnet de persona ni de empresa.');
+              setNotice('❌ Ese QR no es un carnet de persona, empresa ni grupo.');
             }}
           />
         </View>
       </Modal>
+
+      <ComidaQrGrupoDespachoModal
+        grupoId={qrGrupoIdActivo}
+        onClose={() => setQrGrupoIdActivo(null)}
+        hoy={today}
+        comidaInicial={(serving === 'otros' ? 'almuerzo' : serving) as Exclude<MealType, 'otros'>}
+        encargadoPorEmpleado={encargadoPorEmpleado}
+        createdBy={uid || null}
+        createdByName={cook?.name || myName || null}
+        onDespachado={({ mealType, despachados, duplicados, grupoNombre }) => {
+          setServed((s) => s + despachados);
+          setDayCounts((c) => ({ ...c, [mealType]: (c[mealType] || 0) + despachados }));
+          setNotice(
+            `✅ QR grupal «${grupoNombre}»: ${despachados} ${mealLabel(mealType).toUpperCase()} despachado(s)${duplicados ? ` · ${duplicados} ya habían retirado hoy` : ''}.`,
+          );
+        }}
+      />
     </Screen>
   );
 }

@@ -39,6 +39,11 @@ export function comidaQrUrl(companyId: string): string {
   return `${QR_ORIGIN}/?comida=${encodeURIComponent(companyId)}`;
 }
 
+/** URL del QR grupal / por departamento de distribución de comida (ej. Operadores). */
+export function comidaGrupoQrUrl(grupoId: string): string {
+  return `${QR_ORIGIN}/?comida_grupo=${encodeURIComponent(grupoId)}`;
+}
+
 /** Genera el QR como cadena SVG (puro, sin canvas — funciona en web y en print). */
 export async function qrSvg(text: string, size = 240): Promise<string> {
   return QRCode.toString(text, { type: 'svg', margin: 1, width: size });
