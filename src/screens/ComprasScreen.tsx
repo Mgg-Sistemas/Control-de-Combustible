@@ -2,6 +2,14 @@ import React, { useMemo, useState } from 'react';
 import { View, Text, TouchableOpacity, TextInput, Modal, ScrollView, Image, Linking, Platform, useWindowDimensions } from 'react-native';
 import { Screen, Card, SectionTitle, EmptyState, Loading, ExpandableCard, AccordionGroup, SkeletonList } from '../components/ui';
 import { ConfigBanner } from '../components/ConfigBanner';
+import { IslrDesgloseCard, IslrRetencionField } from '../components/IslrRetencionField';
+import {
+  CONCEPTO_ISLR_SERVICIO_DEFAULT,
+  ISLR_PCT_SERVICIO_DEFAULT,
+  aplicarIslrEnNota,
+  leerIslrDeNota,
+  resolverDesgloseIslrCuenta,
+} from '../lib/islrRetencion';
 import { ListadoProveedoresPdf } from '../components/ListadoProveedoresPdf';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
@@ -1411,6 +1419,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   // 🧾 La alícuota de IVA: nace en 16 y se puede cambiar (texto crudo para dejar
   //    teclear "8,5"). Editando una compra vieja sin IVA, sale su 0 real.
   const [alicuota, setAlicuota] = useState(String(IVA_POR_DEFECTO));
+  const [islrCfg, setIslrCfg] = useState({ activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) });
   const [factura, setFactura] = useState<{ url: string; kind: 'image' | 'pdf'; name: string } | null>(null);
   const [subiendo, setSubiendo] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1561,6 +1570,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setCategory('repuestos'); setCdDestino(null); setCdMachineryId(null); setCdVehicleId(null); setCdPickOpen(false); setCdBusqEq('');
     setCondicionesPago(''); setNote(''); setItems([{ description: '', qty: 1, unit: '', price: 0 }]);
     setAlicuota(String(IVA_POR_DEFECTO)); setFactura(null); setFotoProducto(null); setSubiendoItemIndex(null);
+    setIslrCfg({ activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) });
     setEnviarARevisionChely(true); setCdEstadoPagoInicial('pagada');
     setCdAutorizado(SIN_PERSONA); setCdPagadoPor(SIN_PERSONA); setCdFrente('');
     setCdMoneda('USD'); setCdTasaTexto(tasaBcv ? String(tasaBcv) : '');
@@ -1590,6 +1600,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setCdDestino(null); setCdMachineryId(null); setCdVehicleId(null); setCdPickOpen(false); setCdBusqEq('');
     setCondicionesPago(''); setNote('');
     setItems([{ description: '', qty: 1, unit: '', price: 0 }]); setAlicuota(String(IVA_POR_DEFECTO));
+    setIslrCfg({ activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) });
     setFactura(null); setFotoProducto(null); setSubiendoItemIndex(null);
     setEnviarARevisionChely(true); setCdEstadoPagoInicial('pagada');
     setCdAutorizado(SIN_PERSONA); setCdPagadoPor(SIN_PERSONA); setCdFrente('');
@@ -1643,6 +1654,12 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setItems((c.items && c.items.length) ? c.items.map((l) => ({ ...l })) : [{ description: '', qty: 1, unit: '', price: 0 }]);
     // Compra vieja sin IVA: alícuota 0, para que editarla no le invente IVA.
     setAlicuota(String(c.alicuota_iva ?? 0));
+    const islrCd = leerIslrDeNota(c.note);
+    setIslrCfg(
+      islrCd
+        ? { activo: true, codigo: islrCd.codigo, pct: String(islrCd.pct) }
+        : { activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) },
+    );
     setFactura(c.factura_url ? { url: c.factura_url, kind: (c.factura_type as 'image' | 'pdf') ?? 'image', name: c.factura_name ?? 'factura' } : null);
     setFotoProducto(extraerFotoProducto(c));
     setSubiendoItemIndex(null);
@@ -1913,6 +1930,15 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     for (const ev of eventosHistorialGuardar) {
       notaGuardar = anexarEventoHistorial(notaGuardar, ev);
     }
+    const pctIslrCd = Number(String(islrCfg.pct).replace(',', '.')) || 0;
+    const subCdUsd = linesTotal(clean);
+    notaGuardar = aplicarIslrEnNota(notaGuardar, islrCfg.activo && pctIslrCd > 0 ? {
+      activo: true,
+      pct: pctIslrCd,
+      codigo: islrCfg.codigo,
+      baseImponibleUsd: subCdUsd,
+      totalFacturaUsd: totalCalculado,
+    } : null) || notaGuardar;
     const payload = {
       company_id: company, supplier_id: supplier, category,
       items: clean, total: totalCalculado,
@@ -2097,6 +2123,13 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         for (const ev of eventosHistorialGuardar) {
           notaCta = anexarEventoHistorial(notaCta, ev);
         }
+        notaCta = aplicarIslrEnNota(notaCta, islrCfg.activo && pctIslrCd > 0 ? {
+          activo: true,
+          pct: pctIslrCd,
+          codigo: islrCfg.codigo,
+          baseImponibleUsd: subCdUsd,
+          totalFacturaUsd: payload.total,
+        } : null) || notaCta;
 
         const esPagadaInicial = cdEstadoPagoInicial === 'pagada';
         const destinoConcepto = [equipoDestinoLbl, metaContado.frente ? `Frente ${metaContado.frente}` : ''].filter(Boolean).join(' · ');
@@ -2738,6 +2771,16 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                         Subtotal {usd(linesTotal(renglonesCard))} · IVA ({Number(c.alicuota_iva)}%) {usd(Math.max(0, Math.round(((Number(montoMostrar) || 0) - linesTotal(renglonesCard)) * 100) / 100))} = {usd(montoMostrar)}
                       </Text>
                     ) : null}
+                    {(() => {
+                      const islrCdCard = resolverDesgloseIslrCuenta({
+                        nota: c.note,
+                        montoCuentaUsd: Number(montoMostrar) || 0,
+                        alicuotaIva: Number(c.alicuota_iva) || null,
+                        tasaBs: metaCard?.tasaBcv ?? null,
+                        totalBs: metaCard?.moneda === 'VES' && metaCard?.totalBs ? metaCard.totalBs : null,
+                      });
+                      return islrCdCard ? <IslrDesgloseCard desglose={islrCdCard} empresaNombre={companyName(c.company_id)} compact /> : null;
+                    })()}
                     {metaCard?.moneda === 'VES' && metaCard?.totalBs ? (
                       <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '800', marginTop: 2 }}>
                         🇻🇪 Pagado en Bolívares: {fmtBs(metaCard.totalBs)}{metaCard.tasaBcv ? ` · Tasa Bs ${metaCard.tasaBcv.toLocaleString('es-VE')}/$` : ''}
@@ -3247,6 +3290,18 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                     {base !== sub ? fila('Base imponible (sin exentos)', fmtPar(base, resM.baseImponibleBs)) : null}
                     {fila(`IVA (${alic}%)`, fmtPar(iva, resM.ivaBs))}
                     {fila('Total', fmtPar(Math.round((sub + iva) * 100) / 100, resM.totalBs), true)}
+                    <IslrRetencionField
+                      activo={islrCfg.activo}
+                      codigo={islrCfg.codigo}
+                      pct={islrCfg.pct}
+                      onChange={setIslrCfg}
+                      empresaNombre={company ? companyName(company) : null}
+                      totalFacturaUsd={Math.round((sub + iva) * 100) / 100}
+                      baseImponibleUsd={sub}
+                      alicuotaIva={alic}
+                      tasaBs={tasaEfectivaCd > 0 ? tasaEfectivaCd : null}
+                      totalFacturaBs={resM.totalBs > 0 ? resM.totalBs : null}
+                    />
                   </View>
                 );
               })()}

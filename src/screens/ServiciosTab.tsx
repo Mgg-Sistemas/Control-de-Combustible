@@ -16,6 +16,15 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View, Text, TouchableOpacity, TextInput, Modal, ScrollView, Image, Linking, Platform } from 'react-native';
 import { Screen, Card, SectionTitle, EmptyState, Loading, ExpandableCard, AccordionGroup } from '../components/ui';
 import { ConfigBanner } from '../components/ConfigBanner';
+import { IslrDesgloseCard, IslrRetencionField } from '../components/IslrRetencionField';
+import {
+  CONCEPTO_ISLR_SERVICIO_DEFAULT,
+  ISLR_PCT_SERVICIO_DEFAULT,
+  aplicarIslrEnNota,
+  leerIslrDeNota,
+  limpiarTagIslrDeNota,
+  resolverDesgloseIslrCuenta,
+} from '../lib/islrRetencion';
 import { supabase } from '../lib/supabase';
 import { subscribeRealtime } from '../lib/realtimeBus';
 import { useAuth } from '../context/AuthContext';
@@ -167,7 +176,7 @@ function masDiasISO(iso: string, n: number): string {
 }
 
 function limpiarTagsInternosNotaSrv(nota?: string | null): string {
-  return limpiarObservacionesFormatos(limpiarCondicionesPagoDeNota(String(nota ?? '')))
+  return limpiarTagIslrDeNota(limpiarObservacionesFormatos(limpiarCondicionesPagoDeNota(String(nota ?? ''))))
     .replace(/\[IVA_CUENTA:[^\]]*\]/gi, '')
     .replace(/\[(?:FACTURA_CUENTA|FACTURA PROVEEDOR):[^\]]*\]/gi, '')
     .trim();
@@ -336,6 +345,7 @@ export function ServiciosTab({
   const [serviceDate, setServiceDate] = useState(todayISO());
   const [numeroFactura, setNumeroFactura] = useState('');
   const [alicuotaIva, setAlicuotaIva] = useState<number>(0);
+  const [islrCfg, setIslrCfg] = useState({ activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) });
   const [condicionesPago, setCondicionesPago] = useState('');
   const [enviarPorPagar, setEnviarPorPagar] = useState(true);
   const [vencePorPagar, setVencePorPagar] = useState('');
@@ -427,6 +437,7 @@ export function ServiciosTab({
     setServiceDate(todayISO());
     setNumeroFactura('');
     setAlicuotaIva(0);
+    setIslrCfg({ activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) });
     setCondicionesPago('');
     setEnviarPorPagar(true);
     setVencePorPagar('');
@@ -456,6 +467,12 @@ export function ServiciosTab({
     setServiceDate(String(s.service_date ?? todayISO()).slice(0, 10));
     setNumeroFactura(s.numero_factura ?? '');
     setAlicuotaIva(esAcIvaYaIncluido ? 0 : Number(s.alicuota_iva ?? ctaVinc?.alicuota_iva ?? 0) || 0);
+    const islrPrev = leerIslrDeNota(s.note) ?? leerIslrDeNota(ctaVinc?.nota);
+    setIslrCfg(
+      islrPrev
+        ? { activo: true, codigo: islrPrev.codigo, pct: String(islrPrev.pct) }
+        : { activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) },
+    );
     setCondicionesPago(extraerCondicionesPago(s.note));
     setEnviarPorPagar(ctaVinc ? ctaVinc.estado !== 'anulada' : Boolean(s.supplier_id));
     setVencePorPagar(ctaVinc?.fecha_vencimiento ?? '');
@@ -686,6 +703,14 @@ export function ServiciosTab({
     let notaCxp = inyectarEmpresaEnNota(baseNota, srv.company_id, companyName(srv.company_id)) || baseNota;
     notaCxp = inyectarCondicionesPagoEnNota(notaCxp, condSrv || null) || notaCxp;
     notaCxp = inyectarIvaEnCuentaNota(notaCxp, ivaNum) || notaCxp;
+    const islrSrv = leerIslrDeNota(srv.note);
+    notaCxp = aplicarIslrEnNota(notaCxp, islrSrv ? {
+      activo: true,
+      pct: islrSrv.pct,
+      codigo: islrSrv.codigo,
+      baseImponibleUsd: islrSrv.baseImponibleUsd,
+      totalFacturaUsd: islrSrv.totalFacturaUsd ?? montoTotal,
+    } : null) || notaCxp;
 
     if (srv.factura_url) {
       const esPdfFac = /\.pdf($|\?|#)/i.test(srv.factura_url);
@@ -953,6 +978,14 @@ export function ServiciosTab({
     })();
     const ivaTagGuardar = alicuotaIva > 0 ? alicuotaIva : ivaTagPrevio;
     notaFinal = inyectarIvaEnCuentaNota(notaFinal, ivaTagGuardar) || notaFinal;
+    const pctIslrNum = Number(String(islrCfg.pct).replace(',', '.')) || 0;
+    notaFinal = aplicarIslrEnNota(notaFinal, islrCfg.activo && pctIslrNum > 0 ? {
+      activo: true,
+      pct: pctIslrNum,
+      codigo: islrCfg.codigo,
+      baseImponibleUsd: sub,
+      totalFacturaUsd: totalSrv,
+    } : null) || notaFinal;
     const bloquesFormatosPrevios = extraerBloquesRawFormatosAdjuntos(editingNoteRaw);
     if (bloquesFormatosPrevios.length > 0) {
       notaFinal = [notaFinal, ...bloquesFormatosPrevios].filter(Boolean).join('\n');
@@ -1942,6 +1975,14 @@ export function ServiciosTab({
                       🧾 Incluye IVA ({s.alicuota_iva}%) · Total facturado: {usd(s.total)}
                     </Text>
                   ) : null}
+                  {(() => {
+                    const islrCard = resolverDesgloseIslrCuenta({
+                      nota: s.note,
+                      montoCuentaUsd: Number(s.total) || 0,
+                      alicuotaIva: Number(s.alicuota_iva) || null,
+                    });
+                    return islrCard ? <IslrDesgloseCard desglose={islrCard} empresaNombre={companyName(s.company_id)} compact /> : null;
+                  })()}
                   <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: spacing.sm, flexWrap: 'wrap' }}>
                     <TouchableOpacity
                       onPress={imprimirOrdenServicio}
@@ -2581,6 +2622,17 @@ export function ServiciosTab({
                 <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 16, marginTop: 2 }}>
                   Total General: {usd(totalConIvaForm)}
                 </Text>
+                <IslrRetencionField
+                  activo={islrCfg.activo}
+                  codigo={islrCfg.codigo}
+                  pct={islrCfg.pct}
+                  onChange={setIslrCfg}
+                  empresaNombre={company ? companyName(company) : null}
+                  alertaServicios
+                  totalFacturaUsd={totalConIvaForm}
+                  baseImponibleUsd={subtotalForm}
+                  alicuotaIva={alicuotaIva}
+                />
               </View>
             </Card>
 

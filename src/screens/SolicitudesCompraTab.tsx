@@ -3,6 +3,13 @@ import { View, Text, TouchableOpacity, TextInput, Modal, ScrollView, Image, Link
 import PersonaRetiroPicker from '../components/PersonaRetiroPicker';
 import { Screen, Card, SectionTitle, EmptyState, Loading, SkeletonList } from '../components/ui';
 import { ConfigBanner } from '../components/ConfigBanner';
+import { IslrRetencionField } from '../components/IslrRetencionField';
+import {
+  CONCEPTO_ISLR_SERVICIO_DEFAULT,
+  ISLR_PCT_SERVICIO_DEFAULT,
+  aplicarIslrEnNota,
+  leerIslrDeNota,
+} from '../lib/islrRetencion';
 import { supabase } from '../lib/supabase';
 import { PRIORIDADES_COMPRA, PRIORIDAD_COMPRA_INFO, PrioridadCompra, esPrioridadCompra, colorPrioridad, faltaColumnaSyncCompras, ESTADOS_REQ_ACEPTADO } from '../lib/prioridadCompra';
 import { useAuth } from '../context/AuthContext';
@@ -505,6 +512,7 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
   const [editMachineSearch, setEditMachineSearch] = useState('');
   const [editVehicleSearch, setEditVehicleSearch] = useState('');
   const [editNote, setEditNote] = useState('');
+  const [editIslrCfg, setEditIslrCfg] = useState({ activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) });
   const [editItems, setEditItems] = useState<Array<{
     key: string;
     product_id?: string | null;
@@ -1099,6 +1107,12 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
     setEditMachineSearch('');
     setEditVehicleSearch('');
     setEditNote(limpiarBoilerplateNotaSolicitud(r.note));
+    const islrSol = leerIslrDeNota(r.observaciones);
+    setEditIslrCfg(
+      islrSol
+        ? { activo: true, codigo: islrSol.codigo, pct: String(islrSol.pct) }
+        : { activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) },
+    );
 
     setEditItems(
       (r.items || []).map((it, idx) => ({
@@ -1311,6 +1325,13 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
           detalle: `${autorEd} desde Solicitudes: ${cambiosCab.join(' · ')}`,
         });
       }
+
+      const pctIslrSol = Number(String(editIslrCfg.pct).replace(',', '.')) || 0;
+      obsNueva = aplicarIslrEnNota(obsNueva, editIslrCfg.activo && pctIslrSol > 0 ? {
+        activo: true,
+        pct: pctIslrSol,
+        codigo: editIslrCfg.codigo,
+      } : null);
 
       const payload: Record<string, any> = {
         title: editTitle.trim(),
@@ -3689,6 +3710,13 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
                 multiline
                 numberOfLines={2}
                 style={[inp, { minHeight: 50, textAlignVertical: 'top' }]}
+              />
+
+              <IslrRetencionField
+                activo={editIslrCfg.activo}
+                codigo={editIslrCfg.codigo}
+                pct={editIslrCfg.pct}
+                onChange={setEditIslrCfg}
               />
             </Card>
 

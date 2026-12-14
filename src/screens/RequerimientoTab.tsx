@@ -10,6 +10,13 @@ import { View, Text, TouchableOpacity, TextInput, Modal, ScrollView, Platform, I
 import PersonaRetiroPicker from '../components/PersonaRetiroPicker';
 import { Screen, Card, SectionTitle, EmptyState, ExpandableCard, SkeletonList } from '../components/ui';
 import { ConfigBanner } from '../components/ConfigBanner';
+import { IslrRetencionField } from '../components/IslrRetencionField';
+import {
+  CONCEPTO_ISLR_SERVICIO_DEFAULT,
+  ISLR_PCT_SERVICIO_DEFAULT,
+  aplicarIslrEnNota,
+  leerIslrDeNota,
+} from '../lib/islrRetencion';
 import { DateField } from '../components/DateField';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
@@ -897,6 +904,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
 
   const [rows, setRows] = useState<ReqRow[]>([]);
   const [alicuotaIva, setAlicuotaIva] = useState('16');
+  const [islrCfg, setIslrCfg] = useState({ activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) });
   const [q, setQ] = useState('');
   const [pickOpen, setPickOpen] = useState(false);
   const [supQ, setSupQ] = useState('');       // búsqueda de proveedor
@@ -2292,6 +2300,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     setEditId(null); setTitle(''); setNote(''); setCompanyId(null); setSupplierId(null);
     setEmpresaPagadoraId(null); setEmpresaPagadoraNombre(null);
     setAlicuotaIva('16');
+    setIslrCfg({ activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) });
     setRows([]); setFormatos([]); setRespId(null); setRespNombre(null);
     setRespComprasNombre(null); setRespComprasLibre('');
     setPrioridadReq(null); setMotoId(null); setMotoNombre(''); setExtrasAntes(null);
@@ -3291,6 +3300,14 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       : (observaciones.trim() || null);
     let obsCompuesta = inyectarCondicionesPagoEnNota(obsBaseTexto, condicionesPago.trim() || null) ?? '';
     obsCompuesta = inyectarIvaEnCuentaNota(obsCompuesta, alicNum) ?? obsCompuesta;
+    const pctIslrReq = Number(String(islrCfg.pct).replace(',', '.')) || 0;
+    obsCompuesta = aplicarIslrEnNota(obsCompuesta, islrCfg.activo && pctIslrReq > 0 ? {
+      activo: true,
+      pct: pctIslrReq,
+      codigo: islrCfg.codigo,
+      baseImponibleUsd: createSubtotalUsd,
+      totalFacturaUsd: createTotalUsd,
+    } : null) ?? obsCompuesta;
     obsCompuesta = inyectarResponsableCompras(obsCompuesta, respComprasEfectivo) ?? obsCompuesta;
 
     const ahoraEdit = nowISO();
@@ -3514,6 +3531,13 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
           for (const cxp of cxpRows as any[]) {
             let nuevaNotaCxp = inyectarCondicionesPagoEnNota(cxp.nota, condicionesPago.trim() || null);
             nuevaNotaCxp = inyectarIvaEnCuentaNota(nuevaNotaCxp, alicNum);
+            nuevaNotaCxp = aplicarIslrEnNota(nuevaNotaCxp, islrCfg.activo && pctIslrReq > 0 ? {
+              activo: true,
+              pct: pctIslrReq,
+              codigo: islrCfg.codigo,
+              baseImponibleUsd: createSubtotalUsd,
+              totalFacturaUsd: montoEditConIva > 0 ? montoEditConIva : createTotalUsd,
+            } : null);
             nuevaNotaCxp = inyectarEmpresaEnNota(nuevaNotaCxp, empCxpId, empCxpNombre);
             nuevaNotaCxp = preservarHistorialYEnvioEnTexto(obsCompuesta, nuevaNotaCxp);
             if (eventoItemsHist) {
@@ -3699,6 +3723,12 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     setPlanFormAntes(JSON.stringify(planGuardado ? { partes: planGuardado.partes, nota: planGuardado.nota ?? null } : null));
     const alicEditar = r.iva_alicuota != null ? String(r.iva_alicuota) : String(resolverAlicuotaIvaRequerimiento(r));
     setAlicuotaIva(alicEditar);
+    const islrEditar = leerIslrDeNota(r.observaciones);
+    setIslrCfg(
+      islrEditar
+        ? { activo: true, codigo: islrEditar.codigo, pct: String(islrEditar.pct) }
+        : { activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) },
+    );
     setFormatos(extraerFormatosAdjuntos(r));
     // 26-nov-2026: si algún renglón no trae precio en $, buscamos la tasa BCV que
     // estaba guardada el día de creación (hora Caracas) para mostrar el histórico.
@@ -3966,6 +3996,8 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
               notaCxp = inyectarCondicionesPagoEnNota(notaCxp, condReq) ?? notaCxp;
             }
             notaCxp = inyectarIvaEnCuentaNota(notaCxp, alicEnv) ?? notaCxp;
+            const islrEnv = leerIslrDeNota(r.observaciones);
+            if (islrEnv) notaCxp = aplicarIslrEnNota(notaCxp, islrEnv) ?? notaCxp;
             notaCxp =
               inyectarEnvioCxpEnTexto(notaCxp, {
                 enviadoPor: decName,
@@ -4025,6 +4057,8 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
             notaNuevaCxp = inyectarCondicionesPagoEnNota(notaNuevaCxp, condReq) ?? notaNuevaCxp;
           }
           notaNuevaCxp = inyectarIvaEnCuentaNota(notaNuevaCxp, alicEnv) ?? notaNuevaCxp;
+          const islrEnvNuevo = leerIslrDeNota(r.observaciones);
+          if (islrEnvNuevo) notaNuevaCxp = aplicarIslrEnNota(notaNuevaCxp, islrEnvNuevo) ?? notaNuevaCxp;
           notaNuevaCxp = inyectarEnvioCxpEnTexto(notaNuevaCxp, {
             enviadoPor: decName,
             enviadoPorId: uid,
@@ -4323,6 +4357,10 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
               aprobadoPorId: null,
               fecha: fechaCd,
             }) || notaCta;
+          const islrReqCd = leerIslrDeNota(r.observaciones);
+          if (islrReqCd) {
+            notaCta = aplicarIslrEnNota(notaCta, islrReqCd) || notaCta;
+          }
 
           const filaCta: Record<string, any> = {
             tipo: 'por_pagar',
@@ -7666,6 +7704,22 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                       {exentoUsd > 0 || exentoBs > 0 ? fila('Base imponible (gravada)', baseUsd, baseBs) : null}
                       {fila(`IVA (${alic}%)`, ivaUsd, ivaBs)}
                       {fila('TOTAL ESTIMADO', totalUsd, totalBs, false, true)}
+                      <IslrRetencionField
+                        activo={islrCfg.activo}
+                        codigo={islrCfg.codigo}
+                        pct={islrCfg.pct}
+                        onChange={setIslrCfg}
+                        empresaNombre={
+                          (empresaPagadoraId || companyId)
+                            ? (companies.find((c) => c.id === (empresaPagadoraId || companyId))?.name ?? null)
+                            : null
+                        }
+                        totalFacturaUsd={totalUsd}
+                        baseImponibleUsd={subUsd}
+                        alicuotaIva={alic}
+                        tasaBs={rate}
+                        totalFacturaBs={totalBs > 0 ? totalBs : null}
+                      />
                     </View>
                   );
                 })()}

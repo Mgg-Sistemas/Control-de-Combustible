@@ -25,6 +25,18 @@ import { DesgloseProveedoresCxp } from '../components/DesgloseProveedoresCxp';
 import { OrderLinkPicker, SupplierListPicker } from '../components/SelectoresComprasList';
 import { NotaEspera, TABLA_NOTAS_ESPERA, notasPorCuenta, ultimaNotaActiva } from '../lib/cuentaNotasEspera';
 import { ConfigBanner } from '../components/ConfigBanner';
+import { IslrDesgloseCard, IslrRetencionField } from '../components/IslrRetencionField';
+import {
+  CONCEPTO_ISLR_SERVICIO_DEFAULT,
+  ISLR_PCT_SERVICIO_DEFAULT,
+  aplicarIslrEnNota,
+  calcularRetencionIslr,
+  leerIslrDeNota,
+  limpiarTagIslrDeNota,
+  netoPendienteProveedor,
+  resolverDesgloseIslrCuenta,
+  type DesgloseIslr,
+} from '../lib/islrRetencion';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { usePermisosAprobacion } from '../lib/permisosAprobacion';
@@ -377,6 +389,7 @@ type CuentaCalc = Cuenta & {
   traza: TrazabilidadPorPagar;
   infoPago: InfoMetodoPagoPorPagar;
   desgloseIva: DesgloseIvaCuenta;
+  desgloseIslr?: DesgloseIslr | null;
   presupuestosCount: number;
   desgloseProveedores?: DesgloseProveedorMensaje[] | null;
   tieneFacturaSubida?: boolean;
@@ -408,7 +421,18 @@ function calcular(
   const monto = desgloseIva.tieneIva && desgloseIva.total > (Number(c.monto) || 0)
     ? desgloseIva.total
     : (Number(c.monto) || 0);
-  const saldo = Math.max(0, Math.round((monto - abonado) * 100) / 100);
+  const desgloseIslr = c.tipo === 'por_pagar'
+    ? resolverDesgloseIslrCuenta({
+        nota: c.nota,
+        montoCuentaUsd: monto,
+        alicuotaIva: desgloseIva.tieneIva ? desgloseIva.alicuota : (c.alicuota_iva ?? null),
+      })
+    : null;
+  const { saldoNetoUsd: saldo } = netoPendienteProveedor({
+    montoCuentaUsd: monto,
+    abonadoUsd: abonado,
+    desgloseIslr,
+  });
   let situacion: Situacion;
   if (c.estado === 'anulada') situacion = 'anulada';
   else if (c.estado === 'pagada' || saldo <= 0) situacion = 'pagada';
@@ -436,7 +460,7 @@ function calcular(
     empresaId: empresaInfo.id,
     empresaNombre: empresaInfo.name,
     condicionesPago: condYNota.condicionesPago,
-    notaLimpia: condYNota.notaLimpia,
+    notaLimpia: limpiarTagIslrDeNota(condYNota.notaLimpia),
     aprobacionEstado: estadoAprobFinal,
     aprobacionInfo,
     revisionContadoInfo,
@@ -450,6 +474,7 @@ function calcular(
     traza,
     infoPago,
     desgloseIva,
+    desgloseIslr,
     presupuestosCount,
   };
 }
@@ -1336,6 +1361,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const [subiendoPresupuesto, setSubiendoPresupuesto] = useState(false);
   // 💰 Alícuota y cálculo de IVA para cuentas directas
   const [alicuotaIvaForm, setAlicuotaIvaForm] = useState<string>('16');
+  const [islrForm, setIslrForm] = useState({ activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) });
   const [aplicaIvaForm, setAplicaIvaForm] = useState(true);
   const [montoBaseForm, setMontoBaseForm] = useState('');
   const [empresaFormId, setEmpresaFormId] = useState<string | null>(null);
@@ -1997,6 +2023,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     setBusqEqForm('');
     setAlicuotaIvaForm('16');
     setAplicaIvaForm(true);
+    setIslrForm({ activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) });
     setMontoBaseForm('');
     setEmpresaFormId(null);
     setContraparteTipoCxc('empresa');
@@ -2022,7 +2049,13 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     setVence(c.fecha_vencimiento ?? '');
     const { condicionesPago: condIni, notaLimpia } = resolverCondicionesYNotaCuenta(c, { requirements, orders });
     setCondicionesPago(condIni);
-    setNota(notaLimpia);
+    setNota(limpiarTagIslrDeNota(notaLimpia));
+    const islrIni = leerIslrDeNota(c.nota);
+    setIslrForm(
+      islrIni
+        ? { activo: true, codigo: islrIni.codigo, pct: String(islrIni.pct) }
+        : { activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) },
+    );
     setPrioridad((c.prioridad as Prioridad) ?? null);
     setOrderId(c.order_id ?? null);
     setFacturaUrl(c.factura_url ?? null);
@@ -2286,6 +2319,20 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
 
     const alicuotaGuardar = aplicaIvaForm ? (Number(alicuotaIvaForm) || 0) : 0;
     notaFinal = inyectarIvaEnCuentaNota(notaFinal, alicuotaGuardar) || '';
+    if (tipo === 'por_pagar') {
+      const pctIslrCta = Number(String(islrForm.pct).replace(',', '.')) || 0;
+      const totalCtaNum = parseNum(monto);
+      const baseCtaNum = alicuotaGuardar > 0 && totalCtaNum > 0
+        ? Math.round((totalCtaNum / (1 + alicuotaGuardar / 100)) * 100) / 100
+        : totalCtaNum;
+      notaFinal = aplicarIslrEnNota(notaFinal, islrForm.activo && pctIslrCta > 0 ? {
+        activo: true,
+        pct: pctIslrCta,
+        codigo: islrForm.codigo,
+        baseImponibleUsd: baseCtaNum,
+        totalFacturaUsd: totalCtaNum,
+      } : null);
+    }
 
     // Preservar metadato de Alimentación y aplicar/quitar Descuento en Por Cobrar
     const alimPrev = edit ? extraerAlimentacionDeNota(edit.nota) : null;
@@ -3284,7 +3331,12 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     };
     try {
       const notaConAb = anexarEventoHistorial(abonoDe.nota, evAbono);
-      await supabase.from('cuentas').update({ nota: notaConAb, updated_at: nowISO() }).eq('id', abonoDe.id);
+      const saldadaPorNeto = importe >= abonoDe.saldo && Boolean(abonoDe.desgloseIslr?.activo);
+      await supabase.from('cuentas').update({
+        nota: notaConAb,
+        ...(saldadaPorNeto ? { estado: 'pagada', settled_by: uid ?? null, settled_at: nowISO() } : {}),
+        updated_at: nowISO(),
+      }).eq('id', abonoDe.id);
     } catch { }
 
     // Sincronización automática con requerimiento si el abono saldó la deuda
@@ -3774,6 +3826,18 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       condiciones: c.condicionesPago || c.infoPago?.condicionesPago || null,
       totalUsd: monto,
       saldoUsd: c.saldo,
+      islr: c.desgloseIslr
+        ? calcularRetencionIslr({
+            totalFacturaUsd: c.desgloseIslr.totalFacturaUsd,
+            baseImponibleUsd: c.desgloseIslr.baseImponibleUsd,
+            alicuotaIva: alicuotaDe(c),
+            pct: c.desgloseIslr.pct,
+            codigo: c.desgloseIslr.codigo,
+            activo: true,
+            tasaBs: bs.fijo ? (bs.tasaEseDia ?? (monto > 0 ? Math.round((bs.montoBs / monto) * 100) / 100 : null)) : tasaBcv,
+            totalFacturaBs: bs.fijo ? bs.montoBs : null,
+          })
+        : null,
       totalBs: bs.montoBs,
       saldoBs: bs.saldoBs,
       tasaBs: bs.fijo ? (bs.tasaEseDia ?? (monto > 0 ? Math.round((bs.montoBs / monto) * 100) / 100 : null)) : tasaBcv,
@@ -5839,6 +5903,13 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                           </Text>
                         </View>
                       ) : null}
+                      {c.desgloseIslr?.activo ? (
+                        <View style={{ backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#F59E0B', borderRadius: radius.pill, paddingHorizontal: 5, paddingVertical: 1, marginTop: 1 }}>
+                          <Text style={{ color: '#92400E', fontSize: 9.5, fontWeight: '800' }}>
+                            ISLR -{c.desgloseIslr.pct}% (-{usd(c.desgloseIslr.retencionUsd)})
+                          </Text>
+                        </View>
+                      ) : null}
                       {c.situacion === 'pagada' ? (
                         (bsDe(c).montoBs > 0) ? (
                           <Text selectable style={{ color: bsDe(c).fijo ? colors.text : colors.muted, fontSize: 10.5, fontWeight: '800', fontVariant: ['tabular-nums'] as any }}>
@@ -5856,6 +5927,23 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
               }
               detail={() => (
                 <>
+                  {tipo === 'por_pagar' && c.desgloseIslr?.activo ? (
+                    <View style={{ marginBottom: 8 }}>
+                      <IslrDesgloseCard
+                        desglose={calcularRetencionIslr({
+                          totalFacturaUsd: c.desgloseIslr.totalFacturaUsd,
+                          baseImponibleUsd: c.desgloseIslr.baseImponibleUsd,
+                          alicuotaIva: alicuotaDe(c),
+                          pct: c.desgloseIslr.pct,
+                          codigo: c.desgloseIslr.codigo,
+                          activo: true,
+                          tasaBs: bsDe(c).fijo ? (bsDe(c).tasaEseDia ?? tasaBcv) : tasaBcv,
+                          totalFacturaBs: bsDe(c).fijo ? bsDe(c).montoBs : null,
+                        })}
+                        empresaNombre={c.empresaNombre}
+                      />
+                    </View>
+                  ) : null}
                   {/* 📋 Ficha de Trazabilidad Completa en Por Pagar (visible al desplegar la tarjeta) */}
                   {tipo === 'por_pagar' ? (
                     <View
@@ -7650,6 +7738,19 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                       </View>
                     );
                   })()}
+
+                  {tipo === 'por_pagar' ? (
+                    <IslrRetencionField
+                      activo={islrForm.activo}
+                      codigo={islrForm.codigo}
+                      pct={islrForm.pct}
+                      onChange={setIslrForm}
+                      empresaNombre={empresaFormId ? (companies.find((co) => co.id === empresaFormId)?.name ?? null) : null}
+                      totalFacturaUsd={parseNum(monto)}
+                      alicuotaIva={aplicaIvaForm ? (Number(alicuotaIvaForm) || 0) : 0}
+                      tasaBs={tasaBcv}
+                    />
+                  ) : null}
 
                   {tipo === 'por_cobrar' ? (
                     <View style={{ marginTop: spacing.sm, borderWidth: 1, borderColor: '#C084FC', borderRadius: radius.md, backgroundColor: '#FAF5FF', padding: spacing.sm, gap: 6 }}>
@@ -10359,7 +10460,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         <PlanPagoModal
           visible
           titulo={planDe.traza?.reqCode || planDe.documento || planDe.contraparte}
-          totalUsd={Number(planDe.monto) || 0}
+          totalUsd={planDe.desgloseIslr?.activo ? planDe.desgloseIslr.netoTransferirUsd : (Number(planDe.monto) || 0)}
           alicuotaIva={alicuotaDe(planDe)}
           planInicial={planDeCuenta(planDe)?.plan ?? null}
           tasaBcv={tasaBcv}

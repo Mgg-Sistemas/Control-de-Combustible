@@ -15,6 +15,7 @@
 // salen solo los de los métodos que el plan usa.
 import { pdfDocument } from './pdf';
 import { PartePlan, EstadoParte, lineaParte, bloquesBancoDelPlan, actualizarPlanABcv } from './planPago';
+import { type DesgloseIslr, esEmpresaGoldenTouch } from './islrRetencion';
 
 export type PrioridadCuenta = 'alta' | 'media' | 'baja' | null | undefined;
 
@@ -59,6 +60,8 @@ export type DatosMensajeCuenta = {
   totalUsd: number;
   /** Lo que falta por pagar (si ya hubo abonos). */
   saldoUsd?: number | null;
+  /** Desglose de Retención ISLR si aplica (calculado sobre Base Imponible). */
+  islr?: DesgloseIslr | null;
   totalBs?: number | null;
   saldoBs?: number | null;
   /** Tasa usada para mostrar los Bs (la del requerimiento o la de hoy). */
@@ -345,10 +348,23 @@ function cuerpoCuenta(d: DatosMensajeCuenta, op: OpcionesMensajeCuenta): string[
   if (op.condiciones && txt(d.condiciones)) L.push(`🤝 *Condiciones:* ${txt(d.condiciones)}`);
   const total = Number(d.totalUsd) || 0;
   const saldo = d.saldoUsd != null ? Number(d.saldoUsd) || 0 : total;
-  const parcial = saldo > 0 && saldo < total - 0.005;
-  const factorSaldo = parcial && total > 0 ? saldo / total : 1;
+  const islrAct = d.islr?.activo ? d.islr : null;
+  const objetivo = islrAct ? islrAct.netoTransferirUsd : total;
+  const parcial = saldo > 0 && saldo < objetivo - 0.005;
+  const factorSaldo = parcial && objetivo > 0 ? saldo / objetivo : 1;
+  const retQuien = esEmpresaGoldenTouch(d.empresa) ? 'Golden Touch' : (txt(d.empresa) || 'Golden Touch');
   L.push('');
-  L.push(`💵 *Total:* $${montoEs(total)}`);
+  if (islrAct) {
+    L.push(`💵 *Total Factura:* $${montoEs(islrAct.totalFacturaUsd)}`);
+    L.push(`🧾 *Menos Retención ISLR (${islrAct.pct}%):* -$${montoEs(islrAct.retencionUsd)} (retenido por ${retQuien})`);
+    const bsNeto = islrAct.netoTransferirBs && islrAct.netoTransferirBs > 0
+      ? islrAct.netoTransferirBs
+      : (Number(d.tasaBs) > 0 ? Math.round(islrAct.netoTransferirUsd * Number(d.tasaBs) * 100) / 100 : 0);
+    const bsNetoTxt = op.bs && bsNeto > 0 ? ` (Bs ${montoEs(bsNeto)})` : '';
+    L.push(`✅ *NETO A TRANSFERIR AL PROVEEDOR:* $${montoEs(islrAct.netoTransferirUsd)}${bsNetoTxt}`);
+  } else {
+    L.push(`💵 *Total:* $${montoEs(total)}`);
+  }
   if (parcial) L.push(`⏳ *Falta por pagar:* $${montoEs(saldo)}`);
   if (d.plan && d.plan.partes.length > 0) {
     L.push('💳 *Forma de pago:*');
@@ -356,7 +372,7 @@ function cuerpoCuenta(d: DatosMensajeCuenta, op: OpcionesMensajeCuenta): string[
       const est = d.plan?.estados?.find((e) => e.parte.id === p.id) ?? null;
       L.push(`${i + 1}) ${lineaParte(p, d.plan?.alicuotaIva, est)}`);
     });
-  } else if (op.bs) {
+  } else if (op.bs && !islrAct) {
     const bs = parcial ? Number(d.saldoBs) || 0 : Number(d.totalBs) || 0;
     if (bs > 0) {
       const tasa = Number(d.tasaBs) || 0;
@@ -465,8 +481,11 @@ export function mensajeCuentasHtml(lista: DatosMensajeCuenta[], op: OpcionesMens
     const pr = prioridadTexto(d.prioridad);
     const total = Number(d.totalUsd) || 0;
     const saldo = d.saldoUsd != null ? Number(d.saldoUsd) || 0 : total;
-    const parcial = saldo > 0 && saldo < total - 0.005;
-    const factorSaldo = parcial && total > 0 ? saldo / total : 1;
+    const islrAct = d.islr?.activo ? d.islr : null;
+    const objetivo = islrAct ? islrAct.netoTransferirUsd : total;
+    const parcial = saldo > 0 && saldo < objetivo - 0.005;
+    const factorSaldo = parcial && objetivo > 0 ? saldo / objetivo : 1;
+    const retQuien = esEmpresaGoldenTouch(d.empresa) ? 'Golden Touch' : (txt(d.empresa) || 'Golden Touch');
     const des = (d.desgloseProveedores ?? []).filter(Boolean);
     const multiProv = des.length > 1;
     const filas: string[] = [];
@@ -481,14 +500,24 @@ export function mensajeCuentasHtml(lista: DatosMensajeCuenta[], op: OpcionesMens
     }
     if (txt(d.fechaAprobacion)) filas.push(fila('Fecha de aprobación', txt(d.fechaAprobacion)));
     if (op.condiciones && txt(d.condiciones)) filas.push(fila('Condiciones', txt(d.condiciones)));
-    filas.push(fila('Total', `$${montoEs(total)}`));
+    if (islrAct) {
+      filas.push(fila('Total Factura', `$${montoEs(islrAct.totalFacturaUsd)}`));
+      filas.push(fila(`Menos Retención ISLR (${islrAct.pct}%)`, `-$${montoEs(islrAct.retencionUsd)} (retenido por ${retQuien})`));
+      const bsNeto = islrAct.netoTransferirBs && islrAct.netoTransferirBs > 0
+        ? islrAct.netoTransferirBs
+        : (Number(d.tasaBs) > 0 ? Math.round(islrAct.netoTransferirUsd * Number(d.tasaBs) * 100) / 100 : 0);
+      const bsNetoTxt = op.bs && bsNeto > 0 ? ` (Bs ${montoEs(bsNeto)})` : '';
+      filas.push(fila('NETO A TRANSFERIR AL PROVEEDOR', `$${montoEs(islrAct.netoTransferirUsd)}${bsNetoTxt}`));
+    } else {
+      filas.push(fila('Total', `$${montoEs(total)}`));
+    }
     if (parcial) filas.push(fila('Falta por pagar', `$${montoEs(saldo)}`));
     if (d.plan && d.plan.partes.length > 0) {
       d.plan.partes.forEach((p, i) => {
         const est = d.plan?.estados?.find((e) => e.parte.id === p.id) ?? null;
         filas.push(fila(i === 0 ? 'Forma de pago' : '', `${i + 1}) ${lineaParte(p, d.plan?.alicuotaIva, est)}`));
       });
-    } else if (op.bs) {
+    } else if (op.bs && !islrAct) {
       const bs = parcial ? Number(d.saldoBs) || 0 : Number(d.totalBs) || 0;
       const tasa = Number(d.tasaBs) || 0;
       if (bs > 0) filas.push(fila(parcial ? 'Falta en Bs' : 'En Bs', `Bs ${montoEs(bs)}${tasa > 0 ? ` (tasa ${d.bsFijos ? '' : 'BCV de hoy '}${montoEs(tasa)})` : ''}`));
@@ -694,6 +723,10 @@ export function construirListaTesoreriaCuentas(
     if (cfg.incluirBs) {
       const bs = montoBsAPagarDe(d);
       if (bs > 0) L.push(`   💱 En Bs: Bs ${montoEs(bs)}`);
+    }
+    if (d.islr?.activo) {
+      const qRet = esEmpresaGoldenTouch(d.empresa) ? 'Golden Touch' : (txt(d.empresa) || 'Golden Touch');
+      L.push(`   🧾 Total Factura: $${montoEs(d.islr.totalFacturaUsd)} · Menos ISLR (${d.islr.pct}% ${qRet}): -$${montoEs(d.islr.retencionUsd)} → Neto: $${montoEs(d.islr.netoTransferirUsd)}`);
     }
 
     // 💳 Desglose de lo que se debe pagar a cada proveedor y el método de pago de cada uno
