@@ -30,7 +30,7 @@ function check(name, cond, detail = '') {
 }
 
 const empleados = [
-  { id: 'e1', first_name: 'Carlos', last_name: 'Rojas', cedula: '123', cargo: 'OPERADOR DE EXCAVADORA', department: 'OPERACIONES', status: 'activo' },
+  { id: 'e1', first_name: 'Carlos', last_name: 'Rojas', cedula: '123', cargo: 'OPERADORES DE MAQUINARIA', department: 'OPERACIONES', status: 'activo' },
   { id: 'e2', first_name: 'Luis', last_name: 'Mora', cedula: '456', cargo: 'OPERADOR DE RETRO', department: 'OPERACIONES', status: 'activo' },
   { id: 'e3', first_name: 'Pedro', last_name: 'Díaz', cedula: '789', cargo: 'OPERADOR', department: 'OPERACIONES', status: 'inactivo' },
   { id: 'e4', first_name: 'Ana', last_name: 'Gómez', cedula: '321', cargo: 'ANALISTA', department: 'ADMINISTRATIVO', status: 'activo' },
@@ -48,6 +48,16 @@ const ints = Q.resolverIntegrantesGrupoQr(grpOperadores, empleados, miembros);
 check('auto_cargo incluye e1 (operador activo) + e5 (incluido), excluye e3 (inactivo) y e2 (excluido)',
   ints.map((x) => x.id).join(',') === 'e1,e5',
   JSON.stringify(ints.map((x) => x.id)));
+
+// 1b. Filtro exacto 'OPERADORES DE MAQUINARIA' excluye 'OPERADOR VIAL'
+const grpSoloMaq = { id: 'g-maq', nombre: 'Operadores Maquinaria', modo: 'auto_cargo', filtro_valor: 'OPERADORES DE MAQUINARIA', active: true };
+const intsMaq = Q.resolverIntegrantesGrupoQr(grpSoloMaq, [
+  ...empleados,
+  { id: 'e6', first_name: 'Mario', last_name: 'Soto', cedula: '999', cargo: 'OPERADOR VIAL', department: 'OPERACIONES', status: 'activo' },
+], []);
+check('auto_cargo OPERADORES DE MAQUINARIA incluye solo e1 y excluye OPERADOR VIAL (e6)',
+  intsMaq.length === 1 && intsMaq[0].id === 'e1',
+  JSON.stringify(intsMaq.map((x) => x.id)));
 
 // 2. Modo auto_depto (escalable a otros departamentos)
 const grpAdmin = { id: 'g2', nombre: 'Administración', modo: 'auto_depto', filtro_valor: 'ADMINISTRATIVO', active: true };

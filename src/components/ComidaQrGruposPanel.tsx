@@ -41,15 +41,21 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
   const [miembros, setMiembros] = useState<ComidaQrGrupoMiembro[]>([]);
   const [empleados, setEmpleados] = useState<EmpleadoGrupoQr[]>([]);
   const [sinTabla, setSinTabla] = useState(false);
+  const [errorTabla, setErrorTabla] = useState<string | null>(null);
   const [cargando, setCargando] = useState(false);
   const [aviso, setAviso] = useState<string | null>(null);
 
   const [nuevoOpen, setNuevoOpen] = useState(false);
   const [nombre, setNombre] = useState('');
   const [modo, setModo] = useState<ModoGrupoQr>('auto_cargo');
-  const [filtroValor, setFiltroValor] = useState('OPERADOR');
+  const [filtroValor, setFiltroValor] = useState('OPERADORES DE MAQUINARIA');
   const [ocupado, setOcupado] = useState(false);
   const [qrBusy, setQrBusy] = useState<string | null>(null);
+
+  const [editGrupoId, setEditGrupoId] = useState<string | null>(null);
+  const [editNombre, setEditNombre] = useState('');
+  const [editModo, setEditModo] = useState<ModoGrupoQr>('auto_cargo');
+  const [editFiltroValor, setEditFiltroValor] = useState('');
 
   const [grupoAbiertoId, setGrupoAbiertoId] = useState<string | null>(null);
   const [busqEmp, setBusqEmp] = useState('');
@@ -64,6 +70,7 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
       setGrupos(gRes.grupos);
       setMiembros(gRes.miembros);
       setSinTabla(gRes.sinTabla);
+      setErrorTabla(gRes.errorDetalle ?? null);
       setEmpleados(empRows as EmpleadoGrupoQr[]);
     } catch (e: any) {
       setAviso(`❌ No se pudieron cargar los QR grupales: ${e?.message ?? 'revisa la conexión'}`);
@@ -124,6 +131,31 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
     setOcupado(false);
     if (res.error) { setAviso(`❌ ${res.error}`); return; }
     setAviso(g.active ? `✅ Grupo «${g.nombre}» desactivado.` : `✅ Grupo «${g.nombre}» reactivado.`);
+    await cargar();
+  };
+
+  const abrirEdicionGrupo = (g: ComidaQrGrupo) => {
+    if (editGrupoId === g.id) { setEditGrupoId(null); return; }
+    setEditGrupoId(g.id);
+    setEditNombre(g.nombre);
+    setEditModo(g.modo);
+    setEditFiltroValor(g.filtro_valor ?? '');
+  };
+
+  const guardarEdicionGrupo = async (g: ComidaQrGrupo) => {
+    setAviso(null);
+    const err = validarGrupoQr({ nombre: editNombre, modo: editModo, filtroValor: editFiltroValor }, grupos, g.id);
+    if (err) { setAviso(`❌ ${err}`); return; }
+    setOcupado(true);
+    const res = await actualizarGrupoQrComida(g.id, {
+      nombre: editNombre,
+      modo: editModo,
+      filtroValor: editModo === 'manual' ? null : editFiltroValor,
+    });
+    setOcupado(false);
+    if (res.error) { setAviso(`❌ ${res.error}`); return; }
+    setEditGrupoId(null);
+    setAviso(`✅ Grupo «${editNombre.trim()}» actualizado.`);
     await cargar();
   };
 
@@ -250,10 +282,16 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
           ) : null}
 
           {sinTabla ? (
-            <View style={{ borderWidth: 1, borderColor: colors.warning, backgroundColor: colors.warning + '18', borderRadius: radius.md, padding: spacing.sm, marginBottom: spacing.sm }}>
+            <View style={{ borderWidth: 1, borderColor: colors.warning, backgroundColor: colors.warning + '18', borderRadius: radius.md, padding: spacing.sm, marginBottom: spacing.sm, gap: 6 }}>
               <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>
-                ⚠️ Falta correr el SQL de QR grupales (`comida_qr_grupos` y `comida_qr_grupo_miembros`) en Supabase para crear y guardar grupos.
+                ⚠️ Falta correr el SQL de QR grupales (`comida_qr_grupos` y `comida_qr_grupo_miembros`) o recargar la caché de esquema (`NOTIFY pgrst, 'reload schema';`) en Supabase.
               </Text>
+              {errorTabla ? (
+                <Text style={{ color: colors.muted, fontSize: 11 }}>Detalle: {errorTabla}</Text>
+              ) : null}
+              <TouchableOpacity onPress={cargar} style={{ alignSelf: 'flex-start', ...chip(false) }}>
+                <Text style={chipTxt(false)}>🔄 Reintentar</Text>
+              </TouchableOpacity>
             </View>
           ) : null}
 
@@ -267,7 +305,7 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
                   onPress={() => {
                     setNombre('Operadores');
                     setModo('auto_cargo');
-                    setFiltroValor('OPERADOR');
+                    setFiltroValor('OPERADORES DE MAQUINARIA');
                     setNuevoOpen(true);
                   }}
                   style={chip(false)}
@@ -299,7 +337,7 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
                     key={k}
                     onPress={() => {
                       setModo(k);
-                      if (k === 'auto_cargo' && !filtroValor) setFiltroValor('OPERADOR');
+                      if (k === 'auto_cargo' && !filtroValor) setFiltroValor('OPERADORES DE MAQUINARIA');
                       if (k === 'auto_depto') setFiltroValor(deptosUnicos[0] ?? '');
                     }}
                     style={chip(modo === k)}
@@ -395,12 +433,77 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
                         <Text style={chipTxt(abierto)}>{abierto ? '▲ Cerrar lista' : `👥 Integrantes (${integrantes.length})`}</Text>
                       </TouchableOpacity>
                       {canEdit ? (
-                        <TouchableOpacity disabled={ocupado} onPress={() => toggleActivo(g)} style={chip(false)}>
-                          <Text style={chipTxt(false)}>{g.active ? '🚫 Desactivar' : '↩️ Reactivar'}</Text>
-                        </TouchableOpacity>
+                        <>
+                          <TouchableOpacity disabled={ocupado} onPress={() => abrirEdicionGrupo(g)} style={chip(editGrupoId === g.id)}>
+                            <Text style={chipTxt(editGrupoId === g.id)}>✏️ Editar</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity disabled={ocupado} onPress={() => toggleActivo(g)} style={chip(false)}>
+                            <Text style={chipTxt(false)}>{g.active ? '🚫 Desactivar' : '↩️ Reactivar'}</Text>
+                          </TouchableOpacity>
+                        </>
                       ) : null}
                     </View>
                   </View>
+
+                  {editGrupoId === g.id && canEdit ? (
+                    <View style={{ padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.brand, backgroundColor: colors.surfaceAlt, gap: spacing.xs }}>
+                      <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700' }}>EDITAR GRUPO</Text>
+                      <TextInput value={editNombre} onChangeText={setEditNombre} placeholder="Nombre del grupo" placeholderTextColor={colors.muted} style={input} />
+                      <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' }}>
+                        {([
+                          ['auto_cargo', '🏷️ Por Cargo'],
+                          ['auto_depto', '🗂️ Por Departamento'],
+                          ['manual', '✋ Lista manual'],
+                        ] as const).map(([k, lbl]) => (
+                          <TouchableOpacity
+                            key={k}
+                            onPress={() => {
+                              setEditModo(k);
+                              if (k === 'auto_cargo' && !editFiltroValor) setEditFiltroValor('OPERADORES DE MAQUINARIA');
+                              if (k === 'auto_depto' && !editFiltroValor) setEditFiltroValor(deptosUnicos[0] ?? '');
+                            }}
+                            style={chip(editModo === k)}
+                          >
+                            <Text style={chipTxt(editModo === k)}>{lbl}</Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                      {editModo === 'auto_cargo' ? (
+                        <View style={{ gap: 4 }}>
+                          <Text style={{ color: colors.muted, fontSize: 11 }}>Cargo exacto o palabra clave (ej. OPERADORES DE MAQUINARIA)</Text>
+                          <TextInput value={editFiltroValor} onChangeText={setEditFiltroValor} placeholder="OPERADORES DE MAQUINARIA" placeholderTextColor={colors.muted} style={input} />
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
+                            {cargosUnicos.slice(0, 12).map((c) => (
+                              <TouchableOpacity key={c} onPress={() => setEditFiltroValor(c)} style={chip(normalizarTextoQrGrupo(editFiltroValor) === normalizarTextoQrGrupo(c))}>
+                                <Text style={chipTxt(normalizarTextoQrGrupo(editFiltroValor) === normalizarTextoQrGrupo(c))}>{c}</Text>
+                              </TouchableOpacity>
+                            ))}
+                          </View>
+                        </View>
+                      ) : null}
+                      {editModo === 'auto_depto' ? (
+                        <View style={{ gap: 4 }}>
+                          <Text style={{ color: colors.muted, fontSize: 11 }}>Departamento de nómina</Text>
+                          <TextInput value={editFiltroValor} onChangeText={setEditFiltroValor} placeholder="Departamento" placeholderTextColor={colors.muted} style={input} />
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
+                            {deptosUnicos.slice(0, 12).map((d) => (
+                              <TouchableOpacity key={d} onPress={() => setEditFiltroValor(d)} style={chip(normalizarTextoQrGrupo(editFiltroValor) === normalizarTextoQrGrupo(d))}>
+                                <Text style={chipTxt(normalizarTextoQrGrupo(editFiltroValor) === normalizarTextoQrGrupo(d))}>{d}</Text>
+                              </TouchableOpacity>
+                            ))}
+                          </View>
+                        </View>
+                      ) : null}
+                      <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: 4 }}>
+                        <TouchableOpacity disabled={ocupado} onPress={() => guardarEdicionGrupo(g)} style={{ backgroundColor: colors.brand, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
+                          <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12 }}>💾 Guardar cambios</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity onPress={() => setEditGrupoId(null)} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
+                          <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>Cancelar</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  ) : null}
 
                   {abierto ? (
                     <View style={{ marginTop: 4, padding: spacing.xs, borderRadius: radius.md, backgroundColor: colors.surfaceAlt, gap: 6 }}>

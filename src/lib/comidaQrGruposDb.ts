@@ -14,6 +14,7 @@ export async function cargarGruposQrComida(): Promise<{
   grupos: ComidaQrGrupo[];
   miembros: ComidaQrGrupoMiembro[];
   sinTabla: boolean;
+  errorDetalle?: string | null;
 }> {
   try {
     const [gRows, mRows] = await Promise.all([
@@ -36,9 +37,11 @@ export async function cargarGruposQrComida(): Promise<{
       employee_id: String(r.employee_id),
       tipo: r.tipo === 'excluir' ? 'excluir' : 'incluir',
     }));
-    return { grupos, miembros, sinTabla: false };
+    return { grupos, miembros, sinTabla: false, errorDetalle: null };
   } catch (e: any) {
-    if (esTablaFaltante(e)) return { grupos: [], miembros: [], sinTabla: true };
+    if (esTablaFaltante(e)) {
+      return { grupos: [], miembros: [], sinTabla: true, errorDetalle: `${e?.code ? `[${e.code}] ` : ''}${e?.message ?? ''}`.trim() };
+    }
     throw e;
   }
 }
