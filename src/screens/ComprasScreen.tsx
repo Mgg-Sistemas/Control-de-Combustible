@@ -2,6 +2,20 @@ import React, { useMemo, useState } from 'react';
 import { View, Text, TouchableOpacity, TextInput, Modal, ScrollView, Image, Linking, Platform, useWindowDimensions } from 'react-native';
 import { Screen, Card, SectionTitle, EmptyState, Loading, ExpandableCard, AccordionGroup, SkeletonList } from '../components/ui';
 import { ConfigBanner } from '../components/ConfigBanner';
+import { DateField } from '../components/DateField';
+import {
+  clasificarFacturaCompraDirecta,
+  clasificarMonedaCompraDirecta,
+  contarFacturasComprasDirectas,
+  cumpleFechaCompraDirecta,
+  desplazarDiasIso,
+  fechaIsoCompraDirecta,
+  inicioMesIso,
+  resumenComprasDirectasPorDia,
+  type FiltroFacturaCd,
+  type ModoFechaCd,
+  type MonedaFiltroCd,
+} from '../lib/comprasDirectasFiltros';
 import { IslrDesgloseCard, IslrRetencionField } from '../components/IslrRetencionField';
 import {
   CONCEPTO_ISLR_SERVICIO_DEFAULT,
@@ -1378,6 +1392,19 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   const [modoVista, setModoVista] = useComprasVista('directas', session?.user?.id, ['actual', 'kanban', 'lista']);
   const [qDirectas, setQDirectas] = useState('');
   const [cdFiltroEstado, setCdFiltroEstado] = useState<'activas' | 'pendientes' | 'pagadas' | 'anuladas' | 'todas'>('activas');
+  const hoyCd = useMemo(() => {
+    const ve = new Date(Date.now() - 4 * 60 * 60 * 1000);
+    return `${ve.getUTCFullYear()}-${String(ve.getUTCMonth() + 1).padStart(2, '0')}-${String(ve.getUTCDate()).padStart(2, '0')}`;
+  }, []);
+  const [cdDiaResumen, setCdDiaResumen] = useState<string>(() => {
+    const ve = new Date(Date.now() - 4 * 60 * 60 * 1000);
+    return `${ve.getUTCFullYear()}-${String(ve.getUTCMonth() + 1).padStart(2, '0')}-${String(ve.getUTCDate()).padStart(2, '0')}`;
+  });
+  const [cdMonedaFiltro, setCdMonedaFiltro] = useState<MonedaFiltroCd>('todas');
+  const [cdModoFecha, setCdModoFecha] = useState<ModoFechaCd>('todas');
+  const [cdFechaDesde, setCdFechaDesde] = useState('');
+  const [cdFechaHasta, setCdFechaHasta] = useState('');
+  const [cdFiltroFactura, setCdFiltroFactura] = useState<FiltroFacturaCd>('todas');
   // 🏢 Filtro por Empresa (una o varias) para las compras de contado / urgentes.
   const [cdEmpresaSel, setCdEmpresaSel] = useState<string[]>([]);
   const [cdEmpresasOpen, setCdEmpresasOpen] = useState(false);
@@ -2327,25 +2354,254 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
       <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.xs }}>Compras urgentes o de contado ya pagadas: entran al inventario (con opción de salida inmediata al equipo o frente para no inflar almacén), aceptan Bs o $ y pasan con saldo $0.00 a «🔎 Pagadas — Por revisión de {aprobadoresLabel}» sin caer en «Esperando aprobación».</Text>
 
       {/* Buscador y Selector de Vista (Tarjetas / Lista) */}
+      {(() => {
+        const fmtDmyCd = (iso: string) => {
+          const [a, m, d] = (iso || '').split('-');
+          return a && m && d ? `${d}/${m}/${a}` : iso;
+        };
+        const comprasActivasResumen = compras.filter((c) => !esCompraDirectaAnulada(c));
+        const resDia = resumenComprasDirectasPorDia(comprasActivasResumen, cdDiaResumen, tasaBcv);
+        const activarDia = (diaIso: string) => {
+          setCdDiaResumen(diaIso);
+          setCdModoFecha('dia');
+          setCdFechaDesde(diaIso);
+          setCdFechaHasta(diaIso);
+        };
+        return (
+          <View
+            style={{
+              backgroundColor: colors.surfaceAlt,
+              borderWidth: 1,
+              borderColor: colors.border,
+              borderRadius: radius.md,
+              padding: spacing.sm,
+              marginBottom: spacing.sm,
+              gap: 8,
+            }}
+          >
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 8 }}>
+              <View style={{ flex: 1, minWidth: 180 }}>
+                <Text style={{ color: colors.text, fontWeight: '900', fontSize: 12 }}>
+                  ✅ MONTO TOTAL POR DÍA · COMPRAS DE CONTADO / URGENTES
+                </Text>
+                <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>
+                  {cdDiaResumen === hoyCd ? `HOY (${fmtDmyCd(cdDiaResumen)})` : fmtDmyCd(cdDiaResumen)} · {resDia.count} compra(s) registrada(s)
+                </Text>
+              </View>
+              <View style={{ alignItems: 'flex-end' }}>
+                <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 18, fontVariant: ['tabular-nums'] as any }}>
+                  {usd(resDia.totalUsd)} USD
+                </Text>
+                <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700', fontVariant: ['tabular-nums'] as any }}>
+                  ≈ {fmtBs(resDia.totalBs)}
+                </Text>
+              </View>
+            </View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+              <TouchableOpacity
+                onPress={() => activarDia(hoyCd)}
+                style={{
+                  borderRadius: radius.pill,
+                  borderWidth: 1,
+                  borderColor: cdDiaResumen === hoyCd && cdModoFecha === 'dia' ? colors.brand : colors.border,
+                  backgroundColor: cdDiaResumen === hoyCd && cdModoFecha === 'dia' ? colors.brand : colors.surface,
+                  paddingHorizontal: 10,
+                  paddingVertical: 5,
+                }}
+              >
+                <Text style={{ color: cdDiaResumen === hoyCd && cdModoFecha === 'dia' ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 11 }}>
+                  Hoy ({usd(resumenComprasDirectasPorDia(comprasActivasResumen, hoyCd, tasaBcv).totalUsd)})
+                </Text>
+              </TouchableOpacity>
+              {resDia.diasRecientes
+                .filter((d) => d.diaIso !== hoyCd)
+                .map((d) => {
+                  const on = cdDiaResumen === d.diaIso && cdModoFecha === 'dia';
+                  return (
+                    <TouchableOpacity
+                      key={d.diaIso}
+                      onPress={() => activarDia(d.diaIso)}
+                      style={{
+                        borderRadius: radius.pill,
+                        borderWidth: 1,
+                        borderColor: on ? colors.brand : colors.border,
+                        backgroundColor: on ? colors.brand : colors.surface,
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                      }}
+                    >
+                      <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 11 }}>
+                        {fmtDmyCd(d.diaIso)} · {d.count} · {usd(d.totalUsd)}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              <View style={{ width: 150 }}>
+                <DateField
+                  value={cdDiaResumen}
+                  onChange={(v) => {
+                    if (v) activarDia(v);
+                  }}
+                  placeholder="Elegir día"
+                />
+              </View>
+            </View>
+          </View>
+        );
+      })()}
+
+      {/* 💱 Filtro rápido por moneda / método de pago */}
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.xs, width: '100%' }}>
+        {([
+          ['todas', '💱 Todas monedas'],
+          ['BS', '🇻🇪 Bs'],
+          ['USDT', '🪙 USDT'],
+          ['USD_EFECTIVO', '💵 Efectivo $'],
+          ['ZELLE', '💸 Zelle'],
+          ['MIXTO', '🔀 Mixto'],
+          ['POR_DEFINIR', '📌 Por definir'],
+        ] as const).map(([k, lbl]) => {
+          const on = cdMonedaFiltro === k;
+          return (
+            <TouchableOpacity
+              key={`cd-mon-${k}`}
+              onPress={() => setCdMonedaFiltro(k)}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                borderRadius: radius.pill,
+                borderWidth: 1,
+                borderColor: on ? '#0284C7' : colors.border,
+                backgroundColor: on ? '#0284C7' : colors.surface,
+              }}
+            >
+              <Text style={{ color: on ? '#fff' : colors.text, fontWeight: '800', fontSize: 11 }}>{lbl}</Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+
+      {/* 📅 Filtro por Fecha Específica o Rango de Fechas */}
+      <View
+        style={{
+          marginBottom: spacing.xs,
+          backgroundColor: colors.surfaceAlt,
+          borderWidth: 1,
+          borderColor: colors.border,
+          borderRadius: radius.md,
+          padding: spacing.xs,
+          gap: 6,
+        }}
+      >
+        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>📅 Filtrar por Fecha:</Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+          {([
+            ['todas', 'Todas las fechas'],
+            ['dia', '📆 Fecha específica'],
+            ['rango', '🗓️ Rango (Desde — Hasta)'],
+          ] as const).map(([k, lbl]) => {
+            const on = cdModoFecha === k;
+            return (
+              <TouchableOpacity
+                key={`cd-f-${k}`}
+                onPress={() => {
+                  setCdModoFecha(k);
+                  if (k === 'todas') {
+                    setCdFechaDesde('');
+                    setCdFechaHasta('');
+                  } else if (k === 'dia' && !cdFechaDesde) {
+                    setCdFechaDesde(hoyCd);
+                    setCdFechaHasta(hoyCd);
+                  }
+                }}
+                style={{
+                  borderRadius: radius.pill,
+                  borderWidth: 1,
+                  borderColor: on ? colors.brand : colors.border,
+                  backgroundColor: on ? colors.brand : colors.surface,
+                  paddingHorizontal: spacing.sm,
+                  paddingVertical: 4,
+                }}
+              >
+                <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 11 }}>{lbl}</Text>
+              </TouchableOpacity>
+            );
+          })}
+          <TouchableOpacity
+            onPress={() => { setCdModoFecha('dia'); setCdFechaDesde(hoyCd); setCdFechaHasta(hoyCd); setCdDiaResumen(hoyCd); }}
+            style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: cdModoFecha === 'dia' && cdFechaDesde === hoyCd ? colors.brand : colors.border, backgroundColor: colors.surface, paddingHorizontal: spacing.sm, paddingVertical: 4 }}
+          >
+            <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11 }}>Hoy</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => { const ay = desplazarDiasIso(hoyCd, -1); setCdModoFecha('dia'); setCdFechaDesde(ay); setCdFechaHasta(ay); setCdDiaResumen(ay); }}
+            style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, paddingHorizontal: spacing.sm, paddingVertical: 4 }}
+          >
+            <Text style={{ color: colors.text, fontWeight: '700', fontSize: 11 }}>Ayer</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => { setCdModoFecha('rango'); setCdFechaDesde(desplazarDiasIso(hoyCd, -7)); setCdFechaHasta(hoyCd); }}
+            style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, paddingHorizontal: spacing.sm, paddingVertical: 4 }}
+          >
+            <Text style={{ color: colors.text, fontWeight: '700', fontSize: 11 }}>Últimos 7 días</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => { setCdModoFecha('rango'); setCdFechaDesde(inicioMesIso(hoyCd)); setCdFechaHasta(hoyCd); }}
+            style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, paddingHorizontal: spacing.sm, paddingVertical: 4 }}
+          >
+            <Text style={{ color: colors.text, fontWeight: '700', fontSize: 11 }}>Este mes</Text>
+          </TouchableOpacity>
+        </View>
+        {cdModoFecha === 'dia' ? (
+          <View style={{ maxWidth: 220 }}>
+            <DateField
+              value={cdFechaDesde}
+              onChange={(v) => { setCdFechaDesde(v); setCdFechaHasta(v); if (v) setCdDiaResumen(v); }}
+              placeholder="Elegir fecha"
+            />
+          </View>
+        ) : cdModoFecha === 'rango' ? (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            <View style={{ flex: 1, minWidth: 140 }}>
+              <Text style={{ color: colors.muted, fontSize: 10.5, marginBottom: 2 }}>Desde</Text>
+              <DateField value={cdFechaDesde} onChange={setCdFechaDesde} placeholder="Desde" />
+            </View>
+            <View style={{ flex: 1, minWidth: 140 }}>
+              <Text style={{ color: colors.muted, fontSize: 10.5, marginBottom: 2 }}>Hasta</Text>
+              <DateField value={cdFechaHasta} onChange={setCdFechaHasta} placeholder="Hasta" />
+            </View>
+          </View>
+        ) : null}
+      </View>
+
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: spacing.sm }}>
-        <TextInput
-          value={qDirectas}
-          onChangeText={setQDirectas}
-          placeholder="Buscar por código, proveedor, empresa, máquina/placa, frente, quién autorizó/pagó o ítem…"
-          placeholderTextColor={colors.muted}
-          style={{
-            flex: 1,
-            minWidth: 220,
-            backgroundColor: colors.surface,
-            borderWidth: 1,
-            borderColor: colors.border,
-            borderRadius: radius.md,
-            paddingHorizontal: spacing.sm + 2,
-            paddingVertical: 7,
-            color: colors.text,
-            fontSize: 13,
-          }}
-        />
+        <View style={{ flex: 1, minWidth: 220, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <TextInput
+            value={qDirectas}
+            onChangeText={setQDirectas}
+            placeholder="Buscar por código, proveedor, empresa, máquina/placa, frente, quién autorizó/pagó o ítem…"
+            placeholderTextColor={colors.muted}
+            style={{
+              flex: 1,
+              backgroundColor: colors.surface,
+              borderWidth: 1,
+              borderColor: colors.border,
+              borderRadius: radius.md,
+              paddingHorizontal: spacing.sm + 2,
+              paddingVertical: 7,
+              color: colors.text,
+              fontSize: 13,
+            }}
+          />
+          {qDirectas.trim() ? (
+            <TouchableOpacity
+              onPress={() => setQDirectas('')}
+              style={{ paddingHorizontal: 8, paddingVertical: 6, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+            >
+              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>✕</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
         <ComprasViewToggle
           value={modoVista}
           onChange={setModoVista}
@@ -2495,8 +2751,19 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         const comprasPorEmpresa = cdEmpresaSel.length === 0
           ? compras
           : compras.filter((c) => cdEmpresaSel.includes(c.company_id || '__sin_empresa__'));
+        const comprasPorFecha = cdModoFecha === 'todas'
+          ? comprasPorEmpresa
+          : comprasPorEmpresa.filter((c) =>
+              cumpleFechaCompraDirecta(fechaIsoCompraDirecta(c), cdModoFecha, cdFechaDesde, cdFechaHasta),
+            );
+        const comprasPorMoneda = cdMonedaFiltro === 'todas'
+          ? comprasPorFecha
+          : comprasPorFecha.filter((c) => {
+              const cta = buscarCuentaEspejoDirecta(c.id);
+              return clasificarMonedaCompraDirecta(c, cta) === cdMonedaFiltro;
+            });
         const comprasPorTexto = nq
-          ? comprasPorEmpresa.filter((c) => {
+          ? comprasPorMoneda.filter((c) => {
               const eqTxt = etiquetaEquipoCd(c) || '';
               const infoAnul = extraerAnulacionContado(c.note);
               const itemsBusq = (c.items && c.items.length > 0) ? c.items : (infoAnul?.itemsOriginales || []);
@@ -2511,7 +2778,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
               ].filter(Boolean).join(' ');
               return norm(hay).includes(nq);
             })
-          : comprasPorEmpresa;
+          : comprasPorMoneda;
 
         const estadoDeCompraCd = (c: DirectPurchase) => {
           const cta = buscarCuentaEspejoDirecta(c.id);
@@ -2536,7 +2803,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           }
         }
 
-        const comprasFiltradas = comprasPorTexto.filter((c) => {
+        const comprasPorEstado = comprasPorTexto.filter((c) => {
           const st = estadoDeCompraCd(c);
           if (cdFiltroEstado === 'todas') return true;
           if (cdFiltroEstado === 'anuladas') return st.situacion === 'anulada';
@@ -2545,6 +2812,11 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           if (cdFiltroEstado === 'pagadas') return st.situacion === 'pagada';
           return true;
         });
+
+        const conteoFacturasCd = contarFacturasComprasDirectas(comprasPorEstado, (c) => buscarCuentaEspejoDirecta(c.id));
+        const comprasFiltradas = cdFiltroFactura === 'todas'
+          ? comprasPorEstado
+          : comprasPorEstado.filter((c) => clasificarFacturaCompraDirecta(c, buscarCuentaEspejoDirecta(c.id)) === cdFiltroFactura);
 
         const chipsEstadoCd: { id: typeof cdFiltroEstado; label: string; count: number }[] = [
           { id: 'activas', label: '⚡ Activas', count: conteosEstadoCd.activas },
@@ -2555,28 +2827,64 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         ];
 
         const barraChipsEstado = (
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.sm }}>
-            {chipsEstadoCd.map((ch) => {
-              const on = cdFiltroEstado === ch.id;
-              return (
-                <TouchableOpacity
-                  key={ch.id}
-                  onPress={() => setCdFiltroEstado(ch.id)}
-                  style={{
-                    borderRadius: radius.pill,
-                    borderWidth: 1,
-                    borderColor: on ? colors.brand : colors.border,
-                    backgroundColor: on ? colors.brand : colors.surface,
-                    paddingHorizontal: spacing.sm,
-                    paddingVertical: 5,
-                  }}
-                >
-                  <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 11.5 }}>
-                    {ch.label} ({ch.count})
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
+          <View style={{ gap: 6, marginBottom: spacing.sm }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              {([
+                ['todas', `🧾 Todas (${conteoFacturasCd.total})`],
+                ['con_factura', `✅ Con factura (${conteoFacturasCd.conFactura})`],
+                ['sin_factura', `⚠️ Sin factura (${conteoFacturasCd.sinFactura})`],
+                ['sin_factura_justificada', `🚫 Sin factura justificada (${conteoFacturasCd.sinFacturaJustificada})`],
+              ] as const).map(([k, lbl]) => {
+                const on = cdFiltroFactura === k;
+                const activeBg =
+                  k === 'con_factura'
+                    ? '#15803D'
+                    : k === 'sin_factura'
+                      ? '#B45309'
+                      : k === 'sin_factura_justificada'
+                        ? '#475569'
+                        : colors.brand;
+                return (
+                  <TouchableOpacity
+                    key={`cd-fac-${k}`}
+                    onPress={() => setCdFiltroFactura(k)}
+                    style={{
+                      borderRadius: radius.pill,
+                      borderWidth: 1,
+                      borderColor: on ? activeBg : colors.border,
+                      backgroundColor: on ? activeBg : colors.surface,
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                    }}
+                  >
+                    <Text style={{ color: on ? '#fff' : colors.text, fontWeight: '800', fontSize: 11.5 }}>{lbl}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              {chipsEstadoCd.map((ch) => {
+                const on = cdFiltroEstado === ch.id;
+                return (
+                  <TouchableOpacity
+                    key={ch.id}
+                    onPress={() => setCdFiltroEstado(ch.id)}
+                    style={{
+                      borderRadius: radius.pill,
+                      borderWidth: 1,
+                      borderColor: on ? colors.brand : colors.border,
+                      backgroundColor: on ? colors.brand : colors.surface,
+                      paddingHorizontal: spacing.sm,
+                      paddingVertical: 5,
+                    }}
+                  >
+                    <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 11.5 }}>
+                      {ch.label} ({ch.count})
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
           </View>
         );
 
