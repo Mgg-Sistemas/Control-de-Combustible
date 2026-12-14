@@ -50,6 +50,7 @@ import {
   type ViajeToneladas, type DiaCrudoConsolidado, MAX_DIAS_GRAFICO_CONSOLIDADO,
   indiceFrentesConsolidado, camionesConPeso, filasElegidas, esFilaCamionAcarreo,
   resolverHorasConsolidadoDia, diasDelPeriodo, metricasTurnosFila, resumenTurnosLista, tons,
+  costoPorTonelada, totalFila, pctParticipacion,
 } from '../lib/reporteConsolidado';
 import { EDICION_RESUMEN_VACIA, edicionAlCambiarDeDia, type EdicionResumen, type TarjetaPropia } from '../lib/frentesReporte';
 import { caracasBusinessToday } from '../lib/caracasDay';
@@ -65,7 +66,8 @@ const TARJETAS_EDITABLES: { k: string; label: string }[] = [
   { k: 'maquinas', label: '🚜 Máquinas' },
   { k: 'promedio_dia', label: '📅 Promedio por día' },
   // ⚖️🕐 21-oct-2026, a pedido del jefe: el costo por tonelada y la hora promedio.
-  { k: 'costo_ton', label: '⚖️ Costo por tonelada' },
+  { k: 'costo_ton', label: '⚖️ Costo maquinaria /t' },
+  { k: 'costo_operativo_ton', label: '⚖️ Costo operativo real /t' },
   { k: 'hora_prom', label: '🕐 Hora promedio' },
   { k: 'comparacion', label: '📊 vs período anterior' },
 ];
@@ -769,10 +771,22 @@ export function ReporteConsolidadoCard() {
   };
 
   const t = useMemo(() => (filas ? totalesConsolidado(filas, opFull, porDia) : null), [filas, opFull, porDia]);
+  const ctVivo = useMemo(
+    () => (filas ? costoPorTonelada(filas, opFull, viajesTon, porDia) : null),
+    [filas, opFull, viajesTon, porDia],
+  );
   const elegidasVivo = useMemo(
     () => (filas ? filasElegidas(filas, opFull, porDia) : []),
     [filas, opFull, porDia],
   );
+  const tonEfectivasVivo = useMemo(() => {
+    if (ctVivo && ctVivo.toneladas > 0) return ctVivo.toneladas;
+    const resp = elegidasVivo.reduce(
+      (s, f) => s + (opFull.fuentes.peso !== 'oculta' ? Number(f.cant?.peso ?? 0) : 0),
+      0,
+    );
+    return Math.round((resp / 1000) * 100) / 100;
+  }, [ctVivo, elegidasVivo, opFull.fuentes.peso]);
   const ctxTurnosVivo = useMemo(() => {
     const diasP = rangoCalculado ? Math.max(1, diasDelPeriodo(rangoCalculado.desde, rangoCalculado.hasta) || 1) : 1;
     const idx = indiceFrentesConsolidado(elegidasVivo, viajesTon, opFull);
@@ -928,13 +942,26 @@ export function ReporteConsolidadoCard() {
           <Text style={{ color: colors.muted, fontSize: 11.5 }}>
             {FUENTES_ORDEN.filter((k) => op.fuentes[k] !== 'oculta').map((k) => {
               const respaldo = cantTexto(k, t.cantPorFuente[k]);
+              const sumaF = op.fuentes[k] === 'suma';
               if (op.sinPagos) {
-                return `${FUENTES_META[k].icon} ${respaldo || '—'}${op.fuentes[k] === 'muestra' ? ' (no suma)' : ''}`;
+                const totHF = (t.cantPorFuente.jornadas ?? 0) + (t.cantPorFuente.horometros ?? 0);
+                const pctH = sumaF && (k === 'jornadas' || k === 'horometros') && totHF > 0
+                  ? ` · ${pctParticipacion(t.cantPorFuente[k] ?? 0, totHF)}`
+                  : '';
+                return `${FUENTES_META[k].icon} ${respaldo || '—'}${pctH}${op.fuentes[k] === 'muestra' ? ' (no suma)' : ''}`;
               }
-              return `${FUENTES_META[k].icon} ${usd(t.porFuente[k])}${respaldo ? ` (${respaldo})` : ''}${op.fuentes[k] === 'muestra' ? ' (no suma)' : ''}`;
+              const pctF = sumaF && t.total > 0 ? pctParticipacion(t.porFuente[k], t.total) : '';
+              const extraF = [respaldo, pctF].filter(Boolean).join(' · ');
+              return `${FUENTES_META[k].icon} ${usd(t.porFuente[k])}${extraF ? ` (${extraF})` : ''}${op.fuentes[k] === 'muestra' ? ' (no suma)' : ''}`;
             }).join(' · ')}
           </Text>
           <Text style={{ color: colors.muted, fontSize: 11 }}>{t.maquinas} máquina(s) · {t.empresas} empresa(s) · del {rangoCalculado?.desde} al {rangoCalculado?.hasta}</Text>
+          {!op.sinPagos && tonEfectivasVivo > 0 ? (
+            <Text style={{ color: colors.primary, fontSize: 11.5, fontWeight: '800', marginTop: 3 }}>
+              ⚖️ Toneladas salidas: {tons(tonEfectivasVivo)} · Costo operativo real: {usd(Math.round((t.total / tonEfectivasVivo) * 100) / 100)} /t
+              {ctVivo?.usdPorTon != null ? ` (solo maquinaria: ${usd(ctVivo.usdPorTon)} /t)` : ''}
+            </Text>
+          ) : null}
           {resumenTurnosVivo && (resumenTurnosVivo.horasTotal > 0 || resumenTurnosVivo.viajesTotal > 0 || resumenTurnosVivo.pesoTotalTon > 0) ? (
             <View style={{ marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderTopColor: colors.border, gap: 2 }}>
               {resumenTurnosVivo.horasTotal > 0 ? (
@@ -963,7 +990,7 @@ export function ReporteConsolidadoCard() {
                 style={{ alignSelf: 'flex-start', marginTop: 4, paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}
               >
                 <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '800' }}>
-                  ☀️🌙 {verDetalleTurnosVivo ? 'Ocultar' : 'Ver'} Día / Noche, Total y Promedio por equipo ({elegidasVivo.length}) {verDetalleTurnosVivo ? '▲' : '▼'}
+                  ☀️🌙 {verDetalleTurnosVivo ? 'Ocultar' : 'Ver'} Día / Noche, Costo/Ton y Participación (%) por equipo ({elegidasVivo.length}) {verDetalleTurnosVivo ? '▲' : '▼'}
                 </Text>
               </TouchableOpacity>
               {verDetalleTurnosVivo ? (
@@ -971,15 +998,25 @@ export function ReporteConsolidadoCard() {
                   {elegidasVivo.map((f) => {
                     const mt = metricasTurnosFila(f, opFull, ctxTurnosVivo);
                     const esCam = esFilaCamionAcarreo(f);
+                    const montoEq = totalFila(f, opFull);
+                    const costoTonEq = !op.sinPagos && tonEfectivasVivo > 0 ? Math.round((montoEq / tonEfectivasVivo) * 100) / 100 : null;
+                    const partEq = op.sinPagos
+                      ? pctParticipacion(mt.horasTotal, resumenTurnosVivo.horasTotal)
+                      : pctParticipacion(montoEq, t.total);
                     return (
                       <View
                         key={`tv-${f.id}-${f.frente ?? ''}`}
                         style={{ paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: colors.border, gap: 2 }}
                       >
-                        <Text style={{ color: colors.text, fontSize: 12, fontWeight: '800' }}>
-                          {esCam ? '🚛 ' : '🏗️ '}{f.code} · {f.placa || 'SIN PLACA'}{' '}
-                          <Text style={{ color: colors.muted, fontWeight: '600', fontSize: 11 }}>· {f.empresa}{f.frente ? ` · ${f.frente}` : ''}</Text>
-                        </Text>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                          <Text style={{ color: colors.text, fontSize: 12, fontWeight: '800', flexShrink: 1 }}>
+                            {esCam ? '🚛 ' : '🏗️ '}{f.code} · {f.placa || 'SIN PLACA'}{' '}
+                            <Text style={{ color: colors.muted, fontWeight: '600', fontSize: 11 }}>· {f.empresa}{f.frente ? ` · ${f.frente}` : ''}</Text>
+                          </Text>
+                          <Text style={{ color: colors.text, fontSize: 11, fontWeight: '800' }}>
+                            {!op.sinPagos ? `${usd(montoEq)}` : ''}{costoTonEq != null ? ` · ${usd(costoTonEq)} /t` : ''}{partEq !== '—' ? ` · ${partEq}` : ''}
+                          </Text>
+                        </View>
                         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
                           {mt.tieneHoras ? (
                             <Text style={{ color: colors.text, fontSize: 11 }}>
@@ -1225,8 +1262,8 @@ export function ReporteConsolidadoCard() {
       <Toggle on={op.resumen} label="📊 Resumen ejecutivo (todo el bloque)" onPress={() => setOp((p) => ({ ...p, resumen: !p.resumen }))} />
       {op.resumen ? (
         <View style={{ paddingLeft: spacing.md }}>
-          <Toggle on={op.tarjetasFuente} label="Tarjetas por fuente (con su % del total)" onPress={() => setOp((p) => ({ ...p, tarjetasFuente: !p.tarjetasFuente }))} />
-          <Toggle on={op.cuadroEmpresas && !op.sinEmpresas} label="🏢 Cuánto se le paga a cada empresa" onPress={() => setOp((p) => ({ ...p, cuadroEmpresas: !p.cuadroEmpresas }))} />
+          <Toggle on={op.tarjetasFuente} label="Tarjetas por fuente (con su Participación Porcentual %)" onPress={() => setOp((p) => ({ ...p, tarjetasFuente: !p.tarjetasFuente }))} />
+          <Toggle on={op.cuadroEmpresas && !op.sinEmpresas} label="🏢 Cuánto se le paga a cada empresa (con fila TOTAL y Participación Porcentual %)" onPress={() => setOp((p) => ({ ...p, cuadroEmpresas: !p.cuadroEmpresas }))} />
           <Toggle on={op.top5} label="🏆 Las 5 máquinas más costosas" onPress={() => setOp((p) => ({ ...p, top5: !p.top5 }))} />
           <Toggle on={op.solapes} label="⚠️ Cobran por dos fuentes a la vez" onPress={() => setOp((p) => ({ ...p, solapes: !p.solapes }))} />
           <Toggle on={op.comparacion} label="📊 Comparación con el período anterior" onPress={() => setOp((p) => ({ ...p, comparacion: !p.comparacion }))} />
@@ -1269,6 +1306,18 @@ export function ReporteConsolidadoCard() {
           ))}
         </View>
       ) : null}
+      <Toggle
+        on={!op.sinCostoOperativoTon}
+        label="⚖️ Costo Operativo Toneladas ($/t por equipo, fila total y tarjeta real /t)"
+        ayuda="Divide el subtotal de cada equipo y el total operativo entre las toneladas salidas del sitio/rango."
+        onPress={() => setOp((p) => ({ ...p, sinCostoOperativoTon: !p.sinCostoOperativoTon }))}
+      />
+      <Toggle
+        on={!op.sinParticipacionPorcentual}
+        label="📊 Participación Porcentual (%) en empresas, cuadros y detalle por equipo"
+        ayuda="Muestra qué porcentaje representa cada empresa, cuadro, día y equipo sobre el 100,00% total."
+        onPress={() => setOp((p) => ({ ...p, sinParticipacionPorcentual: !p.sinParticipacionPorcentual }))}
+      />
       {/* ☀️🌙📊 14-dic-2026, a pedido: desglose Día / Noche + Total de ambos + Promedio por equipo en el Consolidado */}
       <Toggle
         on={!!(op.desgloseTurnos || op.promedioEquipo)}

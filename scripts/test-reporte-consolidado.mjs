@@ -1052,6 +1052,84 @@ const DG = { filas: FG, desde: '2026-10-12', hasta: '2026-10-18' };
     [10, 8, 18]);
 }
 
+// ═══ ⚖️📊 14-dic-2026: Costo Operativo Toneladas, Participación Porcentual (%) y TOTAL por empresa ═══
+{
+  // Caso exacto del cuadro Excel RESIDENCIA PALMA REAL (10-12-2026):
+  // 6 máquinas + Acarreo por ton = $8.594,68 · Toneladas salidas = 366,34 t · Costo Operativo Real/Ton = $23,46
+  const filasPalmaReal = [
+    { id: 'j1', code: 'Jumbo 320', placa: 'CAT00320CPAB0582', empresa: 'GOLDEN TOUCH', frente: 'RESIDENCIA PALMA REAL', montos: { horometros: 1541.67 }, cant: { horometros: 18.5 } },
+    { id: 'j2', code: 'Jumbo 320', placa: 'CAT00320GDP01067', empresa: 'GOLDEN TOUCH', frente: 'RESIDENCIA PALMA REAL', montos: { horometros: 1658.33 }, cant: { horometros: 19.9 } },
+    { id: 'j3', code: 'Jumbo 320', placa: 'CAT003223ETSF214', empresa: 'GOLDEN TOUCH', frente: 'RESIDENCIA PALMA REAL', montos: { horometros: 1683.33 }, cant: { horometros: 20.2 } },
+    { id: 'j4', code: 'Jumbo 320', placa: 'CAT0320DJJFZ06753', empresa: 'LA CANTERA', frente: 'RESIDENCIA PALMA REAL', montos: { horometros: 1086.67 }, cant: { horometros: 16.3 } },
+    { id: 'j5', code: 'Jumbo 320', placa: 'HHKHN623HP00365', empresa: 'LA CANTERA', frente: 'RESIDENCIA PALMA REAL', montos: { horometros: 1040.00 }, cant: { horometros: 15.6 } },
+    { id: 'j6', code: 'Jumbo Con Martillo', placa: 'DAC331342', empresa: 'LA CANTERA', frente: 'RESIDENCIA PALMA REAL', montos: { horometros: 852.00 }, cant: { horometros: 8.52 } },
+    { id: 'ac1', code: 'CAMION VOLTEO ACARREO', placa: 'A01BC2D', empresa: 'GOLDEN TOUCH', frente: 'RESIDENCIA PALMA REAL', montos: { peso: 732.68 }, cant: { peso: 366340 }, acarreoPorFrente: { 'RESIDENCIA PALMA REAL': { peso: 732.68, pesoKg: 366340 } } },
+  ];
+  const viajesPalmaReal = [{ frente_nombre: 'RESIDENCIA PALMA REAL', peso_neto_kg: 366340 }];
+  const datosPalma = {
+    filas: filasPalmaReal,
+    desde: '2026-12-10',
+    hasta: '2026-12-10',
+    viajesTon: viajesPalmaReal,
+    dias: [{ jornada: '2026-12-10', filas: filasPalmaReal, viajes: viajesPalmaReal }],
+  };
+  const opPalma = { ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO, agruparPor: 'frente' };
+  const resPalma = C.resumenConsolidado(datosPalma, opPalma);
+  const tjOpTon = resPalma.tarjetas.find((x) => x.k === 'costo_operativo_ton');
+  eq('⚖️ tarjeta Costo operativo real por tonelada da exacto $23,46 /t ($8.594,68 ÷ 366,34 t)', tjOpTon?.valor, '$23,46 /t');
+
+  const htmlPalmaFull = C.cuerpoConsolidado(datosPalma, opPalma);
+  ok('📊 ya no existe encabezado "% del total": se renombró a "Participación Porcentual (%)"',
+    !htmlPalmaFull.includes('<th class="r">% del total</th>')
+    && !htmlPalmaFull.includes('<th class="r">% de horas</th>')
+    && htmlPalmaFull.includes('<th class="r">Participación Porcentual (%)</th>'));
+  ok('⚖️ columna "Costo Operativo Toneladas" presente en Detalle con los valores exactos por equipo y total ($23,46)',
+    htmlPalmaFull.includes('<th class="r">Costo Operativo Toneladas</th>')
+    && ['$4,21', '$4,53', '$4,59', '$2,97', '$2,84', '$2,33', '$2,00', '$23,46'].every((v) => htmlPalmaFull.includes(v)));
+  ok('📊 Participación Porcentual (%) calcula exacto cada fila del Excel y cierra en 100,00%',
+    ['17,94%', '19,29%', '19,59%', '12,64%', '12,10%', '9,91%', '8,52%', '100,00%'].every((p) => htmlPalmaFull.includes(p)));
+
+  // Cuadro «🏢 Cuánto se le paga a cada empresa» trae fila TOTAL abajo con máquinas, montos y 100,00%
+  const idxEmp = htmlPalmaFull.indexOf('🏢 Cuánto se le paga a cada empresa');
+  const tablaEmp = htmlPalmaFull.slice(idxEmp, htmlPalmaFull.indexOf('</table>', idxEmp) + 8);
+  ok('🏢 "Cuánto se le paga a cada empresa" incluye fila TOTAL abajo con 7 máquinas, $8.594,68 y 100,00%',
+    tablaEmp.includes('<th class="r">Participación Porcentual (%)</th>')
+    && /<tr class="tot"><td>TOTAL<\/td><td class="r">7<\/td>[\s\S]*?\$8\.594,68<\/td><td class="r">100,00%<\/td><\/tr>/.test(tablaEmp));
+
+  // Columnas individuales (Jornadas / Horómetros / Viajes / Peso) y cuadros de horómetro/jornada también llevan Participación Porcentual (%)
+  const html4Fuentes = C.cuerpoConsolidado(
+    {
+      filas: [
+        { id: 'm1', code: 'EXC-1', placa: 'P1', empresa: 'EMP A', montos: { jornadas: 600, horometros: 900 }, cant: { jornadas: 10, horometros: 15 } },
+        { id: 'm2', code: 'EXC-2', placa: 'P2', empresa: 'EMP B', montos: { jornadas: 300 }, cant: { jornadas: 6 } },
+      ],
+      desde: '2026-12-10',
+      hasta: '2026-12-10',
+    },
+    { ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO, columnasPorGrupo: false },
+  );
+  ok('📊 cuadros de Jornadas / Horómetros (resumen y detalle por fuente) incluyen Participación Porcentual (%)',
+    html4Fuentes.includes('<th class="r">🕐 Jornadas</th>')
+    && html4Fuentes.includes('<th class="r">⚙️ Horómetros</th>')
+    && (html4Fuentes.match(/Participación Porcentual \(%\)/g) || []).length >= 3);
+
+  // Interruptores de apagado limpio + sufijo en nombre de archivo
+  const opApagados = {
+    ...opPalma,
+    sinCostoOperativoTon: true,
+    sinParticipacionPorcentual: true,
+  };
+  const htmlSinNuevas = C.cuerpoConsolidado(datosPalma, opApagados);
+  ok('🧹 apagar Costo Operativo Toneladas y Participación Porcentual (%) no deja rastro en el papel',
+    !htmlSinNuevas.includes('Costo Operativo Toneladas')
+    && !htmlSinNuevas.includes('Participación Porcentual (%)')
+    && !htmlSinNuevas.includes('Costo operativo real por tonelada'));
+  const sufApagados = C.sufijoArchivoConsolidado(opApagados);
+  ok('📁 lo apagado va al nombre del archivo',
+    sufApagados.includes('sin costo operativo por tonelada')
+    && sufApagados.includes('sin participación porcentual'));
+}
+
 if (fail) {
   console.error(failures.join('\n'));
   console.error(`\n✗ reporte consolidado: ${fail} fallo(s), ${pass} ok`);
