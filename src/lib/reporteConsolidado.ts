@@ -127,20 +127,25 @@ export function pasaFiltroMaterialViaje(
 }
 
 export function esFilaTriturado(
-  f: Pick<FilaConsolidada, 'categoria' | 'materialConsolidado'>,
+  f: Pick<FilaConsolidada, 'code' | 'montos' | 'cant' | 'acarreoPorFrente' | 'materialConsolidado'>,
 ): boolean {
-  if (f.materialConsolidado === 'triturado') return true;
-  if (f.materialConsolidado === 'escombros') return false;
-  return esCategoriaTriturado(f.categoria);
+  if (!esFilaCamionAcarreo(f)) return false;
+  return f.materialConsolidado === 'triturado';
 }
 
+/**
+ * 🏗️🚛 El filtro de Escombros / Triturado / Ambos aplica ÚNICAMENTE a los camiones de acarreo:
+ * toda maquinaria que haya registrado horas o jornada sale siempre en su frente sin importar este filtro.
+ */
 export function pasaFiltroMaterialFila(
-  f: Pick<FilaConsolidada, 'categoria' | 'materialConsolidado'>,
+  f: Pick<FilaConsolidada, 'code' | 'montos' | 'cant' | 'acarreoPorFrente' | 'materialConsolidado'>,
   tipo?: TipoMaterialConsolidado | null,
 ): boolean {
   const modo = tipo ?? 'escombros';
   if (modo === 'ambos') return true;
-  return modo === 'triturado' ? esFilaTriturado(f) : !esFilaTriturado(f);
+  if (!esFilaCamionAcarreo(f)) return true;
+  if (!f.materialConsolidado) return true;
+  return f.materialConsolidado === modo;
 }
 
 /**

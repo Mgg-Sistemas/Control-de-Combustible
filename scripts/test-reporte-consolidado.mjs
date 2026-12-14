@@ -1159,97 +1159,106 @@ const DG = { filas: FG, desde: '2026-10-12', hasta: '2026-10-18' };
     ],
     ['triturado', 'triturado', 'triturado', 'triturado', 'escombros', 'escombros', 'escombros', 'triturado']);
 
-  // Caso real: Residencia Palma Real (Escombros) vs Castromán / Frente TFI (Material triturado)
+  // Caso real (14-dic-2026): Residencia Palma Real + Castro Mar (donde trabajaron Jumbo con Martillo
+  // y Payloader con horas/jornada Y además camiones acarreando Material triturado).
+  // REGLA CLAVE: el filtro Escombros / Triturado / Ambos afecta SOLO a los camiones (acarreo);
+  // TODA la maquinaria con horas o jornada sale SIEMPRE en su frente (Castro Mar nunca desaparece).
   const filasMixtas = [
     {
-      id: 'j1', code: 'JUMBO 320', placa: 'CAT01', empresa: 'GOLDEN TOUCH',
+      id: 'j-palma', code: 'JUMBO 320', placa: 'CAT01', empresa: 'GOLDEN TOUCH',
       categoria: 'REMOCIÓN Y EXCAVACIÓN', frente: 'RESIDENCIA PALMA REAL',
-      materialConsolidado: 'escombros',
       montos: { horometros: 1500 }, cant: { horometros: 18 },
     },
     {
-      id: 'c-esc', code: 'CAMION VOLTEO 1', placa: 'A11BC2D', empresa: 'GOLDEN TOUCH',
+      id: 'j-castro', code: 'JUMBO CON MARTILLO', placa: 'CAT0320DCZBH00579', empresa: 'GOLDEN TOUCH',
+      categoria: 'REMOCIÓN Y EXCAVACIÓN', frente: 'CASTRO MAR',
+      montos: { horometros: 116.67 }, cant: { horometros: 1.4 },
+    },
+    {
+      id: 'p-castro', code: 'PAYLOADER', placa: 'CAT0966HMAY103902', empresa: 'INVERSIONES AJJE',
+      categoria: 'MANEJO DE CARGA', frente: 'CASTRO MAR', sinPrecio: true,
+      montos: { jornadas: 0 }, cant: { jornadas: 6 },
+    },
+    {
+      id: 'c-esc', code: 'CAMION VOLTEO TORONTO 1', placa: 'A11BC2D', empresa: 'GOLDEN TOUCH',
       categoria: 'TRANSPORTE DE ESCOMBROS', frente: 'RESIDENCIA PALMA REAL',
       materialConsolidado: 'escombros',
       montos: { peso: 500 }, cant: { peso: 250000 },
       acarreoPorFrente: { 'RESIDENCIA PALMA REAL': { peso: 500, pesoKg: 250000, viajesCant: 8 } },
     },
     {
-      id: 'c-castro', code: 'CAMION VOLTEO 2', placa: 'B22CD3E', empresa: 'GOLDEN TOUCH',
-      categoria: 'TRANSPORTE DE ESCOMBROS', frente: 'CASTROMÁN',
+      id: 'c-castro', code: 'CAMION VOLTEO TORONTO 2', placa: 'A06CW9J', empresa: 'GOLDEN TOUCH',
+      categoria: 'TRANSPORTE DE ESCOMBROS', frente: 'CASTRO MAR',
       materialConsolidado: 'triturado',
-      montos: { peso: 400 }, cant: { peso: 200000 },
-      acarreoPorFrente: { 'CASTROMÁN': { peso: 400, pesoKg: 200000, viajesCant: 6 } },
-    },
-    {
-      id: 't-cat', code: 'TRITURADORA 1', placa: 'TR01', empresa: 'CHELI',
-      categoria: 'EQUIPOS DE TRITURACIÓN', frente: 'PLANTA TFI',
-      montos: { horometros: 800 }, cant: { horometros: 10 },
+      montos: { peso: 513.04 }, cant: { peso: 256520 },
+      acarreoPorFrente: { 'CASTRO MAR': { peso: 513.04, pesoKg: 256520, viajesCant: 6 } },
     },
   ];
   const viajesMixtos = [
     { frente_nombre: 'RESIDENCIA PALMA REAL', peso_neto_kg: 250000, material_nombre: 'Escombro' },
-    { frente_nombre: 'CASTROMÁN', peso_neto_kg: 200000, material_nombre: 'Material triturado' },
+    { frente_nombre: 'CASTRO MAR', peso_neto_kg: 256520, material_nombre: 'Material triturado' },
   ];
   const datosMixtos = {
     filas: filasMixtas,
     viajesTon: viajesMixtos,
-    desde: '2026-12-08',
-    hasta: '2026-12-14',
-    dias: [
-      {
-        jornada: '2026-12-10',
-        filas: filasMixtas,
-        viajes: viajesMixtos,
-      },
-    ],
+    desde: '2026-12-13',
+    hasta: '2026-12-13',
+    dias: [{ jornada: '2026-12-13', filas: filasMixtas, viajes: viajesMixtos }],
   };
 
-  // 1) Por defecto (Solo Escombros): sale Palma Real ($2.000, 250 t), NO sale Castromán ni Trituradora
+  // 1) Por defecto (Solo Escombros): TODA la maquinaria sigue en su frente (incluido CASTRO MAR:
+  //    Jumbo con Martillo $116,67 + Payloader $0,00 + Jumbo Palma Real $1.500 = $1.616,67 maq) +
+  //    SOLO camión de Escombros ($500, 250 t). El camión de triturado ($513,04) NO entra.
   const opDef = { ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO, agruparPor: 'frente' };
   const totEsc = C.totalesConsolidado(filasMixtas, opDef);
   const ctEsc = C.costoPorTonelada(filasMixtas, opDef, viajesMixtos);
   const htmlEsc = C.cuerpoConsolidado(datosMixtos, opDef);
-  eq('🧱 Solo Escombros (default): excluye Castromán y equipos de trituración del total ($2.000, 2 equipos)',
-    [totEsc.total, totEsc.maquinas], [2000, 2]);
-  eq('🧱 Solo Escombros (default): costoPorTonelada cuenta solo las 250 t de Escombro ($1.500 ÷ 250 t = $6/t)',
-    [ctEsc.toneladas, ctEsc.viajes, ctEsc.usdPorTon], [250, 1, 6]);
-  ok('🧱 Solo Escombros (default): el PDF muestra Palma Real y NO menciona Castromán ni Planta TFI',
-    htmlEsc.includes('RESIDENCIA PALMA REAL') && !htmlEsc.includes('CASTROMÁN') && !htmlEsc.includes('PLANTA TFI'));
+  eq('🧱 Solo Escombros (default): conserva TODA la maquinaria (incluida Castro Mar) y solo camiones de Escombros ($2.116,67 · 4 equipos)',
+    [totEsc.total, totEsc.maquinas], [2116.67, 4]);
+  eq('🧱 Solo Escombros (default): costoPorTonelada toma las 250 t de Escombro y toda la maquinaria ($1.616,67 ÷ 250 t = $6,47/t)',
+    [ctEsc.costo, ctEsc.toneladas, ctEsc.viajes, ctEsc.usdPorTon], [1616.67, 250, 1, 6.47]);
+  ok('🧱 Solo Escombros (default): CASTRO MAR SÍ sale con su Jumbo con Martillo y Payloader, pero SIN el camión de triturado A06CW9J',
+    htmlEsc.includes('CASTRO MAR')
+    && htmlEsc.includes('JUMBO CON MARTILLO')
+    && htmlEsc.includes('PAYLOADER')
+    && htmlEsc.includes('A11BC2D')
+    && !htmlEsc.includes('A06CW9J'));
 
-  // 2) Solo Triturado: sale Castromán + Planta TFI ($1.200, 200 t), NO sale Palma Real
+  // 2) Solo Triturado: TODA la maquinaria sigue intacta en su frente ($1.616,67 maq) +
+  //    SOLO el camión de Material triturado ($513,04, 256,52 t). El camión de Escombros NO entra.
   const opTri = { ...opDef, tipoMaterial: 'triturado' };
   const totTri = C.totalesConsolidado(filasMixtas, opTri);
   const ctTri = C.costoPorTonelada(filasMixtas, opTri, viajesMixtos);
   const htmlTri = C.cuerpoConsolidado(datosMixtos, opTri);
-  eq('🪨 Solo Triturado: trae únicamente Castromán y trituración ($1.200, 2 equipos)',
-    [totTri.total, totTri.maquinas], [1200, 2]);
-  eq('🪨 Solo Triturado: costoPorTonelada cuenta solo las 200 t de Material triturado ($800 ÷ 200 t = $4/t)',
-    [ctTri.toneladas, ctTri.viajes, ctTri.usdPorTon], [200, 1, 4]);
-  ok('🪨 Solo Triturado: el PDF muestra Castromán y NO mezcla Residencia Palma Real',
-    htmlTri.includes('CASTROMÁN') && htmlTri.includes('PLANTA TFI') && !htmlTri.includes('RESIDENCIA PALMA REAL'));
+  eq('🪨 Solo Triturado: conserva TODA la maquinaria intacta y solo camiones de Triturado ($2.129,71 · 4 equipos)',
+    [totTri.total, totTri.maquinas], [2129.71, 4]);
+  eq('🪨 Solo Triturado: costoPorTonelada cuenta solo las 256,52 t de Material triturado',
+    [ctTri.costo, ctTri.toneladas, ctTri.viajes], [1616.67, 256.52, 1]);
+  ok('🪨 Solo Triturado: sale el camión de triturado A06CW9J y NO el de escombro A11BC2D, manteniendo toda la maquinaria',
+    htmlTri.includes('A06CW9J') && !htmlTri.includes('A11BC2D') && htmlTri.includes('JUMBO 320') && htmlTri.includes('JUMBO CON MARTILLO'));
 
-  // 3) Ambos (Escombros y Triturado): suma exacta de las dos particiones ($3.200, 4 equipos, 450 t)
+  // 3) Ambos (Escombros y Triturado): toda la maquinaria ($1.616,67) + ambos camiones ($500 + $513,04 = $1.013,04) = $2.629,71 y 506,52 t
   const opAmbos = { ...opDef, tipoMaterial: 'ambos' };
   const totAmbos = C.totalesConsolidado(filasMixtas, opAmbos);
   const ctAmbos = C.costoPorTonelada(filasMixtas, opAmbos, viajesMixtos);
   const htmlAmbos = C.cuerpoConsolidado(datosMixtos, opAmbos);
-  eq('🧱+🪨 Ambos: partición exacta Escombros + Triturado sin perder ni duplicar nada ($3.200, 450 t)',
+  eq('🧱+🪨 Ambos: suma ambos acarreos de camiones sin duplicar la maquinaria ($2.629,71 · 5 equipos · 506,52 t)',
     [totAmbos.total, totAmbos.maquinas, ctAmbos.toneladas],
-    [totEsc.total + totTri.total, totEsc.maquinas + totTri.maquinas, ctEsc.toneladas + ctTri.toneladas]);
-  ok('🧱+🪨 Ambos: el PDF incluye tanto Palma Real como Castromán',
-    htmlAmbos.includes('RESIDENCIA PALMA REAL') && htmlAmbos.includes('CASTROMÁN'));
+    [2629.71, 5, 506.52]);
+  ok('🧱+🪨 Ambos: el PDF incluye ambos camiones (A11BC2D y A06CW9J) y toda la maquinaria',
+    htmlAmbos.includes('A11BC2D') && htmlAmbos.includes('A06CW9J') && htmlAmbos.includes('CASTRO MAR'));
 
-  // 4) Candados de base y pantalla: pagoViajesDb y pagoPesoDb piden material_nombre y ReporteConsolidadoCard tiene el selector
+  // 4) Candados de base y pantalla: pagoViajesDb y pagoPesoDb piden material_nombre y ReporteConsolidadoCard NO filtra filas de maquinaria
   const pvDb = leer('src/lib/pagoViajesDb.ts');
   const ppDb = leer('src/lib/pagoPesoDb.ts');
   const cardSrc = leer('src/components/ReporteConsolidadoCard.tsx');
   ok('🗄️ pagoViajesDb y pagoPesoDb piden material_nombre en camion_viajes',
     /material_nombre/.test(pvDb) && /material_nombre/.test(ppDb));
-  ok('🖥️ ReporteConsolidadoCard expone las 3 pastillas con flexWrap y recalcula en memoria al cambiar',
+  ok('🖥️ ReporteConsolidadoCard filtra solo los viajes de camiones y NO elimina filas de maquinaria',
     cardSrc.includes('MATERIALES_CONSOLIDADO_ORDEN.map')
     && cardSrc.includes('cambiarTipoMaterial')
-    && cardSrc.includes('pasaFiltroMaterialViaje'));
+    && cardSrc.includes('pasaFiltroMaterialViaje')
+    && !cardSrc.includes('.filter((f) => pasaFiltroMaterialFila'));
 }
 
 if (fail) {

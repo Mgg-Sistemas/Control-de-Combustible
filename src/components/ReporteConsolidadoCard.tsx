@@ -52,7 +52,7 @@ import {
   resolverHorasConsolidadoDia, diasDelPeriodo, metricasTurnosFila, resumenTurnosLista, tons,
   costoPorTonelada, totalFila, pctParticipacion,
   MATERIALES_CONSOLIDADO_META, MATERIALES_CONSOLIDADO_ORDEN, clasificarMaterialViaje,
-  esCategoriaTriturado, pasaFiltroMaterialFila, pasaFiltroMaterialViaje, type TipoMaterialConsolidado,
+  pasaFiltroMaterialViaje, type TipoMaterialConsolidado,
 } from '../lib/reporteConsolidado';
 import { norm } from '../lib/text';
 import { EDICION_RESUMEN_VACIA, edicionAlCambiarDeDia, type EdicionResumen, type TarjetaPropia } from '../lib/frentesReporte';
@@ -239,7 +239,6 @@ export function ReporteConsolidadoCard() {
       const aplicarModoMaterial = (modoMat: TipoMaterialConsolidado) => {
         const nuevosAvisos = [...avisosBase];
         const infoActual = detectarFrentesMaterial(desde, hasta);
-        const infoAnterior = detectarFrentesMaterial(antDesde, antHasta);
 
         const frentePorId = new Map<string, string>();
         for (const [id, nom] of frenteMaqPorId.entries()) {
@@ -250,23 +249,29 @@ export function ReporteConsolidadoCard() {
           const code = codePorId.get(id) ?? '';
           if (esCamionDeViajes(code) || !frentePorId.get(id)) frentePorId.set(id, nom);
         }
+        const idsConJornada = new Set(
+          (rounds as any[])
+            .map((r: any) => String(r?.machinery?.id ?? ''))
+            .filter(Boolean),
+        );
+        // Solo para camiones de viajes sin jornada (nunca maquinaria): si el camión tenía asignación
+        // en un frente cuyo material fue filtrado, su frente cae al frente real donde sí acarreó.
         if (modoMat === 'escombros') {
           for (const [id, nom] of Array.from(frentePorId.entries())) {
             const fk = norm(nom);
-            if (fk && infoActual.puroTriturado.has(fk) && esCamionDeViajes(codePorId.get(id) ?? '')) {
+            if (fk && infoActual.puroTriturado.has(fk) && esCamionDeViajes(codePorId.get(id) ?? '') && !frenteMaqPorId.get(id) && !idsConJornada.has(id)) {
               frentePorId.delete(id);
             }
           }
         } else if (modoMat === 'triturado') {
           for (const [id, nom] of Array.from(frentePorId.entries())) {
             const fk = norm(nom);
-            if (fk && !infoActual.frentesTri.has(fk) && esCamionDeViajes(codePorId.get(id) ?? '')) {
+            if (fk && !infoActual.frentesTri.has(fk) && esCamionDeViajes(codePorId.get(id) ?? '') && !frenteMaqPorId.get(id) && !idsConJornada.has(id)) {
               frentePorId.delete(id);
             }
           }
         }
 
-        let puroTrituradoActivo = infoActual.puroTriturado;
         const armar = (d1: string, d2: string): FilaConsolidada[] => {
           const porId = new Map<string, FilaConsolidada>();
           const fila = (id: string, code: string, placa: string, empresa: string, marca?: string | null, modelo?: string | null): FilaConsolidada => {
@@ -568,37 +573,22 @@ export function ReporteConsolidadoCard() {
         }
         // 🏷️⛏️👤⚙️ A cada fila se le pega su categoría, su frente, su encargado y su estado (vacío =
         //    «Sin clasificación» / «Sin frente» / «Sin encargado» / «Operativa», lo resuelve la lib).
+        //    🏗️ La maquinaria (horas / jornada) NUNCA se quita por el filtro de material: solo los
+        //    viajes y pesos de camiones se filtraron arriba por Escombros / Triturado / Ambos.
         return Array.from(porId.values()).map((f) => {
           const frenteAcarreoPrincipal = f.acarreoPorFrente
             ? Object.entries(f.acarreoPorFrente)
               .filter(([k]) => Boolean(k && k.trim()))
               .sort((a, b) => ((b[1].pesoKg ?? 0) - (a[1].pesoKg ?? 0)) || ((b[1].viajesCant ?? 0) - (a[1].viajesCant ?? 0)))[0]?.[0] ?? null
             : null;
-          const cat = catPorId.get(f.id) || null;
-          const frFinal = frentePorId.get(f.id) || frenteAcarreoPrincipal || null;
-          const frRawBase = frenteBasePorId.get(f.id) || frFinal || '';
-          const tieneAcarreoFila = (f.montos.viajes ?? 0) !== 0 || (f.montos.peso ?? 0) !== 0
-            || (f.cant?.viajes ?? 0) !== 0 || (f.cant?.peso ?? 0) !== 0
-            || (f.acarreoPorFrente != null && Object.keys(f.acarreoPorFrente).length > 0);
-          let materialConsolidado: FilaConsolidada['materialConsolidado'] = null;
-          if (modoMat === 'triturado') {
-            materialConsolidado = (tieneAcarreoFila || esCategoriaTriturado(cat) || (frRawBase !== '' && puroTrituradoActivo.has(norm(frRawBase))))
-              ? 'triturado'
-              : 'escombros';
-          } else if (modoMat === 'escombros') {
-            materialConsolidado = (!tieneAcarreoFila && (esCategoriaTriturado(cat) || (frRawBase !== '' && puroTrituradoActivo.has(norm(frRawBase)))))
-              ? 'triturado'
-              : 'escombros';
-          }
           return {
             ...f,
             categoria: catPorId.get(f.id) || null,
             frente: frentePorId.get(f.id) || frenteAcarreoPrincipal || null,
             encargado: encargadoPorId.get(f.id) || fichasV?.get(f.id)?.encargado || fichasP?.get(f.id)?.encargado || null,
             estado: estadoPorId.get(f.id) || 'Operativa',
-            ...(materialConsolidado ? { materialConsolidado } : {}),
           };
-        }).filter((f) => pasaFiltroMaterialFila(f, modoMat));
+        });
       };
 
       const filasNuevas = armar(desde, hasta);
@@ -615,9 +605,7 @@ export function ReporteConsolidadoCard() {
         nuevosAvisos.push(`🚛💲 ${sinTarifaAcarreo.length} camión(es) con viajes/peso SIN TARIFA activa (salen en $0 con sus toneladas/viajes): ${nombres}${sinTarifaAcarreo.length > 8 ? '…' : ''}. Configura su tarifa en Viajes → Pago por Peso o Pago por Viajes y vuelve a calcular.`);
       }
       setFilas(filasNuevas);
-      puroTrituradoActivo = infoAnterior.puroTriturado;
       setFilasAnt(armar(antDesde, antHasta));
-      puroTrituradoActivo = infoActual.puroTriturado;
       // 🕐 Lo elegido «por jornada» solo vale para camiones CON PESO de este rango:
       //    los que ya no están se sueltan (no se cuentan en el nombre del archivo).
       const conPesoIds = new Set(camionesConPeso(filasNuevas).map((f) => f.id));
@@ -1035,12 +1023,11 @@ export function ReporteConsolidadoCard() {
       </View>
       {avisos.map((a, i) => <Text key={`av-${i}`} style={{ color: '#92400E', fontSize: 11 }}>{a}</Text>)}
 
-      {/* 🧱🪨 14-dic-2026, a pedido: nace trayendo directamente SOLO Escombros para no ligar
-          con frentes de material triturado (ej. Castromán / TFI), con opción de cambiar a
-          Solo Triturado o Ambos en un toque. */}
+      {/* 🧱🪨 14-dic-2026, a pedido: filtra SOLO los camiones de acarreo (nace en Solo Escombros);
+          toda la maquinaria con horas o jornada sale siempre en su frente sin importar este filtro. */}
       <View>
         <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>
-          🧱🪨 MATERIAL / CATEGORÍA DE OPERACIÓN (nace en Solo Escombros)
+          🧱🪨 ACARREO DE CAMIONES: MATERIAL (nace en Solo Escombros · no afecta la maquinaria)
         </Text>
         <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginTop: 4 }}>
           {MATERIALES_CONSOLIDADO_ORDEN.map((mKey) => {
@@ -1058,10 +1045,10 @@ export function ReporteConsolidadoCard() {
         </View>
         <Text style={{ color: colors.muted, fontSize: 10.5, marginTop: 2 }}>
           {(op.tipoMaterial ?? 'escombros') === 'escombros'
-            ? '🧱 Trayendo directamente solo Escombros (excluye viajes y frentes puros de material triturado como Castromán).'
+            ? '🧱 Filtra solo los camiones (trae viajes/peso de Escombros y excluye Triturado). Toda la maquinaria con horas o jornada sale siempre en su frente.'
             : op.tipoMaterial === 'triturado'
-              ? '🪨 Trayendo solo Material Triturado (sin ligar con escombros).'
-              : '🧱+🪨 Trayendo Escombros y Material Triturado juntos.'}
+              ? '🪨 Filtra solo los camiones (trae viajes/peso de Material Triturado y excluye Escombros). Toda la maquinaria con horas o jornada sale siempre en su frente.'
+              : '🧱+🪨 Trae los camiones de Escombros y Material Triturado juntos, con toda la maquinaria.'}
         </Text>
       </View>
 
