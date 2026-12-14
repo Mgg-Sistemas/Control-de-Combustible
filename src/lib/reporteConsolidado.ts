@@ -75,6 +75,74 @@ export const GRUPOS_ORDEN: GrupoKey[] = ['maquinaria', 'acarreo'];
 
 export type TurnoConsolidadoKey = 'day' | 'night';
 
+// ── 🧱🪨 SEPARACIÓN ESCOMBROS VS TRITURADO EN EL CONSOLIDADO (14-dic-2026) ────
+//
+// Pedido operativo: en el Consolidado no se debe ligar el acarreo de escombros
+// con los frentes de material triturado (ej. Castromán / TFI). El reporte nace
+// trayendo directamente SOLO Escombros, con opción de cambiar a Solo Triturado
+// o Ambos (Escombros y Triturado).
+export type ClaseMaterialViaje = 'escombros' | 'triturado';
+export type TipoMaterialConsolidado = 'escombros' | 'triturado' | 'ambos';
+
+export const MATERIALES_CONSOLIDADO_ORDEN: readonly TipoMaterialConsolidado[] = ['escombros', 'triturado', 'ambos'];
+export const MATERIALES_CONSOLIDADO_META: Record<TipoMaterialConsolidado, { icon: string; label: string }> = {
+  escombros: { icon: '🧱', label: 'Solo Escombros' },
+  triturado: { icon: '🪨', label: 'Solo Triturado' },
+  ambos: { icon: '🧱+🪨', label: 'Ambos (Escombros y Triturado)' },
+};
+
+const RE_MATERIAL_TRITURADO = /\b(triturad\w*|procesad\w*|piedra\w*|granzon\w*|arrocill\w*|polvill\w*|agregad\w*|cribad\w*|cernid\w*|arena|granular\w*|subbase|sub-base)\b/;
+const RE_MATERIAL_ESCOMBRO = /\bescombr\w*/;
+
+/** ¿La clasificación del catálogo corresponde explícitamente a trituración / material triturado? */
+export function esCategoriaTriturado(categoria: unknown): boolean {
+  return /\btritur\w*/.test(norm(String(categoria ?? '')));
+}
+
+/**
+ * Clasifica un viaje en `'escombros'` o `'triturado'` según su `material_nombre`
+ * congelado (con respaldo en `tipo_viaje_nombre`). Los viajes históricos previos
+ * al catálogo de materiales (sin `material_nombre`) caen en `'escombros'`.
+ */
+export function clasificarMaterialViaje(
+  v: { material_nombre?: string | null; tipo_viaje_nombre?: string | null } | null | undefined,
+): ClaseMaterialViaje {
+  const mat = norm(String(v?.material_nombre ?? ''));
+  if (mat) {
+    if (RE_MATERIAL_TRITURADO.test(mat)) return 'triturado';
+    if (RE_MATERIAL_ESCOMBRO.test(mat)) return 'escombros';
+  }
+  const tipo = norm(String(v?.tipo_viaje_nombre ?? ''));
+  if (tipo && RE_MATERIAL_TRITURADO.test(tipo)) return 'triturado';
+  return 'escombros';
+}
+
+export function pasaFiltroMaterialViaje(
+  v: { material_nombre?: string | null; tipo_viaje_nombre?: string | null } | null | undefined,
+  tipo?: TipoMaterialConsolidado | null,
+): boolean {
+  const modo = tipo ?? 'escombros';
+  if (modo === 'ambos') return true;
+  return clasificarMaterialViaje(v) === modo;
+}
+
+export function esFilaTriturado(
+  f: Pick<FilaConsolidada, 'categoria' | 'materialConsolidado'>,
+): boolean {
+  if (f.materialConsolidado === 'triturado') return true;
+  if (f.materialConsolidado === 'escombros') return false;
+  return esCategoriaTriturado(f.categoria);
+}
+
+export function pasaFiltroMaterialFila(
+  f: Pick<FilaConsolidada, 'categoria' | 'materialConsolidado'>,
+  tipo?: TipoMaterialConsolidado | null,
+): boolean {
+  const modo = tipo ?? 'escombros';
+  if (modo === 'ambos') return true;
+  return modo === 'triturado' ? esFilaTriturado(f) : !esFilaTriturado(f);
+}
+
 /**
  * Desglose por turno (☀️ día / 🌙 noche) de una fila diaria (`DiaCrudoConsolidado`),
  * para detectar y rellenar cuando un turno tuvo horómetro y el otro solo jornada.
@@ -166,6 +234,9 @@ export type FilaConsolidada = {
    *  contiene únicamente los días/turnos sin horómetro (sin solape), de modo que
    *  `costoPorTonelada` y `solapesConsolidado` saben que no hay pago doble. */
   rellenadoSinSolape?: boolean;
+  /** 🧱🪨 Clasificación resuelta de la fila ('escombros' | 'triturado') según el
+   *  material acarreado / frente puro de triturado / categoría del equipo (14-dic-2026). */
+  materialConsolidado?: ClaseMaterialViaje | null;
 };
 
 export type DesgloseTurnosConsolidado = {
@@ -210,9 +281,11 @@ export const encargadoDe = (f: Pick<FilaConsolidada, 'encargado'>): string => St
 function nombresDeFrente(
   filas: readonly FilaConsolidada[] | null | undefined,
   viajes?: readonly ViajeToneladas[] | null,
+  tipoMaterial?: TipoMaterialConsolidado | null,
 ): string[] {
   const s = new Set<string>();
   for (const f of filas ?? []) {
+    if (!pasaFiltroMaterialFila(f, tipoMaterial)) continue;
     const n = String(f?.frente ?? '').trim();
     if (n) s.add(n);
     for (const fn of Object.keys(f?.acarreoPorFrente ?? {})) {
@@ -221,6 +294,7 @@ function nombresDeFrente(
     }
   }
   for (const v of viajes ?? []) {
+    if (!pasaFiltroMaterialViaje(v, tipoMaterial)) continue;
     const n = String(v?.frente_nombre ?? '').trim();
     if (n) s.add(n);
   }
@@ -231,13 +305,13 @@ function nombresDeFrente(
 export function indiceFrentesConsolidado(
   filas: readonly FilaConsolidada[] | null | undefined,
   viajes: readonly ViajeToneladas[] | null | undefined,
-  op: Pick<OpcionesConsolidado, 'soloFrentes' | 'catalogoFrentes'>,
+  op: Pick<OpcionesConsolidado, 'soloFrentes' | 'catalogoFrentes' | 'tipoMaterial'>,
 ): IndiceFrentes {
   // Lo MARCADO en el filtro también entra: así marcar «RESIDENCIAS CORAL»
   // alcanza a los viajes que decían «RES. CORAL», aunque esa fila ya no esté.
   const marcados = (op.soloFrentes ?? []).map((m) => String(m ?? '').trim()).filter(Boolean);
   const catalogo = (op.catalogoFrentes ?? []).map((m) => String(m ?? '').trim()).filter(Boolean);
-  return indiceFrentes([...nombresDeFrente(filas, viajes), ...marcados, ...catalogo], catalogo);
+  return indiceFrentes([...nombresDeFrente(filas, viajes, op.tipoMaterial), ...marcados, ...catalogo], catalogo);
 }
 
 export type OpcionesConsolidado = {
@@ -371,6 +445,9 @@ export type OpcionesConsolidado = {
   sinCostoOperativoTon?: boolean;
   /** 📊 Oculta la columna «Participación Porcentual (%)» en empresas, cuadros y detalle (14-dic-2026). Nace apagada (visible por defecto). */
   sinParticipacionPorcentual?: boolean;
+  /** 🧱🪨 Qué material de operación entra al reporte: 'escombros' (por defecto, sin ligar
+   *  frentes de triturado como Castromán/TFI), 'triturado' o 'ambos' (14-dic-2026). */
+  tipoMaterial?: TipoMaterialConsolidado;
 };
 
 export const OPCIONES_CONSOLIDADO_POR_DEFECTO: OpcionesConsolidado = {
@@ -414,6 +491,7 @@ export const OPCIONES_CONSOLIDADO_POR_DEFECTO: OpcionesConsolidado = {
   promedioEquipo: false,
   sinCostoOperativoTon: false,
   sinParticipacionPorcentual: false,
+  tipoMaterial: 'escombros',
 };
 
 export const usd = (n: number) => `$${Number(n || 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -829,6 +907,7 @@ export function filasElegidas(filas: readonly FilaConsolidada[], op: OpcionesCon
   const frentes = new Set((op.soloFrentes ?? []).map((e) => idxF.clave(e)).filter(Boolean));
   const visibles = fuentesVisibles(op);
   return (filas ?? [])
+    .filter((f) => pasaFiltroMaterialFila(f, op.tipoMaterial))
     .filter((f) => marcadas.size === 0 || marcadas.has(f.id))
     .filter((f) => empresas.size === 0 || empresas.has(f.empresa.trim().toLowerCase()) || (conCamiones && esFilaCamionAcarreo(f)))
     .filter((f) => categorias.size === 0 || categorias.has(categoriaDe(f).toLowerCase()) || (conCamiones && esFilaCamionAcarreo(f)))
@@ -1067,6 +1146,8 @@ export type ViajeToneladas = {
   peso_neto_kg?: number | string | null;
   code?: string | null;
   placa?: string | null;
+  material_nombre?: string | null;
+  tipo_viaje_nombre?: string | null;
 };
 
 export type FrenteTonelada = { frente: string; costo: number; horas: number; toneladas: number; usdPorTon: number | null };
@@ -1147,6 +1228,7 @@ export function costoPorTonelada(
   let nViajes = 0;
   let sinPeso = 0;
   for (const v of viajes ?? []) {
+    if (!pasaFiltroMaterialViaje(v, op.tipoMaterial)) continue;
     const fnom = String(v.frente_nombre ?? '').trim() || SIN_FRENTE;
     if (soloFrentes.size > 0 && !soloFrentes.has(idxF.clave(fnom))) continue;
     nViajes += 1;
@@ -1965,6 +2047,7 @@ export function cuerpoConsolidado(d: {
   const idxFrentesRef = indiceFrentesConsolidado(elegidas, d.viajesTon, op);
   const tonPorFrenteMap = new Map<string, number>();
   for (const v of d.viajesTon ?? []) {
+    if (!pasaFiltroMaterialViaje(v, op.tipoMaterial)) continue;
     const kg = Number(v.peso_neto_kg);
     if (!Number.isFinite(kg) || kg <= 0) continue;
     const fk = idxFrentesRef.clave(String(v.frente_nombre ?? '').trim() || SIN_FRENTE);
@@ -2184,7 +2267,7 @@ export function cuerpoConsolidado(d: {
           : tonGeneralDetalle;
       if (op.agruparPor === 'frente' && (d.viajesTon?.length ?? 0) > 0) {
         const bKey = bKeyBloque;
-        const vFrente = (d.viajesTon ?? []).filter((v) => claveB(String(v.frente_nombre ?? '').trim() || SIN_FRENTE) === bKey);
+        const vFrente = (d.viajesTon ?? []).filter((v) => pasaFiltroMaterialViaje(v, op.tipoMaterial) && claveB(String(v.frente_nombre ?? '').trim() || SIN_FRENTE) === bKey);
         if (vFrente.length > 0) {
           const kgFis = vFrente.reduce((s, v) => s + (Number(v.peso_neto_kg) > 0 ? Number(v.peso_neto_kg) : 0), 0);
           const tFis = r2(kgFis / 1000);
@@ -2289,6 +2372,9 @@ export function sufijoArchivoConsolidado(op: OpcionesConsolidado): string {
   if (op.desgloseTurnos && op.promedioEquipo) partes.push('con día-noche y promedio');
   else if (op.desgloseTurnos) partes.push('con día-noche');
   else if (op.promedioEquipo) partes.push('con promedio');
+  const tm = op.tipoMaterial ?? 'escombros';
+  if (tm === 'triturado') partes.push('solo triturado');
+  else if (tm === 'ambos') partes.push('escombros y triturado');
   return partes.length ? ` (${partes.join(', ')})` : '';
 }
 

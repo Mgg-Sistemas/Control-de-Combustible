@@ -70,6 +70,10 @@ export type ViajePeso = {
   /** 🧑‍🔧 Foto del responsable al registrar (23-nov-2026). Solo filtra el papel. */
   responsable_id?: string | null;
   responsable_nombre?: string | null;
+  /** 🪨 Material, sentido y operación congelados al registrar (16-nov-2026). Solo filtran el papel. */
+  sentido?: string | null;
+  material_nombre?: string | null;
+  proyecto_operacion?: string | null;
 };
 
 export type MotivoSinPagoPeso = 'no_facturo' | 'sin_peso' | 'sin_tarifa' | 'sin_empresa' | 'fuera_catalogo';

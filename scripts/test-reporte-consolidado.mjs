@@ -1130,6 +1130,128 @@ const DG = { filas: FG, desde: '2026-10-12', hasta: '2026-10-18' };
     && sufApagados.includes('sin participación porcentual'));
 }
 
+// ═══ 🧱🪨 SEPARACIÓN ESCOMBROS VS. TRITURADO (14-dic-2026, a pedido operativo) ═
+// «en el reporte le está saliendo Castromán y ese es un frente de Miyamoto…
+//  debido a que los frentes son puro acarreo de material triturado… que no se
+//  ligue triturado con escombro» + «que me traiga directamente solo lo que esté
+//  de categoría escombros, pero tener la opción por si quiero traerme el
+//  triturado, o los dos».
+{
+  eq('🧱 nace por defecto en Solo Escombros (tipoMaterial = escombros)',
+    C.OPCIONES_CONSOLIDADO_POR_DEFECTO.tipoMaterial, 'escombros');
+  eq('🧱 con el default (escombros), el sufijo del archivo sigue vacío',
+    C.sufijoArchivoConsolidado(C.OPCIONES_CONSOLIDADO_POR_DEFECTO), '');
+  ok('🪨 al cambiar a triturado o ambos, el nombre del archivo lo dice',
+    /solo triturado/.test(C.sufijoArchivoConsolidado({ ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO, tipoMaterial: 'triturado' }))
+    && /escombros y triturado/.test(C.sufijoArchivoConsolidado({ ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO, tipoMaterial: 'ambos' })));
+
+  // Clasificador de viajes por material_nombre (y respaldo tipo_viaje_nombre / histórico null)
+  eq('🪨 clasificarMaterialViaje reconoce Material triturado, agregados, Escombro e históricos',
+    [
+      C.clasificarMaterialViaje({ material_nombre: 'Material triturado' }),
+      C.clasificarMaterialViaje({ material_nombre: 'Triturado mixto' }),
+      C.clasificarMaterialViaje({ material_nombre: 'Piedra picada' }),
+      C.clasificarMaterialViaje({ material_nombre: 'Arrocillo' }),
+      C.clasificarMaterialViaje({ material_nombre: 'Escombro' }),
+      C.clasificarMaterialViaje({ material_nombre: 'ESCOMBROS' }),
+      C.clasificarMaterialViaje({ material_nombre: null }),
+      C.clasificarMaterialViaje({ material_nombre: null, tipo_viaje_nombre: 'Acarreo material triturado' }),
+    ],
+    ['triturado', 'triturado', 'triturado', 'triturado', 'escombros', 'escombros', 'escombros', 'triturado']);
+
+  // Caso real: Residencia Palma Real (Escombros) vs Castromán / Frente TFI (Material triturado)
+  const filasMixtas = [
+    {
+      id: 'j1', code: 'JUMBO 320', placa: 'CAT01', empresa: 'GOLDEN TOUCH',
+      categoria: 'REMOCIÓN Y EXCAVACIÓN', frente: 'RESIDENCIA PALMA REAL',
+      materialConsolidado: 'escombros',
+      montos: { horometros: 1500 }, cant: { horometros: 18 },
+    },
+    {
+      id: 'c-esc', code: 'CAMION VOLTEO 1', placa: 'A11BC2D', empresa: 'GOLDEN TOUCH',
+      categoria: 'TRANSPORTE DE ESCOMBROS', frente: 'RESIDENCIA PALMA REAL',
+      materialConsolidado: 'escombros',
+      montos: { peso: 500 }, cant: { peso: 250000 },
+      acarreoPorFrente: { 'RESIDENCIA PALMA REAL': { peso: 500, pesoKg: 250000, viajesCant: 8 } },
+    },
+    {
+      id: 'c-castro', code: 'CAMION VOLTEO 2', placa: 'B22CD3E', empresa: 'GOLDEN TOUCH',
+      categoria: 'TRANSPORTE DE ESCOMBROS', frente: 'CASTROMÁN',
+      materialConsolidado: 'triturado',
+      montos: { peso: 400 }, cant: { peso: 200000 },
+      acarreoPorFrente: { 'CASTROMÁN': { peso: 400, pesoKg: 200000, viajesCant: 6 } },
+    },
+    {
+      id: 't-cat', code: 'TRITURADORA 1', placa: 'TR01', empresa: 'CHELI',
+      categoria: 'EQUIPOS DE TRITURACIÓN', frente: 'PLANTA TFI',
+      montos: { horometros: 800 }, cant: { horometros: 10 },
+    },
+  ];
+  const viajesMixtos = [
+    { frente_nombre: 'RESIDENCIA PALMA REAL', peso_neto_kg: 250000, material_nombre: 'Escombro' },
+    { frente_nombre: 'CASTROMÁN', peso_neto_kg: 200000, material_nombre: 'Material triturado' },
+  ];
+  const datosMixtos = {
+    filas: filasMixtas,
+    viajesTon: viajesMixtos,
+    desde: '2026-12-08',
+    hasta: '2026-12-14',
+    dias: [
+      {
+        jornada: '2026-12-10',
+        filas: filasMixtas,
+        viajes: viajesMixtos,
+      },
+    ],
+  };
+
+  // 1) Por defecto (Solo Escombros): sale Palma Real ($2.000, 250 t), NO sale Castromán ni Trituradora
+  const opDef = { ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO, agruparPor: 'frente' };
+  const totEsc = C.totalesConsolidado(filasMixtas, opDef);
+  const ctEsc = C.costoPorTonelada(filasMixtas, opDef, viajesMixtos);
+  const htmlEsc = C.cuerpoConsolidado(datosMixtos, opDef);
+  eq('🧱 Solo Escombros (default): excluye Castromán y equipos de trituración del total ($2.000, 2 equipos)',
+    [totEsc.total, totEsc.maquinas], [2000, 2]);
+  eq('🧱 Solo Escombros (default): costoPorTonelada cuenta solo las 250 t de Escombro ($1.500 ÷ 250 t = $6/t)',
+    [ctEsc.toneladas, ctEsc.viajes, ctEsc.usdPorTon], [250, 1, 6]);
+  ok('🧱 Solo Escombros (default): el PDF muestra Palma Real y NO menciona Castromán ni Planta TFI',
+    htmlEsc.includes('RESIDENCIA PALMA REAL') && !htmlEsc.includes('CASTROMÁN') && !htmlEsc.includes('PLANTA TFI'));
+
+  // 2) Solo Triturado: sale Castromán + Planta TFI ($1.200, 200 t), NO sale Palma Real
+  const opTri = { ...opDef, tipoMaterial: 'triturado' };
+  const totTri = C.totalesConsolidado(filasMixtas, opTri);
+  const ctTri = C.costoPorTonelada(filasMixtas, opTri, viajesMixtos);
+  const htmlTri = C.cuerpoConsolidado(datosMixtos, opTri);
+  eq('🪨 Solo Triturado: trae únicamente Castromán y trituración ($1.200, 2 equipos)',
+    [totTri.total, totTri.maquinas], [1200, 2]);
+  eq('🪨 Solo Triturado: costoPorTonelada cuenta solo las 200 t de Material triturado ($800 ÷ 200 t = $4/t)',
+    [ctTri.toneladas, ctTri.viajes, ctTri.usdPorTon], [200, 1, 4]);
+  ok('🪨 Solo Triturado: el PDF muestra Castromán y NO mezcla Residencia Palma Real',
+    htmlTri.includes('CASTROMÁN') && htmlTri.includes('PLANTA TFI') && !htmlTri.includes('RESIDENCIA PALMA REAL'));
+
+  // 3) Ambos (Escombros y Triturado): suma exacta de las dos particiones ($3.200, 4 equipos, 450 t)
+  const opAmbos = { ...opDef, tipoMaterial: 'ambos' };
+  const totAmbos = C.totalesConsolidado(filasMixtas, opAmbos);
+  const ctAmbos = C.costoPorTonelada(filasMixtas, opAmbos, viajesMixtos);
+  const htmlAmbos = C.cuerpoConsolidado(datosMixtos, opAmbos);
+  eq('🧱+🪨 Ambos: partición exacta Escombros + Triturado sin perder ni duplicar nada ($3.200, 450 t)',
+    [totAmbos.total, totAmbos.maquinas, ctAmbos.toneladas],
+    [totEsc.total + totTri.total, totEsc.maquinas + totTri.maquinas, ctEsc.toneladas + ctTri.toneladas]);
+  ok('🧱+🪨 Ambos: el PDF incluye tanto Palma Real como Castromán',
+    htmlAmbos.includes('RESIDENCIA PALMA REAL') && htmlAmbos.includes('CASTROMÁN'));
+
+  // 4) Candados de base y pantalla: pagoViajesDb y pagoPesoDb piden material_nombre y ReporteConsolidadoCard tiene el selector
+  const pvDb = leer('src/lib/pagoViajesDb.ts');
+  const ppDb = leer('src/lib/pagoPesoDb.ts');
+  const cardSrc = leer('src/components/ReporteConsolidadoCard.tsx');
+  ok('🗄️ pagoViajesDb y pagoPesoDb piden material_nombre en camion_viajes',
+    /material_nombre/.test(pvDb) && /material_nombre/.test(ppDb));
+  ok('🖥️ ReporteConsolidadoCard expone las 3 pastillas con flexWrap y recalcula en memoria al cambiar',
+    cardSrc.includes('MATERIALES_CONSOLIDADO_ORDEN.map')
+    && cardSrc.includes('cambiarTipoMaterial')
+    && cardSrc.includes('pasaFiltroMaterialViaje'));
+}
+
 if (fail) {
   console.error(failures.join('\n'));
   console.error(`\n✗ reporte consolidado: ${fail} fallo(s), ${pass} ok`);

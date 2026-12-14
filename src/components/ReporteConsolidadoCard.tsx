@@ -51,7 +51,10 @@ import {
   indiceFrentesConsolidado, camionesConPeso, filasElegidas, esFilaCamionAcarreo,
   resolverHorasConsolidadoDia, diasDelPeriodo, metricasTurnosFila, resumenTurnosLista, tons,
   costoPorTonelada, totalFila, pctParticipacion,
+  MATERIALES_CONSOLIDADO_META, MATERIALES_CONSOLIDADO_ORDEN, clasificarMaterialViaje,
+  esCategoriaTriturado, pasaFiltroMaterialFila, pasaFiltroMaterialViaje, type TipoMaterialConsolidado,
 } from '../lib/reporteConsolidado';
+import { norm } from '../lib/text';
 import { EDICION_RESUMEN_VACIA, edicionAlCambiarDeDia, type EdicionResumen, type TarjetaPropia } from '../lib/frentesReporte';
 import { caracasBusinessToday } from '../lib/caracasDay';
 
@@ -66,7 +69,7 @@ const TARJETAS_EDITABLES: { k: string; label: string }[] = [
   { k: 'maquinas', label: '🚜 Máquinas' },
   { k: 'promedio_dia', label: '📅 Promedio por día' },
   // ⚖️🕐 21-oct-2026, a pedido del jefe: el costo por tonelada y la hora promedio.
-  { k: 'costo_ton', label: '⚖️ Costo maquinaria /t' },
+  { k: 'costo_ton', label: '⚖️ Costo por tonelada' },
   { k: 'costo_operativo_ton', label: '⚖️ Costo operativo real /t' },
   { k: 'hora_prom', label: '🕐 Hora promedio' },
   { k: 'comparacion', label: '📊 vs período anterior' },
@@ -101,6 +104,7 @@ export function ReporteConsolidadoCard() {
   const [excelBusy, setExcelBusy] = useState(false);
   const coberturaHoroRef = useRef<Map<string, any>>(new Map());
   const desgloseJornadaRef = useRef<Map<string, any>>(new Map());
+  const rearmarMaterialRef = useRef<((modo: TipoMaterialConsolidado) => void) | null>(null);
   const [buscaMaq, setBuscaMaq] = useState('');
   const [verMaquinas, setVerMaquinas] = useState(false);
   const [verDetalleTurnosVivo, setVerDetalleTurnosVivo] = useState(false);
@@ -115,6 +119,11 @@ export function ReporteConsolidadoCard() {
     // Tres posiciones en rueda: suma → muestra (sin sumar) → oculta → suma.
     const orden: ModoFuente[] = ['suma', 'muestra', 'oculta'];
     setOp((p) => ({ ...p, fuentes: { ...p.fuentes, [k]: orden[(orden.indexOf(p.fuentes[k]) + 1) % 3] } }));
+  };
+
+  const cambiarTipoMaterial = (modo: TipoMaterialConsolidado) => {
+    setOp((p) => ({ ...p, tipoMaterial: modo }));
+    rearmarMaterialRef.current?.(modo);
   };
 
   const calcular = async () => {
@@ -160,10 +169,10 @@ export function ReporteConsolidadoCard() {
         listFrentes(FRENTES_VIAJES).catch(() => ({ frentes: [], missing: true })),
       ]);
       void supabase;
-      const nuevosAvisos: string[] = [];
-      if (precios.error || precios.missing) nuevosAvisos.push('⚙️ Horómetros: no se pudieron leer los precios — esa columna puede salir incompleta.');
-      if (pDatos.faltaSql) nuevosAvisos.push('⚖️ Peso: falta el SQL de tarifas por peso — esa columna sale en $0.');
-      if (dias > 92) nuevosAvisos.push('⚙️ Horómetros solo cubre hasta 92 días por rango.');
+      const avisosBase: string[] = [];
+      if (precios.error || precios.missing) avisosBase.push('⚙️ Horómetros: no se pudieron leer los precios — esa columna puede salir incompleta.');
+      if (pDatos.faltaSql) avisosBase.push('⚖️ Peso: falta el SQL de tarifas por peso — esa columna sale en $0.');
+      if (dias > 92) avisosBase.push('⚙️ Horómetros solo cubre hasta 92 días por rango.');
 
       // id → clasificación del catálogo, id → encargado, id → estado, y id → frente vigente al final del rango.
       const catPorId = new Map<string, string>((catalogo as any[]).map((m) => [String(m.id), String(m.clasificacion ?? '').trim()]));
@@ -180,6 +189,7 @@ export function ReporteConsolidadoCard() {
       const fichasP = (pDatos as any).fichas as Map<string, any> | undefined;
       fichasV?.forEach((v: any, k: string) => { if (v?.code) codePorId.set(String(k), String(v.code)); });
       fichasP?.forEach((v: any, k: string) => { if (v?.code && !codePorId.has(String(k))) codePorId.set(String(k), String(v.code)); });
+      (catalogo as any[]).forEach((m: any) => { if (m?.id && m?.code && !codePorId.has(String(m.id))) codePorId.set(String(m.id), String(m.code)); });
       const frenteMaqPorId = new Map<string, string>(
         vigentesAlDia((asigsFrente as any).asignaciones ?? [], hasta).map((a: any) => [String(a.machineryId), String(a.frenteNombre ?? '').trim()]),
       );
@@ -191,28 +201,80 @@ export function ReporteConsolidadoCard() {
       //    - Camiones (`esCamionDeViajes`): manda su asignación en 🚛 Viajes (`FRENTES_VIAJES`),
       //      con respaldo en `FRENTES_MAQUINARIA` si no tuviera en Viajes. Así una asignación
       //      vieja en Maquinaria nunca pisa el frente real del camión en Viajes.
-      const frentePorId = new Map<string, string>();
+      const frenteBasePorId = new Map<string, string>();
       for (const [id, nom] of frenteMaqPorId.entries()) {
-        if (nom) frentePorId.set(id, nom);
+        if (nom) frenteBasePorId.set(id, nom);
       }
       for (const [id, nom] of frenteViajesPorId.entries()) {
         if (!nom) continue;
         const code = codePorId.get(id) ?? '';
-        if (esCamionDeViajes(code) || !frentePorId.get(id)) frentePorId.set(id, nom);
+        if (esCamionDeViajes(code) || !frenteBasePorId.get(id)) frenteBasePorId.set(id, nom);
       }
+      const catFrentesList = Array.from(new Set([
+        ...(((frentesMaq as any).frentes ?? []) as any[]).map((f) => String(f?.nombre ?? '').trim()),
+        ...(((frentesVia as any).frentes ?? []) as any[]).map((f) => String(f?.nombre ?? '').trim()),
+      ].filter(Boolean)));
+      setCatalogoFrentes(catFrentesList);
+
       const nombresEmpresa = (id: string | null | undefined, deViajes: boolean): string => {
         const m = deViajes ? (vDatos as any).empresas : (pDatos as any).empresas;
         return (id && m?.get?.(id)) || 'Sin empresa';
       };
 
-      const armar = (d1: string, d2: string): FilaConsolidada[] => {
-        const porId = new Map<string, FilaConsolidada>();
-        const fila = (id: string, code: string, placa: string, empresa: string, marca?: string | null, modelo?: string | null): FilaConsolidada => {
-          const f = porId.get(id) ?? { id, code, placa, empresa, marca: marca ?? null, modelo: modelo ?? null, montos: {} };
-          if (!porId.has(id)) porId.set(id, f);
-          if (empresa && f.empresa === 'Sin empresa') f.empresa = empresa;
-          if (!f.marca && marca) f.marca = marca;
-          if (!f.modelo && modelo) f.modelo = modelo;
+      const detectarFrentesMaterial = (w1: string, w2: string) => {
+        const frentesEsc = new Set<string>();
+        const frentesTri = new Set<string>();
+        for (const v of viajesEnRango((vDatos as any).viajes, w1, w2)) {
+          const frRaw = String((v as any)?.frente_nombre ?? '').trim()
+            || ((v as any)?.machinery_id ? (frenteBasePorId.get(String((v as any).machinery_id)) ?? '') : '');
+          const fk = norm(frRaw);
+          if (!fk) continue;
+          if (clasificarMaterialViaje(v as any) === 'triturado') frentesTri.add(fk);
+          else frentesEsc.add(fk);
+        }
+        const puroTriturado = new Set<string>(Array.from(frentesTri).filter((k) => !frentesEsc.has(k)));
+        return { frentesEsc, frentesTri, puroTriturado };
+      };
+
+      const aplicarModoMaterial = (modoMat: TipoMaterialConsolidado) => {
+        const nuevosAvisos = [...avisosBase];
+        const infoActual = detectarFrentesMaterial(desde, hasta);
+        const infoAnterior = detectarFrentesMaterial(antDesde, antHasta);
+
+        const frentePorId = new Map<string, string>();
+        for (const [id, nom] of frenteMaqPorId.entries()) {
+          if (nom) frentePorId.set(id, nom);
+        }
+        for (const [id, nom] of frenteViajesPorId.entries()) {
+          if (!nom) continue;
+          const code = codePorId.get(id) ?? '';
+          if (esCamionDeViajes(code) || !frentePorId.get(id)) frentePorId.set(id, nom);
+        }
+        if (modoMat === 'escombros') {
+          for (const [id, nom] of Array.from(frentePorId.entries())) {
+            const fk = norm(nom);
+            if (fk && infoActual.puroTriturado.has(fk) && esCamionDeViajes(codePorId.get(id) ?? '')) {
+              frentePorId.delete(id);
+            }
+          }
+        } else if (modoMat === 'triturado') {
+          for (const [id, nom] of Array.from(frentePorId.entries())) {
+            const fk = norm(nom);
+            if (fk && !infoActual.frentesTri.has(fk) && esCamionDeViajes(codePorId.get(id) ?? '')) {
+              frentePorId.delete(id);
+            }
+          }
+        }
+
+        let puroTrituradoActivo = infoActual.puroTriturado;
+        const armar = (d1: string, d2: string): FilaConsolidada[] => {
+          const porId = new Map<string, FilaConsolidada>();
+          const fila = (id: string, code: string, placa: string, empresa: string, marca?: string | null, modelo?: string | null): FilaConsolidada => {
+            const f = porId.get(id) ?? { id, code, placa, empresa, marca: marca ?? null, modelo: modelo ?? null, montos: {} };
+            if (!porId.has(id)) porId.set(id, f);
+            if (empresa && f.empresa === 'Sin empresa') f.empresa = empresa;
+            if (!f.marca && marca) f.marca = marca;
+            if (!f.modelo && modelo) f.modelo = modelo;
           return f;
         };
         const suma = (f: FilaConsolidada, k: FuenteKey, v: number, cant?: number) => {
@@ -351,7 +413,7 @@ export function ReporteConsolidadoCard() {
 
         // 🚛 Viajes (un solo grupo por empresa con semanaDe fija, como la tarjeta del módulo)
         const grupos = calcularPagoViajes({
-          viajes: viajesEnRango((vDatos as any).viajes, d1, d2),
+          viajes: viajesEnRango((vDatos as any).viajes, d1, d2).filter((v: any) => pasaFiltroMaterialViaje(v, modoMat)),
           modos: indexarModos((vDatos as any).modos),
           tarifas: (vDatos as any).tarifas,
           marcas: indexarMarcas((vDatos as any).marcas),
@@ -379,7 +441,11 @@ export function ReporteConsolidadoCard() {
           }
         });
         // ⚖️ Peso (todos los camiones; el solape con viajes lo marca el papel)
-        const lineasPeso = calcularPagoPeso({ viajes: viajesPesoEnRango((pDatos as any).viajes, d1, d2), tarifas: (pDatos as any).tarifas, marcas: indexarMarcasPeso((pDatos as any).marcas) });
+        const lineasPeso = calcularPagoPeso({
+          viajes: viajesPesoEnRango((pDatos as any).viajes, d1, d2).filter((v: any) => pasaFiltroMaterialViaje(v, modoMat)),
+          tarifas: (pDatos as any).tarifas,
+          marcas: indexarMarcasPeso((pDatos as any).marcas),
+        });
         const pesoPagadosIds = new Set<string>();
         for (const r of renglonesPorCamionPeso(lineasPeso, (pDatos as any).fichas, (pDatos as any).empresas)) {
           if (!r.monto) continue;
@@ -508,14 +574,31 @@ export function ReporteConsolidadoCard() {
               .filter(([k]) => Boolean(k && k.trim()))
               .sort((a, b) => ((b[1].pesoKg ?? 0) - (a[1].pesoKg ?? 0)) || ((b[1].viajesCant ?? 0) - (a[1].viajesCant ?? 0)))[0]?.[0] ?? null
             : null;
+          const cat = catPorId.get(f.id) || null;
+          const frFinal = frentePorId.get(f.id) || frenteAcarreoPrincipal || null;
+          const frRawBase = frenteBasePorId.get(f.id) || frFinal || '';
+          const tieneAcarreoFila = (f.montos.viajes ?? 0) !== 0 || (f.montos.peso ?? 0) !== 0
+            || (f.cant?.viajes ?? 0) !== 0 || (f.cant?.peso ?? 0) !== 0
+            || (f.acarreoPorFrente != null && Object.keys(f.acarreoPorFrente).length > 0);
+          let materialConsolidado: FilaConsolidada['materialConsolidado'] = null;
+          if (modoMat === 'triturado') {
+            materialConsolidado = (tieneAcarreoFila || esCategoriaTriturado(cat) || (frRawBase !== '' && puroTrituradoActivo.has(norm(frRawBase))))
+              ? 'triturado'
+              : 'escombros';
+          } else if (modoMat === 'escombros') {
+            materialConsolidado = (!tieneAcarreoFila && (esCategoriaTriturado(cat) || (frRawBase !== '' && puroTrituradoActivo.has(norm(frRawBase)))))
+              ? 'triturado'
+              : 'escombros';
+          }
           return {
             ...f,
             categoria: catPorId.get(f.id) || null,
             frente: frentePorId.get(f.id) || frenteAcarreoPrincipal || null,
             encargado: encargadoPorId.get(f.id) || fichasV?.get(f.id)?.encargado || fichasP?.get(f.id)?.encargado || null,
             estado: estadoPorId.get(f.id) || 'Operativa',
+            ...(materialConsolidado ? { materialConsolidado } : {}),
           };
-        });
+        }).filter((f) => pasaFiltroMaterialFila(f, modoMat));
       };
 
       const filasNuevas = armar(desde, hasta);
@@ -532,11 +615,12 @@ export function ReporteConsolidadoCard() {
         nuevosAvisos.push(`🚛💲 ${sinTarifaAcarreo.length} camión(es) con viajes/peso SIN TARIFA activa (salen en $0 con sus toneladas/viajes): ${nombres}${sinTarifaAcarreo.length > 8 ? '…' : ''}. Configura su tarifa en Viajes → Pago por Peso o Pago por Viajes y vuelve a calcular.`);
       }
       setFilas(filasNuevas);
+      puroTrituradoActivo = infoAnterior.puroTriturado;
       setFilasAnt(armar(antDesde, antHasta));
+      puroTrituradoActivo = infoActual.puroTriturado;
       // 🕐 Lo elegido «por jornada» solo vale para camiones CON PESO de este rango:
       //    los que ya no están se sueltan (no se cuentan en el nombre del archivo).
       const conPesoIds = new Set(camionesConPeso(filasNuevas).map((f) => f.id));
-      setOp((p) => ({ ...p, camionesPorJornada: (p.camionesPorJornada ?? []).filter((id) => conPesoIds.has(id)) }));
       // ⚖️ Los viajes del rango (frente congelado + peso de romana) para el costo
       //    por tonelada: TODOS los viajes, con o sin tarifa — misma regla del
       //    informe operativo (el que no se pesó cuenta y suma 0 t).
@@ -544,8 +628,43 @@ export function ReporteConsolidadoCard() {
         String(v?.frente_nombre ?? '').trim()
         || (v?.machinery_id ? frentePorId.get(String(v.machinery_id)) : '')
         || null;
+      const viajesTonFiltrados = viajesEnRango((vDatos as any).viajes, desde, hasta)
+        .filter((v: any) => pasaFiltroMaterialViaje(v, modoMat))
+        .map((v: any) => ({
+          frente_nombre: frenteDeViaje(v),
+          peso_neto_kg: v.peso_neto_kg ?? null,
+          code: v.machine_code ?? null,
+          placa: v.placa_snap ?? null,
+          material_nombre: v.material_nombre ?? null,
+          tipo_viaje_nombre: v.tipo_viaje_nombre ?? null,
+        }));
       setViajesTon(viajesEnRango((vDatos as any).viajes, desde, hasta)
-        .map((v: any) => ({ frente_nombre: frenteDeViaje(v), peso_neto_kg: v.peso_neto_kg ?? null, code: v.machine_code ?? null, placa: v.placa_snap ?? null })));
+        .filter((v: any) => pasaFiltroMaterialViaje(v, modoMat))
+        .map((v: any) => ({
+          frente_nombre: frenteDeViaje(v),
+          peso_neto_kg: v.peso_neto_kg ?? null,
+          code: v.machine_code ?? null,
+          placa: v.placa_snap ?? null,
+          material_nombre: v.material_nombre ?? null,
+          tipo_viaje_nombre: v.tipo_viaje_nombre ?? null,
+        })));
+      const idxPodar = indiceFrentesConsolidado(filasNuevas, viajesTonFiltrados, { catalogoFrentes: catFrentesList, tipoMaterial: modoMat });
+      const frentesDisponiblesClaves = new Set<string>();
+      for (const f of filasNuevas) {
+        frentesDisponiblesClaves.add(idxPodar.clave(frenteDe(f)));
+        for (const fn of Object.keys(f.acarreoPorFrente ?? {})) {
+          frentesDisponiblesClaves.add(idxPodar.clave(fn || 'Sin frente'));
+        }
+      }
+      for (const v of viajesTonFiltrados) {
+        frentesDisponiblesClaves.add(idxPodar.clave(String(v.frente_nombre ?? '').trim() || 'Sin frente'));
+      }
+      setOp((p) => ({
+        ...p,
+        tipoMaterial: modoMat,
+        camionesPorJornada: (p.camionesPorJornada ?? []).filter((id) => conPesoIds.has(id)),
+        soloFrentes: (p.soloFrentes ?? []).filter((fr) => frentesDisponiblesClaves.has(idxPodar.clave(fr))),
+      }));
       // 📅 EL DÍA POR DÍA (21-oct-2026, a pedido: «una tabla operativa diaria
       //    con un desglose del estilo del de viajes de camiones, y la gráfica»):
       //    se corre LA MISMA `armar` con el rango de UN SOLO día — ni una
@@ -593,7 +712,13 @@ export function ReporteConsolidadoCard() {
               };
             }),
             viajes: viajesEnRango((vDatos as any).viajes, dd, dd)
-              .map((v: any) => ({ frente_nombre: frenteDeViaje(v), peso_neto_kg: v.peso_neto_kg ?? null })),
+              .filter((v: any) => pasaFiltroMaterialViaje(v, modoMat))
+              .map((v: any) => ({
+                frente_nombre: frenteDeViaje(v),
+                peso_neto_kg: v.peso_neto_kg ?? null,
+                material_nombre: v.material_nombre ?? null,
+                tipo_viaje_nombre: v.tipo_viaje_nombre ?? null,
+              })),
           });
         }
         if (!(dias <= MAX_DIAS_GRAFICO_CONSOLIDADO)) {
@@ -607,12 +732,12 @@ export function ReporteConsolidadoCard() {
         desgloseJornadaRef.current = new Map();
       }
       setPorDia(porDiaNuevo);
-      setCatalogoFrentes(Array.from(new Set([
-        ...(((frentesMaq as any).frentes ?? []) as any[]).map((f) => String(f?.nombre ?? '').trim()),
-        ...(((frentesVia as any).frentes ?? []) as any[]).map((f) => String(f?.nombre ?? '').trim()),
-      ].filter(Boolean))));
-      setRangoCalculado({ desde, hasta });
       setAvisos(nuevosAvisos);
+      };
+
+      rearmarMaterialRef.current = aplicarModoMaterial;
+      aplicarModoMaterial(op.tipoMaterial ?? 'escombros');
+      setRangoCalculado({ desde, hasta });
       setEdicion((e) => edicionAlCambiarDeDia(e)); // los valores a mano no viajan a otro rango
     } catch (e: any) {
       toast.error(`No se pudo calcular: ${String(e?.message ?? e)}`);
@@ -727,13 +852,18 @@ export function ReporteConsolidadoCard() {
       }
 
       const rng = dateRangeLabel(d1, d2);
+      const sufMatExcel = (op.tipoMaterial ?? 'escombros') === 'triturado'
+        ? ' (solo triturado)'
+        : op.tipoMaterial === 'ambos'
+          ? ' (escombros y triturado)'
+          : '';
       const ok = await exportControlMaquinariaExcel({
         titulo: 'Consolidado de maquinaria (horómetro + jornada)',
         rangoLabel: rng,
-        corteLabel: `CONSOLIDADO ${rng}${op.rellenoAutomaticoDia ? ' (con relleno jornada)' : ''}`,
+        corteLabel: `CONSOLIDADO ${rng}${op.rellenoAutomaticoDia ? ' (con relleno jornada)' : ''}${sufMatExcel}`,
         filas: rows,
         fechas,
-        nombreArchivo: `Consolidado Maquinaria ${rng}${op.rellenoAutomaticoDia ? ' con relleno jornada' : ''}`,
+        nombreArchivo: `Consolidado Maquinaria ${rng}${op.rellenoAutomaticoDia ? ' con relleno jornada' : ''}${sufMatExcel}`,
         detalleHorometros,
       });
       if (!ok) toast.error('La exportación a Excel está disponible en la versión web.');
@@ -750,7 +880,8 @@ export function ReporteConsolidadoCard() {
     try {
       const filtrado = (op.soloMaquinas ?? []).length > 0 || (op.soloEmpresas ?? []).length > 0
         || (op.soloCategorias ?? []).length > 0 || (op.soloFrentes ?? []).length > 0
-        || (op.soloEncargados ?? []).length > 0 || (op.soloEstados ?? []).length > 0;
+        || (op.soloEncargados ?? []).length > 0 || (op.soloEstados ?? []).length > 0
+        || (op.tipoMaterial ?? 'escombros') === 'triturado';
       const tituloFinal = op.sinTitulo
         ? ''
         : (op.tituloDoc?.trim() || (op.sinPagos ? 'Reporte de horas trabajadas de maquinaria' : 'Reporte consolidado de pagos'));
@@ -903,6 +1034,36 @@ export function ReporteConsolidadoCard() {
         </TouchableOpacity>
       </View>
       {avisos.map((a, i) => <Text key={`av-${i}`} style={{ color: '#92400E', fontSize: 11 }}>{a}</Text>)}
+
+      {/* 🧱🪨 14-dic-2026, a pedido: nace trayendo directamente SOLO Escombros para no ligar
+          con frentes de material triturado (ej. Castromán / TFI), con opción de cambiar a
+          Solo Triturado o Ambos en un toque. */}
+      <View>
+        <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>
+          🧱🪨 MATERIAL / CATEGORÍA DE OPERACIÓN (nace en Solo Escombros)
+        </Text>
+        <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginTop: 4 }}>
+          {MATERIALES_CONSOLIDADO_ORDEN.map((mKey) => {
+            const meta = MATERIALES_CONSOLIDADO_META[mKey];
+            const activo = (op.tipoMaterial ?? 'escombros') === mKey;
+            return (
+              <Pastilla
+                key={`mat-${mKey}`}
+                on={activo}
+                label={`${meta.icon} ${meta.label}`}
+                onPress={() => cambiarTipoMaterial(mKey)}
+              />
+            );
+          })}
+        </View>
+        <Text style={{ color: colors.muted, fontSize: 10.5, marginTop: 2 }}>
+          {(op.tipoMaterial ?? 'escombros') === 'escombros'
+            ? '🧱 Trayendo directamente solo Escombros (excluye viajes y frentes puros de material triturado como Castromán).'
+            : op.tipoMaterial === 'triturado'
+              ? '🪨 Trayendo solo Material Triturado (sin ligar con escombros).'
+              : '🧱+🪨 Trayendo Escombros y Material Triturado juntos.'}
+        </Text>
+      </View>
 
       {/* Fuentes: 3 posiciones */}
       <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>QUÉ FUENTES ENTRAN (toca para rotar: suma → sin sumar → oculta)</Text>

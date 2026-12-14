@@ -132,6 +132,10 @@ export type ViajePago = {
   /** 🧑‍🔧 Foto del responsable al registrar (23-nov-2026). Solo filtra el papel. */
   responsable_id?: string | null;
   responsable_nombre?: string | null;
+  /** 🪨 Material, sentido y operación congelados al registrar (16-nov-2026). Solo filtran el papel. */
+  sentido?: string | null;
+  material_nombre?: string | null;
+  proyecto_operacion?: string | null;
 };
 
 /** El tipo de viaje de una fila, limpio. null = viaje normal (por zona). */
