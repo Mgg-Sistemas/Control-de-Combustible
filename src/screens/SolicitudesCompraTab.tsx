@@ -19,7 +19,7 @@ import { useTable } from '../hooks/useTable';
 import { norm, onlyDecimal } from '../lib/text';
 import { leerNumero } from '../lib/numeros';
 import { limpiarBoilerplateNotaSolicitud } from '../lib/solicitudJustificacion';
-import { InventoryRequirement, RequirementLine, Company, Supplier, Machinery, Vehicle, Employee } from '../types/database';
+import { InventoryRequirement, RequirementLine, Company, Supplier, Machinery, Vehicle, Employee, Cuenta } from '../types/database';
 import { useBcvRate, bsFromUsd, usdFromBs, fmtBs } from '../lib/bcv';
 import { pickAndUploadRequirementFile, captureAndUploadPhoto } from '../lib/photo';
 import { exportPdf, urlToDataUri } from '../lib/pdf';
@@ -36,6 +36,7 @@ import {
 import { machineLabel, machineMatches } from '../lib/machineLabel';
 import {
   calcularEstadoRequerimiento,
+  indexarSincronizacionCxpPorRequerimiento,
   obtenerConfigAprobacionMonto,
   guardarConfigAprobacionMonto,
   calcularConteoEmpresasReq,
@@ -317,6 +318,11 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
 
   const { data: suppliers } = useTable<Supplier>('suppliers', { orderBy: 'name' });
   const { data: companies } = useTable<Company>('companies', { orderBy: 'name' });
+  const { data: cuentasData } = useTable<Cuenta>('cuentas');
+  const syncCxpPorReqId = useMemo(
+    () => indexarSincronizacionCxpPorRequerimiento(allReqs, cuentasData),
+    [allReqs, cuentasData],
+  );
   const { data: machines } = useTable<Machinery>('machinery', { orderBy: 'code' });
   const { data: vehicles } = useTable<Vehicle>('vehicles', { orderBy: 'plate' });
   const { data: employees } = useTable<Pick<Employee, 'id' | 'department' | 'grupo'>>('employees', {
@@ -591,15 +597,16 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
     });
   }, [solicitudesPorEmpresa, query, companies]);
 
-  // 3. Evaluación dinámica de estados sincronizada con Requerimientos
+  // 3. Evaluación dinámica de estados sincronizada con Requerimientos y Por Pagar
   const solicitudesConEstado = useMemo(() => {
     return solicitudesBuscadas.map((r) => {
       const provGeneral = suppliers.find((s) => s.id === r.supplier_id);
-      const est = calcularEstadoRequerimiento(r, rate, provGeneral, configAprobacion);
+      const syncCxp = syncCxpPorReqId.get(r.id) ?? null;
+      const est = calcularEstadoRequerimiento(r, rate, provGeneral, configAprobacion, syncCxp?.estaPagadaEnCxp ?? null, syncCxp);
       const yaConvertido = estaSolicitudConvertidaEnRequerimiento(r);
       return { req: r, est, provGeneral, yaConvertido };
     });
-  }, [solicitudesBuscadas, suppliers, rate, configAprobacion]);
+  }, [solicitudesBuscadas, suppliers, rate, configAprobacion, syncCxpPorReqId]);
 
   // Contadores reactivos precisos (separando Solicitudes sin convertir vs ya convertidas en Requerimiento)
   const countTodos = solicitudesConEstado.length;
@@ -741,7 +748,8 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
   const itemsVistaSolicitudes = useMemo<OrdenVistaItem<InventoryRequirement>[]>(() => {
     return solicitudesVisibles.map((r) => {
       const provGeneral = suppliers.find((s) => s.id === r.supplier_id);
-      const est = calcularEstadoRequerimiento(r, rate, provGeneral, configAprobacion);
+      const syncCxp = syncCxpPorReqId.get(r.id) ?? null;
+      const est = calcularEstadoRequerimiento(r, rate, provGeneral, configAprobacion, syncCxp?.estaPagadaEnCxp ?? null, syncCxp);
       const yaConvertida = estaSolicitudConvertidaEnRequerimiento(r);
       const empInfo = resolverEmpresaRequerimiento(r, companies);
       const maqTexto = extraerDestinoDeRequerimiento(r, machines, null) || null;
@@ -1981,7 +1989,8 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
       ) : (() => {
         const renderTarjetaSolicitud = (r: InventoryRequirement, forzarExpandida = false) => {
           const provGeneral = suppliers.find((s) => s.id === r.supplier_id);
-          const est = calcularEstadoRequerimiento(r, rate, provGeneral, configAprobacion);
+          const syncCxp = syncCxpPorReqId.get(r.id) ?? null;
+          const est = calcularEstadoRequerimiento(r, rate, provGeneral, configAprobacion, syncCxp?.estaPagadaEnCxp ?? null, syncCxp);
           const yaConvertida = estaSolicitudConvertidaEnRequerimiento(r);
           const primerItem = r.items[0];
           // 📷 Foto GENERAL de la solicitud (28-oct-2026): con un renglón, la de ese renglón; con

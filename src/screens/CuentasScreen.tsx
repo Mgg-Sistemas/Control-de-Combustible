@@ -43,6 +43,7 @@ import { usePermisosAprobacion } from '../lib/permisosAprobacion';
 import { useConfirm } from '../components/ConfirmProvider';
 import { useToast } from '../components/ToastProvider';
 import { useTable } from '../hooks/useTable';
+import { invalidateTableCache } from '../lib/tableCache';
 import { levelMeets } from '../lib/permissions';
 import { Cuenta, CuentaAbono, CuentaTipo, CuentaEquipoDesglose, ServicioRecord, Supplier, Company, Contacto, PurchaseOrder, InventoryRequirement, Machinery, Vehicle, RequirementLine, AuditLog } from '../types/database';
 import {
@@ -516,6 +517,16 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const { data: companies } = useTable<Company>('companies', { orderBy: 'name' });
   const { data: orders } = useTable<PurchaseOrder>('purchase_orders', { orderBy: 'created_at', ascending: false });
   const { data: requirements, refetch: refetchRequirements } = useTable<InventoryRequirement>('inventory_requirements');
+  const resolverReqIdDeCuenta = (cta: Partial<Cuenta> | null | undefined): string | null => {
+    if (!cta) return null;
+    if (cta.inventory_requirement_id) return cta.inventory_requirement_id;
+    return resolverRequerimientoVinculadoACuenta(cta, requirements, orders)?.id ?? null;
+  };
+  const invalidarCachesSyncCompras = () => {
+    invalidateTableCache('inventory_requirements');
+    invalidateTableCache('cuentas');
+    invalidateTableCache('cuenta_abonos');
+  };
   // 💱 05-nov-2026: En Por Pagar los requerimientos SIEMPRE se actualizan a la tasa del día de hoy
   //    por defecto (`usarTasaEseDiaGlobal = false`), con un botón enorme global y por tarjeta para
   //    alternar si se desea ver/usar la tasa de ese día (del requerimiento).
@@ -1739,45 +1750,52 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         patchCuenta.settled_by = session?.user?.id ?? null;
         patchCuenta.settled_at = nowISO();
       }
+      const reqIdComp = resolverReqIdDeCuenta(comprobanteDe);
+      if (reqIdComp && !comprobanteDe.inventory_requirement_id) {
+        patchCuenta.inventory_requirement_id = reqIdComp;
+      }
       const { error } = await supabase.from('cuentas').update(patchCuenta).eq('id', comprobanteDe.id);
       if (error) throw error;
 
-      // Sincronizar también con el Requerimiento asociado si existe
-      if (comprobanteDe.inventory_requirement_id) {
+      // Sincronizar también con el Requerimiento asociado si existe (solo inyecta recibo de pago
+      // cuando la cuenta efectivamente queda pagada, para no marcar Pagado un pendiente en Requerimientos).
+      const quedaPagadaComp = Boolean(compMarcarPagada || comprobanteDe.estado === 'pagada');
+      if (reqIdComp) {
         try {
           const { data: reqRows } = await supabase
             .from('inventory_requirements')
-            .select('id, observaciones')
-            .eq('id', comprobanteDe.inventory_requirement_id)
+            .select('id, status, observaciones')
+            .eq('id', reqIdComp)
             .limit(1);
           if (reqRows && reqRows[0]) {
-            const notaRecibo = anexarEventoHistorial(
-              inyectarReciboPagoEnObservaciones(reqRows[0].observaciones, {
-                url: primerArch?.url || '',
-                tipo: primerArch?.tipo || 'image',
-                nombre: primerArch?.nombre || 'Comprobante de Pago Cuentas por Pagar',
-                archivos: compArchivos,
-                fecha: compFecha || hoy,
-                referencia: compRef.trim() || comprobanteDe.documento || 'CXP-PAGADA',
-                monto: Number(comprobanteDe.monto) || null,
-                metodo: compMetodo.trim() || 'Cuentas por Pagar',
-                nota: compNota.trim() || null,
-                subidoPor: autor,
-                subidoAt: nowISO(),
-              }),
-              evComp
-            );
+            const baseObsComp = quedaPagadaComp
+              ? inyectarReciboPagoEnObservaciones(reqRows[0].observaciones, {
+                  url: primerArch?.url || '',
+                  tipo: primerArch?.tipo || 'image',
+                  nombre: primerArch?.nombre || 'Comprobante de Pago Cuentas por Pagar',
+                  archivos: compArchivos,
+                  fecha: compFecha || hoy,
+                  referencia: compRef.trim() || comprobanteDe.documento || 'CXP-PAGADA',
+                  monto: Number(comprobanteDe.monto) || null,
+                  metodo: compMetodo.trim() || 'Cuentas por Pagar',
+                  nota: compNota.trim() || null,
+                  subidoPor: autor,
+                  subidoAt: nowISO(),
+                })
+              : reqRows[0].observaciones;
+            const notaRecibo = anexarEventoHistorial(baseObsComp, evComp);
             await supabase
               .from('inventory_requirements')
               .update({ observaciones: notaRecibo })
-              .eq('id', comprobanteDe.inventory_requirement_id);
-            refetchRequirements();
+              .eq('id', reqIdComp);
           }
         } catch (eSync) {
           console.warn('Sync comprobante cxp a req error:', eSync);
         }
       }
 
+      invalidarCachesSyncCompras();
+      refetchRequirements();
       setComprobanteDe(null);
       refetch();
       toast.success(trazaComp.mensajeExito);
@@ -1820,30 +1838,36 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       });
     }
     const nuevaNota = anexarEventoHistorial(baseNotaAp, evAp);
+    const reqIdAp = resolverReqIdDeCuenta(c);
     const { error } = await supabase
       .from('cuentas')
-      .update({ nota: nuevaNota, updated_at: nowISO() })
+      .update({
+        nota: nuevaNota,
+        ...(reqIdAp && !c.inventory_requirement_id ? { inventory_requirement_id: reqIdAp } : {}),
+        updated_at: nowISO(),
+      })
       .eq('id', c.id);
     if (error) return toast.error(error.message);
 
-    if (c.inventory_requirement_id) {
+    if (reqIdAp) {
       try {
         const { data: reqRows } = await supabase
           .from('inventory_requirements')
           .select('id, observaciones')
-          .eq('id', c.inventory_requirement_id)
+          .eq('id', reqIdAp)
           .limit(1);
         if (reqRows && reqRows[0]) {
           const obsAp = anexarEventoHistorial(inyectarAprobacionCxpEnNota(reqRows[0].observaciones, infoAp), evAp);
           await supabase
             .from('inventory_requirements')
             .update({ observaciones: obsAp })
-            .eq('id', c.inventory_requirement_id);
-          refetchRequirements();
+            .eq('id', reqIdAp);
         }
       } catch { }
     }
 
+    invalidarCachesSyncCompras();
+    refetchRequirements();
     refetch();
     toast.success(
       c.situacion === 'pagada'
@@ -1896,9 +1920,14 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         });
       }
       const nuevaNota = anexarEventoHistorial(baseNotaLote, evAp);
+      const reqIdLote = resolverReqIdDeCuenta(c);
       const { data: upData, error: upErr } = await supabase
         .from('cuentas')
-        .update({ nota: nuevaNota, updated_at: nowISO() })
+        .update({
+          nota: nuevaNota,
+          ...(reqIdLote && !c.inventory_requirement_id ? { inventory_requirement_id: reqIdLote } : {}),
+          updated_at: nowISO(),
+        })
         .eq('id', c.id)
         .select('id');
       if (upErr || !upData || upData.length === 0) {
@@ -1906,25 +1935,26 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         continue;
       }
       aprobadasOk += 1;
-      if (c.inventory_requirement_id) {
+      if (reqIdLote) {
         try {
           const { data: reqRows } = await supabase
             .from('inventory_requirements')
             .select('id, observaciones')
-            .eq('id', c.inventory_requirement_id)
+            .eq('id', reqIdLote)
             .limit(1);
           if (reqRows && reqRows[0]) {
             const obsAp = anexarEventoHistorial(inyectarAprobacionCxpEnNota(reqRows[0].observaciones, infoAp), evAp);
             await supabase
               .from('inventory_requirements')
               .update({ observaciones: obsAp })
-              .eq('id', c.inventory_requirement_id);
+              .eq('id', reqIdLote);
           }
         } catch { }
       }
     }
     if (aprobadasOk > 0) {
       setMarcadas(new Set());
+      invalidarCachesSyncCompras();
       refetchRequirements();
       refetch();
       toast.success(`✅ ${aprobadasOk} cuenta(s) autorizada(s) por ${aprobadorNombre}.`);
@@ -2559,20 +2589,26 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         subidoAt: ahoraPago,
       });
     const notaConPag = anexarEventoHistorial(notaConRecibo, evPag);
+    const reqIdPag = resolverReqIdDeCuenta(c);
     const { error } = await supabase.from('cuentas')
-      .update({ estado: 'pagada', settled_by: session?.user?.id ?? null, settled_at: ahoraPago, nota: notaConPag, updated_at: ahoraPago })
+      .update({
+        estado: 'pagada',
+        settled_by: session?.user?.id ?? null,
+        settled_at: ahoraPago,
+        nota: notaConPag,
+        ...(reqIdPag && !c.inventory_requirement_id ? { inventory_requirement_id: reqIdPag } : {}),
+        updated_at: ahoraPago,
+      })
       .eq('id', c.id);
     if (error) return toast.error(error.message);
 
     // Sincronización automática con el requerimiento de compras si nació de uno.
-    // ⚠️ 29-oct-2026: el requerimiento se busca por inventory_requirement_id; order_id
-    //    es el id de la ORDEN y con él la búsqueda fallaba sin avisar.
-    if (c.inventory_requirement_id) {
+    if (reqIdPag) {
       try {
         const { data: reqRows } = await supabase
           .from('inventory_requirements')
-          .select('id, observaciones')
-          .eq('id', c.inventory_requirement_id)
+          .select('id, status, observaciones')
+          .eq('id', reqIdPag)
           .limit(1);
         if (reqRows && reqRows[0]) {
           const recExist = extraerReciboPago(reqRows[0]);
@@ -2597,27 +2633,33 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
             );
           }
           obsTarget = anexarEventoHistorial(obsTarget, evPag);
+          const nextStPag =
+            reqRows[0].status === 'aprobado' || reqRows[0].status === 'pendiente'
+              ? 'esperando_recepcion'
+              : reqRows[0].status;
           await supabase
             .from('inventory_requirements')
-            .update({ observaciones: obsTarget })
-            .eq('id', c.inventory_requirement_id);
-          refetchRequirements();
+            .update({ observaciones: obsTarget, status: nextStPag })
+            .eq('id', reqIdPag);
         }
       } catch (eSync) {
         console.warn('Sync cxp a req error:', eSync);
       }
     }
 
+    invalidarCachesSyncCompras();
+    refetchRequirements();
     refetch();
     toast.success('Cuenta marcada como pagada (reflejado en Requerimientos).');
   };
 
   const anular = async (c: CuentaCalc) => {
+    const reqIdAnul = resolverReqIdDeCuenta(c);
     const ok = await confirm({
       title: 'Anular / Rechazar cuenta',
       message:
         `¿Anular la cuenta de ${c.contraparte} (${c.concepto})? Deja de sumar en los totales, pero NO se borra: queda en el historial como anulada.` +
-        (c.inventory_requirement_id ? '\n\nTambién se marcará como RECHAZADO el Requerimiento de Compra vinculado.' : ''),
+        (reqIdAnul ? '\n\nTambién se marcará como RECHAZADO el Requerimiento de Compra vinculado.' : ''),
       confirmText: 'Anular',
       danger: true,
     });
@@ -2633,14 +2675,22 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       detalle: `Proveedor: ${c.contraparte} · Monto: ${usd(Number(c.monto) || 0)}`,
     };
     const notaAnul = anexarEventoHistorial(c.nota, evAnul);
-    const { error } = await supabase.from('cuentas').update({ estado: 'anulada', nota: notaAnul, updated_at: nowISO() }).eq('id', c.id);
+    const { error } = await supabase
+      .from('cuentas')
+      .update({
+        estado: 'anulada',
+        nota: notaAnul,
+        ...(reqIdAnul && !c.inventory_requirement_id ? { inventory_requirement_id: reqIdAnul } : {}),
+        updated_at: nowISO(),
+      })
+      .eq('id', c.id);
     if (error) return toast.error(error.message);
-    if (c.inventory_requirement_id) {
+    if (reqIdAnul) {
       try {
         const { data: reqRows } = await supabase
           .from('inventory_requirements')
           .select('id, observaciones')
-          .eq('id', c.inventory_requirement_id)
+          .eq('id', reqIdAnul)
           .limit(1);
         const obsRech = anexarEventoHistorial(reqRows?.[0]?.observaciones ?? null, evAnul);
         await supabase
@@ -2652,21 +2702,23 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
             decided_at: nowISO(),
             observaciones: obsRech,
           })
-          .eq('id', c.inventory_requirement_id);
-        refetchRequirements();
+          .eq('id', reqIdAnul);
       } catch { }
     }
+    invalidarCachesSyncCompras();
+    refetchRequirements();
     refetch();
     toast.success('Cuenta anulada.');
   };
 
   const reabrir = async (c: CuentaCalc) => {
     const tieneAbonos = c.abonado > 0;
+    const reqIdReab = resolverReqIdDeCuenta(c);
     const ok = await confirm({
       title: 'Revertir pago / Volver a pendiente',
       message: `¿Devolver a PENDIENTE la cuenta de ${c.contraparte} (${c.concepto})?` +
         (tieneAbonos ? `\n\nSe eliminarán también los abonos registrados (${usd(c.abonado)}) para restaurar el saldo completo.` : '') +
-        (c.inventory_requirement_id ? '\n\nTambién se revertirá el estado de pago en el Requerimiento de Compra asociado.' : ''),
+        (reqIdReab ? '\n\nTambién se revertirá el estado de pago en el Requerimiento de Compra asociado.' : ''),
       confirmText: 'Volver a pendiente',
     });
     if (!ok) return;
@@ -2685,33 +2737,44 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     };
     const notaSinRecibo = anexarEventoHistorial(inyectarReciboPagoEnNota(c.nota, null), evReab);
     const { error } = await supabase.from('cuentas')
-      .update({ estado: 'pendiente', settled_by: null, settled_at: null, nota: notaSinRecibo, updated_at: nowISO() })
+      .update({
+        estado: 'pendiente',
+        settled_by: null,
+        settled_at: null,
+        nota: notaSinRecibo,
+        ...(reqIdReab && !c.inventory_requirement_id ? { inventory_requirement_id: reqIdReab } : {}),
+        updated_at: nowISO(),
+      })
       .eq('id', c.id);
     if (error) return toast.error(error.message);
 
-    // Sincronizar con el requerimiento si está ligado (quitar recibo de pago y devolver a aprobado si estaba en esperando_recepcion/pagado)
-    if (c.inventory_requirement_id) {
+    // Sincronizar con el requerimiento si está ligado (quitar recibo de pago y devolver a aprobado / pendiente por pago)
+    if (reqIdReab) {
       try {
         const { data: reqRows } = await supabase
           .from('inventory_requirements')
           .select('id, status, observaciones')
-          .eq('id', c.inventory_requirement_id)
+          .eq('id', reqIdReab)
           .limit(1);
         if (reqRows && reqRows[0]) {
           const rRow = reqRows[0] as any;
           const obsSinRecibo = anexarEventoHistorial(inyectarReciboPagoEnObservaciones(rRow.observaciones, null), evReab);
-          const nextStatus = rRow.status === 'esperando_recepcion' || rRow.status === 'pagado' ? 'aprobado' : rRow.status;
+          const nextStatus =
+            rRow.status === 'esperando_recepcion' || rRow.status === 'pagado' || rRow.status === 'rechazado'
+              ? 'aprobado'
+              : rRow.status;
           await supabase
             .from('inventory_requirements')
             .update({ observaciones: obsSinRecibo, status: nextStatus })
-            .eq('id', c.inventory_requirement_id);
-          refetchRequirements();
+            .eq('id', reqIdReab);
         }
       } catch (eSync) {
         console.warn('Sync reabrir cxp a req error:', eSync);
       }
     }
 
+    invalidarCachesSyncCompras();
+    refetchRequirements();
     refetchAbonos();
     refetch();
     toast.success('Pago revertido. La cuenta y el requerimiento volvieron a pendiente por pagar.');
@@ -3124,33 +3187,51 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       titulo: `Abono eliminado (${usd(Number(a.monto) || 0)})`,
       detalle: `${autorDelAb} eliminó un abono de ${usd(Number(a.monto) || 0)} USD del ${fmtFecha(a.fecha)}${a.metodo ? ` (${a.metodo})` : ''}${a.referencia ? ` · Ref: ${a.referencia}` : ''}.`,
     };
-    const notaConEvDel = anexarEventoHistorial(c.nota, evDelAb);
+    const reqIdDelAb = resolverReqIdDeCuenta(c);
+    const quedaPendienteTrasEliminar =
+      c.estado === 'pagada' || (Number(c.saldo) || 0) + (Number(a.monto) || 0) > 0.005;
+    const baseNotaDelAb = quedaPendienteTrasEliminar ? inyectarReciboPagoEnNota(c.nota, null) : c.nota;
+    const notaConEvDel = anexarEventoHistorial(baseNotaDelAb, evDelAb);
     await supabase
       .from('cuentas')
       .update({
         ...(c.estado === 'pagada' ? { estado: 'pendiente', settled_by: null, settled_at: null } : {}),
+        ...(reqIdDelAb && !c.inventory_requirement_id ? { inventory_requirement_id: reqIdDelAb } : {}),
         nota: notaConEvDel,
         updated_at: nowISO(),
       })
       .eq('id', c.id);
-    if (c.inventory_requirement_id) {
+    if (reqIdDelAb) {
       try {
         const { data: rRow } = await supabase
           .from('inventory_requirements')
-          .select('id, observaciones')
-          .eq('id', c.inventory_requirement_id)
+          .select('id, status, observaciones')
+          .eq('id', reqIdDelAb)
           .maybeSingle();
         if (rRow) {
+          const baseObsDel = quedaPendienteTrasEliminar
+            ? inyectarReciboPagoEnObservaciones((rRow as any).observaciones, null)
+            : (rRow as any).observaciones;
+          const nextStatusDel =
+            quedaPendienteTrasEliminar &&
+            ((rRow as any).status === 'esperando_recepcion' || (rRow as any).status === 'pagado')
+              ? 'aprobado'
+              : (rRow as any).status;
           await supabase
             .from('inventory_requirements')
-            .update({ observaciones: anexarEventoHistorial(rRow.observaciones, evDelAb) })
-            .eq('id', c.inventory_requirement_id);
+            .update({
+              observaciones: anexarEventoHistorial(baseObsDel, evDelAb),
+              status: nextStatusDel,
+            })
+            .eq('id', reqIdDelAb);
         }
       } catch { }
     }
+    invalidarCachesSyncCompras();
+    refetchRequirements();
     refetchAbonos();
     refetch();
-    toast.success('Abono eliminado.');
+    toast.success('Abono eliminado (sincronizado con Requerimientos).');
   };
 
   const firmaAutorizacionDeCuenta = (c: CuentaCalc) => {
@@ -3340,12 +3421,16 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     } catch { }
 
     // Sincronización automática con requerimiento si el abono saldó la deuda
-    if (abonoDe.inventory_requirement_id) {
+    const reqIdAb = resolverReqIdDeCuenta(abonoDe);
+    if (reqIdAb) {
       try {
+        if (!abonoDe.inventory_requirement_id) {
+          await supabase.from('cuentas').update({ inventory_requirement_id: reqIdAb }).eq('id', abonoDe.id);
+        }
         const { data: reqRows } = await supabase
           .from('inventory_requirements')
-          .select('id, observaciones')
-          .eq('id', abonoDe.inventory_requirement_id)
+          .select('id, status, observaciones')
+          .eq('id', reqIdAb)
           .limit(1);
         if (reqRows && reqRows[0]) {
           let obsTarget = reqRows[0].observaciones;
@@ -3366,17 +3451,23 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
             );
           }
           obsTarget = anexarEventoHistorial(obsTarget, evAbono);
+          const nextStAb =
+            importe >= abonoDe.saldo &&
+            (reqRows[0].status === 'aprobado' || reqRows[0].status === 'pendiente')
+              ? 'esperando_recepcion'
+              : reqRows[0].status;
           await supabase
             .from('inventory_requirements')
-            .update({ observaciones: obsTarget })
-            .eq('id', abonoDe.inventory_requirement_id);
-          refetchRequirements();
+            .update({ observaciones: obsTarget, status: nextStAb })
+            .eq('id', reqIdAb);
         }
       } catch (eSync) {
         console.warn('Sync cxp abono a req error:', eSync);
       }
     }
 
+    invalidarCachesSyncCompras();
+    refetchRequirements();
     setAbonoDe(null);
     refetchAbonos(); refetch();
     toast.success(importe >= abonoDe.saldo ? 'Abono registrado. La cuenta quedó saldada.' : 'Abono registrado.');

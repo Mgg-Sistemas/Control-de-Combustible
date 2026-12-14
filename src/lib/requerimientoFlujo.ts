@@ -5,7 +5,122 @@
 //    - "esperando proveedor" si falta proveedor en la orden/ítems.
 //    - "esperando pago" si ya tiene cotización y proveedor para montos <= $1,000 USD.
 //    - "esperando aprobación del gerente general" si supera los $1,000 USD (filtro de seguridad).
-import type { InventoryRequirement, RequirementLine, Supplier } from '../types/database';
+import type { Cuenta, InventoryRequirement, PurchaseOrder, RequirementLine, Supplier } from '../types/database';
+
+export interface SincronizacionCuentaPorPagar {
+  /** ¿Existe al menos una cuenta por pagar activa (no anulada) vinculada al requerimiento? */
+  tieneCuentaActiva: boolean;
+  /** Estado real en Por Pagar: true = pagada, false = pendiente por pagar. */
+  estaPagadaEnCxp: boolean;
+  /** true si existen cuentas vinculadas pero todas están anuladas. */
+  cuentaAnulada?: boolean;
+  /** Cuenta principal vinculada (prefiere activa pendiente, luego pagada). */
+  cuentaPrincipalId?: string | null;
+  /** Aprobación gerencial leída desde la nota de la cuenta en Por Pagar (`[APROBADO_CXP: ...]`). */
+  aprobacionCxp?: { estado: 'aprobado' | 'pendiente'; aprobadoPor?: string | null } | null;
+}
+
+function normalizarCodigoReqSync(code?: string | null): string | null {
+  if (!code) return null;
+  const m = String(code).trim().match(/^REQ-0*(\d+)$/i);
+  return m ? `REQ-${parseInt(m[1], 10)}` : String(code).trim().toUpperCase();
+}
+
+/**
+ * Cruza en memoria todos los requerimientos contra las cuentas de `💸 Por Pagar`
+ * (por `inventory_requirement_id`, `order_id` o código `REQ-####` en documento/concepto/nota)
+ * para que `📝 Requerimiento` y `📥 Solicitudes` reflejen siempre en tiempo real el estado
+ * verdadero de `Por Pagar` (evitando desincronizaciones como REQ-0385).
+ */
+export function indexarSincronizacionCxpPorRequerimiento(
+  reqs: readonly Partial<InventoryRequirement>[] | null | undefined,
+  cuentas: readonly Partial<Cuenta>[] | null | undefined,
+  orders?: readonly Partial<PurchaseOrder>[] | null,
+): Map<string, SincronizacionCuentaPorPagar> {
+  const resultado = new Map<string, SincronizacionCuentaPorPagar>();
+  if (!Array.isArray(reqs) || !reqs.length || !Array.isArray(cuentas) || !cuentas.length) {
+    return resultado;
+  }
+
+  const reqPorId = new Map<string, Partial<InventoryRequirement>>();
+  const reqIdPorCodigo = new Map<string, string>();
+  for (const r of reqs) {
+    if (!r?.id) continue;
+    reqPorId.set(r.id, r);
+    const codNorm = normalizarCodigoReqSync(r.code);
+    if (codNorm && !reqIdPorCodigo.has(codNorm)) {
+      reqIdPorCodigo.set(codNorm, r.id);
+    }
+  }
+
+  const reqIdPorOrderId = new Map<string, string>();
+  for (const o of orders ?? []) {
+    if (o?.id && o.inventory_requirement_id && reqPorId.has(o.inventory_requirement_id)) {
+      reqIdPorOrderId.set(o.id, o.inventory_requirement_id);
+    }
+  }
+
+  const cuentasPorReq = new Map<string, Partial<Cuenta>[]>();
+  for (const c of cuentas) {
+    if (!c || (c.tipo && c.tipo !== 'por_pagar')) continue;
+    let targetReqId: string | null = null;
+    if (c.inventory_requirement_id && reqPorId.has(c.inventory_requirement_id)) {
+      targetReqId = c.inventory_requirement_id;
+    } else if (c.order_id && reqPorId.has(c.order_id)) {
+      targetReqId = c.order_id;
+    } else if (c.order_id && reqIdPorOrderId.has(c.order_id)) {
+      targetReqId = reqIdPorOrderId.get(c.order_id) ?? null;
+    } else {
+      const hay = `${c.documento || ''} ${c.concepto || ''} ${c.nota || ''}`;
+      const m = hay.match(/\b(REQ-\d+)\b/i);
+      if (m) {
+        const codNorm = normalizarCodigoReqSync(m[1]);
+        if (codNorm && reqIdPorCodigo.has(codNorm)) {
+          targetReqId = reqIdPorCodigo.get(codNorm) ?? null;
+        }
+      }
+    }
+    if (!targetReqId) continue;
+    const arr = cuentasPorReq.get(targetReqId) ?? [];
+    arr.push(c);
+    cuentasPorReq.set(targetReqId, arr);
+  }
+
+  for (const [reqId, lista] of cuentasPorReq.entries()) {
+    const activas = lista.filter((c) => c.estado !== 'anulada');
+    if (activas.length === 0) {
+      resultado.set(reqId, {
+        tieneCuentaActiva: false,
+        estaPagadaEnCxp: false,
+        cuentaAnulada: true,
+        cuentaPrincipalId: lista[0]?.id ?? null,
+        aprobacionCxp: null,
+      });
+      continue;
+    }
+    const pendientePrincipal = activas.find((c) => c.estado !== 'pagada');
+    const cuentaPrincipal = pendientePrincipal ?? activas[0];
+    const estaPagadaEnCxp = activas.every((c) => c.estado === 'pagada');
+    let aprobacionCxp: { estado: 'aprobado' | 'pendiente'; aprobadoPor?: string | null } | null = null;
+    for (const c of activas) {
+      const ap = extraerAprobacionCxpReq(c.nota);
+      if (ap?.estado === 'aprobado') {
+        aprobacionCxp = ap;
+        break;
+      }
+      if (ap && !aprobacionCxp) aprobacionCxp = ap;
+    }
+    resultado.set(reqId, {
+      tieneCuentaActiva: true,
+      estaPagadaEnCxp,
+      cuentaAnulada: false,
+      cuentaPrincipalId: cuentaPrincipal?.id ?? null,
+      aprobacionCxp,
+    });
+  }
+
+  return resultado;
+}
 
 export function tieneReciboPagoReq(r?: Partial<InventoryRequirement> | null): boolean {
   if (!r) return false;
@@ -894,7 +1009,8 @@ export function calcularEstadoRequerimiento(
   rateBcv?: number | null,
   proveedorGeneral?: Supplier | null,
   configOverride?: ReglaAprobacionMonto | null,
-  estaPagadoOverride?: boolean | null
+  estaPagadoOverride?: boolean | null,
+  syncCxp?: SincronizacionCuentaPorPagar | null
 ): InfoEstadoRequerimiento {
   const totalUSD = calcularTotalReqUsd(r.items || [], rateBcv, r.iva_alicuota);
 
@@ -1010,13 +1126,19 @@ export function calcularEstadoRequerimiento(
     };
   }
 
-  // 2. Analizar si ya cuenta con recibo / comprobante de pago bancario o fue marcado como pagado en Cuentas por Pagar
-  const tienePagoRegistrado =
-    tieneReciboPagoReq(r) ||
-    estaPagadoOverride === true ||
-    (r as any).pagado === true ||
-    (r.status as string) === 'pagado' ||
-    (r.status as string) === 'esperando_recepcion';
+  // 2. Analizar si ya cuenta con recibo / comprobante de pago bancario o fue marcado como pagado en Cuentas por Pagar.
+  //    ⭐ Si existe una Cuenta por Pagar activa vinculada (`syncCxp.tieneCuentaActiva`), el estado real
+  //       de esa cuenta en 💸 Por Pagar manda sobre etiquetas viejas `[RECIBO PAGO:...]` o `esperando_recepcion`:
+  //       cuando en Por Pagar se revierte a Pendiente (ej. REQ-0385), Requerimientos refleja al instante Pendiente por Pago.
+  const tienePagoRegistrado = syncCxp?.tieneCuentaActiva
+    ? syncCxp.estaPagadaEnCxp
+    : (
+        tieneReciboPagoReq(r) ||
+        estaPagadoOverride === true ||
+        (r as any).pagado === true ||
+        (r.status as string) === 'pagado' ||
+        (r.status as string) === 'esperando_recepcion'
+      );
 
   // 3. Analizar proveedores y cotizaciones de los renglones
   const provNombresSet = new Set<string>();
@@ -1077,7 +1199,14 @@ export function calcularEstadoRequerimiento(
   const aplicaEmpresa = !cfg?.empresaId || r.company_id === cfg.empresaId || r.empresa_pagadora_id === cfg.empresaId;
   const reglaActiva = cfg?.activo !== false;
   const superaLimiteGG = aplicaEmpresa && reglaActiva && (exigirTodos ? totalUSD >= 0 : totalUSD > limiteUSD);
-  const apCxp = extraerAprobacionCxpReq(r.observaciones);
+  const apReq = extraerAprobacionCxpReq(r.observaciones);
+  const apCta = syncCxp?.aprobacionCxp ?? null;
+  const apCxp =
+    apCta?.estado === 'aprobado'
+      ? apCta
+      : apReq?.estado === 'aprobado'
+        ? apReq
+        : apCta || apReq || null;
   const yaAprobadoGG = Boolean(
     apCxp?.estado === 'aprobado' ||
     (r.gerente_aprobado && apCxp?.estado !== 'pendiente') ||
@@ -1091,8 +1220,14 @@ export function calcularEstadoRequerimiento(
     : 'Gerente General';
   const sufijoCondicion = exigirTodos ? '' : ` (> $${textoMonto} USD)`;
 
-  // 5. Si ya fue enviado a 💸 Por Pagar (`r.status === 'aprobado'`)
-  if (r.status === 'aprobado') {
+  // 5. Si ya fue enviado a 💸 Por Pagar (`r.status === 'aprobado'`, o tiene cuenta activa pendiente en Por Pagar)
+  const estaEnPorPagar =
+    r.status === 'aprobado' ||
+    (Boolean(syncCxp?.tieneCuentaActiva) &&
+      ((r.status as string) === 'esperando_recepcion' ||
+        (r.status as string) === 'pagado' ||
+        r.status === 'pendiente'));
+  if (estaEnPorPagar) {
     if (superaLimiteGG && !yaAprobadoGG) {
       return {
         codigo: 'esperando_aprobacion_gg',

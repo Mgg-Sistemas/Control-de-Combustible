@@ -121,6 +121,7 @@ import {
 } from '../lib/comprasVista';
 import {
   calcularEstadoRequerimiento,
+  indexarSincronizacionCxpPorRequerimiento,
   calcularTotalReqUsd,
   LIMITE_MONTO_GERENTE_GENERAL_USD,
   obtenerProveedorDeLinea,
@@ -260,12 +261,12 @@ type ReqRow = {
   orig?: RequirementLine | null; // Línea original al editar para no perder metadatos (received, equipo, etc.)
 };
 const REQ_STATUS: Record<string, { label: string; color: string; short: string }> = {
-  pendiente: { label: '⏳ Pendiente', color: '#D97706', short: 'Pendiente' },
-  aprobado: { label: '✅ Aprobado', color: '#2563EB', short: 'Aprobado' },
-  esperando_recepcion: { label: '📦 Esperando Recepción', color: '#0D9488', short: 'Esperando Recepción' },
-  pagado: { label: '📦 Esperando Recepción', color: '#0D9488', short: 'Esperando Recepción' },
+  pendiente: { label: '⏳ Pendiente (Cotización)', color: '#D97706', short: 'Pendiente (Cotización)' },
+  aprobado: { label: '⏳ Pendiente por Pago', color: '#059669', short: '⏳ Pendiente por Pago' },
+  esperando_recepcion: { label: '💳 Pagado · Esperando Recepción', color: '#0D9488', short: '💳 Pagado · Esperando Recepción' },
+  pagado: { label: '💳 Pagado · Esperando Recepción', color: '#0D9488', short: '💳 Pagado · Esperando Recepción' },
   rechazado: { label: '❌ Rechazado', color: '#DC2626', short: 'Rechazado' },
-  recibido: { label: '📦 Recibido', color: '#16A34A', short: 'Recibido' },
+  recibido: { label: '📦 Recibido en Almacén', color: '#16A34A', short: 'Recibido' },
   aclaratoria_solicitada: { label: '⚠️ Aclaratoria Técnica Solicitada', color: '#EA580C', short: 'En Aclaratoria' },
 };
 function nextReqCode(codes: (string | null | undefined)[], bump = 0): string {
@@ -548,27 +549,54 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
   // Proveedores del catálogo (para asignar al requerimiento — opcional).
   const { data: suppliers } = useTable<Supplier>('suppliers', { orderBy: 'name' });
   const suppliersById = useMemo(() => new Map((suppliers || []).map((s) => [s.id, s])), [suppliers]);
-  // Cuentas por pagar sincronizadas (para detectar pagos realizados en Tesorería)
+  // Cuentas por pagar sincronizadas (para detectar pagos y reversiones en Tesorería / Por Pagar)
   const { data: cuentasData, refetch: refetchCuentas } = useTable<Cuenta>('cuentas');
+  const syncCxpPorReqId = useMemo(
+    () => indexarSincronizacionCxpPorRequerimiento(allReqs, cuentasData),
+    [allReqs, cuentasData],
+  );
+  const cuentasVinculadasDeReq = (r: Pick<InventoryRequirement, 'id' | 'code'>): Cuenta[] => {
+    const codReq = String(r.code ?? '').trim();
+    const mNum = codReq.match(/^REQ-0*(\d+)$/i);
+    const numCanon = mNum ? `REQ-${parseInt(mNum[1], 10)}` : codReq.toUpperCase();
+    return (cuentasData || []).filter((c) => {
+      if (c.tipo && c.tipo !== 'por_pagar') return false;
+      if (c.inventory_requirement_id === r.id || c.order_id === r.id) return true;
+      if (!numCanon) return false;
+      const hay = `${c.documento || ''} ${c.concepto || ''} ${c.nota || ''}`;
+      const mc = hay.match(/\bREQ-0*(\d+)\b/i);
+      return Boolean(mc && `REQ-${parseInt(mc[1], 10)}` === numCanon);
+    });
+  };
   const cuentaPorReqId = useMemo(() => {
     const m = new Map<string, Cuenta>();
+    const porIdCta = new Map<string, Cuenta>();
     (cuentasData || []).forEach((c) => {
-      if (c.inventory_requirement_id && !m.has(c.inventory_requirement_id)) {
-        m.set(c.inventory_requirement_id, c);
+      porIdCta.set(c.id, c);
+      if (c.inventory_requirement_id) {
+        const prev = m.get(c.inventory_requirement_id);
+        if (!prev || (prev.estado === 'anulada' && c.estado !== 'anulada')) {
+          m.set(c.inventory_requirement_id, c);
+        }
       }
     });
+    for (const [reqId, sync] of syncCxpPorReqId.entries()) {
+      if (sync.cuentaPrincipalId) {
+        const cta = porIdCta.get(sync.cuentaPrincipalId);
+        if (cta) m.set(reqId, cta);
+      }
+    }
     return m;
-  }, [cuentasData]);
+  }, [cuentasData, syncCxpPorReqId]);
   const cuentasPagadasSet = useMemo(() => {
     const set = new Set<string>();
-    (cuentasData || []).forEach((c) => {
-      if (c.estado === 'pagada' || ((c as any).saldo != null && (c as any).saldo <= 0)) {
-        if (c.inventory_requirement_id) set.add(c.inventory_requirement_id);
-        if (c.order_id) set.add(c.order_id);
+    for (const [reqId, sync] of syncCxpPorReqId.entries()) {
+      if (sync.tieneCuentaActiva && sync.estaPagadaEnCxp) {
+        set.add(reqId);
       }
-    });
+    }
     return set;
-  }, [cuentasData]);
+  }, [syncCxpPorReqId]);
 
   // Crear / editar requerimiento (editId != null → estamos editando ese requerimiento)
   const [createOpen, setCreateOpen] = useState(false);
@@ -814,14 +842,16 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     };
     for (const r of reqsPorEmpresa) {
       const provG = r.supplier_id ? suppliersById.get(r.supplier_id) : undefined;
-      const est = calcularEstadoRequerimiento(r, rate, provG, configAprobacion, cuentasPagadasSet.has(r.id));
+      const syncCxp = syncCxpPorReqId.get(r.id) ?? null;
+      const est = calcularEstadoRequerimiento(r, rate, provG, configAprobacion, cuentasPagadasSet.has(r.id), syncCxp);
       mapaEst.set(r.id, est);
     }
     // Los conteos de los chips se calculan sobre la lista ACTIVA (los archivados
     // en «⚡ Enviado a Contado» tienen su propio chip y su propio conteo).
     for (const r of reqsActivosPorEmpresa) {
       const provG = r.supplier_id ? suppliersById.get(r.supplier_id) : undefined;
-      const est = calcularEstadoRequerimiento(r, rate, provG, configAprobacion, cuentasPagadasSet.has(r.id));
+      const syncCxp = syncCxpPorReqId.get(r.id) ?? null;
+      const est = calcularEstadoRequerimiento(r, rate, provG, configAprobacion, cuentasPagadasSet.has(r.id), syncCxp);
       if (est.codigo === 'esperando_proveedor') c.sin_proveedor += 1;
       if (est.codigo === 'esperando_cotizacion' || (r.status === 'pendiente' && faltaPrecioDe(r))) c.sin_precio += 1;
       if (r.status === 'aclaratoria_solicitada') c.aclaratoria_solicitada += 1;
@@ -840,7 +870,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     c.todos = reqsActivosPorEmpresa.length;
     c.enviado_contado = contadoFiltradoEmpresa.length;
     return { estadoPorReqId: mapaEst, conteosFiltroReq: c };
-  }, [reqsPorEmpresa, reqsActivosPorEmpresa, suppliersById, rate, configAprobacion, cuentasPagadasSet, contadoFiltradoEmpresa]);
+  }, [reqsPorEmpresa, reqsActivosPorEmpresa, suppliersById, rate, configAprobacion, cuentasPagadasSet, syncCxpPorReqId, contadoFiltradoEmpresa]);
 
   // 🔒 Quién ve y abre la configuración del aprobador
   // y 👔 quién aprueba: lo decide la BASE por la cuenta conectada (30-oct-2026),
@@ -2834,28 +2864,34 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       //    aquí (antes se borraban sin avisar): se revierte desde Por pagar, que avisa.
       let ctaConAbonos = false;
       try {
-        const { data: ctas } = await supabase
+        const ctasLocales = cuentasVinculadasDeReq(r);
+        const { data: ctasDb } = await supabase
           .from('cuentas')
           .select('id, nota')
           .eq('inventory_requirement_id', r.id);
-        if (ctas && ctas.length > 0) {
-          for (const cta of ctas) {
-            const { count: nAbonos } = await supabase.from('cuenta_abonos').select('id', { count: 'exact', head: true }).eq('cuenta_id', cta.id);
-            if ((nAbonos ?? 0) > 0) { ctaConAbonos = true; continue; }
-            const notaSinRec = anexarEventoHistorial(inyectarReciboPagoEnNota(cta.nota, null), evRev);
-            await supabase.from('cuentas').update({
-              estado: 'pendiente',
-              settled_by: null,
-              settled_at: null,
-              nota: notaSinRec,
-              updated_at: nowISO(),
-            }).eq('id', cta.id);
-          }
+        const mapaCtas = new Map<string, { id: string; nota: string | null }>();
+        for (const c of ctasLocales) mapaCtas.set(c.id, { id: c.id, nota: c.nota ?? null });
+        for (const c of ctasDb ?? []) mapaCtas.set(c.id, { id: c.id, nota: c.nota ?? null });
+        for (const cta of mapaCtas.values()) {
+          const { count: nAbonos } = await supabase.from('cuenta_abonos').select('id', { count: 'exact', head: true }).eq('cuenta_id', cta.id);
+          if ((nAbonos ?? 0) > 0) { ctaConAbonos = true; continue; }
+          const notaSinRec = anexarEventoHistorial(inyectarReciboPagoEnNota(cta.nota, null), evRev);
+          await supabase.from('cuentas').update({
+            estado: 'pendiente',
+            settled_by: null,
+            settled_at: null,
+            inventory_requirement_id: r.id,
+            nota: notaSinRec,
+            updated_at: nowISO(),
+          }).eq('id', cta.id);
         }
       } catch (eCxp) {
         console.warn('Error revirtiendo cuenta ligada:', eCxp);
       }
 
+      invalidateTableCache('inventory_requirements');
+      invalidateTableCache('cuentas');
+      invalidateTableCache('cuenta_abonos');
       refetch();
       refetchCuentas();
       if (ctaConAbonos) {
@@ -4492,18 +4528,40 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
   // estado sin tener que rehacer todo el flujo. Solo para quien tenga `canReceive`.
   const [statusPickerId, setStatusPickerId] = useState<string | null>(null);
   const cambiarEstadoManual = async (r: InventoryRequirement, status: RequirementStatus) => {
-    const ok = await confirm({
-      title: 'Cambiar estado manualmente',
-      message: `¿Cambiar ${r.code ?? ''} a "${REQ_STATUS[status].short}"? Esto SOLO cambia la etiqueta del documento — no crea ni revierte entradas de stock en el inventario.` +
-        (status === 'recibido' ? '\n\nSi todavía no se recibió físicamente, usa "📥 Recibir en inventario" en su lugar para que el stock quede registrado.' : ''),
-      confirmText: 'Cambiar', cancelText: 'Cancelar',
-    });
-    if (!ok) return;
-    if (status === 'aprobado') {
+    const ctasVinc = cuentasVinculadasDeReq(r);
+    const tieneCuentaPorPagar = ctasVinc.some((c) => c.estado !== 'anulada');
+    // Si aún no existe cuenta en Por Pagar y eligen «⏳ Pendiente por Pago» desde un requerimiento nuevo en cotización,
+    // usamos el flujo estándar `decidir(r, 'aprobado')` para crear su cuenta en Por Pagar con todas sus validaciones.
+    if (status === 'aprobado' && !tieneCuentaPorPagar && r.status === 'pendiente') {
       setStatusPickerId(null);
       await decidir(r, 'aprobado');
       return;
     }
+
+    const msgSyncCxp =
+      status === 'aprobado'
+        ? '\n\n• También dejará la cuenta vinculada en 💸 Por Pagar como PENDIENTE POR PAGAR (revirtiendo marca de pagada si la tenía).'
+        : status === 'esperando_recepcion' || status === 'pagado'
+          ? '\n\n• También marcará la cuenta vinculada en 💸 Por Pagar como PAGADA.'
+          : status === 'rechazado' && tieneCuentaPorPagar
+            ? '\n\n• También anulará la cuenta pendiente vinculada en 💸 Por Pagar.'
+            : status === 'pendiente' && tieneCuentaPorPagar
+              ? '\n\n• Si la cuenta en 💸 Por Pagar figuraba pagada, volverá a pendiente.'
+              : '';
+
+    const ok = await confirm({
+      title: 'Cambiar estado y sincronizar con Por Pagar',
+      message:
+        `¿Cambiar ${r.code ?? ''} a "${REQ_STATUS[status]?.short || status}"?` +
+        msgSyncCxp +
+        (status === 'recibido'
+          ? '\n\nNota: Esto cambia el estado del documento. Si todavía no se ingresó stock, usa "📥 Recibir en inventario".'
+          : ''),
+      confirmText: 'Cambiar y sincronizar',
+      cancelText: 'Cancelar',
+    });
+    if (!ok) return;
+
     const ahoraEst = nowISO();
     const autorEst = (await perfilNombre()) || session?.user?.email || 'Usuario';
     const tipoEvEst =
@@ -4513,30 +4571,74 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
           ? ('recepcion_almacen' as const)
           : status === 'rechazado'
             ? ('rechazado_o_anulado' as const)
-            : ('estado_flujo' as const);
-    const baseObsEst =
-      (status === 'recibido' || status === 'pendiente') && esRequerimientoDespachado(r)
+            : status === 'aprobado'
+              ? ('reabierto_pendiente' as const)
+              : ('estado_flujo' as const);
+
+    let baseObsEst =
+      (status === 'recibido' || status === 'pendiente' || status === 'aprobado') && esRequerimientoDespachado(r)
         ? inyectarDespachoEnObservaciones(r.observaciones, { estado: 'disponible' })
         : r.observaciones;
-    const obsConHistEst = anexarEventoHistorial(baseObsEst, {
+
+    if (status === 'aprobado' || status === 'pendiente' || status === 'aclaratoria_solicitada' || status === 'rechazado') {
+      // Quitar recibo de pago anterior para que no vuelva a quedar pegado en «Pagado · Esperando Recepción»
+      baseObsEst = inyectarReciboPagoEnObservaciones(baseObsEst, null);
+    }
+    if (status === 'aprobado' && (isAdmin || puedeAprobarRequerimientos)) {
+      const apActual = extraerAprobacionCxp(baseObsEst);
+      if (apActual?.estado !== 'aprobado') {
+        baseObsEst = inyectarAprobacionCxpEnNota(baseObsEst, {
+          estado: 'aprobado',
+          aprobadoPor: autorEst,
+          aprobadoPorId: uid,
+          fecha: ahoraEst,
+        });
+      }
+    }
+    if (status === 'esperando_recepcion' || status === 'pagado') {
+      const recExist = extraerReciboPago({ observaciones: baseObsEst });
+      if (!recExist || (!recExist.url && !recExist.referencia)) {
+        baseObsEst = inyectarReciboPagoEnObservaciones(baseObsEst, {
+          url: '',
+          tipo: 'image',
+          nombre: 'Pago sincronizado desde Requerimientos',
+          fecha: ahoraEst.slice(0, 10),
+          referencia: r.code || 'REQ-PAGADO',
+          monto: totalUsdDe(r) || null,
+          metodo: 'Por Pagar / Requerimientos',
+          subidoPor: autorEst,
+          subidoAt: ahoraEst,
+        });
+      }
+    }
+
+    const evSync = {
       at: ahoraEst,
+      fecha: ahoraEst,
       by: autorEst,
+      usuarioNombre: autorEst,
       byId: uid,
-      modulo: 'Requerimientos',
+      usuarioId: uid,
+      modulo: 'Requerimientos' as const,
+      origen: 'por_pagar' as const,
       tipo: tipoEvEst,
       titulo:
         status === 'esperando_recepcion' || status === 'pagado'
           ? `Marcado como Pagado / Esperando Recepción por ${autorEst}`
-          : `Estado cambiado a "${REQ_STATUS[status]?.short || status}" por ${autorEst}`,
-      detalle: `Cambio manual de estado en Requerimientos (${REQ_STATUS[r.status]?.short || r.status} ➔ ${REQ_STATUS[status]?.short || status}) ejecutado por ${autorEst}.`,
+          : status === 'aprobado'
+            ? `Marcado como Pendiente por Pago por ${autorEst}`
+            : `Estado cambiado a "${REQ_STATUS[status]?.short || status}" por ${autorEst}`,
+      detalle: `Cambio manual de estado en Requerimientos (${REQ_STATUS[r.status]?.short || r.status} ➔ ${REQ_STATUS[status]?.short || status}) sincronizado con Por Pagar por ${autorEst}.`,
       reqId: r.id,
       reqCode: r.code,
-    });
+    };
+    const obsConHistEst = anexarEventoHistorial(baseObsEst, evSync);
     const patch: Record<string, any> = { status, observaciones: obsConHistEst };
     if (status === 'recibido' && !r.received_at) patch.received_at = ahoraEst;
     if (!r.decided_by && uid) patch.decided_by = uid;
     if (!r.decided_by_name && autorEst) patch.decided_by_name = autorEst;
     if (!r.decided_at) patch.decided_at = ahoraEst;
+
     const { data: upEstRows, error } = await supabase
       .from('inventory_requirements')
       .update(patch)
@@ -4546,9 +4648,98 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     if (!upEstRows || upEstRows.length === 0) {
       return toast.error('No se pudo actualizar el estado (sin permiso o no encontrado).');
     }
+
+    // 🔗 Sincronizar con las cuentas vinculadas en 💸 Por Pagar
+    try {
+      const { data: ctasDb } = await supabase
+        .from('cuentas')
+        .select('id, estado, nota, inventory_requirement_id')
+        .eq('inventory_requirement_id', r.id);
+      const mapaCtas = new Map<string, { id: string; estado?: string | null; nota?: string | null; inventory_requirement_id?: string | null }>();
+      for (const c of ctasVinc) mapaCtas.set(c.id, c);
+      for (const c of (ctasDb ?? []) as any[]) mapaCtas.set(c.id, c);
+
+      for (const cta of mapaCtas.values()) {
+        const linkPatch = !cta.inventory_requirement_id ? { inventory_requirement_id: r.id } : {};
+        if (status === 'aprobado' || status === 'pendiente' || status === 'aclaratoria_solicitada') {
+          if (cta.estado === 'anulada' && status !== 'aprobado') continue;
+          if (cta.estado === 'pagada') {
+            await supabase.from('cuenta_abonos').delete().eq('cuenta_id', cta.id);
+          }
+          let notaBaseCta = inyectarReciboPagoEnNota(cta.nota ?? null, null);
+          if (status === 'aprobado' && (isAdmin || puedeAprobarRequerimientos)) {
+            const apCta = extraerAprobacionCxp(notaBaseCta);
+            if (apCta?.estado !== 'aprobado') {
+              notaBaseCta = inyectarAprobacionCxpEnNota(notaBaseCta, {
+                estado: 'aprobado',
+                aprobadoPor: autorEst,
+                aprobadoPorId: uid,
+                fecha: ahoraEst,
+              });
+            }
+          }
+          const notaCtaSync = anexarEventoHistorial(notaBaseCta, evSync as any);
+          await supabase
+            .from('cuentas')
+            .update({
+              ...linkPatch,
+              estado: 'pendiente',
+              settled_by: null,
+              settled_at: null,
+              nota: notaCtaSync,
+              updated_at: ahoraEst,
+            })
+            .eq('id', cta.id);
+        } else if (status === 'esperando_recepcion' || status === 'pagado') {
+          if (cta.estado === 'anulada') continue;
+          const notaConRec = inyectarReciboPagoEnNota(cta.nota ?? null, {
+            url: null,
+            tipo: 'image',
+            nombre: 'Liquidación sincronizada desde Requerimientos',
+            referencia: r.code || 'CXP-PAGADA',
+            metodo: 'Por Pagar / Requerimientos',
+            fecha: ahoraEst.slice(0, 10),
+            subidoPor: autorEst,
+            subidoAt: ahoraEst,
+          });
+          const notaCtaPag = anexarEventoHistorial(notaConRec, evSync as any);
+          await supabase
+            .from('cuentas')
+            .update({
+              ...linkPatch,
+              estado: 'pagada',
+              settled_by: uid ?? null,
+              settled_at: ahoraEst,
+              nota: notaCtaPag,
+              updated_at: ahoraEst,
+            })
+            .eq('id', cta.id);
+        } else if (status === 'rechazado') {
+          if (cta.estado === 'pendiente') {
+            const notaCtaAnul = anexarEventoHistorial(cta.nota ?? null, evSync as any);
+            await supabase
+              .from('cuentas')
+              .update({
+                ...linkPatch,
+                estado: 'anulada',
+                nota: notaCtaAnul,
+                updated_at: ahoraEst,
+              })
+              .eq('id', cta.id);
+          }
+        }
+      }
+    } catch (eSyncCta) {
+      console.warn('Error sincronizando cuenta desde cambiarEstadoManual:', eSyncCta);
+    }
+
+    invalidateTableCache('inventory_requirements');
+    invalidateTableCache('cuentas');
+    invalidateTableCache('cuenta_abonos');
     setStatusPickerId(null);
     refetch();
-    toast.success('Estado actualizado.');
+    refetchCuentas();
+    toast.success(`Estado actualizado a "${REQ_STATUS[status]?.short || status}" y sincronizado con Por Pagar.`);
   };
 
   // Abrir "Recibir": precarga los ítems con su precio estimado (para editarlo al real) y su nombre editable.
@@ -5162,6 +5353,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                 r.supplier_id ? suppliersById.get(r.supplier_id) : undefined,
                 configAprobacion,
                 cuentasPagadasSet.has(r.id),
+                syncCxpPorReqId.get(r.id) ?? null,
               );
             if (filterStatus === 'sin_proveedor') return est.codigo === 'esperando_proveedor';
             if (filterStatus === 'sin_precio') return est.codigo === 'esperando_cotizacion' || (r.status === 'pendiente' && faltaPrecioDe(r));
@@ -5245,7 +5437,9 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
               const reqsVisibles = aplicarLimiteTarjetasVisibles(filteredReqs, limiteTarjetasReq).visibles;
               const itemsVistaReq: OrdenVistaItem<(typeof filteredReqs)[number]>[] = reqsVisibles.map((r) => {
                 const provGeneral = suppliers.find((s) => s.id === r.supplier_id);
-                const estDin = calcularEstadoRequerimiento(r, rate, provGeneral, configAprobacion, cuentasPagadasSet.has(r.id));
+                const estDin =
+                  estadoPorReqId.get(r.id) ??
+                  calcularEstadoRequerimiento(r, rate, provGeneral, configAprobacion, cuentasPagadasSet.has(r.id), syncCxpPorReqId.get(r.id) ?? null);
                 const empInfo = resolverEmpresaRequerimiento(r, companies);
                 const maqTexto = extraerDestinoDeRequerimiento(r, machines, null) || null;
                 const urg = esOrdenUrgente({ prioridad: (r as any).prioridad, urgency: (r as any).urgency });
@@ -5292,7 +5486,10 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                     <View style={{ flex: 1, minWidth: 0 }}>
                       {(() => {
                         const provGeneral = suppliers.find((s) => s.id === r.supplier_id);
-                        const estDinamico = calcularEstadoRequerimiento(r, rate, provGeneral, configAprobacion, cuentasPagadasSet.has(r.id));
+                        const syncCxpCard = syncCxpPorReqId.get(r.id) ?? null;
+                        const estDinamico =
+                          estadoPorReqId.get(r.id) ??
+                          calcularEstadoRequerimiento(r, rate, provGeneral, configAprobacion, cuentasPagadasSet.has(r.id), syncCxpCard);
                         const tUsd = estDinamico.totalUSD;
                         const faltaPrecio = !estDinamico.tieneCotizacionCompleta;
                         return (
@@ -5397,7 +5594,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                   })()}
                                 </View>
                                 <View style={{ alignItems: 'flex-end', gap: 4, flexShrink: 1, maxWidth: 260 }}>
-                                  {canReceive ? (
+                                  {(canReceive || canWrite) ? (
                                     <TouchableOpacity onPress={(e) => { e.stopPropagation?.(); setStatusPickerId((id) => (id === r.id ? null : r.id)); }}>
                                       <Pill label={`${estDinamico.label} ${statusPickerId === r.id ? '▴' : '▾'}`} color={estDinamico.color} />
                                     </TouchableOpacity>
@@ -5446,10 +5643,10 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                     Monto total: {usd(tUsd)}. La autorización del pago se realiza directamente desde la pestaña 💸 Por Pagar.
                                   </Text>
                                 </View>
-                              ) : r.status === 'aprobado' ? (
+                              ) : (r.status === 'aprobado' || estDinamico.codigo === 'aprobado') ? (
                                 <View style={{ alignSelf: 'flex-start', marginTop: 4, backgroundColor: '#ECFDF5', borderColor: '#10B981', borderWidth: 1, borderRadius: radius.sm, paddingHorizontal: spacing.sm, paddingVertical: 2, maxWidth: '100%', flexShrink: 1 }}>
                                   <Text style={{ color: '#047857', fontWeight: '800', fontSize: 11, flexShrink: 1 }}>
-                                    ⏳ En Por Pagar · Esperando Pago{extraerAprobacionCxp(r.observaciones)?.aprobadoPor ? ` (Autorizado por ${extraerAprobacionCxp(r.observaciones)?.aprobadoPor})` : ''}
+                                    ⏳ En Por Pagar · Esperando Pago{(syncCxpCard?.aprobacionCxp?.aprobadoPor || extraerAprobacionCxp(r.observaciones)?.aprobadoPor) ? ` (Autorizado por ${syncCxpCard?.aprobacionCxp?.aprobadoPor || extraerAprobacionCxp(r.observaciones)?.aprobadoPor})` : ''}
                                   </Text>
                                 </View>
                               ) : null}
@@ -5502,16 +5699,30 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                 </View>
                               ) : null}
 
-                              {/* Cambiar estado A MANO, tocando el badge de arriba — no crea ni revierte
-                    stock, solo corrige la etiqueta. Aparte del pill "sin precio". */}
-                              {canReceive && statusPickerId === r.id ? (
+                              {/* Cambiar estado A MANO, tocando el badge de arriba — sincronizado con 💸 Por Pagar. */}
+                              {(canReceive || canWrite) && statusPickerId === r.id ? (
                                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginTop: spacing.xs, justifyContent: 'flex-end' }}>
                                   <Text style={{ color: colors.muted, fontSize: 11 }}>Cambiar a:</Text>
                                   {(['pendiente', 'aclaratoria_solicitada', 'aprobado', 'esperando_recepcion', 'rechazado', 'recibido'] as const)
-                                    .filter((s) => s !== r.status || (s === 'recibido' && esRequerimientoDespachado(r)))
+                                    .filter((s) => {
+                                      if (s === 'aprobado') return estDinamico.codigo !== 'aprobado';
+                                      if (s === 'esperando_recepcion') return estDinamico.codigo !== 'esperando_recepcion';
+                                      if (s === 'aclaratoria_solicitada') return estDinamico.codigo !== 'aclaratoria_solicitada';
+                                      if (s === 'rechazado') return estDinamico.codigo !== 'rechazado';
+                                      if (s === 'recibido') return estDinamico.codigo !== 'recibido';
+                                      if (s === 'pendiente') {
+                                        return !(
+                                          r.status === 'pendiente' &&
+                                          estDinamico.codigo !== 'esperando_recepcion' &&
+                                          estDinamico.codigo !== 'aprobado' &&
+                                          estDinamico.codigo !== 'esperando_aprobacion_gg'
+                                        );
+                                      }
+                                      return s !== r.status;
+                                    })
                                     .map((s) => (
-                                      <TouchableOpacity key={s} onPress={(e) => { e.stopPropagation?.(); cambiarEstadoManual(r, s); }} style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.sm, paddingVertical: 4 }}>
-                                        <Text style={{ color: colors.text, fontWeight: '700', fontSize: 11 }}>{REQ_STATUS[s]?.short || s}</Text>
+                                      <TouchableOpacity key={s} onPress={(e) => { e.stopPropagation?.(); cambiarEstadoManual(r, s); }} style={{ backgroundColor: s === 'aprobado' ? '#ECFDF5' : colors.surfaceAlt, borderWidth: 1, borderColor: s === 'aprobado' ? '#10B981' : colors.border, borderRadius: radius.md, paddingHorizontal: spacing.sm, paddingVertical: 4 }}>
+                                        <Text style={{ color: s === 'aprobado' ? '#047857' : colors.text, fontWeight: s === 'aprobado' ? '800' : '700', fontSize: 11 }}>{REQ_STATUS[s]?.short || s}</Text>
                                       </TouchableOpacity>
                                     ))}
                                   {!esRequerimientoDespachado(r) ? (
@@ -5939,7 +6150,9 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                               {(() => {
                                 const rec = extraerReciboPago(r);
                                 const tieneRec = Boolean(rec && (rec.url || rec.referencia || rec.nota || (rec.archivos && rec.archivos.length > 0)));
-                                const marcadoPagado = tieneRec || cuentasPagadasSet.has(r.id) || r.status === 'esperando_recepcion' || (r.status as string) === 'pagado';
+                                const marcadoPagado = syncCxpCard?.tieneCuentaActiva
+                                  ? syncCxpCard.estaPagadaEnCxp
+                                  : (tieneRec || cuentasPagadasSet.has(r.id) || r.status === 'esperando_recepcion' || (r.status as string) === 'pagado');
                                 if (!marcadoPagado) return null;
                                 const archivosRec = rec?.archivos && rec.archivos.length > 0
                                   ? rec.archivos

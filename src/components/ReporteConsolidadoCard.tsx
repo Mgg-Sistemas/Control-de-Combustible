@@ -135,6 +135,7 @@ export function ReporteConsolidadoCard() {
   const [cxcBusca, setCxcBusca] = useState('');
   const [cxcSelIds, setCxcSelIds] = useState<string[]>([]);
   const [cxcCobrandoBusy, setCxcCobrandoBusy] = useState(false);
+  const [verCxcPanel, setVerCxcPanel] = useState(false);
   const placasCatalogoRef = useRef<Map<string, string>>(new Map());
 
   const formatearMaquinasCxc = (f: FilaCobroServicio): string => {
@@ -1613,40 +1614,65 @@ export function ReporteConsolidadoCard() {
           cálculo y PDF; el botón aparte 💵 Marcar cobrada (con confirmación) la pasa
           a 🟢 Cobrada ($0,00) en firme. */}
       {filas && !op.sinPagos ? (
-        <View
-          style={{
-            backgroundColor: colors.surfaceAlt,
-            borderWidth: 1,
-            borderColor: colors.border,
-            borderRadius: radius.md,
-            padding: spacing.sm,
-            gap: spacing.xs,
-          }}
-        >
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs }}>
-            <View style={{ flexShrink: 1 }}>
-              <Text style={{ color: colors.text, fontSize: 12, fontWeight: '900' }}>
-                🧰 CUENTAS POR COBRAR (SERVICIOS / MANTENIMIENTO)
-              </Text>
-              <Text style={{ color: colors.muted, fontSize: 10.5 }}>
-                Tilda (☑️) las cuentas que quieras reflejar en este Consolidado y su PDF (no modifica la base de datos). Usa «💵 Marcar cobrada» solo cuando ya esté pagada/descontada en firme.
-              </Text>
-            </View>
+        <View>
+          <TouchableOpacity
+            onPress={() => setVerCxcPanel((v) => !v)}
+            activeOpacity={0.75}
+            style={{
+              flexDirection: 'row',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: spacing.xs,
+              paddingVertical: 4,
+            }}
+          >
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 11.5, flexShrink: 1 }}>
+              🧰 CUENTAS POR COBRAR (SERVICIOS / MANTENIMIENTO){' '}
+              <Text
+                style={{
+                  color: panelCxcDatos.abiertasVisibles.length > 0 ? '#B45309' : '#15803D',
+                  fontWeight: '800',
+                  fontSize: 11,
+                }}
+              >
+                {panelCxcDatos.abiertasVisibles.length > 0
+                  ? `(${panelCxcDatos.abiertasVisibles.length} pendiente${panelCxcDatos.abiertasVisibles.length === 1 ? '' : 's'} · ${usd(panelCxcDatos.totalSaldoVisibles)})`
+                  : '($0,00 · sin cuentas)'}
+              </Text>{' '}
+              {verCxcPanel ? '▲' : '▼'}
+            </Text>
             {cxcAjusteVivo && cxcAjusteVivo.activas.length > 0 ? (
               <View
                 style={{
                   backgroundColor: colors.primary,
                   borderRadius: radius.pill,
                   paddingHorizontal: spacing.sm,
-                  paddingVertical: 4,
+                  paddingVertical: 3,
                 }}
               >
-                <Text style={{ color: colors.primaryContrast, fontSize: 11, fontWeight: '800' }}>
+                <Text style={{ color: colors.primaryContrast, fontSize: 10.5, fontWeight: '800' }}>
                   ☑️ {cxcAjusteVivo.activas.length} en PDF ({cxcAjusteVivo.modo === 'descontar' ? '−' : '+'}{usd(cxcAjusteVivo.totalCxc)})
                 </Text>
               </View>
             ) : null}
-          </View>
+          </TouchableOpacity>
+
+          {verCxcPanel ? (
+            <View
+              style={{
+                marginTop: 4,
+                backgroundColor: colors.surfaceAlt,
+                borderWidth: 1,
+                borderColor: colors.border,
+                borderRadius: radius.md,
+                padding: spacing.sm,
+                gap: spacing.xs,
+              }}
+            >
+              <Text style={{ color: colors.muted, fontSize: 10.5 }}>
+                Tilda (☑️) las cuentas que quieras reflejar en este Consolidado y su PDF (no modifica la base de datos). Usa «💵 Marcar cobrada» solo cuando ya esté pagada/descontada en firme.
+              </Text>
 
           {/* Modo Sumar / Descontar + filtros rápidos (flexWrap para PC y teléfono) */}
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, alignItems: 'center', marginTop: 2 }}>
@@ -1907,6 +1933,8 @@ export function ReporteConsolidadoCard() {
             <Text style={{ color: colors.muted, fontSize: 11 }}>
               🟢 $0,00 — Sin cuentas por cobrar pendientes para los filtros actuales.
             </Text>
+          ) : null}
+            </View>
           ) : null}
         </View>
       ) : null}
