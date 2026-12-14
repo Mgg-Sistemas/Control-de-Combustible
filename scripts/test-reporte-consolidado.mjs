@@ -1369,6 +1369,122 @@ const DG = { filas: FG, desde: '2026-10-12', hasta: '2026-10-18' };
     && cardCxcSrc.includes('💵 Marcar cobrada'));
 }
 
+// ═══ ⏱️ QUITAR LOGOS DE HORÓMETRO Y JORNADA (⚙️ / 🕐) Y MOSTRAR SOLO SUMATORIA DE HORAS (14-dic-2026) ═══
+{
+  // Réplica exacta de la captura real:
+  // · GOLDEN TOUCH: JUMBO CON MARTILLO ($116,67 · horómetro 1,4 h) + camión acarreo ($513,04 · peso 256.520 kg)
+  // · INVERSIONES AJJE: PAYLOADER sin precio ($0 · jornada 6 h + horómetro 5,4 h → 11,4 h sumadas)
+  // Total maquinaria del día y general: 6 h jornada + 6,8 h horómetro = 12,8 h.
+  const filasHoras = [
+    {
+      id: 'gt-jumbo',
+      code: 'JUMBO CON MARTILLO',
+      placa: 'CAT0320DCZBH00579',
+      empresa: 'GOLDEN TOUCH 1127 CA',
+      montos: { horometros: 116.67 },
+      cant: { horometros: 1.4 },
+    },
+    {
+      id: 'gt-cam',
+      code: 'CAMION VOLTEO TORONTO',
+      placa: 'A06CW9J',
+      empresa: 'GOLDEN TOUCH 1127 CA',
+      montos: { peso: 513.04 },
+      cant: { peso: 256520 },
+    },
+    {
+      id: 'ajje-pay',
+      code: 'PAYLOADER',
+      placa: 'CAT0966HMAY103902',
+      empresa: 'INVERSIONES AJJE MAQUINARIAS, C.A.',
+      montos: { jornadas: 0, horometros: 0 },
+      cant: { jornadas: 6, horometros: 5.4 },
+      sinPrecio: true,
+    },
+  ];
+  const diasHoras = [
+    {
+      jornada: '2026-12-13',
+      filas: filasHoras,
+      viajes: [{ frente_nombre: 'PLAYA ESCONDIDA', peso_neto_kg: 256520 }],
+    },
+  ];
+  const datosHoras = {
+    filas: filasHoras,
+    filasAnterior: filasHoras,
+    desde: '2026-12-13',
+    hasta: '2026-12-13',
+    viajesTon: [{ frente_nombre: 'PLAYA ESCONDIDA', peso_neto_kg: 256520 }],
+    dias: diasHoras,
+  };
+
+  // 1) Apagado por defecto: conserva 🕐 y ⚙️ separados y sufijo vacío
+  eq('⏱️ unificarHorasSinIconos nace apagado y no altera el sufijo por defecto',
+    [C.OPCIONES_CONSOLIDADO_POR_DEFECTO.unificarHorasSinIconos, C.sufijoArchivoConsolidado(C.OPCIONES_CONSOLIDADO_POR_DEFECTO)],
+    [false, '']);
+  const htmlConIconos = C.cuerpoConsolidado(datosHoras, C.OPCIONES_CONSOLIDADO_POR_DEFECTO);
+  ok('⏱️ apagado conserva el desglose con íconos (🕐 6 h · ⚙️ 6,8 h y ⚙️ 1,4 h)',
+    htmlConIconos.includes('🕐 6 h · ⚙️ 6,8 h') && htmlConIconos.includes('⚙️ 1,4 h'));
+
+  // 2) Encendido: elimina todos los ⚙️ y 🕐 del PDF y muestra solo la sumatoria (12,8 h, 11,4 h, 1,4 h)
+  const opSinIconos = { ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO, unificarHorasSinIconos: true };
+  const htmlSinIconos = C.cuerpoConsolidado(datosHoras, opSinIconos);
+  ok('⏱️⭐ encendido: NO queda ni un solo logo ⚙️ ni 🕐 en todo el PDF',
+    !htmlSinIconos.includes('⚙️') && !htmlSinIconos.includes('🕐'));
+  ok('⏱️⭐ encendido: suma jornada + horómetro en un solo valor de horas (12,8 h total, 11,4 h AJJE, 1,4 h Jumbo) y conserva acarreo (256,52 t)',
+    htmlSinIconos.includes('<div class="q">12,8 h</div>')
+    && htmlSinIconos.includes('<div class="q">11,4 h</div>')
+    && htmlSinIconos.includes('<div class="q">1,4 h</div>')
+    && htmlSinIconos.includes('256,52 t'));
+  const resSinIconos = C.resumenConsolidado(datosHoras, opSinIconos);
+  const tjMaq = resSinIconos.tarjetas.find((x) => x.k === 'grupo_maquinaria');
+  ok('⏱️⭐ tarjeta de Maquinaria en Resumen Ejecutivo muestra solo la sumatoria 12,8 h sin ⚙️ ni 🕐',
+    !!tjMaq && (tjMaq.nota ?? '').includes('12,8 h') && !/[⚙️🕐]/.test(tjMaq.nota ?? ''));
+
+  // 3) Encendido incluso con columnasPorGrupo=false, seleccionAutomatica=false (solapes) o sinPagos=true: cero ⚙️ / 🕐
+  const filasConDescarteYSolape = [
+    ...filasHoras,
+    {
+      id: 'sol-1',
+      code: 'EXCAVADORA 320',
+      placa: 'EX-320',
+      empresa: 'GOLDEN TOUCH 1127 CA',
+      montos: { jornadas: 500, horometros: 600 },
+      cant: { jornadas: 6, horometros: 7.5 },
+    },
+  ];
+  const htmlAutoSinIconos = C.cuerpoConsolidado(
+    { ...datosHoras, filas: filasConDescarteYSolape },
+    opSinIconos,
+  );
+  ok('⏱️ con cuadro Mandó el horómetro activo tampoco quedan íconos ⚙️ ni 🕐',
+    !htmlAutoSinIconos.includes('⚙️') && !htmlAutoSinIconos.includes('🕐'));
+
+  const htmlPorFuenteSinIconos = C.cuerpoConsolidado(
+    { ...datosHoras, filas: filasConDescarteYSolape },
+    { ...opSinIconos, columnasPorGrupo: false, seleccionAutomatica: false },
+  );
+  ok('⏱️ con columnasPorGrupo=false y seleccionAutomatica=false unifica horas (26,3 h) y no deja ⚙️ ni 🕐',
+    !htmlPorFuenteSinIconos.includes('⚙️')
+    && !htmlPorFuenteSinIconos.includes('🕐')
+    && htmlPorFuenteSinIconos.includes('26,3 h'));
+
+  const htmlSoloHorasSinIconos = C.cuerpoConsolidado(datosHoras, { ...opSinIconos, sinPagos: true });
+  ok('⏱️ en modo solo horas (sinPagos) tampoco quedan ⚙️ ni 🕐 y muestra 12,8 h y 11,4 h',
+    !htmlSoloHorasSinIconos.includes('⚙️')
+    && !htmlSoloHorasSinIconos.includes('🕐')
+    && htmlSoloHorasSinIconos.includes('<span class="q-bold">12,8 h</span>')
+    && htmlSoloHorasSinIconos.includes('<span class="q-bold">11,4 h</span>'));
+
+  // 4) Sufijo del archivo y candado de UI
+  ok('⏱️ el nombre del archivo indica "horas sumadas sin iconos"',
+    C.sufijoArchivoConsolidado(opSinIconos).includes('horas sumadas sin iconos'));
+  const cardHorasSrc = leer('src/components/ReporteConsolidadoCard.tsx');
+  ok('🖥️ ReporteConsolidadoCard expone el interruptor unificarHorasSinIconos',
+    cardHorasSrc.includes('unificarHorasSinIconos')
+    && cardHorasSrc.includes('Quitar logos de horómetro y jornada'));
+}
+
 if (fail) {
   console.error(failures.join('\n'));
   console.error(`\n✗ reporte consolidado: ${fail} fallo(s), ${pass} ok`);

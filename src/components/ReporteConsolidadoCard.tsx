@@ -64,6 +64,7 @@ import {
   MATERIALES_CONSOLIDADO_META, MATERIALES_CONSOLIDADO_ORDEN, clasificarMaterialViaje,
   pasaFiltroMaterialViaje, type TipoMaterialConsolidado,
   calcularAjusteCxcConsolidado, type CuentaPorCobrarConsolidado, type ModoCxcConsolidado,
+  columnasPapel, montoColumna, cantColumna,
 } from '../lib/reporteConsolidado';
 import { norm } from '../lib/text';
 import { EDICION_RESUMEN_VACIA, edicionAlCambiarDeDia, type EdicionResumen, type TarjetaPropia } from '../lib/frentesReporte';
@@ -1465,20 +1466,31 @@ export function ReporteConsolidadoCard() {
             <Text style={{ color: colors.text, fontWeight: '900', fontSize: 16 }}>💰 {usd(t.total)}</Text>
           )}
           <Text style={{ color: colors.muted, fontSize: 11.5 }}>
-            {FUENTES_ORDEN.filter((k) => op.fuentes[k] !== 'oculta').map((k) => {
-              const respaldo = cantTexto(k, t.cantPorFuente[k]);
-              const sumaF = op.fuentes[k] === 'suma';
-              if (op.sinPagos) {
-                const totHF = (t.cantPorFuente.jornadas ?? 0) + (t.cantPorFuente.horometros ?? 0);
-                const pctH = sumaF && (k === 'jornadas' || k === 'horometros') && totHF > 0
-                  ? ` · ${pctParticipacion(t.cantPorFuente[k] ?? 0, totHF)}`
-                  : '';
-                return `${FUENTES_META[k].icon} ${respaldo || '—'}${pctH}${op.fuentes[k] === 'muestra' ? ' (no suma)' : ''}`;
-              }
-              const pctF = sumaF && t.total > 0 ? pctParticipacion(t.porFuente[k], t.total) : '';
-              const extraF = [respaldo, pctF].filter(Boolean).join(' · ');
-              return `${FUENTES_META[k].icon} ${usd(t.porFuente[k])}${extraF ? ` (${extraF})` : ''}${op.fuentes[k] === 'muestra' ? ' (no suma)' : ''}`;
-            }).join(' · ')}
+            {op.unificarHorasSinIconos
+              ? columnasPapel(opFull).map((col) => {
+                  const respaldo = cantColumna(col, t.cantPorFuente, opFull);
+                  const montoCol = montoColumna(col, t.porFuente);
+                  if (op.sinPagos) {
+                    return `${col.icon} ${respaldo || '—'}${col.ref ? ' (no suma)' : ''}`;
+                  }
+                  const pctC = !col.ref && t.total > 0 ? pctParticipacion(montoCol, t.total) : '';
+                  const extraC = [respaldo, pctC].filter(Boolean).join(' · ');
+                  return `${col.icon} ${usd(montoCol)}${extraC ? ` (${extraC})` : ''}${col.ref ? ' (no suma)' : ''}`;
+                }).join(' · ')
+              : FUENTES_ORDEN.filter((k) => op.fuentes[k] !== 'oculta').map((k) => {
+                  const respaldo = cantTexto(k, t.cantPorFuente[k]);
+                  const sumaF = op.fuentes[k] === 'suma';
+                  if (op.sinPagos) {
+                    const totHF = (t.cantPorFuente.jornadas ?? 0) + (t.cantPorFuente.horometros ?? 0);
+                    const pctH = sumaF && (k === 'jornadas' || k === 'horometros') && totHF > 0
+                      ? ` · ${pctParticipacion(t.cantPorFuente[k] ?? 0, totHF)}`
+                      : '';
+                    return `${FUENTES_META[k].icon} ${respaldo || '—'}${pctH}${op.fuentes[k] === 'muestra' ? ' (no suma)' : ''}`;
+                  }
+                  const pctF = sumaF && t.total > 0 ? pctParticipacion(t.porFuente[k], t.total) : '';
+                  const extraF = [respaldo, pctF].filter(Boolean).join(' · ');
+                  return `${FUENTES_META[k].icon} ${usd(t.porFuente[k])}${extraF ? ` (${extraF})` : ''}${op.fuentes[k] === 'muestra' ? ' (no suma)' : ''}`;
+                }).join(' · ')}
           </Text>
           <Text style={{ color: colors.muted, fontSize: 11 }}>{t.maquinas} máquina(s) · {t.empresas} empresa(s) · del {rangoCalculado?.desde} al {rangoCalculado?.hasta}</Text>
           {!op.sinPagos && tonEfectivasVivo > 0 ? (
@@ -2266,6 +2278,12 @@ export function ReporteConsolidadoCard() {
         </>
       ) : null}
       <Toggle on={!op.sinCantidades} label="📏 Lo que respalda cada monto (horas, viajes, toneladas)" onPress={() => setOp((p) => ({ ...p, sinCantidades: !p.sinCantidades }))} />
+      <Toggle
+        on={!!op.unificarHorasSinIconos}
+        label="⏱️ Quitar logos de horómetro y jornada (⚙️ / 🕐) y mostrar solo la sumatoria de horas"
+        ayuda="Oculta los íconos ⚙️ y 🕐 en todo el reporte y unifica las horas de maquinaria en un solo total (ej. 12,8 h en vez de 🕐 6 h · ⚙️ 6,8 h)."
+        onPress={() => setOp((p) => ({ ...p, unificarHorasSinIconos: !p.unificarHorasSinIconos }))}
+      />
       <Toggle on={!op.sinPlaca} label="🔢 Placa / serial" onPress={() => setOp((p) => ({ ...p, sinPlaca: !p.sinPlaca }))} />
       <Toggle on={!op.sinMarcaModelo} label="🏷️ Marca y modelo (nace apagada)" onPress={() => setOp((p) => ({ ...p, sinMarcaModelo: !p.sinMarcaModelo }))} />
       <Toggle on={!op.sinEmpresas} label="🏢 Nombres de empresa" ayuda="Apagado, no salen por ninguna parte (ni el cuadro por empresa)." onPress={() => setOp((p) => ({ ...p, sinEmpresas: !p.sinEmpresas }))} />

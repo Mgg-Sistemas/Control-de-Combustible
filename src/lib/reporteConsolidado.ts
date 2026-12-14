@@ -457,6 +457,8 @@ export type OpcionesConsolidado = {
   modoCxc?: ModoCxcConsolidado;
   /** Cantidad de CxC activas aplicadas (solo para reflejarlo en el nombre del archivo cuando > 0). */
   cxcAplicadasCount?: number;
+  /** ⏱️ Quita los íconos de horómetro (⚙️) y jornada (🕐) del papel y muestra solo la sumatoria total de horas de maquinaria (14-dic-2026). Nace apagada. */
+  unificarHorasSinIconos?: boolean;
 };
 
 export type ModoCxcConsolidado = 'sumar' | 'descontar';
@@ -536,6 +538,7 @@ export const OPCIONES_CONSOLIDADO_POR_DEFECTO: OpcionesConsolidado = {
   sinCostoOperativoTon: false,
   sinParticipacionPorcentual: false,
   tipoMaterial: 'escombros',
+  unificarHorasSinIconos: false,
 };
 
 export const usd = (n: number) => `$${Number(n || 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -570,13 +573,41 @@ export type ColumnaPapel = {
   fuentesRef: readonly FuenteKey[];
 };
 
+const esFuenteHora = (k: FuenteKey): boolean => k === 'jornadas' || k === 'horometros';
+
 export function columnasPapel(op: OpcionesConsolidado): ColumnaPapel[] {
   if (!op.columnasPorGrupo) {
-    return fuentesVisibles(op).map((k) => {
+    if (!op.unificarHorasSinIconos) {
+      return fuentesVisibles(op).map((k) => {
+        const ref = op.fuentes[k] !== 'suma';
+        const titulo = `${FUENTES_META[k].icon} ${FUENTES_META[k].label}`;
+        return { k, icon: FUENTES_META[k].icon, titulo, th: `${titulo}${ref ? ' (ref)' : ''}`, ref, fuentes: [k], fuentesRef: [] };
+      });
+    }
+    const cols: ColumnaPapel[] = [];
+    const metaMaq = GRUPOS_META.maquinaria;
+    const sumanMaq = metaMaq.fuentes.filter((k) => op.fuentes[k] === 'suma');
+    const muestranMaq = metaMaq.fuentes.filter((k) => op.fuentes[k] === 'muestra');
+    if (sumanMaq.length || muestranMaq.length) {
+      const refMaq = sumanMaq.length === 0;
+      const tituloMaq = `${metaMaq.icon} ${metaMaq.label}`;
+      cols.push({
+        k: 'maquinaria',
+        icon: metaMaq.icon,
+        titulo: tituloMaq,
+        th: `${tituloMaq}${refMaq ? ' (ref)' : ''}`,
+        ref: refMaq,
+        fuentes: refMaq ? muestranMaq : sumanMaq,
+        fuentesRef: refMaq ? [] : muestranMaq,
+      });
+    }
+    for (const k of fuentesVisibles(op)) {
+      if (esFuenteHora(k)) continue;
       const ref = op.fuentes[k] !== 'suma';
       const titulo = `${FUENTES_META[k].icon} ${FUENTES_META[k].label}`;
-      return { k, icon: FUENTES_META[k].icon, titulo, th: `${titulo}${ref ? ' (ref)' : ''}`, ref, fuentes: [k], fuentesRef: [] };
-    });
+      cols.push({ k, icon: FUENTES_META[k].icon, titulo, th: `${titulo}${ref ? ' (ref)' : ''}`, ref, fuentes: [k], fuentesRef: [] });
+    }
+    return cols;
   }
   const cols: ColumnaPapel[] = [];
   for (const g of GRUPOS_ORDEN) {
@@ -599,8 +630,29 @@ type MontosF = Partial<Record<FuenteKey, number>> | null | undefined;
 /** El monto de la columna: la suma de SUS fuentes. */
 export const montoColumna = (c: ColumnaPapel, m: MontosF): number =>
   r2(c.fuentes.reduce((s, k) => s + (m?.[k] ?? 0), 0));
-/** El respaldo de la columna: identifica con ícono la fuente (horómetro vs jornada, viajes vs peso) cuando la columna agrupa. */
-export function cantColumna(c: ColumnaPapel, q: MontosF): string {
+/** El respaldo de la columna: identifica con ícono la fuente (horómetro vs jornada, viajes vs peso) cuando la columna agrupa, o muestra solo la sumatoria de horas sin íconos si `unificarHorasSinIconos` está activo. */
+export function cantColumna(
+  c: ColumnaPapel,
+  q: MontosF,
+  op?: Pick<OpcionesConsolidado, 'unificarHorasSinIconos'> | null,
+): string {
+  if (op?.unificarHorasSinIconos) {
+    const fuentesHora = c.fuentes.filter(esFuenteHora);
+    const otrasFuentes = c.fuentes.filter((k) => !esFuenteHora(k));
+    const partes: string[] = [];
+    if (fuentesHora.length > 0) {
+      const hSum = r2(fuentesHora.reduce((s, k) => s + (q?.[k] ?? 0), 0));
+      if (hSum > 0) partes.push(cantTexto('horometros', hSum));
+    }
+    if (otrasFuentes.length === 1 && fuentesHora.length === 0) {
+      return cantTexto(otrasFuentes[0], q?.[otrasFuentes[0]] ?? 0);
+    }
+    for (const k of otrasFuentes) {
+      const v = q?.[k] ?? 0;
+      if (v > 0) partes.push(`${FUENTES_META[k].icon} ${cantTexto(k, v)}`);
+    }
+    return partes.join(' · ');
+  }
   if (c.fuentes.length === 1) return cantTexto(c.fuentes[0], q?.[c.fuentes[0]] ?? 0);
   const partes: string[] = [];
   for (const k of c.fuentes) {
@@ -610,18 +662,37 @@ export function cantColumna(c: ColumnaPapel, q: MontosF): string {
   return partes.join(' · ');
 }
 /** Lo «sin sumar» dentro de un grupo que suma: se dice, en gris, sin entrar al monto. */
-export function notaRefColumna(c: ColumnaPapel, m: MontosF): string {
-  const partes = c.fuentesRef.filter((k) => (m?.[k] ?? 0) !== 0).map((k) => `${FUENTES_META[k].icon} ${usd(m?.[k] ?? 0)}`);
+export function notaRefColumna(
+  c: ColumnaPapel,
+  m: MontosF,
+  op?: Pick<OpcionesConsolidado, 'unificarHorasSinIconos'> | null,
+): string {
+  const sinIconosH = !!op?.unificarHorasSinIconos;
+  const partes = c.fuentesRef
+    .filter((k) => (m?.[k] ?? 0) !== 0)
+    .map((k) =>
+      sinIconosH && esFuenteHora(k)
+        ? `${FUENTES_META[k].label.toLowerCase()} ${usd(m?.[k] ?? 0)}`
+        : `${FUENTES_META[k].icon} ${usd(m?.[k] ?? 0)}`,
+    );
   return partes.length ? `ref, no suma: ${partes.join(' + ')}` : '';
 }
 /**
  * La celda de una columna. `siempre` = fila de totales (sale el $0,00). Con una
  * columna por fuente produce EXACTAMENTE el HTML de antes del 22-oct.
  */
-function celdaColumna(c: ColumnaPapel, m: MontosF, q: MontosF, conCant: boolean, siempre = false, sinPagos = false): string {
+function celdaColumna(
+  c: ColumnaPapel,
+  m: MontosF,
+  q: MontosF,
+  conCant: boolean,
+  siempre = false,
+  sinPagos = false,
+  op?: Pick<OpcionesConsolidado, 'unificarHorasSinIconos'> | null,
+): string {
   const v = montoColumna(c, m);
-  const tx = cantColumna(c, q);
-  const nota = notaRefColumna(c, m);
+  const tx = cantColumna(c, q, op);
+  const nota = notaRefColumna(c, m, op);
   if (!siempre && v === 0 && !nota && !tx) return '—';
   if (sinPagos) {
     if (tx) return `<span class="q-bold">${esc(tx)}</span>`;
@@ -630,7 +701,7 @@ function celdaColumna(c: ColumnaPapel, m: MontosF, q: MontosF, conCant: boolean,
   const verMonto = siempre || v !== 0;
   let sub = conCant && tx ? tx : '';
   if (!sub && verMonto && v !== 0 && c.fuentes.length > 1) {
-    const activas = c.fuentes.filter((k) => (m?.[k] ?? 0) !== 0);
+    const activas = c.fuentes.filter((k) => (m?.[k] ?? 0) !== 0 && !(op?.unificarHorasSinIconos && esFuenteHora(k)));
     if (activas.length) {
       sub = activas.map((k) => `${FUENTES_META[k].icon} ${FUENTES_META[k].label.toLowerCase()}`).join(' · ');
     }
@@ -1600,14 +1671,20 @@ export function resumenConsolidado(d: {
       });
     }
   }
+  const sinIconosH = !!op.unificarHorasSinIconos;
+  const etiquetaMontoFuente = (k: FuenteKey, monto: number): string =>
+    sinIconosH && esFuenteHora(k)
+      ? `${FUENTES_META[k].label.toLowerCase()} ${usd(monto)}`
+      : `${FUENTES_META[k].icon} ${usd(monto)}`;
+
   if (op.tarjetasFuente) {
     const totHorasFuentes = r2((t.cantPorFuente.jornadas ?? 0) + (t.cantPorFuente.horometros ?? 0));
-    if (op.columnasPorGrupo) {
+    if (op.columnasPorGrupo || sinIconosH) {
       // 🏗️🚛 Una tarjeta por COLUMNA del papel (Maquinaria y Acarreo), no por fuente.
       for (const c of columnasPapel(op)) {
         const v = montoColumna(c, t.porFuente);
-        const respaldo = op.sinCantidades ? '' : cantColumna(c, t.cantPorFuente);
-        const ref = notaRefColumna(c, t.porFuente);
+        const respaldo = op.sinCantidades ? '' : cantColumna(c, t.cantPorFuente, op);
+        const ref = notaRefColumna(c, t.porFuente, op);
         if (op.sinPagos) {
           const hCol = c.k === 'maquinaria' ? totHorasFuentes : 0;
           const partH = !c.ref && hCol > 0 && totHorasFuentes > 0 ? `Participación: ${pctParticipacion(hCol, totHorasFuentes)}` : '';
@@ -1728,7 +1805,7 @@ export function resumenConsolidado(d: {
     if (op.horaPromedio) {
       tarjetas.push({
         k: 'hora_prom',
-        titulo: '🕐 Hora promedio de maquinaria',
+        titulo: sinIconosH ? 'Hora promedio de maquinaria' : '🕐 Hora promedio de maquinaria',
         valor: ct.usdPorHora != null ? `${usd(ct.usdPorHora)} /h` : '—',
         nota: `${ct.horas.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h facturadas de maquinaria (por máquina: horómetro si lo hay, si no jornada) por ${usd(ct.costo)}${ct.usdPorHora == null ? ' · sin horas en el rango' : ''}`,
       });
@@ -1739,7 +1816,7 @@ export function resumenConsolidado(d: {
     // rango actual): la comparación sigue con la regla de siempre (toda la
     // jornada, no por día) — no hay cómo distinguir sus huecos.
     const ant = totalesConsolidado(d.filasAnterior, op);
-    const detalle = op.columnasPorGrupo
+    const detalle = op.columnasPorGrupo || sinIconosH
       ? columnasPapel(op).filter((c) => !c.ref).map((c) => `${c.icon} ${varPct(montoColumna(c, t.porFuente), montoColumna(c, ant.porFuente))}`).join(' · ')
       : fuentesQueSuman(op).map((k) => `${FUENTES_META[k].icon} ${varPct(t.porFuente[k], ant.porFuente[k])}`).join(' · ');
     tarjetas.push({ k: 'comparacion', titulo: '📊 vs período anterior', valor: varPct(t.total, ant.total), nota: `antes ${usd(ant.total)}${detalle ? ` · ${detalle}` : ''}` });
@@ -1764,9 +1841,11 @@ export function resumenConsolidado(d: {
       filas: filasCuadroEmp,
     });
   }
-  // 🏗️🚛 Con columnas agrupadas, el top 5 dice el GRUPO (no la fuente suelta).
+  // 🏗️🚛 Con columnas agrupadas (o horas unificadas sin íconos), el top 5 dice el GRUPO (no la fuente suelta).
   const etiquetaPrincipal = (k: FuenteKey): string => {
-    const g = op.columnasPorGrupo ? GRUPOS_ORDEN.find((x) => GRUPOS_META[x].fuentes.includes(k)) : undefined;
+    const g = (op.columnasPorGrupo || (sinIconosH && esFuenteHora(k)))
+      ? GRUPOS_ORDEN.find((x) => GRUPOS_META[x].fuentes.includes(k))
+      : undefined;
     return g ? `${GRUPOS_META[g].icon} ${GRUPOS_META[g].label.toLowerCase()}` : `${FUENTES_META[k].icon} ${FUENTES_META[k].label.toLowerCase()}`;
   };
   if (op.top5) {
@@ -1807,7 +1886,7 @@ export function resumenConsolidado(d: {
         titulo: `⚖️ Mandó el peso (${porPeso.length}): el camión facturó por romana y el resto no se sumó`,
         filas: porPeso.map((f) => {
           const partes = FUENTES_ORDEN.filter((k) => (f.descartadoPorPeso?.[k] ?? 0) !== 0)
-            .map((k) => `${FUENTES_META[k].icon} ${usd(f.descartadoPorPeso?.[k] ?? 0)}`);
+            .map((k) => etiquetaMontoFuente(k, f.descartadoPorPeso?.[k] ?? 0));
           const total = r2(FUENTES_ORDEN.reduce((a, k) => a + (f.descartadoPorPeso?.[k] ?? 0), 0));
           return {
             clave: `${f.code}${f.placa ? ` · ${f.placa}` : ''} — se facturó ⚖️ ${usd(f.montos.peso ?? 0)}; descartado: ${partes.join(' + ')}`,
@@ -1821,10 +1900,10 @@ export function resumenConsolidado(d: {
     if (porJornada.length > 0) {
       cuadros.push({
         k: 'auto_jornada_camion',
-        titulo: `🕐 Por jornada (${porJornada.length}): el camión se facturó por su jornada y su peso no se sumó`,
+        titulo: `${sinIconosH ? '' : '🕐 '}Por jornada (${porJornada.length}): el camión se facturó por su jornada y su peso no se sumó`,
         filas: porJornada.map((f) => {
           const partes = FUENTES_ORDEN.filter((k) => (f.descartadoPorJornada?.[k] ?? 0) !== 0)
-            .map((k) => `${FUENTES_META[k].icon} ${usd(f.descartadoPorJornada?.[k] ?? 0)}`);
+            .map((k) => etiquetaMontoFuente(k, f.descartadoPorJornada?.[k] ?? 0));
           const total = r2(FUENTES_ORDEN.reduce((a, k) => a + (f.descartadoPorJornada?.[k] ?? 0), 0));
           const fact = totalFila(f, op);
           return {
@@ -1840,7 +1919,7 @@ export function resumenConsolidado(d: {
         k: 'auto_horometro',
         titulo: `🤖 Mandó el horómetro (${descartadas.length}): la jornada no se sumó`,
         filas: descartadas.map((f) => ({
-          clave: `${f.code}${f.placa ? ` · ${f.placa}` : ''} — se facturó ⚙️ ${usd(f.montos.horometros ?? 0)}; su jornada descartada:`,
+          clave: `${f.code}${f.placa ? ` · ${f.placa}` : ''} — se facturó ${sinIconosH ? '' : '⚙️ '}${usd(f.montos.horometros ?? 0)}; su jornada descartada:`,
           n: f.jornadaDescartada as number,
         })),
       });
@@ -1883,7 +1962,7 @@ export function resumenConsolidado(d: {
       titulo: `⚠️ Cobran por dos fuentes a la vez (${s.length})`,
       // Con el DESGLOSE de cuánto cobra por cada fuente: así el jefe decide sin buscar.
       filas: s.map((x) => ({
-        clave: `${x.fila.code}${x.fila.placa ? ` · ${x.fila.placa}` : ''} — ${x.fuentes.map((k) => `${FUENTES_META[k].icon} ${usd(x.fila.montos[k] ?? 0)}`).join(' + ')}`,
+        clave: `${x.fila.code}${x.fila.placa ? ` · ${x.fila.placa}` : ''} — ${x.fuentes.map((k) => etiquetaMontoFuente(k, x.fila.montos[k] ?? 0)).join(' + ')}`,
         n: x.monto,
       })),
     });
@@ -2048,10 +2127,10 @@ export function cuerpoConsolidado(d: {
         if (op.sinPagos) {
           const totHGen = r2(empresas.reduce((s, e) => s + (e.cantPorFuente.jornadas ?? 0) + (e.cantPorFuente.horometros ?? 0), 0));
           const thPctEmp = conParticipacion ? '<th class="r">Participación Porcentual (%)</th>' : '';
-          const filaTotEmp = `<tr class="tot"><td>TOTAL</td><td class="r">${totMaqEmp}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, sMEmp, sQEmp, conCant, true, true)}</td>`).join('')}<td class="r b">${totHGen > 0 ? `${totHGen.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h` : '—'}</td>${conParticipacion ? `<td class="r">${totHGen > 0 ? '100,00%' : '—'}</td>` : ''}</tr>`;
+          const filaTotEmp = `<tr class="tot"><td>TOTAL</td><td class="r">${totMaqEmp}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, sMEmp, sQEmp, conCant, true, true, op)}</td>`).join('')}<td class="r b">${totHGen > 0 ? `${totHGen.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h` : '—'}</td>${conParticipacion ? `<td class="r">${totHGen > 0 ? '100,00%' : '—'}</td>` : ''}</tr>`;
           html += `<h3>${esc(c.titulo)}</h3><table><thead><tr><th>Empresa</th><th class="r">Máquinas</th>${colsP.map((col) => `<th class="r">${col.th}</th>`).join('')}<th class="r">TOTAL HORAS</th>${thPctEmp}</tr></thead><tbody>${empresas.map((e) => {
             const eh = r2((e.cantPorFuente.jornadas ?? 0) + (e.cantPorFuente.horometros ?? 0));
-            return `<tr><td>${esc(e.empresa)}</td><td class="r">${e.maquinas}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, e.porFuente, e.cantPorFuente, conCant, false, true)}</td>`).join('')}<td class="r b">${eh > 0 ? `${eh.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h` : '—'}</td>${conParticipacion ? `<td class="r">${pctParticipacion(eh, totHGen)}</td>` : ''}</tr>`;
+            return `<tr><td>${esc(e.empresa)}</td><td class="r">${e.maquinas}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, e.porFuente, e.cantPorFuente, conCant, false, true, op)}</td>`).join('')}<td class="r b">${eh > 0 ? `${eh.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h` : '—'}</td>${conParticipacion ? `<td class="r">${pctParticipacion(eh, totHGen)}</td>` : ''}</tr>`;
           }).join('')}${filaTotEmp}</tbody></table>`;
         } else if (hayCxc) {
           const esDesc = cxcAj.modo === 'descontar';
@@ -2072,17 +2151,17 @@ export function cuerpoConsolidado(d: {
           empresasConExtras.sort((a, b) => cmpTx(a.empresa, b.empresa));
           const thPctEmp = conParticipacion ? '<th class="r">Participación Porcentual (%)</th>' : '';
           const thCxc = `<th class="r">${esDesc ? '➖ CxC Servicios' : '➕ CxC Servicios'}</th><th class="r">${esDesc ? 'TOTAL NETO' : 'TOTAL CON CXC'}</th>`;
-          const filaTotEmp = `<tr class="tot"><td>TOTAL</td><td class="r">${totMaqEmp}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, sMEmp, sQEmp, conCant, true, false)}</td>`).join('')}<td class="r b">${usd(t.total)}</td><td class="r b">${signoPref}${usd(cxcAj.totalCxc)}</td><td class="r b">${usd(cxcAj.totalFinal)}</td>${conParticipacion ? `<td class="r">${t.total > 0 ? '100,00%' : '—'}</td>` : ''}</tr>`;
+          const filaTotEmp = `<tr class="tot"><td>TOTAL</td><td class="r">${totMaqEmp}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, sMEmp, sQEmp, conCant, true, false, op)}</td>`).join('')}<td class="r b">${usd(t.total)}</td><td class="r b">${signoPref}${usd(cxcAj.totalCxc)}</td><td class="r b">${usd(cxcAj.totalFinal)}</td>${conParticipacion ? `<td class="r">${t.total > 0 ? '100,00%' : '—'}</td>` : ''}</tr>`;
           html += `<h3>${esc(c.titulo)}</h3><table><thead><tr><th>Empresa</th><th class="r">Máquinas</th>${colsP.map((col) => `<th class="r">${col.th}</th>`).join('')}<th class="r">SUBTOTAL OP.</th>${thCxc}${thPctEmp}</tr></thead><tbody>${empresasConExtras.map((e) => {
             const cxcEmp = cxcAj.porEmpresa.get(norm(e.empresa))?.totalCxc ?? 0;
             const netoEmp = r2(e.total + cxcAj.signo * cxcEmp);
             const txtCxc = cxcEmp > 0 ? `${signoPref}${usd(cxcEmp)}` : usd(0);
-            return `<tr><td>${esc(e.empresa)}</td><td class="r">${e.maquinas}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, e.porFuente, e.cantPorFuente, conCant)}</td>`).join('')}<td class="r b">${usd(e.total)}</td><td class="r">${txtCxc}</td><td class="r b">${usd(netoEmp)}</td>${conParticipacion ? `<td class="r">${pctParticipacion(e.total, t.total)}</td>` : ''}</tr>`;
+            return `<tr><td>${esc(e.empresa)}</td><td class="r">${e.maquinas}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, e.porFuente, e.cantPorFuente, conCant, false, false, op)}</td>`).join('')}<td class="r b">${usd(e.total)}</td><td class="r">${txtCxc}</td><td class="r b">${usd(netoEmp)}</td>${conParticipacion ? `<td class="r">${pctParticipacion(e.total, t.total)}</td>` : ''}</tr>`;
           }).join('')}${filaTotEmp}</tbody></table>`;
         } else {
           const thPctEmp = conParticipacion ? '<th class="r">Participación Porcentual (%)</th>' : '';
-          const filaTotEmp = `<tr class="tot"><td>TOTAL</td><td class="r">${totMaqEmp}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, sMEmp, sQEmp, conCant, true, false)}</td>`).join('')}<td class="r b">${usd(t.total)}</td>${conParticipacion ? `<td class="r">${t.total > 0 ? '100,00%' : '—'}</td>` : ''}</tr>`;
-          html += `<h3>${esc(c.titulo)}</h3><table><thead><tr><th>Empresa</th><th class="r">Máquinas</th>${colsP.map((col) => `<th class="r">${col.th}</th>`).join('')}<th class="r">TOTAL</th>${thPctEmp}</tr></thead><tbody>${empresas.map((e) => `<tr><td>${esc(e.empresa)}</td><td class="r">${e.maquinas}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, e.porFuente, e.cantPorFuente, conCant)}</td>`).join('')}<td class="r b">${usd(e.total)}</td>${conParticipacion ? `<td class="r">${pctParticipacion(e.total, t.total)}</td>` : ''}</tr>`).join('')}${filaTotEmp}</tbody></table>`;
+          const filaTotEmp = `<tr class="tot"><td>TOTAL</td><td class="r">${totMaqEmp}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, sMEmp, sQEmp, conCant, true, false, op)}</td>`).join('')}<td class="r b">${usd(t.total)}</td>${conParticipacion ? `<td class="r">${t.total > 0 ? '100,00%' : '—'}</td>` : ''}</tr>`;
+          html += `<h3>${esc(c.titulo)}</h3><table><thead><tr><th>Empresa</th><th class="r">Máquinas</th>${colsP.map((col) => `<th class="r">${col.th}</th>`).join('')}<th class="r">TOTAL</th>${thPctEmp}</tr></thead><tbody>${empresas.map((e) => `<tr><td>${esc(e.empresa)}</td><td class="r">${e.maquinas}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, e.porFuente, e.cantPorFuente, conCant, false, false, op)}</td>`).join('')}<td class="r b">${usd(e.total)}</td>${conParticipacion ? `<td class="r">${pctParticipacion(e.total, t.total)}</td>` : ''}</tr>`).join('')}${filaTotEmp}</tbody></table>`;
         }
         continue;
       }
@@ -2136,8 +2215,8 @@ export function cuerpoConsolidado(d: {
         type ColDia = { k: string; th: string; cls: string; celda: (x: DiaConsolidado) => string };
         const montoCelda = (col: ColumnaPapel, m: MontosF, q: MontosF): string => {
           const v = montoColumna(col, m);
-          const tx = cantColumna(col, q);
-          const nota = notaRefColumna(col, m);
+          const tx = cantColumna(col, q, op);
+          const nota = notaRefColumna(col, m, op);
           if (v === 0 && !tx && !nota) return '—';
           if (op.sinPagos) {
             if (tx) return `<span class="q-bold">${esc(tx)}</span>`;
@@ -2276,7 +2355,7 @@ export function cuerpoConsolidado(d: {
   };
 
   const filaTd = (f: FilaConsolidada, tonRef: number, denomTotal: number) => {
-    const celdas = colsP.map((c) => `<td class="${clsCol(c)}">${celdaColumna(c, f.montos, f.cant, conCant, false, sinPagos)}</td>`).join('');
+    const celdas = colsP.map((c) => `<td class="${clsCol(c)}">${celdaColumna(c, f.montos, f.cant, conCant, false, sinPagos, op)}</td>`).join('');
     const warn = solapeIds.has(f.id) && op.solapes && !sinPagos;
     const mFila = totalFila(f, op);
     const hFila = horasDeFila(f);
@@ -2300,7 +2379,7 @@ export function cuerpoConsolidado(d: {
     const tdTurnosPie = rt
       ? `${conTurnos ? `<td class="r">${rt.htmlDia}</td><td class="r">${rt.htmlNoche}</td><td class="r">${rt.htmlTotal}</td>` : ''}${conPromedio ? `<td class="r">${rt.htmlPromedio}</td>` : ''}`
       : '';
-    const porF = colsP.map((c) => `<td class="${clsCol(c)}">${celdaColumna(c, sM, sQ, conCant, true, sinPagos)}</td>`).join('');
+    const porF = colsP.map((c) => `<td class="${clsCol(c)}">${celdaColumna(c, sM, sQ, conCant, true, sinPagos, op)}</td>`).join('');
     if (sinPagos) {
       const totH = r2(lista.reduce((s, f) => s + horasDeFila(f), 0));
       const tdPartTot = conParticipacion
@@ -2525,9 +2604,9 @@ export function cuerpoConsolidado(d: {
 }
 
 export function subtituloConsolidado(d: { desde: string; hasta: string }, op: OpcionesConsolidado, filtrado: boolean): string {
-  // 🏗️🚛 Con columnas agrupadas, el membrete habla de maquinaria y acarreo.
-  const fuentes = (op.columnasPorGrupo
-    ? columnasPapel(op).filter((c) => !c.ref).map((c) => GRUPOS_META[c.k as GrupoKey].label.toLowerCase())
+  // 🏗️🚛 Con columnas agrupadas (o horas unificadas sin íconos), el membrete habla de maquinaria y acarreo.
+  const fuentes = (op.columnasPorGrupo || op.unificarHorasSinIconos
+    ? columnasPapel(op).filter((c) => !c.ref).map((c) => (GRUPOS_META[c.k as GrupoKey]?.label ?? FUENTES_META[c.k as FuenteKey]?.label ?? c.titulo).toLowerCase())
     : fuentesQueSuman(op).map((k) => FUENTES_META[k].label.toLowerCase())).join(' + ') || 'sin fuentes que sumen';
   const soloH = op.sinPagos ? ' · SOLO HORAS (sin pagos)' : '';
   return `Del ${dmy(d.desde)} al ${dmy(d.hasta)} · ${fuentes}${soloH}${filtrado ? ' · FILTRADO' : ''}`;
@@ -2590,6 +2669,7 @@ export function sufijoArchivoConsolidado(op: OpcionesConsolidado): string {
     if (op.sinCostoTonDia) partes.push('sin $/t por día');
   }
   if (op.sinCantidades) partes.push('sin cantidades');
+  if (op.unificarHorasSinIconos) partes.push('horas sumadas sin iconos');
   if (op.sinCostoOperativoTon) partes.push('sin costo operativo por tonelada');
   if (op.sinParticipacionPorcentual) partes.push('sin participación porcentual');
   if (op.desgloseTurnos && op.promedioEquipo) partes.push('con día-noche y promedio');
