@@ -12,15 +12,21 @@ import {
   ComidaQrGrupo,
   ComidaQrGrupoMiembro,
   EmpleadoGrupoQr,
+  EntregaDiaMin,
   ModoGrupoQr,
   codificarFiltroAparte,
+  combinarFiltroBaseYLimite,
+  cupoEfectivoGrupoQr,
   empleadoActivoParaQrGrupo,
   esGrupoPorAparte,
   etiquetaModoGrupoQr,
+  extraerFiltroBaseYLimite,
   extraerIdAparteDeFiltro,
   nombreCompletoEmpleadoQr,
   normalizarTextoQrGrupo,
+  obtenerLimiteComidasGrupoQr,
   resolverIntegrantesGrupoQr,
+  resumenCupoDiaGrupoQr,
   validarGrupoQr,
 } from '../lib/comidaQrGrupos';
 import { DEFAULT_GRUPOS_APARTADOS, grupoApartado, type GrupoApartadoConfig } from '../lib/nominaGrupos';
@@ -38,9 +44,30 @@ type Props = {
   canEdit: boolean;
   usuarioId?: string | null;
   usuarioNombre?: string | null;
+  fecha?: string | null;
+  entregasDia?: readonly EntregaDiaMin[] | null;
 };
 
-export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props) {
+const HORA_CARACAS = (iso?: string | null) => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat('es-VE', {
+    timeZone: 'America/Caracas',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).format(d);
+};
+
+const LABEL_COMIDA_CORTO: Record<string, string> = {
+  desayuno: 'Desayuno',
+  almuerzo: 'Almuerzo',
+  lunch: 'Lunch',
+  cena: 'Cena',
+};
+
+export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre, fecha, entregasDia }: Props) {
   const { colors } = useTheme();
   const [abiertoPanel, setAbiertoPanel] = useState(false);
   const [grupos, setGrupos] = useState<ComidaQrGrupo[]>([]);
@@ -67,6 +94,8 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
   const [editFiltroValor, setEditFiltroValor] = useState('');
   const [editBusqAparte, setEditBusqAparte] = useState('');
   const [confirmEliminarId, setConfirmEliminarId] = useState<string | null>(null);
+  const [limiteEditGrupoId, setLimiteEditGrupoId] = useState<string | null>(null);
+  const [limiteEditVal, setLimiteEditVal] = useState('');
 
   const [grupoAbiertoId, setGrupoAbiertoId] = useState<string | null>(null);
   const [busqEmp, setBusqEmp] = useState('');
@@ -192,14 +221,16 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
       setEditBusqAparte('');
     } else {
       setEditModo(g.modo);
-      setEditFiltroValor(g.filtro_valor ?? '');
+      setEditFiltroValor(extraerFiltroBaseYLimite(g.filtro_valor).base);
     }
   };
 
   const guardarEdicionGrupo = async (g: ComidaQrGrupo) => {
     setAviso(null);
+    const limPrev = obtenerLimiteComidasGrupoQr(g);
     const modoDb: ModoGrupoQr = editModo === 'auto_aparte' ? 'auto_depto' : editModo;
-    const valorDb = editModo === 'manual' ? null : (editModo === 'auto_aparte' ? (editFiltroValor ? codificarFiltroAparte(editFiltroValor) : '') : editFiltroValor);
+    const baseDb = editModo === 'manual' ? null : (editModo === 'auto_aparte' ? (editFiltroValor ? codificarFiltroAparte(editFiltroValor) : '') : editFiltroValor);
+    const valorDb = combinarFiltroBaseYLimite(baseDb, limPrev);
     const err = validarGrupoQr({ nombre: editNombre, modo: modoDb, filtroValor: valorDb }, grupos, g.id);
     if (err) { setAviso(`❌ ${err}`); return; }
     setOcupado(true);
@@ -212,6 +243,23 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
     if (res.error) { setAviso(`❌ ${res.error}`); return; }
     setEditGrupoId(null);
     setAviso(`✅ Grupo «${editNombre.trim()}» actualizado.`);
+    await cargar();
+  };
+
+  const guardarLimiteComidas = async (g: ComidaQrGrupo, nuevoLimite: number | null) => {
+    setAviso(null);
+    const base = extraerFiltroBaseYLimite(g.filtro_valor).base;
+    const valorDb = combinarFiltroBaseYLimite(base, nuevoLimite);
+    setOcupado(true);
+    const res = await actualizarGrupoQrComida(g.id, { filtroValor: valorDb });
+    setOcupado(false);
+    if (res.error) { setAviso(`❌ ${res.error}`); return; }
+    setLimiteEditGrupoId(null);
+    setAviso(
+      nuevoLimite && nuevoLimite > 0
+        ? `✅ Límite de comidas de «${g.nombre}» actualizado a ${nuevoLimite} comidas disponibles.`
+        : `✅ Límite personalizado quitado de «${g.nombre}» (usará la cantidad de integrantes activos).`,
+    );
     await cargar();
   };
 
@@ -498,6 +546,12 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
           ) : (
             grupos.map((g) => {
               const integrantes = resolverIntegrantesGrupoQr(g, empleados, miembros, gruposApartados);
+              const limiteComidas = obtenerLimiteComidasGrupoQr(g);
+              const cupoTotal = cupoEfectivoGrupoQr(g, integrantes.length);
+              const cupoDia = resumenCupoDiaGrupoQr(integrantes, entregasDia, { limiteComidas, grupoId: g.id });
+              const comidasConRetiro = (['desayuno', 'almuerzo', 'lunch', 'cena'] as const).filter(
+                (mt) => cupoDia.porComida[mt].retirados > 0 || cupoDia.porComida[mt].adicionalesCupo > 0,
+              );
               const excluidosIds = miembros.filter((m) => m.grupo_id === g.id && m.tipo === 'excluir').map((m) => m.employee_id);
               const abierto = grupoAbiertoId === g.id;
               const qEmp = normalizarTextoQrGrupo(busqEmp);
@@ -518,7 +572,37 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
                       </Text>
                       <Text style={{ color: colors.muted, fontSize: 11 }}>
                         {etiquetaModoGrupoQr(g.modo, g.filtro_valor, gruposApartados)} · {integrantes.length} integrante(s) activo(s)
+                        {limiteComidas ? ` · Comidas disponibles: ${limiteComidas}` : ''}
                       </Text>
+                      {comidasConRetiro.length > 0 ? (
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                          {comidasConRetiro.map((mt) => {
+                            const c = cupoDia.porComida[mt];
+                            const consumido = c.retirados + c.adicionalesCupo;
+                            return (
+                              <View
+                                key={mt}
+                                style={{
+                                  paddingHorizontal: 7,
+                                  paddingVertical: 2,
+                                  borderRadius: radius.pill,
+                                  borderWidth: 1,
+                                  borderColor: c.disponibles === 0 ? colors.success : colors.brand,
+                                  backgroundColor: colors.surfaceAlt,
+                                }}
+                              >
+                                <Text style={{ color: colors.text, fontSize: 10, fontWeight: '800' }}>
+                                  {LABEL_COMIDA_CORTO[mt]}: {consumido}/{cupoTotal} retirado(s) · {c.disponibles} disp.{c.extras > 0 ? ` · +${c.extras} extra` : ''}
+                                </Text>
+                              </View>
+                            );
+                          })}
+                        </View>
+                      ) : fecha ? (
+                        <Text style={{ color: colors.muted, fontSize: 10, marginTop: 2 }}>
+                          Sin retiros registrados el {fecha} · {cupoTotal} comida(s) disponibles por turno
+                        </Text>
+                      ) : null}
                     </View>
                     <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' }}>
                       {g.active ? (
@@ -540,6 +624,22 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
                       </TouchableOpacity>
                       {canEdit ? (
                         <>
+                          <TouchableOpacity
+                            disabled={ocupado}
+                            onPress={() => {
+                              if (limiteEditGrupoId === g.id) {
+                                setLimiteEditGrupoId(null);
+                              } else {
+                                setLimiteEditGrupoId(g.id);
+                                setLimiteEditVal(limiteComidas ? String(limiteComidas) : '');
+                              }
+                            }}
+                            style={chip(limiteEditGrupoId === g.id || Boolean(limiteComidas))}
+                          >
+                            <Text style={chipTxt(limiteEditGrupoId === g.id || Boolean(limiteComidas))}>
+                              {limiteComidas ? `🍽️ Límite: ${limiteComidas}` : '🍽️ Límite comidas'}
+                            </Text>
+                          </TouchableOpacity>
                           <TouchableOpacity disabled={ocupado} onPress={() => abrirEdicionGrupo(g)} style={chip(editGrupoId === g.id)}>
                             <Text style={chipTxt(editGrupoId === g.id)}>✏️ Editar</Text>
                           </TouchableOpacity>
@@ -566,6 +666,52 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
                       ) : null}
                     </View>
                   </View>
+
+                  {limiteEditGrupoId === g.id && canEdit ? (
+                    <View style={{ padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.accent, backgroundColor: colors.surfaceAlt, gap: 6 }}>
+                      <Text style={{ color: colors.text, fontSize: 12, fontWeight: '800' }}>
+                        🍽️ Editar límite de comidas solicitadas (opcional)
+                      </Text>
+                      <Text style={{ color: colors.muted, fontSize: 11 }}>
+                        Integrantes actuales: {integrantes.length}. Si necesitas autorizar más comidas (ej. 50 para 40 integrantes), escribe el límite aquí. Déjalo vacío para usar el total de integrantes.
+                      </Text>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.xs }}>
+                        <TextInput
+                          value={limiteEditVal}
+                          onChangeText={(v) => setLimiteEditVal(v.replace(/[^0-9]/g, ''))}
+                          keyboardType="number-pad"
+                          placeholder={`Ej. ${integrantes.length + 10}`}
+                          placeholderTextColor={colors.muted}
+                          style={[input, { width: 120, textAlign: 'center', fontWeight: '800' }]}
+                        />
+                        <TouchableOpacity
+                          disabled={ocupado}
+                          onPress={() => {
+                            const n = parseInt(limiteEditVal, 10);
+                            guardarLimiteComidas(g, Number.isFinite(n) && n > 0 ? n : null);
+                          }}
+                          style={{ backgroundColor: colors.brand, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: 8 }}
+                        >
+                          <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12 }}>💾 Guardar límite</Text>
+                        </TouchableOpacity>
+                        {limiteComidas ? (
+                          <TouchableOpacity
+                            disabled={ocupado}
+                            onPress={() => guardarLimiteComidas(g, null)}
+                            style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.sm, paddingVertical: 8 }}
+                          >
+                            <Text style={{ color: colors.text, fontWeight: '700', fontSize: 11 }}>↩️ Usar integrantes ({integrantes.length})</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                        <TouchableOpacity
+                          onPress={() => setLimiteEditGrupoId(null)}
+                          style={{ paddingHorizontal: spacing.sm, paddingVertical: 8 }}
+                        >
+                          <Text style={{ color: colors.muted, fontWeight: '700', fontSize: 12 }}>Cancelar</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  ) : null}
 
                   {editGrupoId === g.id && canEdit ? (
                     <View style={{ padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.brand, backgroundColor: colors.surfaceAlt, gap: spacing.xs }}>
@@ -686,19 +832,31 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre }: Props
                       {integrantes.length === 0 ? (
                         <Text style={{ color: colors.muted, fontSize: 12 }}>Sin integrantes activos en este grupo.</Text>
                       ) : (
-                        integrantes.map((emp) => (
-                          <View key={emp.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 4, borderTopWidth: 1, borderTopColor: colors.border, gap: 6 }}>
-                            <View style={{ flex: 1 }}>
-                              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>{nombreCompletoEmpleadoQr(emp)}</Text>
-                              <Text style={{ color: colors.muted, fontSize: 10 }}>{[emp.cedula ? `C.I. ${emp.cedula}` : '', emp.cargo].filter(Boolean).join(' · ')}</Text>
+                        integrantes.map((emp) => {
+                          const retirosEmp = cupoDia.porEmpleado.get(emp.id) ?? [];
+                          return (
+                            <View key={emp.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 5, borderTopWidth: 1, borderTopColor: colors.border, gap: 6 }}>
+                              <View style={{ flex: 1 }}>
+                                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>{nombreCompletoEmpleadoQr(emp)}</Text>
+                                <Text style={{ color: colors.muted, fontSize: 10 }}>{[emp.cedula ? `C.I. ${emp.cedula}` : '', emp.cargo].filter(Boolean).join(' · ')}</Text>
+                                {retirosEmp.length > 0 ? (
+                                  <Text style={{ color: colors.success, fontSize: 10, fontWeight: '800', marginTop: 2 }}>
+                                    ✅ Ya retiró: {retirosEmp.map((r) => `${LABEL_COMIDA_CORTO[r.mealType] || r.mealType}${r.meals > 1 ? ` (×${r.meals})` : ''}${r.delivered_at ? ` ${HORA_CARACAS(r.delivered_at)}` : ''}`).join(' · ')}
+                                  </Text>
+                                ) : fecha ? (
+                                  <Text style={{ color: colors.muted, fontSize: 10, marginTop: 1 }}>
+                                    ⏳ Sin retiro el {fecha}
+                                  </Text>
+                                ) : null}
+                              </View>
+                              {canEdit ? (
+                                <TouchableOpacity disabled={ocupado} onPress={() => quitarPersona(g, emp)} style={{ borderWidth: 1, borderColor: colors.danger, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}>
+                                  <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 10 }}>✕ Quitar</Text>
+                                </TouchableOpacity>
+                              ) : null}
                             </View>
-                            {canEdit ? (
-                              <TouchableOpacity disabled={ocupado} onPress={() => quitarPersona(g, emp)} style={{ borderWidth: 1, borderColor: colors.danger, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}>
-                                <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 10 }}>✕ Quitar</Text>
-                              </TouchableOpacity>
-                            ) : null}
-                          </View>
-                        ))
+                          );
+                        })
                       )}
 
                       {canEdit && excluidosIds.length > 0 ? (

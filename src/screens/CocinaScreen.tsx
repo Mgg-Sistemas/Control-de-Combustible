@@ -23,6 +23,7 @@ import { MEALS, OTROS_MEAL, OTROS_TITULO, mealLabel } from '../lib/foodCompanyMe
 import QrScanner from '../components/QrScanner';
 import { parseEmployeeId, parseComidaId, parseComidaGrupoId } from './ScanQrScreen';
 import { ComidaQrGrupoDespachoModal } from '../components/ComidaQrGrupoDespachoModal';
+import { entregarComidaExtraEmpleado } from '../lib/comidaQrGruposDb';
 import { mensajeBloqueo, mensajeDeErrorInactivo, puedeRecibirComida } from '../lib/empleadoEstado';
 import { norm } from '../lib/text';
 import { useTheme } from '../theme/ThemeContext';
@@ -173,6 +174,10 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
   // "elegir por persona" (al escanear abre a la persona y el cocinero elige la
   // comida — p. ej. alguien que llega a almorzar a las 4pm).
   const [scanChoose, setScanChoose] = useState(false);
+  // Excepción autorizada de comida extra (+1) en carnet individual (15-dic-2026).
+  const [extraAutorizada, setExtraAutorizada] = useState(false);
+  const [motivoExtraInd, setMotivoExtraInd] = useState('');
+  const [guardandoExtraInd, setGuardandoExtraInd] = useState(false);
 
   const loadMyName = React.useCallback(async () => {
     if (!uid) { setLoading(false); return; }
@@ -400,6 +405,8 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
     const bloqueo = mensajeBloqueo(p.name, p.status);
     if (bloqueo) { setPerson(null); setTodayList([]); setNotice(bloqueo); return; }
     setPerson(p);
+    setExtraAutorizada(false);
+    setMotivoExtraInd('');
     const list = await listForEmployeeDay(p.id, today);
     setTodayList(list);
     // ¿Ya pasó por esta comida hoy? No se registra de nuevo.
@@ -888,6 +895,74 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
                 </View>
               ))
             )}
+            {(() => {
+              if (person.contactoId || serving === 'otros') return null;
+              const yaHoy = todayList.find((d) => d.meal_type === serving);
+              if (!yaHoy) return null;
+              const autorizarExtra = async () => {
+                if (!extraAutorizada || guardandoExtraInd) return;
+                setGuardandoExtraInd(true);
+                const res = await entregarComidaExtraEmpleado({
+                  entregaId: yaHoy.id,
+                  employeeId: person.id,
+                  mealType: serving as Exclude<MealType, 'otros'>,
+                  fecha: today,
+                  autor: cook?.name || myName || null,
+                  motivo: motivoExtraInd.trim() || null,
+                  origen: 'Carnet individual',
+                });
+                setGuardandoExtraInd(false);
+                if (res.error || !res.data) {
+                  setNotice(`❌ No se pudo registrar la comida extra: ${res.error ?? 'error'}`);
+                  return;
+                }
+                setTodayList((prev) =>
+                  prev.map((item) =>
+                    item.id === yaHoy.id
+                      ? { ...item, meals: res.data!.meals, note: res.data!.note }
+                      : item,
+                  ),
+                );
+                setServed((s) => s + 1);
+                setDayCounts((c) => ({ ...c, [serving]: (c[serving] || 0) + 1 }));
+                setExtraAutorizada(false);
+                setMotivoExtraInd('');
+                setNotice(`✅ COMIDA EXTRA (+1) de ${mealLabel(serving).toUpperCase()} entregada a ${person.name} (total ×${res.data.meals} hoy).`);
+              };
+              return (
+                <View style={{ marginTop: spacing.sm, padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.warning, backgroundColor: colors.warning + '14', gap: 6 }}>
+                  <TouchableOpacity
+                    onPress={() => setExtraAutorizada((v) => !v)}
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}
+                  >
+                    <Text style={{ fontSize: 15 }}>{extraAutorizada ? '☑️' : '⬜'}</Text>
+                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12, flex: 1 }}>
+                      Excepción autorizada: entregar comida extra (+1 {mealLabel(serving).toLowerCase()})
+                    </Text>
+                  </TouchableOpacity>
+                  {extraAutorizada ? (
+                    <>
+                      <TextInput
+                        value={motivoExtraInd}
+                        onChangeText={setMotivoExtraInd}
+                        placeholder="Motivo / quién autoriza la excepción (opcional)…"
+                        placeholderTextColor={colors.muted}
+                        style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: spacing.sm, paddingVertical: 6, color: colors.text, fontSize: 12 }}
+                      />
+                      <TouchableOpacity
+                        disabled={guardandoExtraInd}
+                        onPress={autorizarExtra}
+                        style={{ backgroundColor: colors.warning, borderRadius: radius.md, paddingVertical: 9, alignItems: 'center', opacity: guardandoExtraInd ? 0.6 : 1 }}
+                      >
+                        <Text style={{ color: '#fff', fontWeight: '900', fontSize: 12.5 }}>
+                          {guardandoExtraInd ? '⏳ Registrando…' : `🍽️ Entregar comida extra (+1 ${mealLabel(serving).toUpperCase()})`}
+                        </Text>
+                      </TouchableOpacity>
+                    </>
+                  ) : null}
+                </View>
+              );
+            })()}
           </Card>
 
           <TouchableOpacity onPress={() => { setPerson(null); setNotice(null); }} style={{ padding: spacing.md, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surfaceAlt, marginBottom: spacing.lg }}>
@@ -973,11 +1048,12 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
         encargadoPorEmpleado={encargadoPorEmpleado}
         createdBy={uid || null}
         createdByName={cook?.name || myName || null}
-        onDespachado={({ mealType, despachados, duplicados, grupoNombre }) => {
-          setServed((s) => s + despachados);
-          setDayCounts((c) => ({ ...c, [mealType]: (c[mealType] || 0) + despachados }));
+        onDespachado={({ mealType, despachados, extras = 0, adicionalesCupo = 0, duplicados, grupoNombre }) => {
+          const total = despachados + extras + adicionalesCupo;
+          setServed((s) => s + total);
+          setDayCounts((c) => ({ ...c, [mealType]: (c[mealType] || 0) + total }));
           setNotice(
-            `✅ QR grupal «${grupoNombre}»: ${despachados} ${mealLabel(mealType).toUpperCase()} despachado(s)${duplicados ? ` · ${duplicados} ya habían retirado hoy` : ''}.`,
+            `✅ QR grupal «${grupoNombre}»: ${despachados} ${mealLabel(mealType).toUpperCase()} despachado(s)${extras ? ` · +${extras} extra` : ''}${adicionalesCupo ? ` · +${adicionalesCupo} cupo adicional` : ''}${duplicados ? ` · ${duplicados} ya habían retirado hoy` : ''}.`,
           );
         }}
       />

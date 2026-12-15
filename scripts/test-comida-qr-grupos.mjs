@@ -143,5 +143,58 @@ check('etiquetaModoGrupoQr muestra Pestaña aparte (Nómina): NOMINA CDT',
   Q.etiquetaModoGrupoQr(grpAp.modo, grpAp.filtro_valor, gruposAp),
 );
 
+// 9. Descuento cruzado (Individual -> Grupal), cupo del día y nota de excepción Comida Extra
+const cupo = Q.resumenCupoDiaGrupoQr(ints, [
+  { id: 'd1', employee_id: 'e1', meal_type: 'almuerzo', meals: 2, delivered_at: '2026-12-15T16:10:00Z', note: '[EXCEPCIÓN COMIDA EXTRA +1]' },
+  { id: 'd2', employee_id: 'e5', meal_type: 'desayuno', meals: 1, delivered_at: '2026-12-15T12:00:00Z' },
+]);
+check('resumenCupoDiaGrupoQr descuenta retiros individuales del cupo grupal y detecta extras',
+  cupo.porComida.almuerzo.retirados === 1 &&
+  cupo.porComida.almuerzo.disponibles === 1 &&
+  cupo.porComida.almuerzo.totalRaciones === 2 &&
+  cupo.porComida.almuerzo.extras === 1 &&
+  cupo.porEmpleado.get('e1')?.length === 1,
+  JSON.stringify(cupo.porComida),
+);
+const notaEx = Q.construirNotaComidaExtra('Despachado por QR grupal: Operadores', {
+  autor: 'Cocina 1',
+  motivo: 'Turno extendido',
+  origen: 'Carnet individual',
+});
+check('construirNotaComidaExtra preserva nota previa y registra trazabilidad de excepción',
+  notaEx.includes('Despachado por QR grupal: Operadores') &&
+  notaEx.includes('EXCEPCIÓN COMIDA EXTRA +1') &&
+  notaEx.includes('Por: Cocina 1') &&
+  notaEx.includes('Motivo: Turno extendido'),
+  notaEx,
+);
+
+// 10. Límite opcional de comidas por carnet grupal (ej. 40 integrantes -> límite 50)
+const fLim = Q.combinarFiltroBaseYLimite('OPERADORES DE MAQUINARIA', 50);
+check('combinarFiltroBaseYLimite y extraerFiltroBaseYLimite preservan base y límite',
+  fLim === 'OPERADORES DE MAQUINARIA|LIMITE:50' &&
+  Q.extraerFiltroBaseYLimite(fLim).base === 'OPERADORES DE MAQUINARIA' &&
+  Q.extraerFiltroBaseYLimite(fLim).limite === 50,
+  fLim,
+);
+const grpConLim = { ...grpOperadores, filtro_valor: fLim };
+check('resolverIntegrantesGrupoQr sigue funcionando igual cuando filtro_valor trae |LIMITE:50',
+  Q.resolverIntegrantesGrupoQr(grpConLim, empleados, []).length === 1,
+);
+check('cupoEfectivoGrupoQr devuelve 50 cuando límite está activo y 2 cuando no',
+  Q.cupoEfectivoGrupoQr(grpConLim, 2) === 50 && Q.cupoEfectivoGrupoQr(grpOperadores, 2) === 2,
+);
+const cupoLim = Q.resumenCupoDiaGrupoQr(ints, [
+  { id: 'd1', employee_id: 'e1', meal_type: 'almuerzo', meals: 1 },
+  { id: 'd2', employee_id: null, meal_type: 'almuerzo', meals: 3, note: `Cupo ${Q.tagCupoAdicionalGrupoQr(grpConLim.id)}` },
+], { limiteComidas: 50, grupoId: grpConLim.id });
+check('resumenCupoDiaGrupoQr con límite 50 descuenta retiros individuales (1) + adicionales (3) = 46 disponibles',
+  cupoLim.cupoLimite === 50 &&
+  cupoLim.porComida.almuerzo.retirados === 1 &&
+  cupoLim.porComida.almuerzo.adicionalesCupo === 3 &&
+  cupoLim.porComida.almuerzo.disponibles === 46,
+  JSON.stringify(cupoLim.porComida.almuerzo),
+);
+
 console.log(`test-comida-qr-grupos: ${ok} ok, ${fail} fail`);
 if (fail > 0) process.exit(1);

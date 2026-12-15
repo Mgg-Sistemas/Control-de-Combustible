@@ -699,6 +699,8 @@ export default function ComidaScreen() {
         canEdit={canHieloAgua}
         usuarioId={session?.user?.id ?? null}
         usuarioNombre={fullName ?? null}
+        fecha={date}
+        entregasDia={rows}
       />
 
       {/* ── Por empresa (desayuno / almuerzo / cena) ── */}

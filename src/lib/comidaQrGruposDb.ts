@@ -1,6 +1,6 @@
 // Capa DB tolerante para QR grupales de comida (`comida_qr_grupos` y `comida_qr_grupo_miembros`) (14-dic-2026).
 import { supabase, selectAllRows } from './supabase';
-import { ComidaQrGrupo, ComidaQrGrupoMiembro, EmpleadoGrupoQr, ModoGrupoQr, nombreCompletoEmpleadoQr, notaDespachoQrGrupal } from './comidaQrGrupos';
+import { ComidaQrGrupo, ComidaQrGrupoMiembro, EmpleadoGrupoQr, ModoGrupoQr, construirNotaComidaExtra, nombreCompletoEmpleadoQr, notaDespachoQrGrupal, tagCupoAdicionalGrupoQr } from './comidaQrGrupos';
 import { saveFoodDistribution } from './foodDistributions';
 import { MealType } from '../types/database';
 
@@ -142,21 +142,81 @@ export async function eliminarGrupoQrComida(id: string): Promise<{ error?: strin
 }
 
 /**
+ * Autoriza y registra una COMIDA EXTRA (+1 ración) sobre una entrega ya existente
+ * del mismo trabajador/comida/día (respetando el índice único de `food_distributions`
+ * y dejando trazabilidad de la excepción en `note`).
+ */
+export async function entregarComidaExtraEmpleado(opts: {
+  entregaId?: string | null;
+  employeeId: string;
+  mealType: Exclude<MealType, 'otros'>;
+  fecha: string;
+  autor?: string | null;
+  motivo?: string | null;
+  origen?: string | null;
+}): Promise<{ data?: { id: string; meals: number; note: string | null; delivered_at: string }; error?: string }> {
+  let row: { id: string; meals: number; note: string | null } | null = null;
+  if (opts.entregaId) {
+    const { data } = await supabase
+      .from('food_distributions')
+      .select('id, meals, note')
+      .eq('id', opts.entregaId)
+      .maybeSingle();
+    if (data) row = data as any;
+  }
+  if (!row) {
+    const { data } = await supabase
+      .from('food_distributions')
+      .select('id, meals, note')
+      .eq('employee_id', opts.employeeId)
+      .eq('meal_type', opts.mealType)
+      .eq('distribution_date', opts.fecha)
+      .limit(1)
+      .maybeSingle();
+    if (data) row = data as any;
+  }
+  if (!row) return { error: 'No se encontró la entrega previa para agregar la comida extra.' };
+
+  const nextMeals = Math.max(1, Number(row.meals) || 1) + 1;
+  const nextNote = construirNotaComidaExtra(row.note, {
+    autor: opts.autor,
+    motivo: opts.motivo,
+    origen: opts.origen,
+  });
+
+  const { data: upd, error } = await supabase
+    .from('food_distributions')
+    .update({ meals: nextMeals, note: nextNote })
+    .eq('id', row.id)
+    .select('id, meals, note, delivered_at')
+    .single();
+  if (error) return { error: error.message };
+  if (!upd) return { error: 'No se pudo actualizar la comida extra (verifica permisos).' };
+  return { data: upd as any };
+}
+
+/**
  * Despacha la comida elegida a todos los empleados seleccionados del grupo QR.
  * Cada entrega va a `food_distributions` con su `employee_id`, nota automática del grupo
  * y encargado (si aplica), respetando el candado único de 1 comida por tipo/día/persona.
+ * Si se incluyen `empleadosExtra`, autoriza +1 ración adicional por excepción en su fila del día.
  */
 export async function despacharGrupoQrComida(opts: {
   grupo: ComidaQrGrupo;
   empleados: readonly EmpleadoGrupoQr[];
+  empleadosExtra?: readonly { emp: EmpleadoGrupoQr; entregaId?: string | null }[];
+  racionesAdicionales?: number;
+  motivoExtra?: string | null;
   mealType: Exclude<MealType, 'otros'>;
   fecha: string;
   encargadoPorEmpleado?: Map<string, string> | null;
   createdBy?: string | null;
   createdByName?: string | null;
-}): Promise<{ despachados: number; duplicados: number; errores: string[] }> {
+}): Promise<{ despachados: number; extras: number; adicionalesCupo: number; duplicados: number; errores: string[] }> {
   const nota = notaDespachoQrGrupal(opts.grupo.nombre);
   let despachados = 0;
+  let extras = 0;
+  let adicionalesCupo = 0;
   let duplicados = 0;
   const errores: string[] = [];
 
@@ -181,5 +241,37 @@ export async function despacharGrupoQrComida(opts: {
       errores.push(`${nombreCompletoEmpleadoQr(emp)}: ${res.error ?? 'Error desconocido'}`);
     }
   }
-  return { despachados, duplicados, errores };
+
+  for (const ex of opts.empleadosExtra ?? []) {
+    const resEx = await entregarComidaExtraEmpleado({
+      entregaId: ex.entregaId ?? null,
+      employeeId: ex.emp.id,
+      mealType: opts.mealType,
+      fecha: opts.fecha,
+      autor: opts.createdByName ?? null,
+      motivo: opts.motivoExtra ?? null,
+      origen: `QR grupal: ${opts.grupo.nombre}`,
+    });
+    if (resEx.data) extras += 1;
+    else errores.push(`${nombreCompletoEmpleadoQr(ex.emp)} (extra): ${resEx.error ?? 'Error desconocido'}`);
+  }
+
+  const rAdic = Math.max(0, Math.floor(Number(opts.racionesAdicionales) || 0));
+  if (rAdic > 0) {
+    const resAdic = await saveFoodDistribution({
+      employeeId: null,
+      employeeName: `Cupo adicional — ${opts.grupo.nombre}`,
+      cedula: null,
+      meals: rAdic,
+      mealType: opts.mealType,
+      distributionDate: opts.fecha,
+      note: `${nota} · Cupo adicional autorizado ${tagCupoAdicionalGrupoQr(opts.grupo.id)}`,
+      createdBy: opts.createdBy ?? null,
+      createdByName: opts.createdByName ?? null,
+    });
+    if (resAdic.data) adicionalesCupo = rAdic;
+    else errores.push(`Cupo adicional (${rAdic}): ${resAdic.error ?? 'Error desconocido'}`);
+  }
+
+  return { despachados, extras, adicionalesCupo, duplicados, errores };
 }
