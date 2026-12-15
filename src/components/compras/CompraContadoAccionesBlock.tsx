@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { Screen, Card, SectionTitle } from '../ui';
 import { DateField } from '../DateField';
+import { VisorDocumentoModal, type VisorDocumentoState } from '../VisorDocumentoModal';
 import { useTheme } from '../../theme/ThemeContext';
 import { spacing, radius } from '../../theme';
 import { useToast } from '../ToastProvider';
@@ -285,6 +286,9 @@ export function CompraContadoAccionesBlock({
   const apEspejo = ctaProp ? extraerAprobacionCxp(ctaProp.nota) : null;
   const revEspejo = ctaProp ? extraerRevisionContadoCxp(ctaProp.nota) : null;
   const revisadaChely = apEspejo?.estado === 'aprobado' || revEspejo?.estado === 'revisado';
+  const [visorDoc, setVisorDoc] = useState<VisorDocumentoState | null>(null);
+  const abrirVisor = (url: string, titulo?: string | null, tipo?: 'image' | 'pdf' | null) =>
+    setVisorDoc({ url, titulo: titulo ?? null, tipo: tipo ?? null });
 
   const alicuotaNum = Number(c.alicuota_iva ?? ctaProp?.alicuota_iva ?? 0) || 0;
   const totalUsd = estadoLiq.totalUsd;
@@ -2932,7 +2936,7 @@ export function CompraContadoAccionesBlock({
           {listaFacturas.map((f, idx) => (
             <TouchableOpacity
               key={`fac-cd-${idx}-${f.url}`}
-              onPress={() => (idx === 0 && c.factura_url === f.url ? onVerFactura() : Linking.openURL(f.url))}
+              onPress={() => (idx === 0 && c.factura_url === f.url ? onVerFactura() : abrirVisor(f.url, f.nombre || 'Factura', f.tipo))}
               style={{
                 backgroundColor: colors.surfaceAlt,
                 borderWidth: 1,
@@ -2952,7 +2956,7 @@ export function CompraContadoAccionesBlock({
           {listaComprobantes.map((p, idx) => (
             <TouchableOpacity
               key={`comp-cd-${idx}-${p.url}`}
-              onPress={() => (idx === 0 ? onVerComprobante() : Linking.openURL(p.url))}
+              onPress={() => (idx === 0 ? onVerComprobante() : abrirVisor(p.url, p.nombre || 'Comprobante de pago', p.tipo))}
               style={{
                 backgroundColor: colors.successSoftBg,
                 borderWidth: 1,
@@ -3005,7 +3009,7 @@ export function CompraContadoAccionesBlock({
                 <View style={{ flexDirection: 'row', gap: 6 }}>
                   {abComp?.url ? (
                     <TouchableOpacity
-                      onPress={() => Linking.openURL(abComp.url!)}
+                      onPress={() => abrirVisor(abComp.url!, abComp.nombre || 'Comprobante de abono', abComp.tipo)}
                       style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 7, paddingVertical: 2 }}
                     >
                       <Text style={{ color: colors.brandText, fontWeight: '700', fontSize: 11 }}>📎 Soporte</Text>
@@ -3295,7 +3299,7 @@ export function CompraContadoAccionesBlock({
                   </Text>
                   {facArchivos.map((a, idx) => (
                     <View key={`fa-${idx}-${a.url}`} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: spacing.xs, backgroundColor: colors.surfaceAlt, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, gap: 8 }}>
-                      <TouchableOpacity onPress={() => Linking.openURL(a.url)} style={{ flex: 1 }}>
+                      <TouchableOpacity onPress={() => abrirVisor(a.url, a.nombre || `Documento #${idx + 1}`, a.tipo)} style={{ flex: 1 }}>
                         <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '700' }} numberOfLines={1}>
                           {a.tipo === 'pdf' ? '📄' : '🖼️'} {a.nombre || `Factura #${idx + 1}`}
                         </Text>
@@ -3440,7 +3444,7 @@ export function CompraContadoAccionesBlock({
                   </Text>
                   {compArchivos.map((a, idx) => (
                     <View key={`ca-${idx}-${a.url}`} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: spacing.xs, backgroundColor: colors.surfaceAlt, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, gap: 8 }}>
-                      <TouchableOpacity onPress={() => Linking.openURL(a.url)} style={{ flex: 1 }}>
+                      <TouchableOpacity onPress={() => abrirVisor(a.url, a.nombre || `Documento #${idx + 1}`, a.tipo)} style={{ flex: 1 }}>
                         <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '700' }} numberOfLines={1}>
                           {a.tipo === 'pdf' ? '📄' : '🖼️'} {a.nombre || `Comprobante #${idx + 1}`}
                         </Text>
@@ -4465,6 +4469,7 @@ export function CompraContadoAccionesBlock({
           else toast.error('No se pudo copiar automáticamente.');
         }}
       />
+      <VisorDocumentoModal doc={visorDoc} onClose={() => setVisorDoc(null)} />
     </View>
   );
 }

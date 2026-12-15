@@ -39,6 +39,7 @@ import {
 import { OrderLinkPicker, SupplierListPicker } from '../components/SelectoresComprasList';
 import { NotaEspera, TABLA_NOTAS_ESPERA, notasPorCuenta, ultimaNotaActiva } from '../lib/cuentaNotasEspera';
 import { ConfigBanner } from '../components/ConfigBanner';
+import { VisorDocumentoModal, type VisorDocumentoState } from '../components/VisorDocumentoModal';
 import { IslrDesgloseCard, IslrRetencionField } from '../components/IslrRetencionField';
 import {
   CONCEPTO_ISLR_SERVICIO_DEFAULT,
@@ -1421,6 +1422,9 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const [subiendoPresupuesto, setSubiendoPresupuesto] = useState(false);
   // 💰 Alícuota y cálculo de IVA para cuentas directas
   const [alicuotaIvaForm, setAlicuotaIvaForm] = useState<string>('16');
+  const [visorDoc, setVisorDoc] = useState<VisorDocumentoState | null>(null);
+  const abrirVisor = (url: string, titulo?: string | null, tipo?: 'image' | 'pdf' | null) =>
+    setVisorDoc({ url, titulo: titulo ?? null, tipo: tipo ?? null });
   const [islrForm, setIslrForm] = useState({ activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) });
   const [aplicaIvaForm, setAplicaIvaForm] = useState(true);
   const [montoBaseForm, setMontoBaseForm] = useState('');
@@ -6277,7 +6281,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                         e?.stopPropagation?.();
                         if (c.tieneFacturaSubida) {
                           const archs = resolverArchivosFacturaCuenta(c);
-                          if (archs[0]?.url) Linking.openURL(archs[0].url);
+                          if (archs[0]?.url) abrirVisor(archs[0].url, archs[0].nombre || 'Factura', archs[0].tipo);
                         } else if (tipo === 'por_pagar' && puedeOperarCxp) {
                           abrirSubirFactura(c);
                         }
@@ -6327,7 +6331,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                         <TouchableOpacity
                           onPress={(e) => {
                             e?.stopPropagation?.();
-                            if (recResumen.url) Linking.openURL(recResumen.url);
+                            if (recResumen.url) abrirVisor(recResumen.url, recResumen.nombre || 'Comprobante de pago', recResumen.tipo);
                           }}
                           style={{
                             backgroundColor: colors.infoSoftBg,
@@ -7006,7 +7010,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                                       ) : null}
                                       {db.capturaPago?.url ? (
                                         <TouchableOpacity
-                                          onPress={() => Linking.openURL(db.capturaPago!.url)}
+                                          onPress={() => abrirVisor(db.capturaPago!.url, 'Captura de datos de pago')}
                                           style={{
                                             alignSelf: 'flex-start',
                                             backgroundColor: colors.infoSoftBg,
@@ -7101,7 +7105,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                                       : ''}
                                   </Text>
                                   {rpResumen?.url ? (
-                                    <TouchableOpacity onPress={() => Linking.openURL(rpResumen.url!)}>
+                                    <TouchableOpacity onPress={() => abrirVisor(rpResumen.url!, rpResumen.nombre || 'Comprobante de pago', rpResumen.tipo)}>
                                       <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '900' }}>
                                         👁️ Ver comprobante
                                       </Text>
@@ -7312,7 +7316,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                           {todosPres.map((p, idx) => (
                             <TouchableOpacity
                               key={`pres-${idx}-${p.url}`}
-                              onPress={() => Linking.openURL(p.url)}
+                              onPress={() => abrirVisor(p.url, p.name || 'Soporte / Presupuesto', p.kind)}
                               style={{
                                 backgroundColor: colors.surfaceAlt,
                                 borderWidth: 1,
@@ -7363,7 +7367,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                         {listaFacturas.map((f, idx) => (
                           <TouchableOpacity
                             key={`fac-${idx}-${f.url}`}
-                            onPress={() => Linking.openURL(f.url)}
+                            onPress={() => abrirVisor(f.url, f.nombre || 'Factura', f.tipo)}
                             style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, maxWidth: '100%', flexShrink: 1 }}
                           >
                             <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12, flexShrink: 1 }}>
@@ -7374,7 +7378,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                         {listaComprobantes.map((p, idx) => (
                           <TouchableOpacity
                             key={`comp-${idx}-${p.url}`}
-                            onPress={() => Linking.openURL(p.url)}
+                            onPress={() => abrirVisor(p.url, p.nombre || 'Comprobante de pago', p.tipo)}
                             style={{ backgroundColor: colors.successSoftBg, borderWidth: 1, borderColor: colors.successSoftBorder, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, maxWidth: '100%', flexShrink: 1 }}
                           >
                             <Text style={{ color: colors.successSoftText, fontWeight: '800', fontSize: 12, flexShrink: 1 }}>
@@ -7398,7 +7402,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                               • {fmtFecha(a.fecha)} · {usd(Number(a.monto) || 0)}{a.metodo ? ` · ${a.metodo}` : ''}{a.referencia ? ` · ${a.referencia}` : ''}
                             </Text>
                             {abComp?.url ? (
-                              <TouchableOpacity onPress={() => Linking.openURL(abComp.url!)} style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 6, paddingVertical: 2 }}>
+                              <TouchableOpacity onPress={() => abrirVisor(abComp.url!, abComp.nombre || 'Comprobante de abono', abComp.tipo)} style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 6, paddingVertical: 2 }}>
                                 <Text style={{ color: colors.brandText, fontWeight: '700', fontSize: 11 }}>📎 Soporte</Text>
                               </TouchableOpacity>
                             ) : null}
@@ -8709,7 +8713,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                     >
                       <Text style={{ fontSize: 14 }}>{p.kind === 'pdf' ? '📄' : '🖼️'}</Text>
                       <TouchableOpacity
-                        onPress={() => Linking.openURL(p.url)}
+                        onPress={() => abrirVisor(p.url, p.name || 'Soporte adjunto', p.kind)}
                         style={{ flex: 1 }}
                       >
                         <Text
@@ -8720,7 +8724,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                         </Text>
                       </TouchableOpacity>
                       <TouchableOpacity
-                        onPress={() => Linking.openURL(p.url)}
+                        onPress={() => abrirVisor(p.url, p.name || 'Soporte adjunto', p.kind)}
                         style={{ paddingHorizontal: 6, paddingVertical: 2 }}
                       >
                         <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '700' }}>Ver</Text>
@@ -8742,7 +8746,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.xs }}>Factura (imagen o PDF, opcional)</Text>
               {facturaUrl ? (
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, flexWrap: 'wrap' }}>
-                  <TouchableOpacity onPress={() => Linking.openURL(facturaUrl)} style={{ flexGrow: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
+                  <TouchableOpacity onPress={() => abrirVisor(facturaUrl, 'Factura adjunta')} style={{ flexGrow: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
                     <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>📎 Ver factura adjunta</Text>
                   </TouchableOpacity>
                   <TouchableOpacity onPress={subirFactura} disabled={subiendoFactura} style={{ paddingHorizontal: spacing.md, paddingVertical: spacing.sm }}>
@@ -8764,7 +8768,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.xs }}>💳 Recibo o Comprobante de Pago (transferencia / banco / recibo, opcional)</Text>
               {reciboPagoUrl ? (
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, flexWrap: 'wrap' }}>
-                  <TouchableOpacity onPress={() => Linking.openURL(reciboPagoUrl)} style={{ flexGrow: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
+                  <TouchableOpacity onPress={() => abrirVisor(reciboPagoUrl, 'Comprobante de pago')} style={{ flexGrow: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
                     <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>💳 Ver recibo adjunto</Text>
                   </TouchableOpacity>
                   <TouchableOpacity onPress={subirReciboPago} disabled={subiendoReciboPago} style={{ paddingHorizontal: spacing.md, paddingVertical: spacing.sm }}>
@@ -8936,7 +8940,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                   <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.xs }}>📎 Comprobante de transferencia / pago de este abono (opcional)</Text>
                   {abComprobanteUrl ? (
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, flexWrap: 'wrap' }}>
-                      <TouchableOpacity onPress={() => Linking.openURL(abComprobanteUrl)} style={{ flexGrow: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
+                      <TouchableOpacity onPress={() => abrirVisor(abComprobanteUrl, 'Comprobante de abono')} style={{ flexGrow: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
                         <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>📎 Ver soporte adjunto</Text>
                       </TouchableOpacity>
                       <TouchableOpacity onPress={() => setAbComprobanteUrl(null)} style={{ paddingHorizontal: spacing.sm, paddingVertical: spacing.sm }}>
@@ -9008,7 +9012,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                             ✓ #{idx + 1} · {arch.nombre || 'Comprobante adjunto'}
                           </Text>
                           <View style={{ flexDirection: 'row', gap: spacing.xs }}>
-                            <TouchableOpacity onPress={() => Linking.openURL(arch.url)} style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.sm, paddingHorizontal: spacing.sm, paddingVertical: 4 }}>
+                            <TouchableOpacity onPress={() => abrirVisor(arch.url, arch.nombre || `Comprobante #${idx + 1}`, arch.tipo)} style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.sm, paddingHorizontal: spacing.sm, paddingVertical: 4 }}>
                               <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>👁️ Ver</Text>
                             </TouchableOpacity>
                             <TouchableOpacity
@@ -9169,7 +9173,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                             ✓ #{idx + 1} · {arch.nombre || 'Factura adjunta'}
                           </Text>
                           <View style={{ flexDirection: 'row', gap: spacing.xs }}>
-                            <TouchableOpacity onPress={() => Linking.openURL(arch.url)} style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.sm, paddingHorizontal: spacing.sm, paddingVertical: 4 }}>
+                            <TouchableOpacity onPress={() => abrirVisor(arch.url, arch.nombre || `Comprobante #${idx + 1}`, arch.tipo)} style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.sm, paddingHorizontal: spacing.sm, paddingVertical: 4 }}>
                               <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>👁️ Ver</Text>
                             </TouchableOpacity>
                             <TouchableOpacity
@@ -10006,7 +10010,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                     {pmCapturaUrl ? (
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs, flexWrap: 'wrap' }}>
                         <TouchableOpacity
-                          onPress={() => Linking.openURL(pmCapturaUrl)}
+                          onPress={() => abrirVisor(pmCapturaUrl, 'Captura de pago')}
                           style={{
                             flex: 1,
                             backgroundColor: colors.surface,
@@ -11223,6 +11227,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           }}
         />
       ) : null}
+      <VisorDocumentoModal doc={visorDoc} onClose={() => setVisorDoc(null)} />
     </Screen>
   );
 }
