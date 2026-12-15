@@ -1,4 +1,6 @@
-import type { DirectPurchase, PurchaseLine, RequirementLine } from '../types/database';
+import type { DirectPurchase, InventoryRequirement, PurchaseLine, RequirementLine, Supplier } from '../types/database';
+import { calcularRetencionIslr, leerIslrDeNota, aplicarIslrEnNota, type DesgloseIslr } from './islrRetencion';
+import { extraerCapturaPago, limpiarNotasUsuario, type CapturaPagoInfo } from './proveedorPago';
 
 export interface FotoProductoData {
   url: string;
@@ -128,15 +130,20 @@ export function limpiarNotaFotoProducto(nota?: string | null): string {
     .replace(/\[FOTO PRODUCTO:[^\]]+\]/gi, '')
     .replace(/\[CONDICIONES_PAGO:[^\]]*\]/gi, '')
     .replace(/\[CONTADO_META:[^\]]*\]/gi, '')
+    .replace(/\[CONTADO_METODOS_PROV:[^\]]*\]/gi, '')
+    .replace(/\[ORIGEN_REQ_ID:[^\]]*\]/gi, '')
     .replace(/\[CONTADO_ANULADA:[^\]]*\]/gi, '')
     .replace(/\[CONTADO_ITEMS_BACKUP:[\s\S]*?:FIN_ITEMS_BACKUP\]/gi, '')
     .replace(/\[RECIBO_PAGO:[^\]]+\]/gi, '')
     .replace(/\[FACTURA_CUENTA:[^\]]+\]/gi, '')
     .replace(/\[SIN_FACTURA_JUSTIFICADA:[^\]]+\]/gi, '')
     .replace(/\[APROBACION_CXP:[^\]]+\]/gi, '')
-    .replace(/\[REVISION_CONTADO_CXP:[^\]]+\]/gi, '')
+    .replace(/\[APROBADO_CXP:[^\]]*\]/gi, '')
+    .replace(/\[REVISION_CONTADO_CXP:[^\]]*\]/gi, '')
     .replace(/\[EMPRESA_ID:[^\]]+\]/gi, '')
-    .replace(/\[IVA_CUENTA:[^\]]+\]/gi, '')
+    .replace(/\[EMPRESA:[^\]]+\]/gi, '')
+    .replace(/\[IVA_CUENTA:[^\]]*\]/gi, '')
+    .replace(/\[ISLR:[^\]]*\]/gi, '')
     .trim();
 }
 
@@ -439,6 +446,7 @@ export function construirPayloadContadoDesdeRequerimiento(
     area?: string | null;
     title?: string | null;
     note?: string | null;
+    observaciones?: string | null;
     iva_alicuota?: number | null;
     autorizado_nombre?: string | null;
     autorizado_employee_id?: string | null;
@@ -472,6 +480,11 @@ export function construirPayloadContadoDesdeRequerimiento(
   const tasa = Number(opts?.tasaBcv) > 0 ? Number(opts?.tasaBcv) : 0;
   const alic = Math.min(100, Math.max(0, Number(req.iva_alicuota) || 0));
   const rawItems = Array.isArray(req.items) ? req.items : [];
+  const supplierPrincipalId =
+    req.supplier_id ??
+    (rawItems.find((it) => it && it.supplier_id)?.supplier_id
+      ? String(rawItems.find((it) => it && it.supplier_id).supplier_id)
+      : null);
   let hayVes = false;
 
   const items: PurchaseLine[] = rawItems
@@ -497,11 +510,14 @@ export function construirPayloadContadoDesdeRequerimiento(
         qty,
         unit: it.unit ? String(it.unit).trim().toUpperCase() : null,
         price: priceUsd,
-        item_id: it.item_id ?? null,
+        item_id: it.item_id ?? it.product_id ?? null,
         exento: Boolean(it.exento),
         image_url: it.image ?? it.image_url ?? null,
         machinery_id: it.machinery_id ?? req.machinery_id ?? null,
         vehicle_id: it.vehicle_id ?? req.vehicle_id ?? null,
+        supplier_id: it.supplier_id ?? supplierPrincipalId ?? null,
+        supplier_name: it.supplier_name ? String(it.supplier_name).trim() : null,
+        metodo_pago: it.metodo_pago ? String(it.metodo_pago).trim() : null,
       };
       return normalizarRenglonCompraContado(
         {
@@ -537,9 +553,24 @@ export function construirPayloadContadoDesdeRequerimiento(
     .join(' · ')
     .toUpperCase();
 
+  let notaCompuesta = inyectarContadoMetaEnNota(baseNota, meta);
+  if (req.id) {
+    notaCompuesta = inyectarOrigenReqContadoEnNota(notaCompuesta, req.id);
+  }
+  const islrReq = leerIslrDeNota(req.observaciones) || leerIslrDeNota(req.note);
+  if (islrReq?.activo && islrReq.pct > 0) {
+    notaCompuesta = aplicarIslrEnNota(notaCompuesta, {
+      activo: true,
+      pct: islrReq.pct,
+      codigo: islrReq.codigo,
+      baseImponibleUsd: res.subtotalUsd,
+      totalFacturaUsd: res.totalUsd,
+    });
+  }
+
   return {
     company_id: req.company_id ?? null,
-    supplier_id: req.supplier_id ?? null,
+    supplier_id: supplierPrincipalId,
     category: 'repuestos',
     items,
     total: res.totalUsd,
@@ -547,7 +578,7 @@ export function construirPayloadContadoDesdeRequerimiento(
     factura_url: opts?.facturaUrl ?? null,
     factura_type: opts?.facturaKind ?? null,
     factura_name: opts?.facturaName ?? null,
-    note: inyectarContadoMetaEnNota(baseNota, meta),
+    note: notaCompuesta,
     machinery_id: req.machinery_id ?? null,
     vehicle_id: req.vehicle_id ?? null,
     meta,
@@ -713,6 +744,944 @@ export function purchaseLinesARequirementLines(items?: readonly PurchaseLine[] |
       est_price: Number(l.price) || 0,
       currency: l.currency || 'USD',
       exento: Boolean(l.exento),
+      supplier_id: l.supplier_id ?? null,
+      supplier_name: l.supplier_name ?? null,
+      ...(l.price_bs != null ? { price_bs: l.price_bs } : {}),
+      ...(l.total_bs != null ? { total_bs: l.total_bs } : {}),
+      modo_precio: l.modo_precio ?? 'unidad',
     }));
+}
+
+// ── 💳 DESGLOSE POR PROVEEDOR («CUÁNTO PAGARLE A CADA UNO») EN COMPRAS DE CONTADO ──
+
+export function claveProveedorContado(nombre: unknown): string {
+  return String(nombre ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9ñ]+/g, '');
+}
+
+export function inyectarOrigenReqContadoEnNota(
+  notaActual: string | null | undefined,
+  reqId: string | null | undefined,
+): string | null {
+  const base = String(notaActual ?? '').replace(/\[ORIGEN_REQ_ID:[^\]]*\]/gi, '').trim();
+  const cleanId = cleanMetaField(reqId);
+  if (!cleanId) return base || null;
+  const tag = `[ORIGEN_REQ_ID:${cleanId}]`;
+  return base ? `${base}\n${tag}` : tag;
+}
+
+export function extraerOrigenReqContado(nota?: string | null): string | null {
+  if (!nota) return null;
+  const m = String(nota).match(/\[ORIGEN_REQ_ID:\s*([^\]]+)\]/i);
+  return m && m[1] ? m[1].trim() || null : null;
+}
+
+export function inyectarMetodosProveedorContadoEnNota(
+  notaActual: string | null | undefined,
+  metodosPorClave: Record<string, string> | null | undefined,
+): string | null {
+  const base = String(notaActual ?? '').replace(/\[CONTADO_METODOS_PROV:[^\]]*\]/gi, '').trim();
+  if (!metodosPorClave) return base || null;
+  const limpio: Record<string, string> = {};
+  for (const [k, v] of Object.entries(metodosPorClave)) {
+    const kk = claveProveedorContado(k);
+    const vv = String(v ?? '').trim();
+    if (kk && vv) limpio[kk] = vv;
+  }
+  if (Object.keys(limpio).length === 0) return base || null;
+  try {
+    const tag = `[CONTADO_METODOS_PROV:${encodeURIComponent(JSON.stringify(limpio))}]`;
+    return base ? `${base}\n${tag}` : tag;
+  } catch {
+    return base || null;
+  }
+}
+
+export function extraerMetodosProveedorContado(nota?: string | null): Record<string, string> {
+  if (!nota) return {};
+  const m = String(nota).match(/\[CONTADO_METODOS_PROV:\s*([^\]]+)\]/i);
+  if (!m || !m[1]) return {};
+  try {
+    const parsed = JSON.parse(decodeURIComponent(m[1].trim()));
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      const kk = claveProveedorContado(k);
+      const vv = String(v ?? '').trim();
+      if (kk && vv) out[kk] = vv;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Extrae los códigos `REQ-####` mencionados en las notas de compras de contado
+ * (ej. `CONVERTIDO DESDE REQ-0530`) para consultar únicamente esos requerimientos de origen.
+ */
+export function extraerCodigosReqEnComprasDirectas(
+  compras?: readonly Pick<DirectPurchase, 'note'>[] | null,
+): string[] {
+  const set = new Set<string>();
+  for (const c of compras || []) {
+    if (!c?.note) continue;
+    const matches = String(c.note).match(/\bREQ-\d+\b/gi);
+    if (matches) {
+      for (const code of matches) set.add(code.toUpperCase());
+    }
+  }
+  return Array.from(set);
+}
+
+/**
+ * Localiza el requerimiento de origen (`REQ-####`) cuando una compra de contado fue
+ * convertida desde `📋 Requerimiento` (compatible con compras históricas y nuevas).
+ */
+export function encontrarRequerimientoOrigenDeContado<
+  T extends {
+    id?: string;
+    code?: string | null;
+    observaciones?: string | null;
+    supplier_id?: string | null;
+    items?: readonly any[] | null;
+    iva_alicuota?: number | null;
+    note?: string | null;
+  },
+>(
+  compra?: Pick<DirectPurchase, 'id' | 'note'> | null,
+  requirements?: readonly T[] | null,
+): T | null {
+  if (!compra || !requirements || requirements.length === 0) return null;
+  const reqIdTag = extraerOrigenReqContado(compra.note);
+  if (reqIdTag) {
+    const porId = requirements.find((r) => r?.id === reqIdTag);
+    if (porId) return porId;
+  }
+  if (compra.id) {
+    const marca = `[CONVERTIDO_A_CONTADO_ID:${compra.id}]`;
+    const porMarca = requirements.find((r) => String(r?.observaciones || '').includes(marca));
+    if (porMarca) return porMarca;
+  }
+  const mCode = String(compra.note || '').match(/\bCONVERTIDO\s+DESDE\s+(REQ-\d+)\b/i) ||
+    String(compra.note || '').match(/\b(REQ-\d+)\b/i);
+  if (mCode && mCode[1]) {
+    const target = mCode[1].toUpperCase();
+    const porCode = requirements.find((r) => String(r?.code || '').toUpperCase() === target);
+    if (porCode) return porCode;
+  }
+  return null;
+}
+
+function normNombreProductoContado(s: unknown): string {
+  return String(s ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Si una compra de contado fue convertida antes de que se copiara `supplier_id`/`supplier_name`
+ * en cada renglón (ej. `CD-0176` o `CD-0187`), recupera automáticamente el proveedor y método
+ * de pago de cada renglón desde `reqOrigen.items` sin alterar cantidades ni precios.
+ */
+export function enriquecerRenglonesContadoConReqOrigen(
+  items: readonly PurchaseLine[] | null | undefined,
+  reqOrigen?: {
+    supplier_id?: string | null;
+    items?: readonly any[] | null;
+  } | null,
+  compraSupplierId?: string | null,
+): PurchaseLine[] {
+  const lista = Array.isArray(items) ? items : [];
+  if (lista.length === 0) return [];
+  const reqItems = Array.isArray(reqOrigen?.items) ? reqOrigen!.items! : [];
+  if (reqItems.length === 0) return lista.map((l) => ({ ...l }));
+
+  const usados = new Set<number>();
+  return lista.map((l, idx) => {
+    const tieneProvPropio = Boolean(
+      (l.supplier_name && String(l.supplier_name).trim()) ||
+        (l.supplier_id && (!compraSupplierId || l.supplier_id !== compraSupplierId)),
+    );
+    const nomL = normNombreProductoContado(l.description);
+
+    let matchIdx = -1;
+    // 1. Mismo índice y mismo nombre normalizado
+    if (
+      idx < reqItems.length &&
+      !usados.has(idx) &&
+      normNombreProductoContado(reqItems[idx]?.name || reqItems[idx]?.description) === nomL
+    ) {
+      matchIdx = idx;
+    }
+    // 2. Cualquier renglón aún no usado con el mismo nombre normalizado
+    if (matchIdx < 0 && nomL) {
+      for (let j = 0; j < reqItems.length; j++) {
+        if (usados.has(j)) continue;
+        const nomR = normNombreProductoContado(reqItems[j]?.name || reqItems[j]?.description);
+        if (nomR && nomR === nomL) {
+          matchIdx = j;
+          break;
+        }
+      }
+    }
+    // 3. Si tienen exactamente la misma cantidad de renglones y el índice no se ha usado
+    if (matchIdx < 0 && lista.length === reqItems.length && !usados.has(idx)) {
+      matchIdx = idx;
+    }
+
+    if (matchIdx < 0) return { ...l };
+    usados.add(matchIdx);
+    const rIt = reqItems[matchIdx];
+    return {
+      ...l,
+      supplier_id: tieneProvPropio
+        ? (l.supplier_id ?? null)
+        : (rIt?.supplier_id ?? l.supplier_id ?? reqOrigen?.supplier_id ?? null),
+      supplier_name:
+        l.supplier_name && String(l.supplier_name).trim()
+          ? String(l.supplier_name).trim()
+          : rIt?.supplier_name
+            ? String(rIt.supplier_name).trim()
+            : null,
+      metodo_pago:
+        l.metodo_pago && String(l.metodo_pago).trim()
+          ? String(l.metodo_pago).trim()
+          : rIt?.metodo_pago
+            ? String(rIt.metodo_pago).trim()
+            : null,
+    };
+  });
+}
+
+export interface BancoProveedorContado {
+  titular?: string | null;
+  rifTitular?: string | null;
+  banco?: string | null;
+  numeroCuenta?: string | null;
+  tipoCuenta?: string | null;
+  pagoMovilBanco?: string | null;
+  pagoMovilTelefono?: string | null;
+  pagoMovilCedulaRif?: string | null;
+  binanceId?: string | null;
+  instruccionesPago?: string | null;
+}
+
+export interface DatosProveedorPagoContado {
+  proveedorId: string | null;
+  proveedorNombre: string;
+  proveedorRif: string | null;
+  proveedorTelefono: string | null;
+  banco: string | null;
+  numeroCuenta: string | null;
+  tipoCuenta: string | null;
+  titular: string | null;
+  rifTitular: string | null;
+  pagoMovilBanco: string | null;
+  pagoMovilTelefono: string | null;
+  pagoMovilCedulaRif: string | null;
+  binanceId: string | null;
+  instruccionesPago: string | null;
+  capturaPago: CapturaPagoInfo | null;
+  tieneCoordenadas: boolean;
+}
+
+export interface ItemDesgloseProveedorContado {
+  name: string;
+  qty: number;
+  unit: string;
+  uUsd: number;
+  lineUsd: number;
+  exento: boolean;
+}
+
+export interface GrupoDesgloseProveedorContado {
+  clave: string;
+  proveedorId: string | null;
+  proveedor: string;
+  renglones: number;
+  subtotalUsd: number;
+  exentoUsd: number;
+  baseGravableUsd: number;
+  ivaUsd: number;
+  totalFacturaUsd: number;
+  islrPct: number;
+  retencionIslrUsd: number;
+  /** Monto efectivo A PAGAR al proveedor en USD (después de ISLR si aplica). */
+  totalUsd: number;
+  /** Monto efectivo A PAGAR al proveedor en Bs según tasa activa (hoy o día de la compra). */
+  totalBs: number;
+  totalBsEseDia: number;
+  totalBsHoy: number;
+  /** Método de pago individual seleccionado o detectado para este proveedor. */
+  metodoPago: string;
+  /** Resumen en 1 línea de coordenadas de pago (para tabla PDF y tarjeta). */
+  pago: string;
+  /** Coordenadas bancarias estructuradas para `cuentaMensaje.ts` (WhatsApp y PDF). */
+  banco: BancoProveedorContado | null;
+  /** Ficha completa del proveedor (con RIF, teléfono y captura QR) para el bloque de datos de pago. */
+  datosResumen: DatosProveedorPagoContado;
+  items: ItemDesgloseProveedorContado[];
+}
+
+export interface ResultadoDesgloseProveedoresContado {
+  grupos: GrupoDesgloseProveedorContado[];
+  itemsEnriquecidos: PurchaseLine[];
+  proveedoresPagoMapa: Record<string, string>;
+  esMonedaVes: boolean;
+  tasaDiaCompra: number | null;
+  tasaEfectiva: number | null;
+  alicuotaIva: number;
+  totalFacturaUsd: number;
+  totalRetencionIslrUsd: number;
+  totalAPagarUsd: number;
+  totalAPagarBs: number;
+  totalAPagarBsEseDia: number;
+  totalAPagarBsHoy: number;
+  islrDesglose: DesgloseIslr | null;
+}
+
+const MAP_METODO_CORTO_CONTADO: Record<string, string> = {
+  efectivo_usd: '💵 Efectivo / Divisas $',
+  pago_movil: '📲 Pago Móvil',
+  zelle: '💸 Zelle',
+  transferencia_usd: '🏦 Transferencia $',
+  transferencia: '🏦 Transferencia Bancaria',
+  debito: '💳 Punto / Débito',
+  binance: '🪙 Binance / USDT',
+  credito: '⏳ Crédito',
+};
+
+function normalizarEtiquetaMetodoContado(raw?: string | null): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  const low = s.toLowerCase();
+  if (MAP_METODO_CORTO_CONTADO[low]) return MAP_METODO_CORTO_CONTADO[low];
+  return s;
+}
+
+function construirFichaPagoSupplierContado(
+  sup: Supplier | null | undefined,
+  fallbackNombre: string,
+  metodoOverride?: string | null,
+): {
+  datosResumen: DatosProveedorPagoContado;
+  banco: BancoProveedorContado | null;
+  pago: string;
+  metodoDetectado: string;
+} {
+  const captura = extraerCapturaPago(sup);
+  const notasLimpias = limpiarNotasUsuario(sup?.payment_notes);
+  const metNorm = normalizarEtiquetaMetodoContado(metodoOverride);
+  const datosResumen: DatosProveedorPagoContado = {
+    proveedorId: sup?.id ?? null,
+    proveedorNombre: (sup?.name || fallbackNombre || 'PROVEEDOR').trim(),
+    proveedorRif: sup?.rif?.trim() || null,
+    proveedorTelefono: sup?.phone?.trim() || null,
+    banco: sup?.bank_name?.trim() || null,
+    numeroCuenta: sup?.account_number?.trim() || null,
+    tipoCuenta: sup?.account_type?.trim() || null,
+    titular: sup?.account_holder?.trim() || null,
+    rifTitular: sup?.account_id_doc?.trim() || sup?.rif?.trim() || null,
+    pagoMovilBanco: sup?.pago_movil_bank?.trim() || null,
+    pagoMovilTelefono: sup?.pago_movil_phone?.trim() || null,
+    pagoMovilCedulaRif: sup?.pago_movil_id?.trim() || sup?.rif?.trim() || null,
+    binanceId: sup?.binance_id?.trim() || null,
+    instruccionesPago: notasLimpias || null,
+    capturaPago: captura,
+    tieneCoordenadas: false,
+  };
+  datosResumen.tieneCoordenadas = Boolean(
+    datosResumen.banco ||
+      datosResumen.numeroCuenta ||
+      datosResumen.pagoMovilTelefono ||
+      datosResumen.pagoMovilBanco ||
+      datosResumen.binanceId ||
+      datosResumen.instruccionesPago ||
+      datosResumen.capturaPago?.url,
+  );
+
+  const metodoDetectado =
+    metNorm ||
+    (datosResumen.banco || datosResumen.numeroCuenta
+      ? '🏦 Transferencia Bancaria'
+      : datosResumen.pagoMovilTelefono || datosResumen.pagoMovilBanco
+        ? '📲 Pago Móvil'
+        : datosResumen.binanceId
+          ? '🪙 Binance / USDT'
+          : '');
+
+  const instrBanco = [
+    metNorm ? `Método elegido: ${metNorm}` : '',
+    notasLimpias,
+  ]
+    .filter(Boolean)
+    .join(' · ') || null;
+
+  const bancoCandidate: BancoProveedorContado = {
+    titular: datosResumen.titular || (sup?.name?.trim() || null),
+    rifTitular: datosResumen.rifTitular,
+    banco: datosResumen.banco,
+    numeroCuenta: datosResumen.numeroCuenta,
+    tipoCuenta: datosResumen.tipoCuenta,
+    pagoMovilBanco: datosResumen.pagoMovilBanco || datosResumen.banco,
+    pagoMovilTelefono: datosResumen.pagoMovilTelefono,
+    pagoMovilCedulaRif: datosResumen.pagoMovilCedulaRif || datosResumen.rifTitular,
+    binanceId: datosResumen.binanceId,
+    instruccionesPago: instrBanco,
+  };
+  const tieneBancoMsg = Boolean(
+    bancoCandidate.banco ||
+      bancoCandidate.numeroCuenta ||
+      bancoCandidate.pagoMovilTelefono ||
+      bancoCandidate.binanceId ||
+      bancoCandidate.instruccionesPago,
+  );
+
+  const partesLinea = [
+    datosResumen.banco || datosResumen.numeroCuenta
+      ? `🏦 ${datosResumen.banco ?? ''} Cta: ${datosResumen.numeroCuenta ?? ''}${datosResumen.titular ? ` (${datosResumen.titular}${datosResumen.rifTitular ? ` ${datosResumen.rifTitular}` : ''})` : ''}`
+          .replace(/\s+/g, ' ')
+          .trim()
+      : '',
+    datosResumen.pagoMovilTelefono
+      ? `📱 PM: ${datosResumen.pagoMovilBanco ?? ''} ${datosResumen.pagoMovilTelefono}${datosResumen.pagoMovilCedulaRif ? ` (${datosResumen.pagoMovilCedulaRif})` : ''}`
+          .replace(/\s+/g, ' ')
+          .trim()
+      : '',
+    datosResumen.binanceId ? `🟡 Binance: ${datosResumen.binanceId}` : '',
+    notasLimpias ? `📝 ${notasLimpias}` : '',
+  ].filter(Boolean);
+  if (metNorm && !partesLinea.join(' ').toLowerCase().includes(metNorm.toLowerCase())) {
+    partesLinea.unshift(`💳 ${metNorm}`);
+  }
+
+  return {
+    datosResumen,
+    banco: tieneBancoMsg ? bancoCandidate : null,
+    pago: partesLinea.join(' · '),
+    metodoDetectado,
+  };
+}
+
+/**
+ * Calcula el desglose completo por proveedor («cuánto pagarle a cada uno») para una
+ * Compra de Contado / Urgente (1 o múltiples proveedores, USD o Bs, con IVA, Exento e ISLR).
+ */
+export function desgloseProveedoresDeCompraContado(params: {
+  compra: Pick<DirectPurchase, 'id' | 'code' | 'supplier_id' | 'items' | 'total' | 'alicuota_iva' | 'note'>;
+  reqOrigen?: {
+    id?: string;
+    code?: string | null;
+    supplier_id?: string | null;
+    iva_alicuota?: number | null;
+    items?: readonly any[] | null;
+    observaciones?: string | null;
+    note?: string | null;
+  } | null;
+  cuentaEspejo?: {
+    nota?: string | null;
+    monto?: number | null;
+    alicuota_iva?: number | null;
+    supplier_id?: string | null;
+  } | null;
+  suppliers: readonly Supplier[];
+  tasaBcvHoy: number | null;
+  /** true = usa la tasa/Bs guardados del día de la compra; false = actualiza Bs a `tasaBcvHoy`. */
+  usarTasaDiaCompra?: boolean;
+}): ResultadoDesgloseProveedoresContado {
+  const r2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+  const { compra, reqOrigen, cuentaEspejo, suppliers } = params;
+  const tasaHoy = Number(params.tasaBcvHoy) > 0 ? Number(params.tasaBcvHoy) : 0;
+
+  const meta =
+    extraerContadoMeta(compra.note) ||
+    (cuentaEspejo?.nota ? extraerContadoMeta(cuentaEspejo.nota) : null);
+  const infoAnul =
+    extraerAnulacionContado(compra.note) ||
+    (cuentaEspejo?.nota ? extraerAnulacionContado(cuentaEspejo.nota) : null);
+  const rawLines =
+    Array.isArray(compra.items) && compra.items.length > 0
+      ? compra.items
+      : infoAnul?.itemsOriginales || [];
+
+  const itemsEnriquecidos = enriquecerRenglonesContadoConReqOrigen(
+    rawLines,
+    reqOrigen,
+    compra.supplier_id,
+  );
+
+  const esMonedaVes =
+    meta?.moneda === 'VES' ||
+    itemsEnriquecidos.some((l) => l.currency === 'VES' || (Number(l.price_bs) || 0) > 0);
+  const tasaLineas =
+    itemsEnriquecidos.find((l) => (Number(l.exchange_rate) || 0) > 0)?.exchange_rate ?? null;
+  const tasaDia =
+    Number(meta?.tasaBcv) > 0
+      ? Number(meta?.tasaBcv)
+      : Number(tasaLineas) > 0
+        ? Number(tasaLineas)
+        : null;
+  const usarDia = params.usarTasaDiaCompra ?? esMonedaVes;
+  const tasaEfectiva = usarDia && tasaDia && tasaDia > 0 ? tasaDia : (tasaHoy > 0 ? tasaHoy : tasaDia);
+
+  const alicuotaIva = Math.min(
+    100,
+    Math.max(
+      0,
+      Number(
+        compra.alicuota_iva ??
+          cuentaEspejo?.alicuota_iva ??
+          reqOrigen?.iva_alicuota ??
+          0,
+      ) || 0,
+    ),
+  );
+
+  const metodosOverride = {
+    ...(cuentaEspejo?.nota ? extraerMetodosProveedorContado(cuentaEspejo.nota) : {}),
+    ...extraerMetodosProveedorContado(compra.note),
+  };
+
+  const supPorId = new Map<string, Supplier>();
+  const supPorClave = new Map<string, Supplier>();
+  for (const s of suppliers || []) {
+    if (s?.id) supPorId.set(s.id, s);
+    const ck = claveProveedorContado(s?.name);
+    if (ck && !supPorClave.has(ck)) supPorClave.set(ck, s);
+  }
+
+  const fallbackSupId =
+    compra.supplier_id || cuentaEspejo?.supplier_id || reqOrigen?.supplier_id || null;
+  const fallbackSup = fallbackSupId ? supPorId.get(fallbackSupId) : undefined;
+  const fallbackNombre = fallbackSup?.name?.trim() || 'PROVEEDOR';
+
+  type AcumGrupo = {
+    clave: string;
+    supplier: Supplier | undefined;
+    nombre: string;
+    renglones: number;
+    subUsd: number;
+    baseUsd: number;
+    subBsEscrito: number;
+    baseBsEscrito: number;
+    metodoItem: string;
+    items: ItemDesgloseProveedorContado[];
+  };
+
+  const mapaGrupos = new Map<string, AcumGrupo>();
+
+  const lineasEfectivas: PurchaseLine[] =
+    itemsEnriquecidos.length > 0
+      ? itemsEnriquecidos
+      : [
+          {
+            description: `COMPRA ${compra.code || 'CONTADO'}`,
+            qty: 1,
+            unit: 'UND',
+            price:
+              alicuotaIva > 0
+                ? Math.round(((Number(compra.total) || Number(cuentaEspejo?.monto) || 0) / (1 + alicuotaIva / 100)) * 1000000) / 1000000
+                : Number(compra.total) || Number(cuentaEspejo?.monto) || 0,
+            supplier_id: fallbackSupId,
+            supplier_name: fallbackNombre,
+          },
+        ];
+
+  const itemsConNombreResuelto: PurchaseLine[] = [];
+
+  for (const l of lineasEfectivas) {
+    const qty = Number(l.qty) || 0;
+    if (!(qty > 0) && lineasEfectivas.length > 1) continue;
+
+    let sup: Supplier | undefined;
+    if (l.supplier_id && supPorId.has(l.supplier_id)) {
+      sup = supPorId.get(l.supplier_id);
+    } else if (l.supplier_name) {
+      sup = supPorClave.get(claveProveedorContado(l.supplier_name));
+    } else {
+      sup = fallbackSup;
+    }
+
+    const nombre = (sup?.name || l.supplier_name || fallbackNombre || 'PROVEEDOR').trim();
+    const clave = claveProveedorContado(nombre) || 'proveedor';
+
+    itemsConNombreResuelto.push({
+      ...l,
+      supplier_id: sup?.id ?? l.supplier_id ?? fallbackSupId,
+      supplier_name: nombre,
+    });
+
+    const uUsdRaw = Number(l.price) || 0;
+    const lineUsdRaw = qty * uUsdRaw;
+    const lineBsEscrito =
+      l.modo_precio === 'total' && (Number(l.total_bs) || 0) > 0
+        ? Number(l.total_bs) || 0
+        : (Number(l.price_bs) || 0) > 0
+          ? (Number(l.price_bs) || 0) * qty
+          : (tasaDia || tasaHoy) > 0
+            ? lineUsdRaw * Number(tasaDia || tasaHoy)
+            : 0;
+
+    const g = mapaGrupos.get(clave) ?? {
+      clave,
+      supplier: sup,
+      nombre,
+      renglones: 0,
+      subUsd: 0,
+      baseUsd: 0,
+      subBsEscrito: 0,
+      baseBsEscrito: 0,
+      metodoItem: '',
+      items: [],
+    };
+    if (!g.supplier && sup) g.supplier = sup;
+    if (!g.metodoItem && l.metodo_pago) g.metodoItem = String(l.metodo_pago).trim();
+    g.renglones += 1;
+    g.subUsd += lineUsdRaw;
+    g.subBsEscrito += lineBsEscrito;
+    if (!l.exento) {
+      g.baseUsd += lineUsdRaw;
+      g.baseBsEscrito += lineBsEscrito;
+    }
+    g.items.push({
+      name: String(l.description || 'PRODUCTO').trim(),
+      qty: qty || 1,
+      unit: String(l.unit || 'UND').trim(),
+      uUsd: r2(uUsdRaw),
+      lineUsd: r2(lineUsdRaw),
+      exento: Boolean(l.exento),
+    });
+    mapaGrupos.set(clave, g);
+  }
+
+  const entradas = Array.from(mapaGrupos.values());
+  const sumaSubUsd = r2(entradas.reduce((s, g) => s + g.subUsd, 0));
+  const sumaBaseUsd = entradas.reduce((s, g) => s + g.baseUsd, 0);
+
+  // Total factura objetivo: si la compra activa tiene `compra.total` > 0 y coincide (o viene de cabecera),
+  // respetamos el centavo exacto del total de la compra para que Σ proveedores === total compra.
+  const totalCompraGuardado = infoAnul?.montoOriginalUsd
+    ? r2(infoAnul.montoOriginalUsd)
+    : r2(Number(compra.total) || Number(cuentaEspejo?.monto) || 0);
+  const ivaCalculado = r2((sumaBaseUsd * alicuotaIva) / 100);
+  const totalCalculado = r2(sumaSubUsd + ivaCalculado);
+  const totalFacturaUsd =
+    totalCompraGuardado > 0 && Math.abs(totalCompraGuardado - totalCalculado) <= 0.05
+      ? totalCompraGuardado
+      : totalCalculado > 0
+        ? totalCalculado
+        : totalCompraGuardado;
+  const ivaTotalUsd = Math.max(0, r2(totalFacturaUsd - sumaSubUsd));
+
+  // Retención ISLR (si está activa en la compra, cuenta espejo o requerimiento origen)
+  const islrMeta =
+    leerIslrDeNota(compra.note) ||
+    leerIslrDeNota(cuentaEspejo?.nota) ||
+    leerIslrDeNota(reqOrigen?.observaciones) ||
+    leerIslrDeNota(reqOrigen?.note);
+
+  const totalBsFijoCompra =
+    esMonedaVes && Number(meta?.totalBs) > 0 ? r2(Number(meta!.totalBs)) : null;
+
+  const islrDesglose =
+    islrMeta && islrMeta.activo && islrMeta.pct > 0
+      ? calcularRetencionIslr({
+          totalFacturaUsd,
+          baseImponibleUsd: sumaSubUsd > 0 ? sumaSubUsd : islrMeta.baseImponibleUsd,
+          alicuotaIva,
+          pct: islrMeta.pct,
+          codigo: islrMeta.codigo,
+          activo: true,
+          tasaBs: tasaEfectiva,
+          totalFacturaBs: usarDia ? totalBsFijoCompra : null,
+        })
+      : null;
+
+  const totalRetencionIslrUsd = islrDesglose?.activo ? islrDesglose.retencionUsd : 0;
+  const islrPct = islrDesglose?.activo ? islrDesglose.pct : 0;
+
+  let ivaAcum = 0;
+  let retAcum = 0;
+  const idxUltimoGravado = (() => {
+    for (let i = entradas.length - 1; i >= 0; i--) {
+      if (entradas[i].baseUsd > 0) return i;
+    }
+    return entradas.length - 1;
+  })();
+
+  const proveedoresPagoMapa: Record<string, string> = {};
+
+  const gruposPrelim = entradas.map((g, i) => {
+    const subUsd = r2(g.subUsd);
+    const baseGravableUsd = r2(g.baseUsd);
+    const exentoUsd = Math.max(0, r2(subUsd - baseGravableUsd));
+    const ivaUsd =
+      ivaTotalUsd <= 0 || baseGravableUsd <= 0
+        ? 0
+        : i === idxUltimoGravado
+          ? Math.max(0, r2(ivaTotalUsd - ivaAcum))
+          : r2((g.baseUsd * alicuotaIva) / 100);
+    ivaAcum = r2(ivaAcum + ivaUsd);
+
+    const facUsd = r2(subUsd + ivaUsd);
+    const retUsd =
+      totalRetencionIslrUsd <= 0 || subUsd <= 0
+        ? 0
+        : i === entradas.length - 1
+          ? Math.max(0, r2(totalRetencionIslrUsd - retAcum))
+          : r2((subUsd * islrPct) / 100);
+    retAcum = r2(retAcum + retUsd);
+
+    const netoUsd = Math.max(0, r2(facUsd - retUsd));
+    const facBsDiaRaw = r2(g.subBsEscrito + (g.baseBsEscrito * alicuotaIva) / 100);
+    const propNeto = facUsd > 0 ? netoUsd / facUsd : 1;
+    const bsDiaPrelim =
+      facBsDiaRaw > 0
+        ? r2(facBsDiaRaw * propNeto)
+        : tasaDia && tasaDia > 0
+          ? r2(netoUsd * tasaDia)
+          : 0;
+    const bsHoy = tasaHoy > 0 ? r2(netoUsd * tasaHoy) : bsDiaPrelim;
+
+    const metOverride = metodosOverride[g.clave] || g.metodoItem || null;
+    const ficha = construirFichaPagoSupplierContado(g.supplier, g.nombre, metOverride);
+    if (ficha.pago) {
+      proveedoresPagoMapa[g.clave] = ficha.pago;
+    }
+
+    return {
+      clave: g.clave,
+      proveedorId: ficha.datosResumen.proveedorId,
+      proveedor: ficha.datosResumen.proveedorNombre,
+      renglones: g.renglones,
+      subtotalUsd: subUsd,
+      exentoUsd,
+      baseGravableUsd,
+      ivaUsd,
+      totalFacturaUsd: facUsd,
+      islrPct,
+      retencionIslrUsd: retUsd,
+      totalUsd: netoUsd,
+      bsDiaPrelim,
+      totalBsHoy: bsHoy,
+      metodoPago: ficha.metodoDetectado,
+      pago: ficha.pago,
+      banco: ficha.banco,
+      datosResumen: ficha.datosResumen,
+      items: g.items,
+    };
+  });
+
+  // Ajustar `totalBsEseDia` si la compra fue en VES con `totalBs` fijo para cuadrar al céntimo
+  const objetivoBsDia =
+    totalBsFijoCompra != null && totalBsFijoCompra > 0
+      ? islrDesglose?.activo && totalFacturaUsd > 0
+        ? r2(totalBsFijoCompra * ((totalFacturaUsd - totalRetencionIslrUsd) / totalFacturaUsd))
+        : totalBsFijoCompra
+      : null;
+
+  let acumBsDia = 0;
+  const sumaPrelimBsDia = gruposPrelim.reduce((s, g) => s + g.bsDiaPrelim, 0);
+
+  const grupos: GrupoDesgloseProveedorContado[] = gruposPrelim.map((g, i) => {
+    let totalBsEseDia = g.bsDiaPrelim;
+    if (objetivoBsDia != null && objetivoBsDia > 0) {
+      if (i === gruposPrelim.length - 1) {
+        totalBsEseDia = Math.max(0, r2(objetivoBsDia - acumBsDia));
+      } else if (sumaPrelimBsDia > 0) {
+        totalBsEseDia = r2((g.bsDiaPrelim / sumaPrelimBsDia) * objetivoBsDia);
+      } else if (totalFacturaUsd - totalRetencionIslrUsd > 0) {
+        totalBsEseDia = r2((g.totalUsd / (totalFacturaUsd - totalRetencionIslrUsd)) * objetivoBsDia);
+      }
+      acumBsDia = r2(acumBsDia + totalBsEseDia);
+    }
+    const totalBs = usarDia
+      ? (totalBsEseDia > 0 ? totalBsEseDia : g.totalBsHoy)
+      : (tasaHoy > 0 ? g.totalBsHoy : totalBsEseDia);
+
+    const { bsDiaPrelim: _omit, ...rest } = g;
+    return {
+      ...rest,
+      totalBs,
+      totalBsEseDia,
+    };
+  });
+
+  const totalAPagarUsd = r2(grupos.reduce((s, g) => s + g.totalUsd, 0));
+  const totalAPagarBs = r2(grupos.reduce((s, g) => s + g.totalBs, 0));
+  const totalAPagarBsEseDia = r2(grupos.reduce((s, g) => s + g.totalBsEseDia, 0));
+  const totalAPagarBsHoy = r2(grupos.reduce((s, g) => s + g.totalBsHoy, 0));
+
+  return {
+    grupos,
+    itemsEnriquecidos: itemsConNombreResuelto,
+    proveedoresPagoMapa,
+    esMonedaVes,
+    tasaDiaCompra: tasaDia,
+    tasaEfectiva: tasaEfectiva ?? null,
+    alicuotaIva,
+    totalFacturaUsd,
+    totalRetencionIslrUsd,
+    totalAPagarUsd,
+    totalAPagarBs,
+    totalAPagarBsEseDia,
+    totalAPagarBsHoy,
+    islrDesglose,
+  };
+}
+
+function fmtMontoEsContado(n: number): string {
+  return (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('es-VE', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function lineasBancoCopiablesContado(d: DatosProveedorPagoContado): string[] {
+  const out: string[] = [];
+  if (d.banco || d.numeroCuenta) {
+    const partes = [
+      d.titular || d.proveedorNombre ? `Titular: ${d.titular || d.proveedorNombre}` : '',
+      d.rifTitular || d.proveedorRif ? `CI/RIF: ${d.rifTitular || d.proveedorRif}` : '',
+      d.banco ? `Banco: ${d.banco}` : '',
+      d.numeroCuenta ? `Cuenta${d.tipoCuenta ? ` (${d.tipoCuenta})` : ''}: ${d.numeroCuenta}` : '',
+    ].filter(Boolean);
+    out.push(`💳 Transferencia: ${partes.join(' · ')}`);
+  }
+  if (d.pagoMovilTelefono || d.pagoMovilBanco) {
+    const partes = [
+      d.pagoMovilBanco ? `Banco: ${d.pagoMovilBanco}` : '',
+      d.pagoMovilTelefono ? `Teléfono: ${d.pagoMovilTelefono}` : '',
+      d.pagoMovilCedulaRif || d.proveedorRif ? `CI/RIF: ${d.pagoMovilCedulaRif || d.proveedorRif}` : '',
+    ].filter(Boolean);
+    out.push(`📲 Pago móvil: ${partes.join(' · ')}`);
+  }
+  if (d.binanceId) {
+    out.push(`🪙 Binance / USDT: ${d.binanceId}`);
+  }
+  if (d.instruccionesPago) {
+    out.push(`📝 Datos de pago: ${d.instruccionesPago}`);
+  }
+  return out;
+}
+
+/**
+ * Construye el texto estructurado para el botón «📋 Copiar datos de pago» en
+ * `⚡ Compras de Contado / Urgentes`, incluyendo el desglose completo por proveedor
+ * cuando participan 1 o varios proveedores.
+ */
+export function construirTextoCopiablePagoContado(params: {
+  orden: string;
+  empresaNombre?: string | null;
+  condicionesPago?: string | null;
+  notaLimpia?: string | null;
+  desglose: ResultadoDesgloseProveedoresContado;
+  saldoPendienteUsd?: number | null;
+}): string {
+  const { orden, empresaNombre, condicionesPago, notaLimpia, desglose } = params;
+  const grupos = desglose.grupos;
+  const varios = grupos.length > 1;
+  const objetivoUsd = desglose.totalAPagarUsd;
+  const saldo =
+    params.saldoPendienteUsd != null &&
+    params.saldoPendienteUsd > 0 &&
+    params.saldoPendienteUsd < objetivoUsd - 0.005
+      ? params.saldoPendienteUsd
+      : objetivoUsd;
+  const factor = objetivoUsd > 0 && saldo < objetivoUsd - 0.005 ? saldo / objetivoUsd : 1;
+
+  const L: string[] = [];
+  L.push(`🔹 *ORDEN:* ${orden || 'CONTADO'}`);
+  if (varios) {
+    L.push(`🏭 *PROVEEDORES (${grupos.length}):* ${grupos.map((g) => g.proveedor).join(' · ')}`);
+  } else if (grupos[0]) {
+    L.push(`🏭 *PROVEEDOR:* ${grupos[0].proveedor}`);
+    if (grupos[0].datosResumen.proveedorRif) {
+      L.push(`🪪 *RIF / C.I.:* ${grupos[0].datosResumen.proveedorRif}`);
+    }
+    if (grupos[0].datosResumen.proveedorTelefono) {
+      L.push(`📞 *TELÉFONO:* ${grupos[0].datosResumen.proveedorTelefono}`);
+    }
+  }
+  if (condicionesPago?.trim()) {
+    L.push(`🤝 *CONDICIONES:* ${condicionesPago.trim()}`);
+  }
+  if (desglose.islrDesglose?.activo) {
+    L.push(`💵 *TOTAL FACTURA:* $${fmtMontoEsContado(desglose.totalFacturaUsd)}`);
+    L.push(
+      `🧾 *MENOS RETENCIÓN ISLR (${desglose.islrDesglose.pct}%):* -$${fmtMontoEsContado(desglose.totalRetencionIslrUsd)}`,
+    );
+    L.push(`✅ *NETO A TRANSFERIR:* $${fmtMontoEsContado(saldo)}`);
+  } else {
+    L.push(`💵 *TOTAL A PAGAR:* $${fmtMontoEsContado(saldo)}`);
+  }
+  const bsTotal = Math.round(desglose.totalAPagarBs * factor * 100) / 100;
+  if (bsTotal > 0) {
+    const tasaTxt =
+      desglose.tasaEfectiva && desglose.tasaEfectiva > 0
+        ? ` (TASA ${fmtMontoEsContado(desglose.tasaEfectiva)})`
+        : '';
+    L.push(`💱 *EN BS:* Bs ${fmtMontoEsContado(bsTotal)}${tasaTxt}`);
+  }
+
+  if (varios) {
+    L.push('');
+    L.push(`💳 *Desglose por proveedor (${grupos.length} proveedores — cuánto pagarle a cada uno):*`);
+    grupos.forEach((g, idx) => {
+      L.push('');
+      const gUsd = Math.round(g.totalUsd * factor * 100) / 100;
+      const gBs = Math.round(g.totalBs * factor * 100) / 100;
+      const bsSub = gBs > 0 ? ` · Bs ${fmtMontoEsContado(gBs)}` : '';
+      L.push(`${idx + 1}) 🏭 *${g.proveedor}* — *A pagar: $${fmtMontoEsContado(gUsd)}*${bsSub}`);
+      for (const it of g.items) {
+        L.push(
+          `   📦 ${it.name} (${fmtMontoEsContado(it.qty)} ${it.unit || 'UND'} × $${fmtMontoEsContado(it.uUsd)} = $${fmtMontoEsContado(it.lineUsd)})`,
+        );
+      }
+      const lineasB = lineasBancoCopiablesContado(g.datosResumen);
+      if (lineasB.length > 0) {
+        for (const lb of lineasB) L.push(`   ${lb}`);
+      } else if (g.metodoPago) {
+        L.push(`   💳 Método de pago: ${g.metodoPago}`);
+      } else {
+        L.push('   💳 Método de pago: Sin datos bancarios registrados en la ficha del proveedor');
+      }
+    });
+  } else if (grupos[0]) {
+    const unico = grupos[0];
+    if (unico.items.length > 0) {
+      L.push('');
+      L.push(`📦 *Productos (${unico.items.length}):*`);
+      for (const it of unico.items) {
+        L.push(
+          `• ${it.name} (${fmtMontoEsContado(it.qty)} ${it.unit || 'UND'} × $${fmtMontoEsContado(it.uUsd)} = $${fmtMontoEsContado(it.lineUsd)})`,
+        );
+      }
+    }
+    const lineasB = lineasBancoCopiablesContado(unico.datosResumen);
+    if (lineasB.length > 0) {
+      L.push('');
+      for (const lb of lineasB) L.push(lb);
+    } else if (unico.metodoPago) {
+      L.push(`💳 *Método de pago:* ${unico.metodoPago}`);
+    }
+  }
+
+  if (notaLimpia?.trim()) {
+    L.push('');
+    L.push(`📌 *NOTA:* ${notaLimpia.trim()}`);
+  }
+  if (empresaNombre?.trim()) {
+    L.push('');
+    L.push(`🏢 *${empresaNombre.trim()}*`);
+  }
+  return L.join('\n');
 }
 

@@ -6,8 +6,10 @@ import {
   TextInput,
   Modal,
   ScrollView,
+  Image,
   Linking,
   Platform,
+  Share,
 } from 'react-native';
 import { Screen, Card, SectionTitle } from '../ui';
 import { DateField } from '../DateField';
@@ -54,6 +56,8 @@ import {
   inyectarRevisionContadoCxpEnNota,
   inyectarCondicionesPagoEnNota,
   extraerCondicionesPago,
+  CONDICIONES_PAGO_CHIPS,
+  toggleChipCondicionPago,
   type ArchivoSoporte,
 } from '../../lib/cuentasPago';
 import {
@@ -62,7 +66,11 @@ import {
   quitarSinFacturaJustificadaEnNota,
   validarMotivoSinFactura,
 } from '../../lib/cuentasFactura';
-import { limpiarNotasUsuario } from '../../lib/proveedorPago';
+import {
+  limpiarNotasUsuario,
+  extraerCapturaPago,
+  empaquetarNotasConCaptura,
+} from '../../lib/proveedorPago';
 import { inyectarEmpresaEnNota, fmtFechaAprobacionLegible } from '../../lib/cuentasEmpresa';
 import { FIRMA_CHELY_INFO, resolverFirmanteCompra } from '../../lib/requerimiento';
 import {
@@ -89,6 +97,11 @@ import {
   extraerAnulacionContado,
   resolverEstadoLiquidacionContado,
   purchaseLinesARequirementLines,
+  desgloseProveedoresDeCompraContado,
+  construirTextoCopiablePagoContado,
+  inyectarMetodosProveedorContadoEnNota,
+  extraerMetodosProveedorContado,
+  type GrupoDesgloseProveedorContado,
 } from '../../lib/comprasDirectas';
 import type {
   AuditLog,
@@ -97,11 +110,27 @@ import type {
   CuentaAbono,
   DirectPurchase,
   InventoryLevel,
+  InventoryRequirement,
   Machinery,
   PurchaseLine,
   Supplier,
   Vehicle,
 } from '../../types/database';
+
+const money = (n: number) =>
+  (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('es-VE', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+const CHIPS_METODO_INDIVIDUAL_PROV = [
+  '🏦 Transferencia Bancaria',
+  '📲 Pago Móvil',
+  '💵 Efectivo / Divisas $',
+  '💸 Zelle',
+  '🪙 Binance / USDT',
+  '💳 Punto / Débito',
+] as const;
 
 const usd = (n: number) =>
   `$${(Math.round((Number(n) || 0) * 100) / 100).toLocaleString(undefined, {
@@ -143,11 +172,32 @@ async function copiarPortapapeles(texto: string): Promise<boolean> {
       return true;
     }
   } catch {}
+  try {
+    if (typeof document !== 'undefined') {
+      const ta = document.createElement('textarea');
+      ta.value = texto;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      if (ok) return true;
+    }
+  } catch {}
+  if (Platform.OS !== 'web') {
+    try {
+      await Share.share({ message: texto });
+      return true;
+    } catch {}
+  }
   return false;
 }
 
 export interface CompraContadoAccionesBlockProps {
   compra: DirectPurchase;
+  reqOrigen?: Partial<InventoryRequirement> | null;
   cuentaEspejo: Cuenta | null;
   abonosCuenta: CuentaAbono[];
   canWrite: boolean;
@@ -166,10 +216,12 @@ export interface CompraContadoAccionesBlockProps {
   onExportarPdfCompra: () => void;
   onAbrirEditar: () => void;
   onRefrescarTodo: () => void;
+  onRefrescarProveedores?: () => void;
 }
 
 export function CompraContadoAccionesBlock({
   compra: c,
+  reqOrigen = null,
   cuentaEspejo: ctaProp,
   abonosCuenta,
   canWrite,
@@ -188,6 +240,7 @@ export function CompraContadoAccionesBlock({
   onExportarPdfCompra,
   onAbrirEditar,
   onRefrescarTodo,
+  onRefrescarProveedores,
 }: CompraContadoAccionesBlockProps) {
   const { colors } = useTheme();
   const toast = useToast();
@@ -466,6 +519,8 @@ export function CompraContadoAccionesBlock({
     invalidateTableCache('direct_purchases');
     invalidateTableCache('cuentas');
     invalidateTableCache('cuenta_abonos');
+    invalidateTableCache('suppliers');
+    onRefrescarProveedores?.();
     onRefrescarTodo();
   };
 
@@ -841,11 +896,16 @@ export function CompraContadoAccionesBlock({
     exento: boolean;
     item_id: string | null;
     image_url: string | null;
+    supplier_id: string | null;
+    supplier_name: string | null;
+    metodo_pago: string | null;
   };
   const [itemsOpen, setItemsOpen] = useState(false);
   const [draftItems, setDraftItems] = useState<DraftItemContado[]>([]);
   const [motivoItems, setMotivoItems] = useState('');
   const [busqCatIdx, setBusqCatIdx] = useState<number | null>(null);
+  const [provItemOpenIdx, setProvItemOpenIdx] = useState<number | null>(null);
+  const [provItemQ, setProvItemQ] = useState('');
   const [guardandoItems, setGuardandoItems] = useState(false);
 
   const esMonedaVes = useMemo(
@@ -855,8 +915,34 @@ export function CompraContadoAccionesBlock({
     [metaCard, c.items],
   );
 
+  // ── 💳 Desglose por proveedor («cuánto pagarle a cada uno») + Tasa activa ──
+  const [usarTasaDiaCompraMsg, setUsarTasaDiaCompraMsg] = useState(esMonedaVes);
+  const desgloseContado = useMemo(
+    () =>
+      desgloseProveedoresDeCompraContado({
+        compra: c,
+        reqOrigen,
+        cuentaEspejo: ctaProp,
+        suppliers,
+        tasaBcvHoy: tasaBcv,
+        usarTasaDiaCompra: usarTasaDiaCompraMsg,
+      }),
+    [c, reqOrigen, ctaProp, suppliers, tasaBcv, usarTasaDiaCompraMsg],
+  );
+  const variosProveedores = desgloseContado.grupos.length > 1;
+  const etiquetaProveedoresCompra = useMemo(() => {
+    if (desgloseContado.grupos.length > 1) {
+      return `${desgloseContado.grupos.length} PROVEEDORES (${desgloseContado.grupos.map((g) => g.proveedor).join(' / ')})`;
+    }
+    return desgloseContado.grupos[0]?.proveedor || supplierName;
+  }, [desgloseContado.grupos, supplierName]);
+
   const abrirModificarItems = () => {
-    const iniciales: DraftItemContado[] = (c.items || []).map((l) => {
+    const baseLines =
+      desgloseContado.itemsEnriquecidos.length > 0
+        ? desgloseContado.itemsEnriquecidos
+        : (c.items || []);
+    const iniciales: DraftItemContado[] = baseLines.map((l) => {
       const pMostrar =
         esMonedaVes && (Number(l.price_bs) || 0) > 0
           ? Number(l.price_bs)
@@ -869,15 +955,33 @@ export function CompraContadoAccionesBlock({
         exento: Boolean(l.exento),
         item_id: l.item_id ?? null,
         image_url: l.image_url ?? null,
+        supplier_id: l.supplier_id ?? c.supplier_id ?? null,
+        supplier_name: l.supplier_name ?? null,
+        metodo_pago: l.metodo_pago ?? null,
       };
     });
     setDraftItems(
       iniciales.length > 0
         ? iniciales
-        : [{ description: '', qtyTxt: '1', unit: 'UND', priceTxt: '', exento: false, item_id: null, image_url: null }],
+        : [
+            {
+              description: '',
+              qtyTxt: '1',
+              unit: 'UND',
+              priceTxt: '',
+              exento: false,
+              item_id: null,
+              image_url: null,
+              supplier_id: c.supplier_id ?? null,
+              supplier_name: supplierObj?.name ?? null,
+              metodo_pago: null,
+            },
+          ],
     );
     setMotivoItems('');
     setBusqCatIdx(null);
+    setProvItemOpenIdx(null);
+    setProvItemQ('');
     setItemsOpen(true);
   };
 
@@ -889,6 +993,7 @@ export function CompraContadoAccionesBlock({
       .map((d) => {
         const qty = leerNumero(d.qtyTxt);
         const pr = leerNumero(d.priceTxt);
+        const supSel = d.supplier_id ? suppliers.find((s) => s.id === d.supplier_id) : null;
         const baseLine: PurchaseLine = {
           description: d.description.trim().toUpperCase(),
           qty,
@@ -902,6 +1007,9 @@ export function CompraContadoAccionesBlock({
           image_url: d.image_url,
           machinery_id: c.machinery_id ?? null,
           vehicle_id: c.vehicle_id ?? null,
+          supplier_id: d.supplier_id ?? c.supplier_id ?? null,
+          supplier_name: supSel?.name ?? d.supplier_name ?? null,
+          metodo_pago: d.metodo_pago ?? null,
         };
         return normalizarRenglonCompraContado(baseLine, esMonedaVes ? 'VES' : 'USD', tasaCompra);
       })
@@ -1100,7 +1208,7 @@ export function CompraContadoAccionesBlock({
           tipo: 'por_pagar',
           numero: facInfo?.numero || ctaProp?.documento || c.code || 'CONTADO',
           fecha: fmtFecha(hoy),
-          contraparte: supplierName,
+          contraparte: etiquetaProveedoresCompra,
           concepto,
           documento: facInfo?.numero || ctaProp?.documento || c.code || null,
           moneda: 'USD',
@@ -1115,20 +1223,350 @@ export function CompraContadoAccionesBlock({
           abonos: abs,
           firmaAutorizacion,
         }),
-        `Recibo de pago ${c.code || ''} ${supplierName} ${fmtFecha(hoy)}`.trim(),
+        `Recibo de pago ${c.code || ''} ${etiquetaProveedoresCompra} ${fmtFecha(hoy)}`.trim(),
       );
     } catch (e: unknown) {
       toast.error('No se pudo generar el recibo: ' + (e instanceof Error ? e.message : String(e)));
     }
   };
 
+  // ── 3B-bis. Desglose por Proveedor + Métodos, Condiciones y Datos Bancarios ──
+  const [itemsProvAbiertos, setItemsProvAbiertos] = useState<Record<string, boolean>>({});
+  const [pagosProvAbiertos, setPagosProvAbiertos] = useState<Record<string, boolean>>({});
+  const [metodoPagoBloqueAbierto, setMetodoPagoBloqueAbierto] = useState(false);
+  const [guardandoMetodoProv, setGuardandoMetodoProv] = useState<string | null>(null);
+
+  const condicionesPagoActual = useMemo(
+    () =>
+      extraerCondicionesPago(c.note) ||
+      (ctaProp ? extraerCondicionesPago(ctaProp.nota) : '') ||
+      '',
+    [c.note, ctaProp],
+  );
+
+  const metodosActivosCompra = useMemo(() => {
+    const set = new Set<string>();
+    for (const g of desgloseContado.grupos) {
+      if (g.metodoPago) set.add(g.metodoPago);
+      if (g.datosResumen.banco || g.datosResumen.numeroCuenta) set.add('🏦 Transferencia Bancaria');
+      if (g.datosResumen.pagoMovilTelefono || g.datosResumen.pagoMovilBanco) set.add('📲 Pago Móvil');
+      if (g.datosResumen.binanceId) set.add('🪙 Binance / USDT');
+    }
+    const txtComb = `${condicionesPagoActual} ${limpiarNotaFotoProducto(c.note)}`.toUpperCase();
+    if (/PAGO\s*M[OÓ]VIL/.test(txtComb)) set.add('📲 Pago Móvil');
+    if (/TRANSFERENCIA/.test(txtComb)) set.add('🏦 Transferencia Bancaria');
+    if (/ZELLE|BOFA/.test(txtComb)) set.add('💸 Zelle');
+    if (/BINANCE|USDT|TRX|TRON/.test(txtComb)) set.add('🪙 Binance / USDT');
+    if (/EFECTIVO|DIVISA|CASH/.test(txtComb)) set.add('💵 Efectivo / Divisas $');
+    if (/TASA\s*EURO|BCV\s*EURO|\bEURO(S)?\b|\bEUR\b/.test(txtComb)) set.add('💶 Tasa Euro');
+    else if (/TASA\s*BCV|\bBCV\b/.test(txtComb)) set.add('🏛️ Tasa BCV');
+    return Array.from(set);
+  }, [desgloseContado.grupos, condicionesPagoActual, c.note]);
+
+  const alertaTasaEspecialCd = useMemo(() => {
+    const txtComb = `${condicionesPagoActual} ${limpiarNotaFotoProducto(c.note)}`.toUpperCase();
+    return /TASA\s*EURO|BCV\s*EURO|\bEURO(S)?\b|\bEUR\b/.test(txtComb)
+      ? '💶 PAGO A TASA EURO'
+      : null;
+  }, [condicionesPagoActual, c.note]);
+
+  const tieneAlgunDatoBancarioCompra = useMemo(
+    () => desgloseContado.grupos.some((g) => g.datosResumen.tieneCoordenadas),
+    [desgloseContado.grupos],
+  );
+
+  const textoCopiablePago = useMemo(
+    () =>
+      construirTextoCopiablePagoContado({
+        orden: c.code || 'CONTADO',
+        empresaNombre: companyName(c.company_id),
+        condicionesPago: condicionesPagoActual || 'CONTADO',
+        notaLimpia: limpiarNotaFotoProducto(c.note) || null,
+        desglose: desgloseContado,
+        saldoPendienteUsd: estadoLiq.situacion === 'abonada' ? estadoLiq.saldoUsd : null,
+      }),
+    [c.code, c.company_id, c.note, condicionesPagoActual, desgloseContado, estadoLiq.situacion, estadoLiq.saldoUsd, companies],
+  );
+
+  const copiarTextoConAviso = async (texto: string, aviso = '📋 Datos de pago copiados al portapapeles.') => {
+    const ok = await copiarPortapapeles(texto);
+    if (ok) toast.success(aviso);
+    else toast.error('No se pudo copiar automáticamente.');
+  };
+
+  const guardarMetodoIndividualProveedor = async (g: GrupoDesgloseProveedorContado, metodoElegido: string) => {
+    if (!canWrite || esAnulada) return;
+    setGuardandoMetodoProv(g.clave);
+    try {
+      const ahora = new Date().toISOString();
+      const prevMap = {
+        ...(ctaProp?.nota ? extraerMetodosProveedorContado(ctaProp.nota) : {}),
+        ...extraerMetodosProveedorContado(c.note),
+      };
+      if (prevMap[g.clave] === metodoElegido) {
+        delete prevMap[g.clave];
+      } else {
+        prevMap[g.clave] = metodoElegido;
+      }
+      const ev = {
+        tipo: 'condicion_actualizada' as const,
+        fecha: ahora,
+        usuarioNombre: autorActual,
+        usuarioId: uid,
+        origen: 'por_pagar' as const,
+        titulo: `💳 Método de pago actualizado (${g.proveedor})`,
+        detalle: prevMap[g.clave] ? `${g.proveedor}: ${prevMap[g.clave]}` : `${g.proveedor}: método automático según ficha`,
+      };
+      const notaCd = anexarEventoHistorial(inyectarMetodosProveedorContadoEnNota(c.note, prevMap), ev);
+      const { data: updCd, error: errCd } = await supabase
+        .from('direct_purchases')
+        .update({ note: notaCd })
+        .eq('id', c.id)
+        .select('id');
+      if (errCd) throw errCd;
+      if (!updCd || updCd.length === 0) {
+        toast.error('No tienes permiso de escritura en Compras.');
+        return;
+      }
+      if (ctaProp) {
+        const notaCta = anexarEventoHistorial(inyectarMetodosProveedorContadoEnNota(ctaProp.nota, prevMap), ev);
+        await supabase.from('cuentas').update({ nota: notaCta, updated_at: ahora }).eq('id', ctaProp.id);
+      }
+      toast.success(`💳 Método de pago de ${g.proveedor} actualizado.`);
+      refrescar();
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setGuardandoMetodoProv(null);
+    }
+  };
+
+  // Modal: Editar métodos, condiciones y datos bancarios de los proveedores de esta compra
+  const [pagoModalOpen, setPagoModalOpen] = useState(false);
+  const [pmCondiciones, setPmCondiciones] = useState('');
+  const [pmNotaCompra, setPmNotaCompra] = useState('');
+  const [pmSupId, setPmSupId] = useState<string | null>(null);
+  const [pmSupClave, setPmSupClave] = useState<string>('');
+  const [pmSupNombre, setPmSupNombre] = useState('');
+  const [pmSupRif, setPmSupRif] = useState('');
+  const [pmSupPhone, setPmSupPhone] = useState('');
+  const [pmBankName, setPmBankName] = useState('');
+  const [pmAccountNumber, setPmAccountNumber] = useState('');
+  const [pmAccountType, setPmAccountType] = useState('Corriente');
+  const [pmAccountHolder, setPmAccountHolder] = useState('');
+  const [pmAccountIdDoc, setPmAccountIdDoc] = useState('');
+  const [pmPagoMovilBank, setPmPagoMovilBank] = useState('');
+  const [pmPagoMovilPhone, setPmPagoMovilPhone] = useState('');
+  const [pmPagoMovilId, setPmPagoMovilId] = useState('');
+  const [pmBinanceId, setPmBinanceId] = useState('');
+  const [pmPaymentNotes, setPmPaymentNotes] = useState('');
+  const [pmCapturaUrl, setPmCapturaUrl] = useState<string | null>(null);
+  const [pmCapturaName, setPmCapturaName] = useState<string | null>(null);
+  const [pmSubiendoCaptura, setPmSubiendoCaptura] = useState(false);
+  const [pmGuardando, setPmGuardando] = useState(false);
+
+  const cargarCamposProveedorEnModal = (g: GrupoDesgloseProveedorContado) => {
+    const sup = g.proveedorId ? suppliers.find((s) => s.id === g.proveedorId) : null;
+    const cap = extraerCapturaPago(sup);
+    const db = g.datosResumen;
+    setPmSupId(g.proveedorId || null);
+    setPmSupClave(g.clave);
+    setPmSupNombre(sup?.name || g.proveedor || '');
+    setPmSupRif(sup?.rif || db.proveedorRif || '');
+    setPmSupPhone(sup?.phone || db.proveedorTelefono || '');
+    setPmBankName(sup?.bank_name || db.banco || '');
+    setPmAccountNumber(sup?.account_number || db.numeroCuenta || '');
+    setPmAccountType(sup?.account_type || db.tipoCuenta || 'Corriente');
+    setPmAccountHolder(sup?.account_holder || db.titular || '');
+    setPmAccountIdDoc(sup?.account_id_doc || db.rifTitular || '');
+    setPmPagoMovilBank(sup?.pago_movil_bank || db.pagoMovilBanco || '');
+    setPmPagoMovilPhone(sup?.pago_movil_phone || db.pagoMovilTelefono || '');
+    setPmPagoMovilId(sup?.pago_movil_id || db.pagoMovilCedulaRif || '');
+    setPmBinanceId(sup?.binance_id || db.binanceId || '');
+    setPmPaymentNotes(limpiarNotasUsuario(sup?.payment_notes) || db.instruccionesPago || '');
+    setPmCapturaUrl(cap?.url || db.capturaPago?.url || null);
+    setPmCapturaName(cap?.name || db.capturaPago?.name || null);
+  };
+
+  const abrirEditorDatosPagoContado = (grupoInicial?: GrupoDesgloseProveedorContado | null) => {
+    const gTarget = grupoInicial || desgloseContado.grupos[0];
+    setPmCondiciones(condicionesPagoActual || 'CONTADO');
+    setPmNotaCompra(limpiarNotaFotoProducto(c.note) || '');
+    if (gTarget) {
+      cargarCamposProveedorEnModal(gTarget);
+    }
+    setPagoModalOpen(true);
+  };
+
+  const subirCapturaPagoProvContado = async (modo: 'camara' | 'archivo') => {
+    setPmSubiendoCaptura(true);
+    try {
+      if (modo === 'camara') {
+        const res = await takePhotoAndUpload(`prov-${Date.now()}`, 'proveedores-pago');
+        if (res.ok && res.url) {
+          setPmCapturaUrl(res.url);
+          setPmCapturaName('Foto de datos de pago');
+          toast.success('Foto de datos de pago adjuntada.');
+        } else if (res.error) toast.error(res.error);
+      } else {
+        const res = await pickAndUploadDocFile('proveedores-pago', `prov-${Date.now()}`);
+        if (res?.url) {
+          setPmCapturaUrl(res.url);
+          setPmCapturaName(res.name || 'Captura de pago');
+          toast.success('Captura de pago adjuntada.');
+        } else if (res?.error) toast.error(res.error);
+      }
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : 'No se pudo subir la captura.');
+    } finally {
+      setPmSubiendoCaptura(false);
+    }
+  };
+
+  const guardarEditorDatosPagoContado = async () => {
+    setPmGuardando(true);
+    try {
+      const ahora = new Date().toISOString();
+      let supplierIdFinal = pmSupId;
+      const finalPaymentNotes = empaquetarNotasConCaptura(pmPaymentNotes, pmCapturaUrl, pmCapturaName);
+      const payloadSupplier = {
+        rif: pmSupRif.trim() || null,
+        phone: pmSupPhone.trim() || null,
+        bank_name: pmBankName.trim() || null,
+        account_number: pmAccountNumber.trim() || null,
+        account_type: pmAccountType.trim() || null,
+        account_holder: pmAccountHolder.trim() || null,
+        account_id_doc: pmAccountIdDoc.trim() || null,
+        pago_movil_bank: pmPagoMovilBank.trim() || null,
+        pago_movil_phone: pmPagoMovilPhone.trim() || null,
+        pago_movil_id: pmPagoMovilId.trim() || null,
+        binance_id: pmBinanceId.trim() || null,
+        payment_notes: finalPaymentNotes,
+      };
+      const tieneAlgunDatoSup = Boolean(
+        payloadSupplier.rif ||
+          payloadSupplier.phone ||
+          payloadSupplier.bank_name ||
+          payloadSupplier.account_number ||
+          payloadSupplier.pago_movil_phone ||
+          payloadSupplier.pago_movil_bank ||
+          payloadSupplier.binance_id ||
+          payloadSupplier.payment_notes,
+      );
+
+      if (supplierIdFinal) {
+        const { data: updSup, error: errSup } = await supabase
+          .from('suppliers')
+          .update(payloadSupplier)
+          .eq('id', supplierIdFinal)
+          .select('id');
+        if (errSup) {
+          toast.error('Error al actualizar ficha del proveedor: ' + errSup.message);
+          return;
+        }
+        if (!updSup || updSup.length === 0) {
+          toast.error('No tienes permiso para actualizar la ficha de este proveedor.');
+          return;
+        }
+      } else if (
+        tieneAlgunDatoSup &&
+        pmSupNombre.trim() &&
+        pmSupNombre.trim().toUpperCase() !== 'PROVEEDOR'
+      ) {
+        const { data: nuevoSup, error: errInsSup } = await supabase
+          .from('suppliers')
+          .insert({ name: pmSupNombre.trim().toUpperCase(), ...payloadSupplier })
+          .select('id')
+          .single();
+        if (errInsSup) {
+          toast.error('Error al crear ficha del proveedor: ' + errInsSup.message);
+          return;
+        }
+        if (nuevoSup?.id) supplierIdFinal = nuevoSup.id;
+      }
+
+      // Conservar todas las etiquetas técnicas de `c.note` reemplazando solo el texto libre y `[CONDICIONES_PAGO]`
+      const textoPrevioLimpio = limpiarNotaFotoProducto(c.note);
+      const notaBaseConTags = (() => {
+        const raw = String(c.note ?? '');
+        if (textoPrevioLimpio && raw.includes(textoPrevioLimpio)) {
+          return raw.replace(textoPrevioLimpio, pmNotaCompra.trim().toUpperCase()).trim();
+        }
+        return [pmNotaCompra.trim().toUpperCase(), raw].filter(Boolean).join('\n');
+      })();
+
+      const evPago = {
+        tipo: 'condicion_actualizada' as const,
+        fecha: ahora,
+        usuarioNombre: autorActual,
+        usuarioId: uid,
+        origen: 'por_pagar' as const,
+        titulo: `💳 Métodos y datos de pago actualizados (${pmSupNombre.trim() || etiquetaProveedoresCompra})`,
+        detalle:
+          [
+            pmCondiciones.trim() ? `Condiciones: ${pmCondiciones.trim().toUpperCase()}` : '',
+            pmBankName.trim() || pmAccountNumber.trim()
+              ? `Banco: ${pmBankName.trim()} ${pmAccountNumber.trim()}`
+              : '',
+            pmPagoMovilPhone.trim()
+              ? `Pago Móvil: ${pmPagoMovilBank.trim()} ${pmPagoMovilPhone.trim()}`
+              : '',
+            pmBinanceId.trim() ? `Binance/USDT: ${pmBinanceId.trim()}` : '',
+          ]
+            .filter(Boolean)
+            .join(' · ') || 'Actualización de coordenadas de pago',
+      };
+
+      let notaCdNueva = inyectarCondicionesPagoEnNota(
+        notaBaseConTags,
+        pmCondiciones.trim().toUpperCase() || null,
+      );
+      notaCdNueva = anexarEventoHistorial(notaCdNueva, evPago);
+
+      const patchCd: Record<string, unknown> = { note: notaCdNueva };
+      if (!c.supplier_id && supplierIdFinal && desgloseContado.grupos.length <= 1) {
+        patchCd.supplier_id = supplierIdFinal;
+      }
+
+      const { data: updCd, error: errCd } = await supabase
+        .from('direct_purchases')
+        .update(patchCd)
+        .eq('id', c.id)
+        .select('id');
+      if (errCd) throw errCd;
+      if (!updCd || updCd.length === 0) {
+        toast.error('Los datos del proveedor se guardaron, pero no tienes permiso para editar la compra.');
+        return;
+      }
+
+      if (ctaProp) {
+        let notaCtaNueva = inyectarCondicionesPagoEnNota(
+          ctaProp.nota,
+          pmCondiciones.trim().toUpperCase() || null,
+        );
+        notaCtaNueva = anexarEventoHistorial(notaCtaNueva, evPago);
+        await supabase
+          .from('cuentas')
+          .update({ nota: notaCtaNueva, updated_at: ahora })
+          .eq('id', ctaProp.id);
+      }
+
+      setPagoModalOpen(false);
+      toast.success('💳 Métodos, condiciones y datos bancarios guardados.');
+      refrescar();
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPmGuardando(false);
+    }
+  };
+
   // ── 3C. Modal: Mensaje / PDF de Pago ─────────────────────────────────────────
   const [mensajeOpen, setMensajeOpen] = useState(false);
-  const [usarTasaDiaCompraMsg, setUsarTasaDiaCompraMsg] = useState(esMonedaVes);
 
   const datosMensaje = useMemo<DatosMensajeCuenta>(() => {
     const instruccionesProv = limpiarNotasUsuario(supplierObj?.payment_notes) || supplierObj?.notas || null;
-    const bancoObj = supplierObj
+    const bancoPrincipal = supplierObj
       ? {
           titular: supplierObj.account_holder || null,
           rifTitular: supplierObj.account_id_doc || supplierObj.rif || null,
@@ -1142,29 +1580,61 @@ export function CompraContadoAccionesBlock({
           instruccionesPago: instruccionesProv,
         }
       : null;
-    const tieneBanco = Boolean(
-      bancoObj &&
-        (bancoObj.banco ||
-          bancoObj.numeroCuenta ||
-          bancoObj.pagoMovilTelefono ||
-          bancoObj.binanceId ||
-          bancoObj.instruccionesPago),
+    const tieneBancoPrincipal = Boolean(
+      bancoPrincipal &&
+        (bancoPrincipal.banco ||
+          bancoPrincipal.numeroCuenta ||
+          bancoPrincipal.pagoMovilTelefono ||
+          bancoPrincipal.binanceId ||
+          bancoPrincipal.instruccionesPago),
     );
-    const tasaHoy = Number(tasaBcv) > 0 ? Number(tasaBcv) : 0;
-    const tasaDia = Number(metaCard?.tasaBcv) > 0 ? Number(metaCard?.tasaBcv) : tasaHoy;
-    const bsEseDia =
-      esMonedaVes && Number(metaCard?.totalBs) > 0
-        ? Number(metaCard?.totalBs)
-        : tasaDia > 0
-          ? bsFromUsd(totalUsd, tasaDia)
+    const bancoResuelto =
+      desgloseContado.grupos.length === 1 && desgloseContado.grupos[0]?.banco
+        ? desgloseContado.grupos[0].banco
+        : tieneBancoPrincipal
+          ? bancoPrincipal
           : null;
-    const bsHoy = tasaHoy > 0 ? bsFromUsd(totalUsd, tasaHoy) : bsEseDia;
-    const factorSaldo = totalUsd > 0 ? estadoLiq.saldoUsd / totalUsd : 0;
+
+    const tasaHoy = Number(tasaBcv) > 0 ? Number(tasaBcv) : 0;
+    const tasaDia =
+      Number(desgloseContado.tasaDiaCompra) > 0
+        ? Number(desgloseContado.tasaDiaCompra)
+        : tasaHoy;
+    const totalFacturaMsg = desgloseContado.totalFacturaUsd || totalUsd;
+    const objetivoMsg = desgloseContado.totalAPagarUsd || totalUsd;
+    const bsEseDia =
+      desgloseContado.totalAPagarBsEseDia > 0
+        ? desgloseContado.totalAPagarBsEseDia
+        : esMonedaVes && Number(metaCard?.totalBs) > 0
+          ? Number(metaCard?.totalBs)
+          : tasaDia > 0
+            ? bsFromUsd(objetivoMsg, tasaDia)
+            : null;
+    const bsHoy =
+      desgloseContado.totalAPagarBsHoy > 0
+        ? desgloseContado.totalAPagarBsHoy
+        : tasaHoy > 0
+          ? bsFromUsd(objetivoMsg, tasaHoy)
+          : bsEseDia;
+
+    const esAbonada = estadoLiq.situacion === 'abonada' && estadoLiq.saldoUsd > 0;
+    const saldoEfectivoMsg =
+      estadoLiq.situacion === 'pagada'
+        ? undefined
+        : esAbonada
+          ? Math.min(estadoLiq.saldoUsd, objetivoMsg)
+          : objetivoMsg;
+    const factorSaldo =
+      esAbonada && objetivoMsg > 0 ? Math.min(1, estadoLiq.saldoUsd / objetivoMsg) : 1;
     const saldoBsDia = bsEseDia != null ? Math.round(bsEseDia * factorSaldo * 100) / 100 : null;
     const saldoBsHoy = bsHoy != null ? Math.round(bsHoy * factorSaldo * 100) / 100 : null;
 
     const usarDia = usarTasaDiaCompraMsg && bsEseDia != null;
-    const itemsDesc = (c.items || [])
+    const itemsBaseMsg =
+      desgloseContado.itemsEnriquecidos.length > 0
+        ? desgloseContado.itemsEnriquecidos
+        : (c.items || []);
+    const itemsDesc = itemsBaseMsg
       .map((l) => `${l.qty} ${l.unit || ''} ${l.description}`.trim())
       .join(', ');
     const solicitaPartes = [
@@ -1186,15 +1656,16 @@ export function CompraContadoAccionesBlock({
       id: ctaProp?.id || c.id,
       orden: c.code || 'CONTADO',
       prioridad: 'alta',
-      proveedor: supplierName,
+      proveedor: etiquetaProveedoresCompra,
       detalle: itemsDesc || ctaProp?.concepto || 'Compra de contado / urgente',
       nota: limpiarNotaFotoProducto(c.note) || null,
       solicita: solicitaPartes.length > 0 ? solicitaPartes.join(' · ') : null,
       analista: null,
       autorizo: metaCard?.autorizadoPor || porNombre || null,
-      condiciones: extraerCondicionesPago(c.note) || 'CONTADO / URGENTE',
-      totalUsd,
-      saldoUsd: estadoLiq.saldoUsd,
+      condiciones: condicionesPagoActual || 'CONTADO / URGENTE',
+      totalUsd: totalFacturaMsg,
+      saldoUsd: saldoEfectivoMsg,
+      islr: desgloseContado.islrDesglose,
       totalBs: usarDia ? bsEseDia : bsHoy,
       saldoBs: usarDia ? saldoBsDia : saldoBsHoy,
       tasaBs: usarDia ? tasaDia : (tasaHoy || tasaDia || null),
@@ -1206,7 +1677,8 @@ export function CompraContadoAccionesBlock({
       totalBsHoy: bsHoy,
       saldoBsHoy: saldoBsHoy,
       tasaBsHoy: tasaHoy || null,
-      banco: tieneBanco ? bancoObj : null,
+      desgloseProveedores: desgloseContado.grupos.length > 0 ? desgloseContado.grupos : null,
+      banco: bancoResuelto,
       empresa: companyName(c.company_id),
       fecha: (c.created_at || hoy).slice(0, 10),
       fechaAprobacion: fmtFechaAprobacionLegible(apEspejo?.fecha || revEspejo?.fecha),
@@ -1232,11 +1704,14 @@ export function CompraContadoAccionesBlock({
     c,
     ctaProp,
     supplierObj,
-    supplierName,
+    etiquetaProveedoresCompra,
+    condicionesPagoActual,
+    desgloseContado,
     tasaBcv,
     metaCard,
     esMonedaVes,
     totalUsd,
+    estadoLiq.situacion,
     estadoLiq.saldoUsd,
     usarTasaDiaCompraMsg,
     equipoDestinoLbl,
@@ -1696,6 +2171,671 @@ export function CompraContadoAccionesBlock({
           </Text>
         </View>
       ) : null}
+
+      {/* 0A. 💳 DESGLOSE POR PROVEEDOR · CUÁNTO PAGARLE A CADA UNO (homologado con Por Pagar) */}
+      {desgloseContado.grupos.length > 0 ? (
+        <View
+          style={{
+            borderWidth: 1,
+            borderColor: colors.border,
+            borderRadius: radius.md,
+            padding: spacing.sm,
+            backgroundColor: colors.surface,
+            gap: 6,
+            width: '100%',
+            maxWidth: '100%',
+            minWidth: 0,
+          }}
+        >
+          {desgloseContado.tasaDiaCompra &&
+          tasaBcv &&
+          Math.abs(desgloseContado.tasaDiaCompra - tasaBcv) > 0.01 ? (
+            <TouchableOpacity
+              onPress={() => setUsarTasaDiaCompraMsg((v) => !v)}
+              activeOpacity={0.85}
+              style={{
+                paddingVertical: 8,
+                paddingHorizontal: 10,
+                borderRadius: radius.md,
+                borderWidth: 1.5,
+                borderColor: usarTasaDiaCompraMsg ? '#F59E0B' : '#16A34A',
+                backgroundColor: usarTasaDiaCompraMsg
+                  ? 'rgba(245, 158, 11, 0.12)'
+                  : 'rgba(22, 163, 74, 0.12)',
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 6,
+              }}
+            >
+              <Text
+                style={{
+                  color: usarTasaDiaCompraMsg ? '#F59E0B' : '#16A34A',
+                  fontSize: 11.5,
+                  fontWeight: '900',
+                  flexShrink: 1,
+                }}
+              >
+                {usarTasaDiaCompraMsg
+                  ? `📅 TASA DEL DÍA DE LA COMPRA (Bs ${money(desgloseContado.tasaDiaCompra)}/$ · Bs ${money(desgloseContado.totalAPagarBsEseDia)})`
+                  : `💱 TASA BCV DE HOY (Bs ${money(tasaBcv)}/$ · Bs ${money(desgloseContado.totalAPagarBsHoy)})`}
+              </Text>
+              <View
+                style={{
+                  backgroundColor: usarTasaDiaCompraMsg ? '#F59E0B' : '#16A34A',
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
+                  borderRadius: radius.sm,
+                }}
+              >
+                <Text style={{ color: '#FFFFFF', fontSize: 10.5, fontWeight: '900' }}>
+                  {usarTasaDiaCompraMsg ? '💱 Ver a tasa BCV de hoy' : '📅 Ver a tasa de ese día'}
+                </Text>
+              </View>
+            </TouchableOpacity>
+          ) : null}
+
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 6,
+            }}
+          >
+            <Text style={{ color: colors.brandText, fontSize: 11.5, fontWeight: '900', flexShrink: 1 }}>
+              {variosProveedores
+                ? `💳 DESGLOSE POR PROVEEDOR · ${desgloseContado.grupos.length} proveedores · cuánto pagarle a cada uno`
+                : '💳 DESGLOSE POR PROVEEDOR · CUÁNTO PAGARLE A CADA UNO'}
+            </Text>
+            <TouchableOpacity
+              onPress={onExportarPdfCompra}
+              style={{
+                borderWidth: 1,
+                borderColor: colors.brand,
+                borderRadius: radius.pill,
+                paddingHorizontal: 10,
+                paddingVertical: 3,
+                maxWidth: '100%',
+                flexShrink: 1,
+              }}
+            >
+              <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 11 }}>
+                📄 Ver / descargar PDF{c.code ? ` (${c.code})` : ''}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {desgloseContado.grupos.map((g, gi) => {
+            const k = `${gi}-${g.clave}`;
+            const abierto = itemsProvAbiertos[k] ?? true;
+            const pagoAbierto = pagosProvAbiertos[k] ?? false;
+            return (
+              <View
+                key={k}
+                style={{
+                  borderTopWidth: gi === 0 ? 0 : 1,
+                  borderTopColor: colors.border,
+                  paddingTop: gi === 0 ? 0 : spacing.xs,
+                  gap: 3,
+                }}
+              >
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    justifyContent: 'space-between',
+                    alignItems: 'flex-start',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <View style={{ flex: 1, minWidth: 155 }}>
+                    <Text selectable style={{ color: colors.text, fontWeight: '900', fontSize: 13 }}>
+                      🏭 {variosProveedores ? `${gi + 1}) ` : ''}{g.proveedor}
+                    </Text>
+                    <TouchableOpacity
+                      onPress={() => setPagosProvAbiertos((p) => ({ ...p, [k]: !pagoAbierto }))}
+                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                      style={{ alignSelf: 'flex-start', marginTop: 2 }}
+                    >
+                      <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '800' }}>
+                        {pagoAbierto ? '▲ 💳 Ocultar método de pago' : `▼ 💳 Método de pago${g.metodoPago ? ` · ${g.metodoPago}` : ''}`}
+                      </Text>
+                    </TouchableOpacity>
+                    {pagoAbierto ? (
+                      <View style={{ marginTop: 4, gap: 5 }}>
+                        {g.pago ? (
+                          <Text selectable style={{ color: colors.text, fontSize: 11.5 }}>
+                            {g.pago}
+                          </Text>
+                        ) : (
+                          <Text style={{ color: colors.warningSoftText, fontSize: 11, fontWeight: '700' }}>
+                            ⚠️ Este proveedor aún no tiene datos bancarios cargados en su ficha.
+                          </Text>
+                        )}
+                        {canWrite && !esAnulada ? (
+                          <View style={{ gap: 4 }}>
+                            <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '700' }}>
+                              Elegir método de pago para este proveedor:
+                            </Text>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                              {CHIPS_METODO_INDIVIDUAL_PROV.map((ch) => {
+                                const activo = g.metodoPago.toUpperCase() === ch.toUpperCase();
+                                return (
+                                  <TouchableOpacity
+                                    key={ch}
+                                    disabled={guardandoMetodoProv === g.clave}
+                                    onPress={() => void guardarMetodoIndividualProveedor(g, ch)}
+                                    style={{
+                                      borderRadius: radius.pill,
+                                      borderWidth: 1,
+                                      borderColor: activo ? colors.brand : colors.border,
+                                      backgroundColor: activo ? colors.brand : colors.surfaceAlt,
+                                      paddingHorizontal: 8,
+                                      paddingVertical: 3,
+                                    }}
+                                  >
+                                    <Text
+                                      style={{
+                                        color: activo ? colors.brandContrast : colors.text,
+                                        fontSize: 10.5,
+                                        fontWeight: '800',
+                                      }}
+                                    >
+                                      {activo ? `✓ ${ch}` : ch}
+                                    </Text>
+                                  </TouchableOpacity>
+                                );
+                              })}
+                              <TouchableOpacity
+                                onPress={() => abrirEditorDatosPagoContado(g)}
+                                style={{
+                                  borderRadius: radius.pill,
+                                  borderWidth: 1,
+                                  borderColor: colors.infoSoftBorder,
+                                  backgroundColor: colors.infoSoftBg,
+                                  paddingHorizontal: 8,
+                                  paddingVertical: 3,
+                                }}
+                              >
+                                <Text style={{ color: colors.infoSoftText, fontSize: 10.5, fontWeight: '900' }}>
+                                  💳 Configurar banco / Pago Móvil
+                                </Text>
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+                        ) : null}
+                      </View>
+                    ) : null}
+                  </View>
+
+                  <View style={{ alignItems: 'flex-end' }}>
+                    <Text
+                      selectable
+                      style={{
+                        color: colors.text,
+                        fontWeight: '900',
+                        fontSize: 14,
+                        fontVariant: ['tabular-nums'] as any,
+                      }}
+                    >
+                      A pagar: ${money(g.totalUsd)}
+                    </Text>
+                    {g.totalBs > 0 ? (
+                      <Text
+                        selectable
+                        style={{
+                          color: colors.successSoftText,
+                          fontSize: 11.5,
+                          fontWeight: '800',
+                          fontVariant: ['tabular-nums'] as any,
+                        }}
+                      >
+                        Bs {money(g.totalBs)}
+                      </Text>
+                    ) : null}
+                    <Text style={{ color: colors.muted, fontSize: 10.5, textAlign: 'right' }}>
+                      Subtotal ${money(g.subtotalUsd)}
+                      {g.ivaUsd > 0 ? ` + IVA $${money(g.ivaUsd)}` : ' · sin IVA'}
+                      {g.exentoUsd > 0 ? ` · exento $${money(g.exentoUsd)}` : ''}
+                      {g.retencionIslrUsd > 0
+                        ? ` − ISLR ${g.islrPct}% ($${money(g.retencionIslrUsd)})`
+                        : ''}
+                    </Text>
+                  </View>
+                </View>
+
+                <TouchableOpacity
+                  onPress={() => setItemsProvAbiertos((p) => ({ ...p, [k]: !abierto }))}
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                >
+                  <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>
+                    {abierto ? '▲' : '▼'} {g.renglones} producto(s)
+                  </Text>
+                </TouchableOpacity>
+
+                {abierto
+                  ? g.items.map((it, ii) => (
+                      <View
+                        key={`${k}-it-${ii}`}
+                        style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8, paddingVertical: 1.5 }}
+                      >
+                        <Text selectable style={{ color: colors.text, fontSize: 11.5, flex: 1 }}>
+                          {ii + 1}. {it.name} · {money(it.qty)} {it.unit || 'UND'} × ${money(it.uUsd)}
+                          {it.exento ? ' · 🛡️ exento' : ''}
+                        </Text>
+                        <Text
+                          selectable
+                          style={{
+                            color: colors.text,
+                            fontSize: 11.5,
+                            fontWeight: '800',
+                            fontVariant: ['tabular-nums'] as any,
+                          }}
+                        >
+                          ${money(it.lineUsd)}
+                        </Text>
+                      </View>
+                    ))
+                  : null}
+              </View>
+            );
+          })}
+
+          {variosProveedores || desgloseContado.islrDesglose?.activo ? (
+            <Text style={{ color: colors.muted, fontSize: 10.5, marginTop: 2 }}>
+              ✓ La suma de los proveedores da el total
+              {desgloseContado.islrDesglose?.activo ? ' neto a pagar' : ' de la compra'}: $
+              {money(desgloseContado.totalAPagarUsd)}
+              {desgloseContado.totalAPagarBs > 0
+                ? ` (Bs ${money(desgloseContado.totalAPagarBs)})`
+                : ''}
+              {desgloseContado.islrDesglose?.activo
+                ? ` · Factura $${money(desgloseContado.totalFacturaUsd)} − Retención ISLR ${desgloseContado.islrDesglose.pct}% ($${money(desgloseContado.totalRetencionIslrUsd)})`
+                : ''}
+              .
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* 0B. 💳 MÉTODOS, CONDICIONES Y DATOS BANCARIOS DE PAGO (desplegable, homologado con Por Pagar) */}
+      <View
+        style={{
+          padding: 9,
+          borderRadius: radius.md,
+          backgroundColor: colors.surfaceAlt,
+          borderWidth: 1,
+          borderColor: alertaTasaEspecialCd ? colors.warningSoftBorder : colors.border,
+          borderLeftWidth: 3,
+          borderLeftColor: alertaTasaEspecialCd
+            ? '#F59E0B'
+            : tieneAlgunDatoBancarioCompra || condicionesPagoActual
+              ? colors.accent
+              : colors.brand,
+          gap: 6,
+          width: '100%',
+          maxWidth: '100%',
+          minWidth: 0,
+        }}
+      >
+        <View
+          style={{
+            flexDirection: 'row',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 6,
+          }}
+        >
+          <TouchableOpacity
+            onPress={() => setMetodoPagoBloqueAbierto((v) => !v)}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 6,
+              flex: 1,
+              minWidth: 180,
+              paddingVertical: 2,
+            }}
+          >
+            <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '900' }}>
+              {metodoPagoBloqueAbierto ? '▲' : '▼'} 💳 MÉTODOS, CONDICIONES Y DATOS DE PAGO
+            </Text>
+            <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800' }}>
+              {metodoPagoBloqueAbierto ? '(Ocultar)' : '(Toque para desplegar)'}
+            </Text>
+            {alertaTasaEspecialCd ? (
+              <View
+                style={{
+                  backgroundColor: colors.warningSoftBg,
+                  borderWidth: 1,
+                  borderColor: colors.warningSoftBorder,
+                  borderRadius: radius.pill,
+                  paddingHorizontal: 7,
+                  paddingVertical: 1,
+                }}
+              >
+                <Text style={{ color: colors.warningSoftText, fontSize: 10, fontWeight: '900' }}>
+                  {alertaTasaEspecialCd}
+                </Text>
+              </View>
+            ) : null}
+          </TouchableOpacity>
+
+          <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+            <TouchableOpacity
+              onPress={() => void copiarTextoConAviso(textoCopiablePago)}
+              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+              style={{
+                backgroundColor: colors.surface,
+                borderWidth: 1,
+                borderColor: colors.brand,
+                borderRadius: radius.pill,
+                paddingHorizontal: 8,
+                paddingVertical: 3,
+              }}
+            >
+              <Text style={{ color: colors.brandText, fontSize: 10.5, fontWeight: '800' }}>
+                📋 Copiar datos de pago
+              </Text>
+            </TouchableOpacity>
+            {canWrite && !esAnulada ? (
+              <TouchableOpacity
+                onPress={() => abrirEditorDatosPagoContado(desgloseContado.grupos[0] || null)}
+                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                style={{
+                  backgroundColor: colors.infoSoftBg,
+                  borderWidth: 1,
+                  borderColor: colors.infoSoftBorder,
+                  borderRadius: radius.pill,
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
+                }}
+              >
+                <Text style={{ color: colors.infoSoftText, fontSize: 10.5, fontWeight: '900' }}>
+                  💳 {tieneAlgunDatoBancarioCompra || condicionesPagoActual ? 'Editar métodos / datos' : '+ Cargar métodos de pago'}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        </View>
+
+        {metodoPagoBloqueAbierto ? (
+          <View style={{ gap: 8 }}>
+            {/* Chips de condiciones y métodos detectados */}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+              {condicionesPagoActual ? (
+                <View
+                  style={{
+                    backgroundColor: colors.infoSoftBg,
+                    borderWidth: 1,
+                    borderColor: colors.infoSoftBorder,
+                    borderRadius: radius.sm,
+                    paddingHorizontal: 8,
+                    paddingVertical: 2,
+                  }}
+                >
+                  <Text style={{ color: colors.infoSoftText, fontSize: 11, fontWeight: '800' }}>
+                    ⏱️ {condicionesPagoActual}
+                  </Text>
+                </View>
+              ) : null}
+              {metodosActivosCompra.map((met) => (
+                <View
+                  key={met}
+                  style={{
+                    backgroundColor: colors.surface,
+                    borderWidth: 1,
+                    borderColor: colors.brand,
+                    borderRadius: radius.pill,
+                    paddingHorizontal: 8,
+                    paddingVertical: 2,
+                  }}
+                >
+                  <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '800' }}>
+                    {met}
+                  </Text>
+                </View>
+              ))}
+              {!condicionesPagoActual && metodosActivosCompra.length === 0 ? (
+                <Text style={{ color: colors.muted, fontSize: 11, fontStyle: 'italic' }}>
+                  Sin método o condición especificada aún
+                </Text>
+              ) : null}
+            </View>
+
+            {/* Coordenadas bancarias de cada proveedor involucrado (1 o varios) */}
+            {desgloseContado.grupos.map((g, gi) => {
+              const db = g.datosResumen;
+              const tieneTransferencia = Boolean(db.banco || db.numeroCuenta);
+              const tienePagoMovil = Boolean(db.pagoMovilTelefono || db.pagoMovilBanco);
+              const tieneDigital = Boolean(db.binanceId || db.instruccionesPago || db.capturaPago?.url);
+              return (
+                <View
+                  key={`banco-prov-${gi}-${g.clave}`}
+                  style={{
+                    borderTopWidth: gi === 0 ? 0 : 1,
+                    borderTopColor: colors.border,
+                    paddingTop: gi === 0 ? 0 : 6,
+                    gap: 5,
+                  }}
+                >
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: 6,
+                    }}
+                  >
+                    <Text style={{ color: colors.text, fontSize: 12, fontWeight: '900', flexShrink: 1 }}>
+                      🏭 {variosProveedores ? `${gi + 1}) ` : ''}{g.proveedor}
+                      {variosProveedores
+                        ? ` — A pagar: $${money(g.totalUsd)}${g.totalBs > 0 ? ` · Bs ${money(g.totalBs)}` : ''}`
+                        : ''}
+                    </Text>
+                    {canWrite && !esAnulada && variosProveedores ? (
+                      <TouchableOpacity
+                        onPress={() => abrirEditorDatosPagoContado(g)}
+                        style={{
+                          backgroundColor: colors.surface,
+                          borderWidth: 1,
+                          borderColor: colors.brand,
+                          borderRadius: radius.pill,
+                          paddingHorizontal: 8,
+                          paddingVertical: 2,
+                        }}
+                      >
+                        <Text style={{ color: colors.brandText, fontSize: 10.5, fontWeight: '800' }}>
+                          ✏️ Editar datos de {g.proveedor}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+
+                  {db.proveedorRif || db.proveedorTelefono ? (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                      {db.proveedorRif ? (
+                        <Text selectable style={{ color: colors.text, fontSize: 11.5 }}>
+                          🪪 <Text style={{ color: colors.muted, fontWeight: '700' }}>RIF / C.I.:</Text>{' '}
+                          <Text style={{ fontWeight: '800' }}>{db.proveedorRif}</Text>
+                        </Text>
+                      ) : null}
+                      {db.proveedorTelefono ? (
+                        <Text selectable style={{ color: colors.text, fontSize: 11.5 }}>
+                          📞 <Text style={{ color: colors.muted, fontWeight: '700' }}>Tel:</Text>{' '}
+                          <Text style={{ fontWeight: '800' }}>{db.proveedorTelefono}</Text>
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : null}
+
+                  {tieneTransferencia || tienePagoMovil || tieneDigital ? (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                      {tieneTransferencia ? (
+                        <View
+                          style={{
+                            flexGrow: 1,
+                            flexBasis: 220,
+                            minWidth: 150,
+                            maxWidth: '100%',
+                            backgroundColor: colors.surface,
+                            borderWidth: 1,
+                            borderColor: colors.border,
+                            borderRadius: radius.sm,
+                            padding: 7,
+                            gap: 2,
+                          }}
+                        >
+                          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                            <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '900' }}>
+                              🏦 TRANSFERENCIA {db.tipoCuenta ? `(${db.tipoCuenta.toUpperCase()})` : ''}
+                            </Text>
+                            {db.numeroCuenta ? (
+                              <TouchableOpacity
+                                onPress={() => void copiarTextoConAviso(db.numeroCuenta!, '📋 N° de cuenta copiado.')}
+                              >
+                                <Text style={{ color: colors.brandText, fontSize: 10, fontWeight: '800' }}>
+                                  📋 Copiar Cta
+                                </Text>
+                              </TouchableOpacity>
+                            ) : null}
+                          </View>
+                          {db.banco ? (
+                            <Text selectable style={{ color: colors.text, fontSize: 11.5, fontWeight: '800' }}>
+                              {db.banco}
+                            </Text>
+                          ) : null}
+                          {db.numeroCuenta ? (
+                            <Text
+                              selectable
+                              style={{
+                                color: colors.text,
+                                fontSize: 12,
+                                fontWeight: '900',
+                                fontVariant: ['tabular-nums'] as any,
+                              }}
+                            >
+                              Cta: {db.numeroCuenta}
+                            </Text>
+                          ) : null}
+                          {db.titular || db.rifTitular ? (
+                            <Text selectable style={{ color: colors.muted, fontSize: 11 }}>
+                              Titular: <Text style={{ color: colors.text, fontWeight: '700' }}>{db.titular || db.proveedorNombre}</Text>
+                              {db.rifTitular ? ` · ${db.rifTitular}` : ''}
+                            </Text>
+                          ) : null}
+                        </View>
+                      ) : null}
+
+                      {tienePagoMovil ? (
+                        <View
+                          style={{
+                            flexGrow: 1,
+                            flexBasis: 210,
+                            minWidth: 150,
+                            maxWidth: '100%',
+                            backgroundColor: colors.surface,
+                            borderWidth: 1,
+                            borderColor: colors.border,
+                            borderRadius: radius.sm,
+                            padding: 7,
+                            gap: 2,
+                          }}
+                        >
+                          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                            <Text style={{ color: colors.successSoftText, fontSize: 11, fontWeight: '900' }}>
+                              📲 PAGO MÓVIL
+                            </Text>
+                            <TouchableOpacity
+                              onPress={() =>
+                                void copiarTextoConAviso(
+                                  [db.pagoMovilBanco, db.pagoMovilTelefono, db.pagoMovilCedulaRif].filter(Boolean).join(' '),
+                                  '📋 Datos de Pago Móvil copiados.',
+                                )
+                              }
+                            >
+                              <Text style={{ color: colors.brandText, fontSize: 10, fontWeight: '800' }}>
+                                📋 Copiar PM
+                              </Text>
+                            </TouchableOpacity>
+                          </View>
+                          <Text selectable style={{ color: colors.text, fontSize: 11.5, fontWeight: '800' }}>
+                            Banco: {db.pagoMovilBanco || db.banco || 'Por definir'}
+                          </Text>
+                          <Text selectable style={{ color: colors.text, fontSize: 12, fontWeight: '900' }}>
+                            Tel: {db.pagoMovilTelefono || '—'} · C.I./RIF: {db.pagoMovilCedulaRif || db.proveedorRif || '—'}
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      {tieneDigital ? (
+                        <View
+                          style={{
+                            flexGrow: 1,
+                            flexBasis: 210,
+                            minWidth: 150,
+                            maxWidth: '100%',
+                            backgroundColor: colors.surface,
+                            borderWidth: 1,
+                            borderColor: colors.border,
+                            borderRadius: radius.sm,
+                            padding: 7,
+                            gap: 3,
+                          }}
+                        >
+                          <Text style={{ color: colors.warningSoftText, fontSize: 11, fontWeight: '900' }}>
+                            🪙 BINANCE / ZELLE / OTROS DATOS
+                          </Text>
+                          {db.binanceId ? (
+                            <Text selectable style={{ color: colors.text, fontSize: 12, fontWeight: '800' }}>
+                              ID / Correo: {db.binanceId}
+                            </Text>
+                          ) : null}
+                          {db.instruccionesPago ? (
+                            <Text selectable style={{ color: colors.text, fontSize: 11.5 }}>
+                              {db.instruccionesPago}
+                            </Text>
+                          ) : null}
+                          {db.capturaPago?.url ? (
+                            <TouchableOpacity
+                              onPress={() => Linking.openURL(db.capturaPago!.url)}
+                              style={{
+                                alignSelf: 'flex-start',
+                                backgroundColor: colors.infoSoftBg,
+                                borderWidth: 1,
+                                borderColor: colors.infoSoftBorder,
+                                borderRadius: radius.sm,
+                                paddingHorizontal: 8,
+                                paddingVertical: 3,
+                                marginTop: 2,
+                              }}
+                            >
+                              <Text style={{ color: colors.infoSoftText, fontSize: 11, fontWeight: '800' }}>
+                                📸 Ver Captura / QR de pago{db.capturaPago.name ? ` (${db.capturaPago.name})` : ''}
+                              </Text>
+                            </TouchableOpacity>
+                          ) : null}
+                        </View>
+                      ) : null}
+                    </View>
+                  ) : (
+                    <Text style={{ color: colors.muted, fontSize: 11.5 }}>
+                      ℹ️ Sin cuenta bancaria, Pago Móvil o Zelle cargado aún en la ficha de este proveedor.
+                    </Text>
+                  )}
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
+      </View>
 
       {/* 1. 📋 PLAN DE PAGO (desglose de base, IVA, tasa BCV y forma de pago con botón ✏️ EDITAR) */}
       {PLAN_PAGO_ACTIVO ? (
@@ -2457,15 +3597,112 @@ export function CompraContadoAccionesBlock({
                     </View>
                   </View>
 
-                  <TouchableOpacity
-                    onPress={() =>
-                      setDraftItems((prev) => prev.map((x, j) => (j === idx ? { ...x, exento: !x.exento } : x)))
-                    }
-                    style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6 }}
-                  >
-                    <Text style={{ fontSize: 14 }}>{it.exento ? '☑️' : '⬜'}</Text>
-                    <Text style={{ color: colors.muted, fontSize: 11.5, fontWeight: '700' }}>Exento de IVA</Text>
-                  </TouchableOpacity>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 6 }}>
+                    <TouchableOpacity
+                      onPress={() =>
+                        setDraftItems((prev) => prev.map((x, j) => (j === idx ? { ...x, exento: !x.exento } : x)))
+                      }
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
+                    >
+                      <Text style={{ fontSize: 14 }}>{it.exento ? '☑️' : '⬜'}</Text>
+                      <Text style={{ color: colors.muted, fontSize: 11.5, fontWeight: '700' }}>Exento de IVA</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      onPress={() => {
+                        setProvItemOpenIdx((prev) => (prev === idx ? null : idx));
+                        setProvItemQ('');
+                      }}
+                      style={{
+                        borderRadius: radius.pill,
+                        borderWidth: 1,
+                        borderColor: it.supplier_id && it.supplier_id !== c.supplier_id ? colors.brand : colors.border,
+                        backgroundColor: colors.surfaceAlt,
+                        paddingHorizontal: 9,
+                        paddingVertical: 3,
+                        maxWidth: '100%',
+                        flexShrink: 1,
+                      }}
+                    >
+                      <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '800' }} numberOfLines={1}>
+                        🏭 Proveedor:{' '}
+                        {(it.supplier_id ? suppliers.find((s) => s.id === it.supplier_id)?.name : null) ||
+                          it.supplier_name ||
+                          supplierName}{' '}
+                        {provItemOpenIdx === idx ? '▲' : '▼'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {provItemOpenIdx === idx ? (
+                    <View
+                      style={{
+                        marginTop: 6,
+                        padding: 8,
+                        borderRadius: radius.sm,
+                        backgroundColor: colors.surfaceAlt,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        gap: 6,
+                      }}
+                    >
+                      <TextInput
+                        value={provItemQ}
+                        onChangeText={setProvItemQ}
+                        placeholder="Buscar proveedor para este renglón…"
+                        placeholderTextColor={colors.muted}
+                        style={{
+                          backgroundColor: colors.surface,
+                          borderWidth: 1,
+                          borderColor: colors.border,
+                          borderRadius: radius.sm,
+                          paddingHorizontal: 8,
+                          paddingVertical: 5,
+                          color: colors.text,
+                          fontSize: 12,
+                        }}
+                      />
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                        {suppliers
+                          .filter((s) => s.active !== false && (!provItemQ.trim() || norm(s.name).includes(norm(provItemQ))))
+                          .slice(0, 18)
+                          .map((sup) => {
+                            const sel = it.supplier_id === sup.id;
+                            return (
+                              <TouchableOpacity
+                                key={sup.id}
+                                onPress={() => {
+                                  setDraftItems((prev) =>
+                                    prev.map((x, j) =>
+                                      j === idx ? { ...x, supplier_id: sup.id, supplier_name: sup.name } : x,
+                                    ),
+                                  );
+                                  setProvItemOpenIdx(null);
+                                }}
+                                style={{
+                                  borderRadius: radius.pill,
+                                  borderWidth: 1,
+                                  borderColor: sel ? colors.brand : colors.border,
+                                  backgroundColor: sel ? colors.brand : colors.surface,
+                                  paddingHorizontal: 8,
+                                  paddingVertical: 4,
+                                }}
+                              >
+                                <Text
+                                  style={{
+                                    color: sel ? colors.brandContrast : colors.text,
+                                    fontSize: 11,
+                                    fontWeight: '700',
+                                  }}
+                                >
+                                  {sel ? '✓ ' : ''}🏭 {sup.name}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                      </View>
+                    </View>
+                  ) : null}
                 </Card>
               );
             })}
@@ -2474,7 +3711,18 @@ export function CompraContadoAccionesBlock({
               onPress={() =>
                 setDraftItems((prev) => [
                   ...prev,
-                  { description: '', qtyTxt: '1', unit: 'UND', priceTxt: '', exento: false, item_id: null, image_url: null },
+                  {
+                    description: '',
+                    qtyTxt: '1',
+                    unit: 'UND',
+                    priceTxt: '',
+                    exento: false,
+                    item_id: null,
+                    image_url: null,
+                    supplier_id: c.supplier_id ?? null,
+                    supplier_name: supplierObj?.name ?? null,
+                    metodo_pago: null,
+                  },
                 ])
               }
               style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.md, padding: spacing.sm, alignItems: 'center', marginTop: 4 }}
@@ -2674,10 +3922,525 @@ export function CompraContadoAccionesBlock({
         </View>
       </Modal>
 
+      {/* ── MODAL: CONFIGURAR MÉTODOS, CONDICIONES Y DATOS BANCARIOS DE PAGO ── */}
+      <Modal visible={pagoModalOpen} animationType="slide" onRequestClose={() => setPagoModalOpen(false)}>
+        <Screen>
+          <ScrollView keyboardShouldPersistTaps="handled">
+            <SectionTitle>💳 Configurar Métodos y Datos de Pago · {c.code}</SectionTitle>
+            <Card>
+              <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 14 }}>
+                {etiquetaProveedoresCompra}
+              </Text>
+              <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>
+                A pagar total: {usd(desgloseContado.totalAPagarUsd)}
+                {desgloseContado.totalAPagarBs > 0 ? ` · ${fmtBs(desgloseContado.totalAPagarBs)}` : ''}
+              </Text>
+            </Card>
+
+            <Card>
+              <Text style={{ color: colors.brandText, fontSize: 13, fontWeight: '900', marginBottom: 4 }}>
+                1. Método(s) de Pago, Tasa y Condiciones de esta compra
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                {CONDICIONES_PAGO_CHIPS.map((chipLabel) => {
+                  const activo = pmCondiciones.toUpperCase().includes(chipLabel.toUpperCase());
+                  return (
+                    <TouchableOpacity
+                      key={chipLabel}
+                      onPress={() => setPmCondiciones(toggleChipCondicionPago(pmCondiciones, chipLabel))}
+                      style={{
+                        borderRadius: radius.pill,
+                        borderWidth: 1,
+                        borderColor: activo ? colors.brand : colors.border,
+                        backgroundColor: activo ? colors.brand : colors.surfaceAlt,
+                        paddingHorizontal: spacing.sm,
+                        paddingVertical: 5,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: activo ? colors.brandContrast : colors.text,
+                          fontWeight: '700',
+                          fontSize: 11.5,
+                        }}
+                      >
+                        {activo ? `✓ ${chipLabel}` : chipLabel}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              <TextInput
+                value={pmCondiciones}
+                onChangeText={setPmCondiciones}
+                placeholder="Ej. CONTADO · TRANSFERENCIA BANCARIA · TASA BCV…"
+                placeholderTextColor={colors.muted}
+                style={{
+                  backgroundColor: colors.surfaceAlt,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  borderRadius: radius.md,
+                  padding: spacing.sm,
+                  color: colors.text,
+                }}
+              />
+              <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, marginBottom: 4 }}>
+                📝 Nota / Instrucción de pago de la compra (opcional)
+              </Text>
+              <TextInput
+                value={pmNotaCompra}
+                onChangeText={setPmNotaCompra}
+                multiline
+                placeholder="Observación o instrucción para Tesorería…"
+                placeholderTextColor={colors.muted}
+                style={{
+                  minHeight: 54,
+                  backgroundColor: colors.surfaceAlt,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  borderRadius: radius.md,
+                  padding: spacing.sm,
+                  color: colors.text,
+                  textAlignVertical: 'top',
+                }}
+              />
+            </Card>
+
+            <Card>
+              <Text style={{ color: colors.brandText, fontSize: 13, fontWeight: '900', marginBottom: 4 }}>
+                2. Coordenadas Bancarias y Métodos del Proveedor
+              </Text>
+              {variosProveedores ? (
+                <View style={{ marginBottom: 8, gap: 4 }}>
+                  <Text style={{ color: colors.muted, fontSize: 11 }}>
+                    Selecciona cuál de los {desgloseContado.grupos.length} proveedores deseas configurar:
+                  </Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    {desgloseContado.grupos.map((g, gi) => {
+                      const sel = pmSupClave === g.clave;
+                      return (
+                        <TouchableOpacity
+                          key={`sel-prov-pm-${g.clave}`}
+                          onPress={() => cargarCamposProveedorEnModal(g)}
+                          style={{
+                            borderRadius: radius.pill,
+                            borderWidth: 1.5,
+                            borderColor: sel ? colors.brand : colors.border,
+                            backgroundColor: sel ? colors.brand : colors.surfaceAlt,
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              color: sel ? colors.brandContrast : colors.text,
+                              fontWeight: '800',
+                              fontSize: 11.5,
+                            }}
+                          >
+                            {sel ? '✓ ' : ''}{gi + 1}) 🏭 {g.proveedor} (${money(g.totalUsd)})
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
+
+              <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 8 }}>
+                Editando ficha de: <Text style={{ color: colors.text, fontWeight: '800' }}>{pmSupNombre || supplierName}</Text>. Lo que guardes aquí queda disponible para todas sus compras y mensajes de pago.
+              </Text>
+
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                <View style={{ flex: 1, minWidth: 140 }}>
+                  <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>🪪 RIF / Cédula</Text>
+                  <TextInput
+                    value={pmSupRif}
+                    onChangeText={(t) => setPmSupRif(t.toUpperCase())}
+                    placeholder="J-50123456-7"
+                    placeholderTextColor={colors.muted}
+                    style={{
+                      backgroundColor: colors.surfaceAlt,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                      borderRadius: radius.md,
+                      padding: spacing.xs + 2,
+                      color: colors.text,
+                    }}
+                  />
+                </View>
+                <View style={{ flex: 1, minWidth: 140 }}>
+                  <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>📞 Teléfono</Text>
+                  <TextInput
+                    value={pmSupPhone}
+                    onChangeText={setPmSupPhone}
+                    placeholder="0414-1234567"
+                    placeholderTextColor={colors.muted}
+                    style={{
+                      backgroundColor: colors.surfaceAlt,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                      borderRadius: radius.md,
+                      padding: spacing.xs + 2,
+                      color: colors.text,
+                    }}
+                  />
+                </View>
+              </View>
+
+              {/* Transferencia Bancaria */}
+              <View
+                style={{
+                  marginTop: spacing.sm,
+                  padding: spacing.sm,
+                  borderRadius: radius.md,
+                  backgroundColor: colors.surfaceAlt,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  gap: 6,
+                }}
+              >
+                <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '900' }}>
+                  🏦 Transferencia Bancaria Nacional
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                  <View style={{ flex: 1.4, minWidth: 150 }}>
+                    <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>Banco</Text>
+                    <TextInput
+                      value={pmBankName}
+                      onChangeText={setPmBankName}
+                      placeholder="Ej. Banesco, BNC, Mercantil…"
+                      placeholderTextColor={colors.muted}
+                      style={{
+                        backgroundColor: colors.surface,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        borderRadius: radius.md,
+                        padding: spacing.xs + 2,
+                        color: colors.text,
+                      }}
+                    />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 120 }}>
+                    <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>Tipo de cuenta</Text>
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      {(['Corriente', 'Ahorro'] as const).map((tc) => {
+                        const on = pmAccountType.toLowerCase() === tc.toLowerCase();
+                        return (
+                          <TouchableOpacity
+                            key={tc}
+                            onPress={() => setPmAccountType(tc)}
+                            style={{
+                              flex: 1,
+                              borderRadius: radius.md,
+                              borderWidth: 1,
+                              borderColor: on ? colors.brand : colors.border,
+                              backgroundColor: on ? colors.brand : colors.surface,
+                              paddingVertical: 7,
+                              alignItems: 'center',
+                            }}
+                          >
+                            <Text
+                              style={{
+                                color: on ? colors.brandContrast : colors.text,
+                                fontWeight: '800',
+                                fontSize: 11.5,
+                              }}
+                            >
+                              {tc}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                </View>
+                <Text style={{ color: colors.muted, fontSize: 11 }}>Número de cuenta (20 dígitos)</Text>
+                <TextInput
+                  value={pmAccountNumber}
+                  onChangeText={(t) => setPmAccountNumber(t.replace(/[^0-9]/g, ''))}
+                  keyboardType="numeric"
+                  maxLength={20}
+                  placeholder="01340000000000000000"
+                  placeholderTextColor={colors.muted}
+                  style={{
+                    backgroundColor: colors.surface,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    borderRadius: radius.md,
+                    padding: spacing.xs + 2,
+                    color: colors.text,
+                  }}
+                />
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                  <View style={{ flex: 1.4, minWidth: 150 }}>
+                    <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>Titular de la cuenta</Text>
+                    <TextInput
+                      value={pmAccountHolder}
+                      onChangeText={setPmAccountHolder}
+                      placeholder="Nombre o Razón social"
+                      placeholderTextColor={colors.muted}
+                      style={{
+                        backgroundColor: colors.surface,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        borderRadius: radius.md,
+                        padding: spacing.xs + 2,
+                        color: colors.text,
+                      }}
+                    />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 120 }}>
+                    <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>CI / RIF del titular</Text>
+                    <TextInput
+                      value={pmAccountIdDoc}
+                      onChangeText={(t) => setPmAccountIdDoc(t.toUpperCase())}
+                      placeholder="J-12345678-9"
+                      placeholderTextColor={colors.muted}
+                      style={{
+                        backgroundColor: colors.surface,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        borderRadius: radius.md,
+                        padding: spacing.xs + 2,
+                        color: colors.text,
+                      }}
+                    />
+                  </View>
+                </View>
+              </View>
+
+              {/* Pago Móvil */}
+              <View
+                style={{
+                  marginTop: spacing.sm,
+                  padding: spacing.sm,
+                  borderRadius: radius.md,
+                  backgroundColor: colors.surfaceAlt,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  gap: 6,
+                }}
+              >
+                <Text style={{ color: colors.successSoftText, fontSize: 12, fontWeight: '900' }}>
+                  📲 Pago Móvil
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                  <View style={{ flex: 1, minWidth: 120 }}>
+                    <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>Banco</Text>
+                    <TextInput
+                      value={pmPagoMovilBank}
+                      onChangeText={setPmPagoMovilBank}
+                      placeholder="Banesco (0134)"
+                      placeholderTextColor={colors.muted}
+                      style={{
+                        backgroundColor: colors.surface,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        borderRadius: radius.md,
+                        padding: spacing.xs + 2,
+                        color: colors.text,
+                      }}
+                    />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 120 }}>
+                    <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>Teléfono</Text>
+                    <TextInput
+                      value={pmPagoMovilPhone}
+                      onChangeText={setPmPagoMovilPhone}
+                      keyboardType="phone-pad"
+                      placeholder="04141234567"
+                      placeholderTextColor={colors.muted}
+                      style={{
+                        backgroundColor: colors.surface,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        borderRadius: radius.md,
+                        padding: spacing.xs + 2,
+                        color: colors.text,
+                      }}
+                    />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 120 }}>
+                    <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>C.I. / RIF</Text>
+                    <TextInput
+                      value={pmPagoMovilId}
+                      onChangeText={(t) => setPmPagoMovilId(t.toUpperCase())}
+                      placeholder="V-12345678"
+                      placeholderTextColor={colors.muted}
+                      style={{
+                        backgroundColor: colors.surface,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        borderRadius: radius.md,
+                        padding: spacing.xs + 2,
+                        color: colors.text,
+                      }}
+                    />
+                  </View>
+                </View>
+              </View>
+
+              {/* Binance / Zelle / Notas + Captura QR */}
+              <View
+                style={{
+                  marginTop: spacing.sm,
+                  padding: spacing.sm,
+                  borderRadius: radius.md,
+                  backgroundColor: colors.surfaceAlt,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  gap: 6,
+                }}
+              >
+                <Text style={{ color: colors.warningSoftText, fontSize: 12, fontWeight: '900' }}>
+                  🪙 Binance / USDT / Zelle / Otros datos y QR
+                </Text>
+                <TextInput
+                  value={pmBinanceId}
+                  onChangeText={setPmBinanceId}
+                  autoCapitalize="none"
+                  placeholder="Binance ID, correo Zelle o wallet USDT…"
+                  placeholderTextColor={colors.muted}
+                  style={{
+                    backgroundColor: colors.surface,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    borderRadius: radius.md,
+                    padding: spacing.xs + 2,
+                    color: colors.text,
+                  }}
+                />
+                <TextInput
+                  value={pmPaymentNotes}
+                  onChangeText={setPmPaymentNotes}
+                  placeholder="Notas adicionales de pago del proveedor…"
+                  placeholderTextColor={colors.muted}
+                  style={{
+                    backgroundColor: colors.surface,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    borderRadius: radius.md,
+                    padding: spacing.xs + 2,
+                    color: colors.text,
+                  }}
+                />
+
+                {pmCapturaUrl ? (
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 10,
+                      padding: 6,
+                      borderRadius: radius.sm,
+                      backgroundColor: colors.surface,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                    }}
+                  >
+                    <Image
+                      source={{ uri: pmCapturaUrl }}
+                      style={{ width: 44, height: 44, borderRadius: 6, backgroundColor: '#000' }}
+                      resizeMode="cover"
+                    />
+                    <TouchableOpacity onPress={() => Linking.openURL(pmCapturaUrl)} style={{ flex: 1 }}>
+                      <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '700' }} numberOfLines={1}>
+                        📸 {pmCapturaName || 'Captura / QR de pago'}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => {
+                        setPmCapturaUrl(null);
+                        setPmCapturaName(null);
+                      }}
+                    >
+                      <Text style={{ color: colors.danger, fontSize: 12, fontWeight: '800' }}>✕ Quitar</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  <TouchableOpacity
+                    disabled={pmSubiendoCaptura}
+                    onPress={() => void subirCapturaPagoProvContado('camara')}
+                    style={{
+                      flexGrow: 1,
+                      backgroundColor: colors.surface,
+                      borderWidth: 1,
+                      borderColor: colors.brand,
+                      borderRadius: radius.md,
+                      paddingVertical: 7,
+                      alignItems: 'center',
+                      opacity: pmSubiendoCaptura ? 0.6 : 1,
+                    }}
+                  >
+                    <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>
+                      {pmSubiendoCaptura ? 'Subiendo…' : '📷 Tomar Foto QR / Datos'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    disabled={pmSubiendoCaptura}
+                    onPress={() => void subirCapturaPagoProvContado('archivo')}
+                    style={{
+                      flexGrow: 1,
+                      backgroundColor: colors.surface,
+                      borderWidth: 1,
+                      borderColor: colors.brand,
+                      borderRadius: radius.md,
+                      paddingVertical: 7,
+                      alignItems: 'center',
+                      opacity: pmSubiendoCaptura ? 0.6 : 1,
+                    }}
+                  >
+                    <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>
+                      {pmSubiendoCaptura ? 'Subiendo…' : '📎 Galería / Captura QR'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </Card>
+
+            <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md }}>
+              <TouchableOpacity
+                onPress={() => setPagoModalOpen(false)}
+                style={{
+                  flex: 1,
+                  backgroundColor: colors.surface,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  borderRadius: radius.md,
+                  padding: spacing.md,
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ color: colors.text, fontWeight: '700' }}>Cancelar</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={pmGuardando || pmSubiendoCaptura}
+                onPress={() => void guardarEditorDatosPagoContado()}
+                style={{
+                  flex: 1,
+                  backgroundColor: colors.accent,
+                  borderRadius: radius.md,
+                  padding: spacing.md,
+                  alignItems: 'center',
+                  opacity: pmGuardando ? 0.6 : 1,
+                }}
+              >
+                <Text style={{ color: colors.accentContrast, fontWeight: '800' }}>
+                  {pmGuardando ? 'Guardando…' : 'Guardar métodos y datos'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </ScrollView>
+        </Screen>
+      </Modal>
+
       {/* ── MODALES COMPARTIDOS CON POR PAGAR (montados al final para ganar zIndex en web) ── */}
       <PlanPagoModal
         visible={planOpen}
-        titulo={`${c.code || 'Compra'} · ${supplierName}`}
+        titulo={`${c.code || 'Compra'} · ${etiquetaProveedoresCompra}`}
         totalUsd={totalUsd}
         alicuotaIva={alicuotaNum}
         planInicial={planActual}

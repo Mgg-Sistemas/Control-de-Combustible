@@ -6688,9 +6688,9 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                   ) : null}
 
                   {/* 💳 Desglose por proveedor + PDF del requerimiento (04-nov-2026): cuánto pagarle a cada uno. */}
-                  {tipo === 'por_pagar' && c.inventory_requirement_id && reqPorIdBs.get(c.inventory_requirement_id) ? (
+                  {tipo === 'por_pagar' && ((c.inventory_requirement_id && reqPorIdBs.get(c.inventory_requirement_id)) || c.traza.reqVinculado) ? (
                     <DesgloseProveedoresCxp
-                      req={reqPorIdBs.get(c.inventory_requirement_id) as InventoryRequirement}
+                      req={((c.inventory_requirement_id ? reqPorIdBs.get(c.inventory_requirement_id) : null) || c.traza.reqVinculado) as InventoryRequirement}
                       suppliers={suppliers}
                       rate={tasaBcv ?? null}
                       companyName={(id) => (id ? companies.find((co) => co.id === id)?.name ?? null : null)}

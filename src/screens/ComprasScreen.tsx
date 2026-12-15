@@ -111,6 +111,10 @@ import {
   extraerAnulacionContado,
   resolverEstadoLiquidacionContado,
   purchaseLinesARequirementLines,
+  extraerCodigosReqEnComprasDirectas,
+  encontrarRequerimientoOrigenDeContado,
+  enriquecerRenglonesContadoConReqOrigen,
+  desgloseProveedoresDeCompraContado,
 } from '../lib/comprasDirectas';
 import {
   anexarEventoHistorial,
@@ -244,6 +248,8 @@ function LineEditor({
   onElegirFoto,
   onQuitarFoto,
   onVerFoto,
+  suppliers,
+  defaultSupplierId,
 }: {
   items: PurchaseLine[];
   setItems: (l: PurchaseLine[]) => void;
@@ -260,9 +266,13 @@ function LineEditor({
   onElegirFoto?: (index: number) => void;
   onQuitarFoto?: (index: number) => void;
   onVerFoto?: (url: string, title: string) => void;
+  suppliers?: Supplier[];
+  defaultSupplierId?: string | null;
 }) {
   const { colors } = useTheme();
   const [focus, setFocus] = useState<number | null>(null);
+  const [provFocusIdx, setProvFocusIdx] = useState<number | null>(null);
+  const [provBusq, setProvBusq] = useState('');
   // Texto crudo de cant./precio mientras se escribe: deja teclear "12," o "12." sin
   // que el número parseado (12) reescriba el campo y borre el decimal a medio poner.
   const [raw, setRaw] = useState<Record<string, string>>({});
@@ -412,9 +422,96 @@ function LineEditor({
             ) : null}
           </View>
           {conExento && !noPrice ? (
-            <TouchableOpacity disabled={readOnly} onPress={() => upd(i, { exento: !l.exento })} style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Text style={{ color: l.exento ? colors.brandText : colors.muted, fontSize: 12, fontWeight: '700' }}>{l.exento ? '☑' : '☐'} Exento de IVA</Text>
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <TouchableOpacity disabled={readOnly} onPress={() => upd(i, { exento: !l.exento })} style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Text style={{ color: l.exento ? colors.brandText : colors.muted, fontSize: 12, fontWeight: '700' }}>{l.exento ? '☑' : '☐'} Exento de IVA</Text>
+              </TouchableOpacity>
+              {!readOnly && suppliers && suppliers.length > 0 ? (
+                <TouchableOpacity
+                  onPress={() => {
+                    setProvFocusIdx((prev) => (prev === i ? null : i));
+                    setProvBusq('');
+                  }}
+                  style={{
+                    borderRadius: radius.pill,
+                    borderWidth: 1,
+                    borderColor: l.supplier_id && l.supplier_id !== defaultSupplierId ? colors.brand : colors.border,
+                    backgroundColor: colors.surface,
+                    paddingHorizontal: 9,
+                    paddingVertical: 3,
+                    maxWidth: '100%',
+                    flexShrink: 1,
+                  }}
+                >
+                  <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '800' }} numberOfLines={1}>
+                    🏭 Proveedor renglón:{' '}
+                    {(l.supplier_id ? suppliers.find((s) => s.id === l.supplier_id)?.name : null) ||
+                      l.supplier_name ||
+                      (defaultSupplierId ? suppliers.find((s) => s.id === defaultSupplierId)?.name : null) ||
+                      'Mismo de la compra'}{' '}
+                    {provFocusIdx === i ? '▲' : '▼'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          ) : null}
+          {!readOnly && suppliers && suppliers.length > 0 && provFocusIdx === i ? (
+            <View style={{ padding: 8, borderRadius: radius.sm, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, gap: 6 }}>
+              <TextInput
+                value={provBusq}
+                onChangeText={setProvBusq}
+                placeholder="Buscar otro proveedor para este renglón…"
+                placeholderTextColor={colors.muted}
+                style={[inputStyle, { fontSize: 12, paddingVertical: 5 }]}
+              />
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                <TouchableOpacity
+                  onPress={() => {
+                    upd(i, { supplier_id: null, supplier_name: null });
+                    setProvFocusIdx(null);
+                  }}
+                  style={{
+                    borderRadius: radius.pill,
+                    borderWidth: 1,
+                    borderColor: !l.supplier_id ? colors.brand : colors.border,
+                    backgroundColor: !l.supplier_id ? colors.brand : colors.surfaceAlt,
+                    paddingHorizontal: 8,
+                    paddingVertical: 4,
+                  }}
+                >
+                  <Text style={{ color: !l.supplier_id ? colors.brandContrast : colors.text, fontSize: 11, fontWeight: '700' }}>
+                    ↺ Usar proveedor principal
+                  </Text>
+                </TouchableOpacity>
+                {suppliers
+                  .filter((s) => s.active !== false && (!provBusq.trim() || norm(s.name).includes(norm(provBusq))))
+                  .slice(0, 18)
+                  .map((sup) => {
+                    const sel = l.supplier_id === sup.id;
+                    return (
+                      <TouchableOpacity
+                        key={sup.id}
+                        onPress={() => {
+                          upd(i, { supplier_id: sup.id, supplier_name: sup.name });
+                          setProvFocusIdx(null);
+                        }}
+                        style={{
+                          borderRadius: radius.pill,
+                          borderWidth: 1,
+                          borderColor: sel ? colors.brand : colors.border,
+                          backgroundColor: sel ? colors.brand : colors.surfaceAlt,
+                          paddingHorizontal: 8,
+                          paddingVertical: 4,
+                        }}
+                      >
+                        <Text style={{ color: sel ? colors.brandContrast : colors.text, fontSize: 11, fontWeight: '700' }}>
+                          {sel ? '✓ ' : ''}🏭 {sup.name}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+              </View>
+            </View>
           ) : null}
 
           {/* 📷 Foto del producto en este renglón específico (opcional) */}
@@ -1384,6 +1481,37 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   const { data: catalog, refetch: refetchCatalog } = useTable<InventoryLevel>('inventory_levels', { orderBy: 'name' });
   const { data: machinery } = useTable<Machinery>('machinery', { orderBy: 'code' });
   const { data: vehicles } = useTable<Vehicle>('vehicles', { orderBy: 'plate' });
+  const [reqsConvertidos, setReqsConvertidos] = useState<Partial<InventoryRequirement>[]>([]);
+  const codigosReqDetectadosKey = useMemo(
+    () => extraerCodigosReqEnComprasDirectas(compras).sort().join(','),
+    [compras],
+  );
+  React.useEffect(() => {
+    let vivo = true;
+    const codigos = codigosReqDetectadosKey ? codigosReqDetectadosKey.split(',').filter(Boolean) : [];
+    const filtroOr =
+      codigos.length > 0
+        ? `status.eq.enviado_contado,code.in.(${codigos.join(',')})`
+        : 'status.eq.enviado_contado';
+    supabase
+      .from('inventory_requirements')
+      .select('id, code, company_id, supplier_id, iva_alicuota, items, observaciones, note')
+      .or(filtroOr)
+      .then(
+        (res) => {
+          if (vivo && Array.isArray(res.data)) {
+            setReqsConvertidos(res.data as Partial<InventoryRequirement>[]);
+          }
+        },
+        () => {},
+      );
+    return () => {
+      vivo = false;
+    };
+  }, [codigosReqDetectadosKey]);
+
+  const buscarReqOrigenDe = (c: DirectPurchase): Partial<InventoryRequirement> | null =>
+    encontrarRequerimientoOrigenDeContado(c, reqsConvertidos);
   const companyName = (id: string | null) => (id ? companies.find((c) => c.id === id)?.name ?? 'Empresa' : 'Sin empresa');
   const supplierName = (id: string | null) => (id ? suppliers.find((s) => s.id === id)?.name ?? '—' : '—');
 
@@ -1678,7 +1806,9 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         : null,
     );
     setCdRefPago(reciboPrev?.referencia ?? '');
-    setItems((c.items && c.items.length) ? c.items.map((l) => ({ ...l })) : [{ description: '', qty: 1, unit: '', price: 0 }]);
+    const reqOrigEdit = buscarReqOrigenDe(c);
+    const itemsEdit = enriquecerRenglonesContadoConReqOrigen(c.items, reqOrigEdit, c.supplier_id);
+    setItems(itemsEdit.length ? itemsEdit.map((l) => ({ ...l })) : [{ description: '', qty: 1, unit: '', price: 0 }]);
     // Compra vieja sin IVA: alícuota 0, para que editarla no le invente IVA.
     setAlicuota(String(c.alicuota_iva ?? 0));
     const islrCd = leerIslrDeNota(c.note);
@@ -2301,7 +2431,18 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
       const d = new Date(String(c.created_at || new Date().toISOString()));
       const p2 = (n: number) => String(n).padStart(2, '0');
       const fechaDmy = Number.isNaN(d.getTime()) ? '' : `${p2(d.getDate())}/${p2(d.getMonth() + 1)}/${d.getFullYear()}`;
-      const renglonesPdf = (c.items && c.items.length > 0) ? c.items : (infoAnulPdf?.itemsOriginales || []);
+      const reqOrigPdf = buscarReqOrigenDe(c);
+      const desgPdf = desgloseProveedoresDeCompraContado({
+        compra: c,
+        reqOrigen: reqOrigPdf,
+        cuentaEspejo: ctaVinc,
+        suppliers,
+        tasaBcvHoy: tasaBcv,
+        usarTasaDiaCompra: Boolean(metaPdf?.moneda === 'VES'),
+      });
+      const renglonesPdf = desgPdf.itemsEnriquecidos.length > 0
+        ? desgPdf.itemsEnriquecidos
+        : ((c.items && c.items.length > 0) ? c.items : (infoAnulPdf?.itemsOriginales || []));
       const html = requerimientoHtml({
         code: c.code || 'CONTADO',
         fecha: fechaDmy,
@@ -2309,7 +2450,11 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         note: limpiarNotaFotoProducto(c.note) || null,
         observaciones: obsExtra || null,
         company: companyName(c.company_id),
-        proveedor: supObj?.name ?? null,
+        proveedor:
+          desgPdf.grupos.length > 1
+            ? `${desgPdf.grupos.length} proveedores (${desgPdf.grupos.map((g) => g.proveedor).join(' · ')})`
+            : (desgPdf.grupos[0]?.proveedor ?? supObj?.name ?? null),
+        proveedoresPago: desgPdf.proveedoresPagoMapa,
         autorizadoPor: metaPdf?.autorizadoPor ?? null,
         solicitante: metaPdf?.pagadoPor ? `Pagó: ${metaPdf.pagadoPor}` : null,
         destino: destinoTxt,
@@ -2331,6 +2476,12 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           price_usd: Number(it.price) || 0,
           currency: 'USD',
           exento: Boolean(it.exento),
+          supplier_name:
+            (it.supplier_id ? suppliers.find((s) => s.id === it.supplier_id)?.name : null) ||
+            it.supplier_name ||
+            supObj?.name ||
+            null,
+          metodo_pago: it.metodo_pago || null,
           image: it.image_url || null,
         })),
       });
@@ -2766,7 +2917,12 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           ? comprasPorMoneda.filter((c) => {
               const eqTxt = etiquetaEquipoCd(c) || '';
               const infoAnul = extraerAnulacionContado(c.note);
-              const itemsBusq = (c.items && c.items.length > 0) ? c.items : (infoAnul?.itemsOriginales || []);
+              const reqOrigBusq = buscarReqOrigenDe(c);
+              const itemsBusq = enriquecerRenglonesContadoConReqOrigen(
+                (c.items && c.items.length > 0) ? c.items : (infoAnul?.itemsOriginales || []),
+                reqOrigBusq,
+                c.supplier_id,
+              );
               const hay = [
                 c.code,
                 companyName(c.company_id),
@@ -2775,6 +2931,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                 eqTxt,
                 c.note,
                 ...itemsBusq.map((l) => l.description),
+                ...itemsBusq.map((l) => (l.supplier_id ? supplierName(l.supplier_id) : '') || l.supplier_name || ''),
               ].filter(Boolean).join(' ');
               return norm(hay).includes(nq);
             })
@@ -2897,7 +3054,22 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           const estLiq = resolverEstadoLiquidacionContado(c, ctaEspejo, abonosCard);
           const esAnulada = estLiq.situacion === 'anulada';
           const infoAnulCard = extraerAnulacionContado(c.note) || (ctaEspejo ? extraerAnulacionContado(ctaEspejo.nota) : null);
-          const renglonesCard = (c.items && c.items.length > 0) ? c.items : (infoAnulCard?.itemsOriginales || []);
+          const reqOrigenCard = buscarReqOrigenDe(c);
+          const desgCard = desgloseProveedoresDeCompraContado({
+            compra: c,
+            reqOrigen: reqOrigenCard,
+            cuentaEspejo: ctaEspejo,
+            suppliers,
+            tasaBcvHoy: tasaBcv,
+          });
+          const renglonesCard =
+            desgCard.itemsEnriquecidos.length > 0
+              ? desgCard.itemsEnriquecidos
+              : ((c.items && c.items.length > 0) ? c.items : (infoAnulCard?.itemsOriginales || []));
+          const etiquetaProvResumenCard =
+            desgCard.grupos.length > 1
+              ? `${desgCard.grupos.length} proveedores (${desgCard.grupos.map((g) => g.proveedor).join(' · ')})`
+              : (desgCard.grupos[0]?.proveedor || supplierName(c.supplier_id));
           const metaCard = extraerContadoMeta(c.note) || (ctaEspejo ? extraerContadoMeta(ctaEspejo.nota) : null);
           const reciboCard = extraerReciboPagoCuenta({ nota: c.note }) || (ctaEspejo ? extraerReciboPagoCuenta(ctaEspejo) : null);
           const facMetaCard = extraerFacturaCuenta({ nota: c.note }) || (ctaEspejo ? extraerFacturaCuenta(ctaEspejo) : null);
@@ -2976,7 +3148,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                       const totalFotos = renglonesCard.filter((l) => Boolean(l.image_url)).length;
                       return (
                         <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>
-                          {catInfo(c.category).icon} {catInfo(c.category).label} · {renglonesCard.length} renglón(es) · 🏭 {supplierName(c.supplier_id)}{totalFotos > 0 ? ` · 📷 ${totalFotos} con foto` : fotoObj ? ' · 📷 Con foto' : ''}
+                          {catInfo(c.category).icon} {catInfo(c.category).label} · {renglonesCard.length} renglón(es) · 🏭 {etiquetaProvResumenCard}{totalFotos > 0 ? ` · 📷 ${totalFotos} con foto` : fotoObj ? ' · 📷 Con foto' : ''}
                         </Text>
                       );
                     })()}
@@ -3061,7 +3233,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                                 <Image source={{ uri: l.image_url }} style={{ width: 32, height: 32, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.brand }} resizeMode="cover" />
                               </TouchableOpacity>
                             ) : null}
-                            <Text style={{ flex: 1, color: colors.muted, fontSize: 12 }}>{i + 1}. {l.qty} {l.unit || ''} {l.description} — {subBsL > 0 ? `${fmtBs(subBsL)} (${usd(subUsdL)})` : usd(subUsdL)}{l.exento ? ' · EXENTO DE IVA' : ''}</Text>
+                            <Text style={{ flex: 1, color: colors.muted, fontSize: 12 }}>{i + 1}. {l.qty} {l.unit || ''} {l.description}{desgCard.grupos.length > 1 && l.supplier_name ? ` (🏭 ${l.supplier_name})` : ''} — {subBsL > 0 ? `${fmtBs(subBsL)} (${usd(subUsdL)})` : usd(subUsdL)}{l.exento ? ' · EXENTO DE IVA' : ''}</Text>
                           </View>
                           {l.image_url ? (
                             <TouchableOpacity
@@ -3128,6 +3300,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                     {/* ⚡ Bloque homologado de acciones de Por Pagar (Plan de pago, Histórico, Soportes, Ítems, Recibo, Mensaje/PDF, Abonos, Pagada y Anular) */}
                     <CompraContadoAccionesBlock
                       compra={c}
+                      reqOrigen={reqOrigenCard}
                       cuentaEspejo={ctaEspejo}
                       abonosCuenta={abonosCard}
                       canWrite={canWrite}
@@ -3146,6 +3319,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                       onExportarPdfCompra={() => void exportarPdfCompraDirecta(c)}
                       onAbrirEditar={() => abrirEditar(c)}
                       onRefrescarTodo={refrescarTodoDirectas}
+                      onRefrescarProveedores={() => void refetchSuppliers()}
                     />
                   </>
                 }
@@ -3213,6 +3387,18 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
               : revisadaV
                 ? 'revisada'
                 : 'por_revision';
+          const reqOrigV = buscarReqOrigenDe(c);
+          const desgV = desgloseProveedoresDeCompraContado({
+            compra: c,
+            reqOrigen: reqOrigV,
+            cuentaEspejo: ctaV,
+            suppliers,
+            tasaBcvHoy: tasaBcv,
+          });
+          const provLabelV =
+            desgV.grupos.length > 1
+              ? `${desgV.grupos.length} proveedores (${desgV.grupos.map((g) => g.proveedor).join(' · ')})`
+              : (desgV.grupos[0]?.proveedor || supplierName(c.supplier_id));
           return {
             id: c.id,
             origen: 'directas',
@@ -3220,7 +3406,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
             titulo: renglonesV[0]?.description || catInfo(c.category).label,
             empresaNombre: companyName(c.company_id),
             solicitanteNombre: metaV?.pagadoPor || metaV?.autorizadoPor || '',
-            proveedorNombre: supplierName(c.supplier_id),
+            proveedorNombre: provLabelV,
             maquinariaTexto: [eqV, metaV?.frente].filter(Boolean).join(' · ') || null,
             itemsCount: renglonesV.length,
             estadoCodigo,
@@ -3567,6 +3753,8 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                 onElegirFoto={elegirFotoRenglon}
                 onQuitarFoto={quitarFotoRenglon}
                 onVerFoto={(url, title) => setPreviewFoto({ url, title })}
+                suppliers={suppliers}
+                defaultSupplierId={supplier || null}
               />
               {/* 🧾 IVA como en LA CANTERA: alícuota editable (nace 16) y el resumen
                   Subtotal · Base imponible · IVA · Total. Los exentos no pagan IVA. */}

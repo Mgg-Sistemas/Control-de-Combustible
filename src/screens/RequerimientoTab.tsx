@@ -4558,7 +4558,10 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       toast.info('Este requerimiento ya fue pasado a Compras de Contado / Urgentes.');
       return;
     }
-    if (!r.supplier_id) {
+    const tieneAlgunProv = Boolean(
+      r.supplier_id || (Array.isArray(r.items) && r.items.some((it) => Boolean(it?.supplier_id))),
+    );
+    if (!tieneAlgunProv) {
       toast.error('Asigna primero un proveedor (con ✏️ Editar) antes de pasarlo a Compra de Contado.');
       return;
     }
@@ -4589,6 +4592,14 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
         pagadoPor: r.solicitante_nombre || fullName || null,
         notaLimpia: limpiarBoilerplateNotaSolicitud(r.note),
       });
+
+      const condReqPrev = extraerCondicionesPago(r.observaciones);
+      const condContadoFinal = condReqPrev
+        ? (/CONTADO/i.test(condReqPrev) ? condReqPrev : `CONTADO · ${condReqPrev}`)
+        : 'CONTADO';
+      if (condReqPrev) {
+        payloadCd.note = inyectarCondicionesPagoEnNota(payloadCd.note, condContadoFinal);
+      }
 
       const { data: filasCd, error: errCd } = await supabase
         .from('direct_purchases')
@@ -4654,7 +4665,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
             .join('\n');
           notaCta = inyectarEmpresaEnNota(notaCta, payloadCd.company_id, compCd?.name || null) || notaCta;
           notaCta = inyectarContadoMetaEnNota(notaCta, meta) || notaCta;
-          notaCta = inyectarCondicionesPagoEnNota(notaCta, 'CONTADO') || notaCta;
+          notaCta = inyectarCondicionesPagoEnNota(notaCta, condContadoFinal) || notaCta;
           if (facUrl) {
             notaCta =
               inyectarFacturaEnCuentaNota(notaCta, {

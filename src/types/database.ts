@@ -755,6 +755,10 @@ export interface PurchaseLine {
   total_bs?: number | null;
   exchange_rate?: number | null;
   modo_precio?: 'unidad' | 'total';
+  /** 🏭 Proveedor individual del renglón cuando la compra de contado involucra varios proveedores (15-dic-2026). */
+  supplier_id?: string | null;
+  supplier_name?: string | null;
+  metodo_pago?: string | null;
 }
 
 export type PurchaseRequestStatus = 'solicitada' | 'aprobada' | 'rechazada' | 'ordenada';
