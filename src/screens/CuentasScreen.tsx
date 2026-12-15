@@ -22,6 +22,19 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Screen, Card, SectionTitle, EmptyState, ExpandableCard, SkeletonList } from '../components/ui';
 import { NotasEsperaCuenta } from '../components/NotasEsperaCuenta';
 import { DesgloseProveedoresCxp } from '../components/DesgloseProveedoresCxp';
+import { CotizacionesModal } from '../components/CotizacionesModal';
+import {
+  ComparativaCotizacionesBox,
+  PillEstadoCotizaciones,
+} from '../components/ComparativaCotizacionesBox';
+import {
+  CotizacionAlternativa,
+  aplicarCotizacionGanadoraARequerimiento,
+  calcularEquivalenteUsd,
+  empaquetarCotizacionesEnTexto,
+  formatearMoneda,
+  resolverCotizacionesCompra,
+} from '../lib/cotizaciones';
 import { OrderLinkPicker, SupplierListPicker } from '../components/SelectoresComprasList';
 import { NotaEspera, TABLA_NOTAS_ESPERA, notasPorCuenta, ultimaNotaActiva } from '../lib/cuentaNotasEspera';
 import { ConfigBanner } from '../components/ConfigBanner';
@@ -1888,6 +1901,288 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         ? `✅ Aprobación regularizada por ${aprobadorNombre}.`
         : `✅ Pago autorizado por ${aprobadorNombre}. Cuenta ahora en ⏳ Esperando Pago.`
     );
+  };
+
+  // ── ⚖️ Comparativa de Cotizaciones en Por Pagar (sincronizada con Requerimiento) ──
+  const [cotizacionesCuentaCxp, setCotizacionesCuentaCxp] = useState<CuentaCalc | null>(null);
+
+  const codigosServicioSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const srv of servicios || []) {
+      const code = String(srv.code ?? '').trim().toUpperCase();
+      if (code && code !== 'SRV' && code !== 'AC-CATALOG-MASTER') s.add(code);
+    }
+    return s;
+  }, [servicios]);
+
+  const esCuentaOrigenServicio = (c: CuentaCalc): boolean => {
+    if (c.servicio_id) return true;
+    const doc = String(c.documento ?? '').trim().toUpperCase();
+    if (doc && (codigosServicioSet.has(doc) || /^SRV-\d+$/i.test(doc))) return true;
+    const matches = `${doc} ${String(c.concepto ?? '')}`.match(/\bSRV-0*\d+\b/gi);
+    if (matches && matches.some((tok) => codigosServicioSet.has(tok.toUpperCase()) || /^SRV-\d+$/i.test(tok))) {
+      return true;
+    }
+    return false;
+  };
+
+  const aplicaComparativaCotizacionesCxp = (c: CuentaCalc): boolean => {
+    if (tipo !== 'por_pagar') return false;
+    // Decisión de negocio: aplica solo a Requerimiento y Por Pagar
+    // (quedan fuera Servicios y Mano de Obra y Compras de Contado / Urgentes).
+    if (esCuentaOrigenServicio(c)) return false;
+    if (c.revisionContadoInfo || extraerContadoMeta(c.nota)) return false;
+    const obsReq = c.traza?.reqVinculado?.observaciones || '';
+    if (String(obsReq).includes('[CONVERTIDO_A_CONTADO_ID:')) return false;
+    return true;
+  };
+
+  const puedeGestionarCotizacionesCuentaCxp = (c: CuentaCalc): boolean => {
+    if (!aplicaComparativaCotizacionesCxp(c)) return false;
+    if (!puedeAprobarPagos && role !== 'admin' && !puedeOperarCxp) return false;
+    if (c.situacion === 'pagada' || c.situacion === 'anulada') return false;
+    return true;
+  };
+
+  const obtenerCotizacionesCuentaCxp = (c: CuentaCalc): CotizacionAlternativa[] => {
+    const reqVinc =
+      c.traza?.reqVinculado ||
+      (c.inventory_requirement_id ? requirements.find((r) => r.id === c.inventory_requirement_id) ?? null : null);
+    const alic =
+      c.desgloseIva?.alicuota ??
+      (reqVinc?.iva_alicuota != null
+        ? Number(reqVinc.iva_alicuota)
+        : c.alicuota_iva != null
+        ? Number(c.alicuota_iva)
+        : resolverAlicuotaIvaRequerimiento(reqVinc, c.nota));
+    const montoBruto = Number(c.monto) || 0;
+    const montoBaseSinIva =
+      alic > 0 && montoBruto > 0
+        ? Math.round((montoBruto / (1 + alic / 100)) * 100) / 100
+        : montoBruto;
+    return resolverCotizacionesCompra({
+      req: reqVinc,
+      cuentaNota: c.nota,
+      cuentaMontoUsd: montoBaseSinIva,
+      cuentaSupplierId: c.supplier_id,
+      cuentaContraparte: c.contraparte,
+      suppliers,
+      rateBcv: tasaBcv || 0,
+    });
+  };
+
+  const guardarCotizacionesEnCuentaCxp = async (
+    ctaObj: CuentaCalc,
+    nuevas: CotizacionAlternativa[],
+    ganadora?: CotizacionAlternativa | null
+  ) => {
+    const limpias: CotizacionAlternativa[] = (nuevas || []).map((x) => {
+      const { es_base_actual: _b, ...rest } = x;
+      return rest;
+    });
+
+    const reqId = resolverReqIdDeCuenta(ctaObj) || ctaObj.traza?.reqVinculado?.id || null;
+    const autorCot = miPerfil?.full_name || fullName || session?.user?.email || 'Administración';
+    const ahoraCot = nowISO();
+
+    let cotizacionesFinales = limpias;
+    let supplierIdGanador: string | null = null;
+    let supplierNameGanador: string | null = null;
+    let totalConIvaGanador = 0;
+
+    if (reqId) {
+      let reqFresco: InventoryRequirement | null =
+        ctaObj.traza?.reqVinculado ||
+        requirements.find((r) => r.id === reqId) ||
+        null;
+      try {
+        const { data: rRow } = await supabase
+          .from('inventory_requirements')
+          .select('*')
+          .eq('id', reqId)
+          .maybeSingle();
+        if (rRow) reqFresco = rRow as InventoryRequirement;
+      } catch {
+        // Respaldo a memoria
+      }
+
+      const alic =
+        reqFresco?.iva_alicuota != null
+          ? Number(reqFresco.iva_alicuota)
+          : ctaObj.desgloseIva?.alicuota ??
+            (ctaObj.alicuota_iva != null
+              ? Number(ctaObj.alicuota_iva)
+              : resolverAlicuotaIvaRequerimiento(reqFresco, ctaObj.nota));
+
+      let itemsActualizados: RequirementLine[] | null = null;
+      if (ganadora) {
+        const resGan = aplicarCotizacionGanadoraARequerimiento({
+          itemsActuales: reqFresco?.items || ctaObj.traza?.items || [],
+          ivaAlicuota: alic,
+          ganadora,
+          todasLasCotizaciones: limpias,
+          suppliers,
+          rateBcv: tasaBcv || 0,
+        });
+        cotizacionesFinales = resGan.cotizacionesActualizadas;
+        itemsActualizados = resGan.itemsActualizados;
+        supplierIdGanador = resGan.supplierId;
+        supplierNameGanador = resGan.supplierName;
+        totalConIvaGanador = resGan.totalConIvaUsd;
+      }
+
+      const usdGan = ganadora ? Number(ganadora.price_usd_equiv || ganadora.price) || 0 : 0;
+      const evCotReq = {
+        id: `ev-cot-cxp-${Date.now()}`,
+        tipo: 'cotizacion_registrada' as const,
+        fecha: ahoraCot,
+        usuarioNombre: autorCot,
+        usuarioId: uid,
+        origen: 'por_pagar' as const,
+        titulo: ganadora
+          ? `Cotización elegida en Por Pagar: ${ganadora.supplier_name}`
+          : `Comparativa actualizada en Por Pagar (${cotizacionesFinales.length} cotización${cotizacionesFinales.length === 1 ? '' : 'es'})`,
+        detalle: ganadora
+          ? `${autorCot} seleccionó la cotización de ${ganadora.supplier_name} por ${formatearMoneda(ganadora.price, ganadora.currency)} (≈ $${usdGan.toFixed(2)} USD) entre ${cotizacionesFinales.length} oferta(s) evaluada(s).`
+          : `${autorCot} actualizó las cotizaciones comparativas en Por Pagar (${cotizacionesFinales.length} oferta(s)).`,
+        ...(totalConIvaGanador > 0 ? { montoDespues: totalConIvaGanador } : {}),
+      };
+
+      if (reqFresco) {
+        let obsReq = anexarEventoHistorial(reqFresco.observaciones, evCotReq);
+        obsReq = empaquetarCotizacionesEnTexto(obsReq, cotizacionesFinales);
+        const patchReq: Record<string, any> = {
+          cotizaciones: cotizacionesFinales,
+          observaciones: obsReq,
+        };
+        if (ganadora) {
+          if (supplierIdGanador) patchReq.supplier_id = supplierIdGanador;
+          if (itemsActualizados && itemsActualizados.length > 0) patchReq.items = itemsActualizados;
+        }
+        const { error: errReq } = await supabase
+          .from('inventory_requirements')
+          .update(patchReq)
+          .eq('id', reqId);
+        if (errReq) {
+          await supabase
+            .from('inventory_requirements')
+            .update({
+              observaciones: obsReq,
+              ...(patchReq.supplier_id ? { supplier_id: patchReq.supplier_id } : {}),
+              ...(patchReq.items ? { items: patchReq.items } : {}),
+            })
+            .eq('id', reqId);
+        }
+
+        if (ganadora && itemsActualizados && itemsActualizados.length > 0) {
+          try {
+            await supabase
+              .from('purchase_orders')
+              .update({
+                items: itemsActualizados.map((it) => ({
+                  description: it.name,
+                  qty: it.qty,
+                  unit: it.unit,
+                  price: Number(it.price_usd ?? it.est_price) || 0,
+                  item_id: it.product_id,
+                  exento: Boolean(it.exento),
+                  image_url: it.image_url || null,
+                })),
+                ...(totalConIvaGanador > 0 ? { total: totalConIvaGanador } : {}),
+                ...(supplierIdGanador ? { supplier_id: supplierIdGanador } : {}),
+              })
+              .eq('inventory_requirement_id', reqId);
+          } catch { }
+        }
+      }
+
+      let notaCta = anexarEventoHistorial(ctaObj.nota, evCotReq);
+      notaCta = empaquetarCotizacionesEnTexto(notaCta, cotizacionesFinales);
+      const patchCtaBase: Record<string, any> = {
+        nota: notaCta,
+        ...(!ctaObj.inventory_requirement_id ? { inventory_requirement_id: reqId } : {}),
+        updated_at: ahoraCot,
+      };
+      const patchCtaFull: Record<string, any> =
+        ganadora && ctaObj.situacion !== 'pagada'
+          ? {
+              ...patchCtaBase,
+              ...(totalConIvaGanador > 0 ? { monto: totalConIvaGanador } : {}),
+              ...(supplierIdGanador
+                ? { supplier_id: supplierIdGanador, contraparte: null }
+                : supplierNameGanador
+                ? { contraparte: supplierNameGanador }
+                : {}),
+            }
+          : patchCtaBase;
+      const { error: errCta } = await supabase.from('cuentas').update(patchCtaFull).eq('id', ctaObj.id);
+      if (errCta) {
+        const { error: errCta2 } = await supabase.from('cuentas').update(patchCtaBase).eq('id', ctaObj.id);
+        if (errCta2) throw errCta2;
+      }
+    } else {
+      // Cuenta directa en Por Pagar sin requerimiento vinculado
+      const alic =
+        ctaObj.desgloseIva?.alicuota ??
+        (ctaObj.alicuota_iva != null ? Number(ctaObj.alicuota_iva) : extraerIvaCuenta(ctaObj.nota) ?? 0);
+      if (ganadora) {
+        cotizacionesFinales = limpias.map((x) => ({
+          ...x,
+          is_selected: x.id === ganadora.id,
+        }));
+        supplierNameGanador = String(ganadora.supplier_name || '').trim() || ctaObj.contraparte;
+        supplierIdGanador =
+          ganadora.supplier_id ||
+          suppliers.find((s) => norm(s.name) === norm(supplierNameGanador || ''))?.id ||
+          null;
+        const usdBase =
+          ganadora.currency && ganadora.currency !== 'USD'
+            ? calcularEquivalenteUsd(ganadora.price, ganadora.currency, tasaBcv || 0, ganadora.exchange_rate)
+            : Number(ganadora.price_usd_equiv || ganadora.price) || 0;
+        totalConIvaGanador =
+          alic > 0
+            ? Math.round(usdBase * (1 + alic / 100) * 100) / 100
+            : Math.round(usdBase * 100) / 100;
+      }
+      const usdGan = ganadora ? Number(ganadora.price_usd_equiv || ganadora.price) || 0 : 0;
+      const evCotCta = {
+        id: `ev-cot-cxp-${Date.now()}`,
+        tipo: 'cotizacion_registrada' as const,
+        fecha: ahoraCot,
+        usuarioNombre: autorCot,
+        usuarioId: uid,
+        origen: 'por_pagar' as const,
+        titulo: ganadora
+          ? `Cotización elegida en Por Pagar: ${ganadora.supplier_name}`
+          : `Comparativa actualizada en Por Pagar (${cotizacionesFinales.length} cotización${cotizacionesFinales.length === 1 ? '' : 'es'})`,
+        detalle: ganadora
+          ? `${autorCot} seleccionó la cotización de ${ganadora.supplier_name} por ${formatearMoneda(ganadora.price, ganadora.currency)} (≈ $${usdGan.toFixed(2)} USD) entre ${cotizacionesFinales.length} oferta(s).`
+          : `${autorCot} actualizó las cotizaciones comparativas en Por Pagar (${cotizacionesFinales.length} oferta(s)).`,
+        ...(totalConIvaGanador > 0 ? { montoDespues: totalConIvaGanador } : {}),
+      };
+      let notaCta = anexarEventoHistorial(ctaObj.nota, evCotCta);
+      notaCta = empaquetarCotizacionesEnTexto(notaCta, cotizacionesFinales);
+      const patchCta: Record<string, any> = {
+        nota: notaCta,
+        updated_at: ahoraCot,
+      };
+      if (ganadora && ctaObj.situacion !== 'pagada') {
+        if (totalConIvaGanador > 0) patchCta.monto = totalConIvaGanador;
+        if (supplierIdGanador) {
+          patchCta.supplier_id = supplierIdGanador;
+          patchCta.contraparte = null;
+        } else if (supplierNameGanador) {
+          patchCta.supplier_id = null;
+          patchCta.contraparte = supplierNameGanador;
+        }
+      }
+      const { error: errCta } = await supabase.from('cuentas').update(patchCta).eq('id', ctaObj.id);
+      if (errCta) throw errCta;
+    }
+
+    invalidarCachesSyncCompras();
+    refetchRequirements();
+    refetch();
   };
 
   const autorizarPagoLote = async (cuentasParaAprobar: CuentaCalc[]) => {
@@ -5663,6 +5958,9 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           const dias = c.fecha_vencimiento ? diasEntre(hoy, c.fecha_vencimiento) : null;
           const vencida = c.situacion === 'vencida';
           const abiertas = c.situacion !== 'pagada' && c.situacion !== 'anulada';
+          const aplicaCotCxp = aplicaComparativaCotizacionesCxp(c);
+          const cotsCuentaCard = aplicaCotCxp ? obtenerCotizacionesCuentaCxp(c) : [];
+          const puedeEditarCotCxp = aplicaCotCxp ? puedeGestionarCotizacionesCuentaCxp(c) : false;
           return (
             <ExpandableCard
               key={c.id}
@@ -5825,6 +6123,14 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                         🏢 {c.empresaNombre}
                       </Text>
                     </View>
+                    {aplicaCotCxp ? (
+                      <PillEstadoCotizaciones
+                        cotizaciones={cotsCuentaCard}
+                        rateBcv={tasaBcv || 0}
+                        compact
+                        onPress={() => setCotizacionesCuentaCxp(c)}
+                      />
+                    ) : null}
                     <TouchableOpacity
                       onPress={(e) => {
                         e?.stopPropagation?.();
@@ -6048,6 +6354,20 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                         empresaNombre={c.empresaNombre}
                       />
                     </View>
+                  ) : null}
+                  {/* ⚖️ Cuadro Comparativo de Cotizaciones Evaluadas (visible de inmediato al abrir en Por Pagar) */}
+                  {aplicaCotCxp ? (
+                    <ComparativaCotizacionesBox
+                      cotizaciones={cotsCuentaCard}
+                      rateBcv={tasaBcv || 0}
+                      canManage={puedeEditarCotCxp}
+                      canSelectWinner={puedeEditarCotCxp}
+                      onOpenModal={() => setCotizacionesCuentaCxp(c)}
+                      onSelectWinner={async (ganadora, todas) => {
+                        await guardarCotizacionesEnCuentaCxp(c, todas, ganadora);
+                        toast.success(`Oferta de "${ganadora.supplier_name}" elegida y sincronizada.`);
+                      }}
+                    />
                   ) : null}
                   {/* 📋 Ficha de Trazabilidad Completa en Por Pagar (visible al desplegar la tarjeta) */}
                   {tipo === 'por_pagar' ? (
@@ -7072,6 +7392,25 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                     {tipo === 'por_pagar' ? (
                       <TouchableOpacity onPress={() => abrirMensajeModal([c], 'ficha')} style={{ flexGrow: 1, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: '#16A34A', borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}>
                         <Text style={{ color: '#15803D', fontWeight: '800', fontSize: 13 }}>📲 Mensaje / PDF de pago</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                    {aplicaCotCxp ? (
+                      <TouchableOpacity
+                        onPress={() => setCotizacionesCuentaCxp(c)}
+                        style={{
+                          flexGrow: 1,
+                          backgroundColor: colors.surfaceAlt,
+                          borderWidth: 1,
+                          borderColor: cotsCuentaCard.length >= 2 ? '#0EA5E9' : '#D97706',
+                          borderRadius: radius.md,
+                          paddingVertical: spacing.sm,
+                          paddingHorizontal: spacing.sm,
+                          alignItems: 'center',
+                        }}
+                      >
+                        <Text style={{ color: cotsCuentaCard.length >= 2 ? '#0284C7' : '#B45309', fontWeight: '800', fontSize: 13 }}>
+                          ⚖️ Cotizaciones ({cotsCuentaCard.length})
+                        </Text>
                       </TouchableOpacity>
                     ) : null}
                   </View>
@@ -10654,6 +10993,26 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
             </Card>
           </View>
         </Modal>
+      ) : null}
+      {cotizacionesCuentaCxp ? (
+        <CotizacionesModal
+          visible
+          onClose={() => setCotizacionesCuentaCxp(null)}
+          title="Cotizaciones Comparativas de Compra"
+          requirementCode={cotizacionesCuentaCxp.traza?.reqCode || cotizacionesCuentaCxp.documento || null}
+          requirementItems={
+            cotizacionesCuentaCxp.traza?.reqVinculado?.items ||
+            cotizacionesCuentaCxp.traza?.items ||
+            []
+          }
+          cotizaciones={obtenerCotizacionesCuentaCxp(cotizacionesCuentaCxp)}
+          suppliers={suppliers}
+          rateBcv={tasaBcv || 0}
+          canEdit={puedeGestionarCotizacionesCuentaCxp(cotizacionesCuentaCxp)}
+          onSaveCotizaciones={async (nuevas, ganadora) => {
+            await guardarCotizacionesEnCuentaCxp(cotizacionesCuentaCxp, nuevas, ganadora);
+          }}
+        />
       ) : null}
     </Screen>
   );

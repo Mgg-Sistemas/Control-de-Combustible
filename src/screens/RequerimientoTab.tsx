@@ -50,12 +50,18 @@ import { requerimientoHtml, requerimientosBulkHtml, requerimientosResumenHtml, R
 import { armarReqPdfData } from '../lib/requerimientoPdfDatos';
 import { CotizacionesModal } from '../components/CotizacionesModal';
 import {
+  ComparativaCotizacionesBox,
+  PillEstadoCotizaciones,
+} from '../components/ComparativaCotizacionesBox';
+import {
   CotizacionAlternativa,
   MonedaCotizacion,
   MONEDAS_COMUNES,
+  aplicarCotizacionGanadoraARequerimiento,
   empaquetarCotizacionesEnTexto,
   extraerCotizacionesDeTexto,
   formatearMoneda,
+  resolverCotizacionesCompra,
   simboloMoneda,
 } from '../lib/cotizaciones';
 import {
@@ -1153,9 +1159,25 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     cotizacionesModalOpen,
   ]);
 
+  const puedeGestionarCotizacionesReq = (r: InventoryRequirement): boolean => {
+    if (!canWrite && !puedeAprobarRequerimientos && !isAdmin) return false;
+    if (r.status === 'rechazado' || r.status === 'recibido') return false;
+    if (r.status === 'esperando_recepcion' || (r.status as string) === 'pagado') return false;
+    if (cuentasPagadasSet.has(r.id)) return false;
+    return true;
+  };
+
   const getReqCotizaciones = (r: InventoryRequirement): CotizacionAlternativa[] => {
-    if (Array.isArray(r.cotizaciones) && r.cotizaciones.length > 0) return r.cotizaciones;
-    return extraerCotizacionesDeTexto(r.observaciones);
+    const ctaVinc = cuentaPorReqId.get(r.id) ?? null;
+    return resolverCotizacionesCompra({
+      req: r,
+      cuentaNota: ctaVinc?.nota ?? null,
+      cuentaMontoUsd: ctaVinc ? Number(ctaVinc.monto) || 0 : 0,
+      cuentaSupplierId: ctaVinc?.supplier_id ?? null,
+      cuentaContraparte: ctaVinc?.contraparte ?? null,
+      suppliers,
+      rateBcv: rate || 0,
+    });
   };
 
   const abrirCotizaciones = (r: InventoryRequirement) => {
@@ -1163,93 +1185,175 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     setCotizacionesModalOpen(true);
   };
 
-  const guardarCotizacionesReq = async (nuevas: CotizacionAlternativa[], ganadora?: CotizacionAlternativa | null) => {
-    if (!cotizacionesTarget) return;
-    const patch: any = {
-      cotizaciones: nuevas,
-      observaciones: empaquetarCotizacionesEnTexto(cotizacionesTarget.observaciones, nuevas),
+  const guardarCotizacionesEnReq = async (
+    reqObj: InventoryRequirement,
+    nuevas: CotizacionAlternativa[],
+    ganadora?: CotizacionAlternativa | null
+  ) => {
+    let reqFresco: InventoryRequirement = reqObj;
+    try {
+      const { data: frescoRow } = await supabase
+        .from('inventory_requirements')
+        .select('*')
+        .eq('id', reqObj.id)
+        .maybeSingle();
+      if (frescoRow) reqFresco = frescoRow as InventoryRequirement;
+    } catch {
+      // Respaldo a memoria si falla la lectura puntual
+    }
+
+    const limpias: CotizacionAlternativa[] = (nuevas || []).map((c) => {
+      const { es_base_actual: _b, ...rest } = c;
+      return rest;
+    });
+
+    const alic =
+      reqFresco.iva_alicuota != null
+        ? Number(reqFresco.iva_alicuota)
+        : resolverAlicuotaIvaRequerimiento(reqFresco);
+
+    let cotizacionesFinales = limpias;
+    let itemsActualizados: RequirementLine[] | null = null;
+    let supplierIdGanador: string | null = null;
+    let supplierNameGanador: string | null = null;
+    let totalConIvaGanador = 0;
+
+    if (ganadora) {
+      const resGan = aplicarCotizacionGanadoraARequerimiento({
+        itemsActuales: reqFresco.items || [],
+        ivaAlicuota: alic,
+        ganadora,
+        todasLasCotizaciones: limpias,
+        suppliers,
+        rateBcv: rate || 0,
+      });
+      cotizacionesFinales = resGan.cotizacionesActualizadas;
+      itemsActualizados = resGan.itemsActualizados;
+      supplierIdGanador = resGan.supplierId;
+      supplierNameGanador = resGan.supplierName;
+      totalConIvaGanador = resGan.totalConIvaUsd;
+    }
+
+    const autorCot =
+      (await perfilNombre()) ||
+      miPerfil?.full_name ||
+      fullName ||
+      session?.user?.email ||
+      'Compras';
+    const ahoraCot = nowISO();
+    const usdGan = ganadora ? Number(ganadora.price_usd_equiv || ganadora.price) || 0 : 0;
+
+    const evCot = {
+      id: `ev-cot-req-${Date.now()}`,
+      at: ahoraCot,
+      by: autorCot,
+      byId: uid,
+      modulo: 'Requerimientos' as const,
+      tipo: 'cotizacion_registrada' as const,
+      titulo: ganadora
+        ? `Cotización elegida: ${ganadora.supplier_name}`
+        : `Comparativa actualizada (${cotizacionesFinales.length} cotización${cotizacionesFinales.length === 1 ? '' : 'es'})`,
+      detalle: ganadora
+        ? `${autorCot} seleccionó la cotización de ${ganadora.supplier_name} por ${formatearMoneda(ganadora.price, ganadora.currency)} (≈ $${usdGan.toFixed(2)} USD) entre ${cotizacionesFinales.length} oferta(s) evaluada(s).`
+        : `${autorCot} actualizó las cotizaciones comparativas (${cotizacionesFinales.length} oferta(s) registrada(s)).`,
+      ...(totalConIvaGanador > 0 ? { montoDespuesUsd: totalConIvaGanador } : {}),
+      reqId: reqFresco.id,
+      reqCode: reqFresco.code,
+    };
+
+    let obsNueva = anexarEventoHistorial(reqFresco.observaciones, evCot);
+    obsNueva = empaquetarCotizacionesEnTexto(obsNueva, cotizacionesFinales);
+
+    const patch: Record<string, any> = {
+      cotizaciones: cotizacionesFinales,
+      observaciones: obsNueva,
     };
     if (ganadora) {
-      if (ganadora.supplier_id) patch.supplier_id = ganadora.supplier_id;
-      const tasaGan = ganadora.exchange_rate || rate || 0;
-      const toUsd = (monto: number) => {
-        if (ganadora.currency === 'USD' || ganadora.currency === 'USDT') return monto;
-        return tasaGan > 0 ? Math.round((monto / tasaGan) * 100) / 100 : monto;
-      };
-      const toBs = (monto: number) => {
-        if (ganadora.currency === 'VES') return monto;
-        return tasaGan > 0 ? Math.round(monto * tasaGan * 100) / 100 : 0;
-      };
-
-      if (cotizacionesTarget.items && cotizacionesTarget.items.length > 0) {
-        if (Array.isArray(ganadora.presupuestos) && ganadora.presupuestos.length > 0) {
-          patch.items = cotizacionesTarget.items.map((item, idx) => {
-            const presLinea = ganadora.presupuestos!.find((p) => p.item_index === idx) ||
-              (cotizacionesTarget.items.length === 1 ? ganadora.presupuestos![0] : null);
-            if (!presLinea) return item;
-            const cant = Math.max(0.0001, Number(item.qty) || Number(presLinea.qty) || 1);
-            const unitMoneda = presLinea.modo_precio === 'unidad'
-              ? Number(presLinea.precio_unitario ?? presLinea.unit_price) || 0
-              : (Number(presLinea.precio_total ?? presLinea.total_price) || 0) / cant;
-            const totMoneda = presLinea.modo_precio === 'total'
-              ? Number(presLinea.precio_total ?? presLinea.total_price) || 0
-              : unitMoneda * cant;
-            const unitUsd = toUsd(unitMoneda);
-            const totUsd = toUsd(totMoneda);
-            const unitBs = toBs(unitMoneda);
-            const totBs = toBs(totMoneda);
-            return {
-              ...item,
-              modo_precio: presLinea.modo_precio || 'unidad',
-              est_price: unitUsd,
-              price_usd: unitUsd,
-              price_bs: unitBs,
-              total_usd: totUsd,
-              total_bs: totBs,
-              currency: 'USD',
-              exchange_rate: ganadora.exchange_rate,
-              supplier_id: ganadora.supplier_id || item.supplier_id,
-              supplier_name: ganadora.supplier_name || item.supplier_name,
-            };
-          });
-        } else if (cotizacionesTarget.items.length === 1) {
-          const item0 = cotizacionesTarget.items[0];
-          const cant = Math.max(0.0001, Number(item0.qty) || 1);
-          const modoGan = ganadora.modo_precio || 'total';
-          const totMoneda = Number(ganadora.price) || 0;
-          const unitMoneda = modoGan === 'unidad' && ganadora.unit_price
-            ? Number(ganadora.unit_price)
-            : totMoneda / cant;
-          const unitUsd = toUsd(unitMoneda);
-          const totUsd = toUsd(totMoneda);
-          const unitBs = toBs(unitMoneda);
-          const totBs = toBs(totMoneda);
-          patch.items = [{
-            ...item0,
-            modo_precio: modoGan,
-            est_price: unitUsd,
-            price_usd: unitUsd,
-            price_bs: unitBs,
-            total_usd: totUsd,
-            total_bs: totBs,
-            currency: 'USD',
-            exchange_rate: ganadora.exchange_rate,
-            supplier_id: ganadora.supplier_id || item0.supplier_id,
-            supplier_name: ganadora.supplier_name || item0.supplier_name,
-          }];
-        }
-      }
+      if (supplierIdGanador) patch.supplier_id = supplierIdGanador;
+      if (itemsActualizados && itemsActualizados.length > 0) patch.items = itemsActualizados;
     }
-    const { error } = await supabase.from('inventory_requirements').update(patch).eq('id', cotizacionesTarget.id);
+
+    const { error } = await supabase.from('inventory_requirements').update(patch).eq('id', reqFresco.id);
     if (error) {
-      const { error: err2 } = await supabase.from('inventory_requirements').update({
-        observaciones: patch.observaciones,
-        ...(patch.supplier_id ? { supplier_id: patch.supplier_id } : {}),
-        ...(patch.items ? { items: patch.items } : {}),
-      }).eq('id', cotizacionesTarget.id);
+      const { error: err2 } = await supabase
+        .from('inventory_requirements')
+        .update({
+          observaciones: obsNueva,
+          ...(patch.supplier_id ? { supplier_id: patch.supplier_id } : {}),
+          ...(patch.items ? { items: patch.items } : {}),
+        })
+        .eq('id', reqFresco.id);
       if (err2) throw err2;
     }
+
+    // 🔗 Sincronizar cotizaciones (y proveedor/monto si hubo ganadora) hacia Cuentas por Pagar y Orden espejo
+    try {
+      const ctasLocales = cuentasVinculadasDeReq(reqFresco);
+      const { data: cxpRows } = await supabase
+        .from('cuentas')
+        .select('id, nota, estado, supplier_id, monto')
+        .or(`inventory_requirement_id.eq.${reqFresco.id},order_id.eq.${reqFresco.id}`);
+      const mapaCxp = new Map<string, any>();
+      for (const c of ctasLocales) mapaCxp.set(c.id, c);
+      for (const c of (cxpRows as any[]) || []) mapaCxp.set(c.id, c);
+
+      for (const cxp of mapaCxp.values()) {
+        if (cxp.estado === 'anulada') continue;
+        let notaCxp = anexarEventoHistorial(cxp.nota, { ...evCot, cuentaId: cxp.id });
+        notaCxp = empaquetarCotizacionesEnTexto(notaCxp, cotizacionesFinales);
+        const patchCxpBase: Record<string, any> = {
+          nota: notaCxp,
+          updated_at: ahoraCot,
+        };
+        const patchCxpFull: Record<string, any> =
+          ganadora && cxp.estado !== 'pagada'
+            ? {
+                ...patchCxpBase,
+                ...(totalConIvaGanador > 0 ? { monto: totalConIvaGanador } : {}),
+                ...(supplierIdGanador
+                  ? { supplier_id: supplierIdGanador, contraparte: null }
+                  : supplierNameGanador
+                  ? { contraparte: supplierNameGanador }
+                  : {}),
+              }
+            : patchCxpBase;
+        const { error: cxpErr } = await supabase.from('cuentas').update(patchCxpFull).eq('id', cxp.id);
+        if (cxpErr) {
+          await supabase.from('cuentas').update(patchCxpBase).eq('id', cxp.id);
+        }
+      }
+
+      if (ganadora && itemsActualizados && itemsActualizados.length > 0) {
+        await supabase
+          .from('purchase_orders')
+          .update({
+            items: itemsActualizados.map((it) => ({
+              description: it.name,
+              qty: it.qty,
+              unit: it.unit,
+              price: Number(it.price_usd ?? it.est_price) || 0,
+              item_id: it.product_id,
+              exento: Boolean(it.exento),
+              image_url: it.image_url || null,
+            })),
+            ...(totalConIvaGanador > 0 ? { total: totalConIvaGanador } : {}),
+            ...(supplierIdGanador ? { supplier_id: supplierIdGanador } : {}),
+          })
+          .eq('inventory_requirement_id', reqFresco.id);
+      }
+    } catch {
+      // Sincronización auxiliar sin bloquear el guardado principal
+    }
+
+    invalidateTableCache('inventory_requirements');
+    invalidateTableCache('cuentas');
     refetch();
+    refetchCuentas();
+  };
+
+  const guardarCotizacionesReq = async (nuevas: CotizacionAlternativa[], ganadora?: CotizacionAlternativa | null) => {
+    if (!cotizacionesTarget) return;
+    await guardarCotizacionesEnReq(cotizacionesTarget, nuevas, ganadora);
   };
 
   const subirFacturaRecibir = async (origen: 'camara' | 'archivo') => {
@@ -3062,15 +3166,17 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       }
 
       let pagoInfo: any = null;
+      let cuentaNotaExp: string | null = cuentaPorReqId.get(r.id)?.nota ?? null;
       try {
         const { data: cuentaRows } = await supabase
           .from('cuentas')
-          .select('id, estado, monto, concepto')
+          .select('id, estado, monto, concepto, nota')
           .eq('inventory_requirement_id', r.id)
           .limit(1);
 
         if (cuentaRows && cuentaRows[0]) {
-          const c = cuentaRows[0];
+          const c = cuentaRows[0] as any;
+          if (c.nota) cuentaNotaExp = c.nota;
           const { data: abonoRows } = await supabase
             .from('cuenta_abonos')
             .select('fecha, monto, metodo, referencia, nota')
@@ -3123,6 +3229,13 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
         facturaParaPdf = { ...factura, url: dataUri || factura.url };
       }
 
+      const cotizacionesExp = resolverCotizacionesCompra({
+        req: r,
+        cuentaNota: cuentaNotaExp,
+        suppliers,
+        rateBcv: rate || 0,
+      });
+
       const html = expedienteCompletoHtml({
         req: r,
         factura: facturaParaPdf,
@@ -3133,6 +3246,8 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
         proveedorDatosPago: provDatosPago,
         maquinariaLabel: maqLabel || destinoLabel(r.destino_tipo) || 'Destino asignado',
         itemsConImagenes,
+        cotizacionesEvaluadas: cotizacionesExp,
+        rateBcv: rate || 0,
       });
 
       await exportPdf(html, `Expediente-${r.code || 'REQ'}`);
@@ -3371,7 +3486,10 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       if (despPrev && despPrev.estado === 'retirado') obsCompuesta = inyectarDespachoEnObservaciones(obsCompuesta, despPrev);
       const apPrev = extraerAprobacionCxp(reqAnterior.observaciones);
       if (apPrev) obsCompuesta = inyectarAprobacionCxpEnNota(obsCompuesta, apPrev) ?? obsCompuesta;
-      const cotPrev = extraerCotizacionesDeTexto(reqAnterior.observaciones);
+      const cotPrev =
+        Array.isArray(reqAnterior.cotizaciones) && reqAnterior.cotizaciones.length > 0
+          ? reqAnterior.cotizaciones
+          : extraerCotizacionesDeTexto(reqAnterior.observaciones);
       if (cotPrev.length > 0) obsCompuesta = empaquetarCotizacionesEnTexto(obsCompuesta, cotPrev);
       obsCompuesta = preservarHistorialYEnvioEnTexto(reqAnterior.observaciones, obsCompuesta) ?? obsCompuesta;
       obsCompuesta = preservarMarcasExpedienteAlEditarReq(reqAnterior.observaciones, obsCompuesta);
@@ -5516,6 +5634,8 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                           calcularEstadoRequerimiento(r, rate, provGeneral, configAprobacion, cuentasPagadasSet.has(r.id), syncCxpCard);
                         const tUsd = estDinamico.totalUSD;
                         const faltaPrecio = !estDinamico.tieneCotizacionCompleta;
+                        const cotsReqCard = getReqCotizaciones(r);
+                        const puedeEditarCotReq = puedeGestionarCotizacionesReq(r);
                         return (
                           <ExpandableCard
                             key={r.id}
@@ -5627,6 +5747,11 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                   )}
                                     {faltaPrecio && estDinamico.codigo !== 'esperando_cotizacion' ? <Pill label="💲 Falta Precio" color={colors.danger} /> : null}
                                     {!extraerFactura(r) ? <Pill label="🧾 Sin Factura" color="#B45309" /> : <Pill label="✅ Con Factura" color="#15803D" />}
+                                    <PillEstadoCotizaciones
+                                      cotizaciones={cotsReqCard}
+                                      rateBcv={rate || 0}
+                                      onPress={() => abrirCotizaciones(r)}
+                                    />
                                     {(() => {
                                       const islrReqPill = leerIslrDeNota(r.observaciones);
                                       return islrReqPill ? <Pill label={`🧾 Servicio · ISLR ${islrReqPill.pct}%`} color="#B45309" /> : null;
@@ -5919,6 +6044,23 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                               {r.status === 'aprobado' && r.decided_by_name ? <Text style={{ color: colors.infoSoftText, fontSize: 11, marginTop: 2 }}>Aprobado por {r.decided_by_name}</Text> : null}
                               {r.status === 'rechazado' && r.decided_by_name ? <Text style={{ color: colors.danger, fontSize: 11, marginTop: 2 }}>Rechazado por {r.decided_by_name}</Text> : null}
                               {r.motorizado_nombre ? <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>🏍️ Motorizado responsable: {r.motorizado_nombre}</Text> : null}
+
+                              {/* ⚖️ Cuadro Comparativo de Cotizaciones Evaluadas (2+ ofertas recomendadas, no bloqueante) */}
+                              <ComparativaCotizacionesBox
+                                cotizaciones={cotsReqCard}
+                                rateBcv={rate || 0}
+                                canManage={puedeEditarCotReq}
+                                canSelectWinner={puedeEditarCotReq}
+                                onOpenModal={() => abrirCotizaciones(r)}
+                                onSelectWinner={async (ganadora, todas) => {
+                                  await guardarCotizacionesEnReq(r, todas, ganadora);
+                                  toast.success(`Oferta de "${ganadora.supplier_name}" elegida y sincronizada.`);
+                                }}
+                                onOpenFile={(url, label) => {
+                                  const esPdf = /\.pdf($|\?|#)/i.test(url);
+                                  abrirVisorFactura(url, esPdf ? 'pdf' : 'image', label || 'Cotización adjunta');
+                                }}
+                              />
 
                               {/* 📜 Línea de tiempo / Histórico de movimientos del Requerimiento */}
                               {(() => {
@@ -6533,26 +6675,24 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                 <TouchableOpacity onPress={() => pdf(r)} style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
                                   <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>🧾 PDF</Text>
                                 </TouchableOpacity>
-                                {/* Botón de Cotizaciones Múltiples y Multi-Moneda */}
-                                {canWrite ? (
-                                  <TouchableOpacity
-                                    onPress={() => abrirCotizaciones(r)}
-                                    style={{
-                                      backgroundColor: '#0EA5E9',
-                                      borderRadius: radius.md,
-                                      paddingHorizontal: spacing.md,
-                                      paddingVertical: spacing.xs,
-                                      flexDirection: 'row',
-                                      alignItems: 'center',
-                                      gap: 4,
-                                    }}
-                                  >
-                                    <Text style={{ fontSize: 12 }}>📋</Text>
-                                    <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
-                                      Cotizaciones ({getReqCotizaciones(r).length})
-                                    </Text>
-                                  </TouchableOpacity>
-                                ) : null}
+                                {/* Botón de Cotizaciones Múltiples y Multi-Moneda (edición o consulta) */}
+                                <TouchableOpacity
+                                  onPress={() => abrirCotizaciones(r)}
+                                  style={{
+                                    backgroundColor: cotsReqCard.length >= 2 ? '#0EA5E9' : '#D97706',
+                                    borderRadius: radius.md,
+                                    paddingHorizontal: spacing.md,
+                                    paddingVertical: spacing.xs,
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 4,
+                                  }}
+                                >
+                                  <Text style={{ fontSize: 12 }}>⚖️</Text>
+                                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
+                                    Cotizaciones ({cotsReqCard.length})
+                                  </Text>
+                                </TouchableOpacity>
                                 {/* Botón de Expediente Completo Oficial (PDF) */}
                                 <TouchableOpacity
                                   onPress={() => descargarExpediente(r)}
@@ -9598,7 +9738,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
         cotizaciones={cotizacionesTarget ? getReqCotizaciones(cotizacionesTarget) : []}
         suppliers={suppliers}
         rateBcv={rate || 0}
-        canEdit={canWrite}
+        canEdit={cotizacionesTarget ? puedeGestionarCotizacionesReq(cotizacionesTarget) : false}
         onSaveCotizaciones={guardarCotizacionesReq}
       />
 

@@ -14,6 +14,12 @@ import { FIRMA_DATA_URI, FIRMA2_DATA_URI } from './firmaData';
 import type { InventoryRequirement, RequirementLine } from '../types/database';
 import { precioUnitarioUsdLinea, totalUsdLinea, esEntregaDirecta, extraerEntregaDirecta } from './requerimientoFlujo';
 import { limpiarBoilerplateNotaSolicitud } from './solicitudJustificacion';
+import {
+  type CotizacionAlternativa,
+  formatearMoneda,
+  resolverCotizacionesCompra,
+  resumirComparativaCotizaciones,
+} from './cotizaciones';
 
 export type EmpresaFactura = string;
 
@@ -106,6 +112,8 @@ export interface ExpedienteCompletoPdfData {
     image_url?: string | null;
     supplier_name?: string | null;
   }>;
+  cotizacionesEvaluadas?: CotizacionAlternativa[];
+  rateBcv?: number;
 }
 
 const esc = (s: any) =>
@@ -715,13 +723,98 @@ export function expedienteCompletoHtml(d: ExpedienteCompletoPdfData): string {
     </div>
   `;
 
-  // 3. Sección Cotización y Proveedor
+  // 3. Sección Cotización y Proveedor + Cuadro Comparativo de Cotizaciones Evaluadas
   const proveedorNombre = d.proveedorNombre || r.supplier_id || 'Proveedor Seleccionado';
+  const cotsEvaluadas =
+    Array.isArray(d.cotizacionesEvaluadas) && d.cotizacionesEvaluadas.length > 0
+      ? d.cotizacionesEvaluadas
+      : resolverCotizacionesCompra({ req: r, rateBcv: d.rateBcv || 0 });
+  const resumenCots = resumirComparativaCotizaciones(cotsEvaluadas, d.rateBcv || 0);
+  const badgeCotClass = resumenCots.cumpleMinimoDos
+    ? 'badge-success'
+    : resumenCots.totalCotizaciones === 1
+    ? 'badge-warning'
+    : 'badge-info';
+  const badgeCotTexto = resumenCots.cumpleMinimoDos
+    ? `⚖️ ${resumenCots.totalCotizaciones} COTIZACIONES EVALUADAS`
+    : resumenCots.totalCotizaciones === 1
+    ? '⚠️ 1 SOLA COTIZACIÓN'
+    : 'COTIZADO Y VALIDADO';
+
+  const tablaComparativaHtml =
+    resumenCots.ofertas.length > 0
+      ? `
+        <div style="margin-top:8px; border-top:1px solid #E2E8F0; padding-top:6px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px; font-size:10px; font-weight:800; color:#1E3A5F;">
+            <span>⚖️ CUADRO COMPARATIVO DE COTIZACIONES (${resumenCots.totalCotizaciones})</span>
+            ${
+              resumenCots.cumpleMinimoDos && resumenCots.ahorroVsMasCaraUsd > 0.005
+                ? `<span style="color:#15803D;">Ahorro vs. oferta más alta: $${money(resumenCots.ahorroVsMasCaraUsd)} USD</span>`
+                : resumenCots.totalCotizaciones === 1
+                ? `<span style="color:#B45309;">⚠️ Respaldado con 1 sola cotización</span>`
+                : ''
+            }
+          </div>
+          <table class="exp-table">
+            <thead>
+              <tr>
+                <th style="width:22px;text-align:center">#</th>
+                <th>Proveedor Evaluado</th>
+                <th>Entrega / Pago</th>
+                <th style="text-align:right">Monto Cotizado</th>
+                <th style="text-align:right">Equiv. USD</th>
+                <th style="text-align:right">Dif. vs. Mejor</th>
+                <th style="text-align:center">Resultado</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${resumenCots.ofertas
+                .map((of, idx) => {
+                  const c = of.cotizacion;
+                  const condTxt = [
+                    c.delivery_days ? `Entrega: ${c.delivery_days}` : '',
+                    c.payment_terms ? `Pago: ${c.payment_terms}` : '',
+                    c.notes ? c.notes : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ') || '—';
+                  const difTxt = of.esMasFavorable
+                    ? 'Más favorable'
+                    : of.diferenciaVsFavorableUsd > 0.005
+                    ? `+$${money(of.diferenciaVsFavorableUsd)} (+${of.diferenciaVsFavorablePct.toFixed(1)}%)`
+                    : 'Igual';
+                  const estadoTxt = of.esSeleccionada
+                    ? of.esMasFavorable && resumenCots.totalCotizaciones >= 2
+                      ? '⭐ ELEGIDA · MÁS FAVORABLE'
+                      : '⭐ ELEGIDA'
+                    : of.esMasFavorable && resumenCots.totalCotizaciones >= 2
+                    ? '🏷️ MÁS FAVORABLE'
+                    : 'COMPITIÓ';
+                  const rowBg = of.esSeleccionada ? 'background:#F0FDF4;font-weight:700;' : '';
+                  return `
+                    <tr style="${rowBg}">
+                      <td style="text-align:center">${idx + 1}</td>
+                      <td><b>${esc(c.supplier_name)}</b>${of.archivos.length > 0 ? ` <span style="color:#0284C7;font-size:9px;">(${of.archivos.length} soporte${of.archivos.length > 1 ? 's' : ''})</span>` : ''}</td>
+                      <td style="font-size:9.5px;color:#475569;">${esc(condTxt)}</td>
+                      <td style="text-align:right">${esc(formatearMoneda(c.price, c.currency))}</td>
+                      <td style="text-align:right">$${money(of.usdEquiv)} USD</td>
+                      <td style="text-align:right;font-size:9.5px;color:${of.esMasFavorable ? '#15803D' : '#64748B'};">${esc(difTxt)}</td>
+                      <td style="text-align:center;font-size:9px;font-weight:800;color:${of.esSeleccionada ? '#15803D' : '#475569'};">${esc(estadoTxt)}</td>
+                    </tr>
+                  `;
+                })
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      `
+      : '';
+
   const seccionCotizacion = `
     <div class="exp-section">
       <div class="exp-header">
         <span>3. DATOS DE LA COTIZACIÓN Y PROVEEDOR SELECCIONADO</span>
-        <span class="badge-tag badge-info">COTIZADO Y VALIDADO</span>
+        <span class="badge-tag ${badgeCotClass}">${badgeCotTexto}</span>
       </div>
       <div class="exp-content">
         <div class="grid-2">
@@ -752,6 +845,7 @@ export function expedienteCompletoHtml(d: ExpedienteCompletoPdfData): string {
             </div>
           </div>` : ''}
         </div>
+        ${tablaComparativaHtml}
       </div>
     </div>
   `;

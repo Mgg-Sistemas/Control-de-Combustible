@@ -25,6 +25,7 @@ import {
   calcularEquivalenteUsd,
   formatearMoneda,
   simboloMoneda,
+  resumirComparativaCotizaciones,
 } from '../lib/cotizaciones';
 import { pickAndUploadRequirementFile, pickAndUploadRequirementFiles, captureAndUploadPhoto } from '../lib/photo';
 import { onlyDecimal, norm } from '../lib/text';
@@ -102,6 +103,8 @@ export function CotizacionesModal({
   const [fileUrl, setFileUrl] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [files, setFiles] = useState<ArchivoPresupuestoCotizacion[]>([]);
+  const [usarComoGanadora, setUsarComoGanadora] = useState(false);
+  const [usarComoGanadoraManual, setUsarComoGanadoraManual] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -170,6 +173,37 @@ export function CotizacionesModal({
     return calcularEquivalenteUsd(livePriceNum, monedaActiva, rateBcv, liveRateNum);
   }, [livePriceNum, monedaActiva, rateBcv, liveRateNum]);
 
+  const resumenComparativa = useMemo(() => {
+    return resumirComparativaCotizaciones(lista, rateBcv);
+  }, [lista, rateBcv]);
+
+  const minUsdOtras = useMemo(() => {
+    const otras = lista.filter((_, i) => editingIndex === null || i !== editingIndex);
+    let min = Infinity;
+    for (const o of otras) {
+      const u =
+        o.currency && o.currency !== 'USD'
+          ? calcularEquivalenteUsd(o.price, o.currency, rateBcv, o.exchange_rate)
+          : Number(o.price_usd_equiv || o.price) || 0;
+      if (u > 0 && u < min) min = u;
+    }
+    return Number.isFinite(min) ? min : 0;
+  }, [lista, editingIndex, rateBcv]);
+
+  // Sugerir automáticamente como ganadora si es la 1ra oferta o si mejora el precio actual
+  React.useEffect(() => {
+    if (!formOpen || editingIndex !== null || usarComoGanadoraManual) return;
+    if (lista.length === 0) {
+      setUsarComoGanadora(true);
+      return;
+    }
+    if (liveUsdEquiv > 0 && minUsdOtras > 0) {
+      setUsarComoGanadora(liveUsdEquiv < minUsdOtras - 0.005);
+    } else {
+      setUsarComoGanadora(false);
+    }
+  }, [formOpen, editingIndex, usarComoGanadoraManual, lista.length, liveUsdEquiv, minUsdOtras]);
+
   const crearLineasDesdeObjetos = (): DraftPresupuestoLine[] => {
     if (!requirementItems || requirementItems.length === 0) return [];
     return requirementItems.map((it, i) => ({
@@ -206,10 +240,14 @@ export function CotizacionesModal({
     setFileUrl(null);
     setFileName(null);
     setFiles([]);
+    setUsarComoGanadora(false);
+    setUsarComoGanadoraManual(false);
   };
 
   const abrirNuevo = () => {
     resetForm();
+    setUsarComoGanadora(lista.length === 0);
+    setUsarComoGanadoraManual(false);
     setQtyGeneral(String(defaultTotalQty));
     if (requirementItems && requirementItems.length > 0) {
       setPresupuestosDraft(crearLineasDesdeObjetos());
@@ -219,6 +257,8 @@ export function CotizacionesModal({
 
   const abrirEditar = (item: CotizacionAlternativa, idx: number) => {
     setEditingIndex(idx);
+    setUsarComoGanadora(!!item.is_selected || lista.length === 1);
+    setUsarComoGanadoraManual(true);
     setSupplierId(item.supplier_id || null);
     setSupplierName(item.supplier_name || '');
     const modo = item.modo_precio || 'total';
@@ -377,6 +417,11 @@ export function CotizacionesModal({
     const rateNum = currency === 'VES' ? (rateBcv || liveRateNum) : liveRateNum;
     const presupuestosValidos = presupuestosCalculados.filter((p) => p.precio_total > 0 || p.precio_unitario > 0);
 
+    const elegirEsta =
+      lista.length === 0 || (editingIndex !== null && lista.length === 1)
+        ? true
+        : usarComoGanadora;
+
     const nuevaCot: CotizacionAlternativa = {
       id: editingIndex !== null ? lista[editingIndex].id : ((globalThis as any)?.crypto?.randomUUID?.() || String(Date.now())),
       supplier_id: supplierId,
@@ -394,7 +439,7 @@ export function CotizacionesModal({
       file_name: files[0]?.name || fileName,
       files: files.length > 0 ? files : undefined,
       presupuestos: presupuestosValidos.length > 0 ? presupuestosValidos : undefined,
-      is_selected: editingIndex !== null ? !!lista[editingIndex].is_selected : lista.length === 0, // si es la primera, queda seleccionada
+      is_selected: elegirEsta,
       notes: notes.trim() || null,
       created_at: editingIndex !== null ? lista[editingIndex].created_at : new Date().toISOString(),
     };
@@ -406,13 +451,39 @@ export function CotizacionesModal({
       nuevaLista.push(nuevaCot);
     }
 
+    let ganadoraParaAplicar: CotizacionAlternativa | null = null;
+    if (elegirEsta) {
+      nuevaLista = nuevaLista.map((c) => ({
+        ...c,
+        is_selected: c.id === nuevaCot.id,
+      }));
+      ganadoraParaAplicar = nuevaCot;
+    } else if (!nuevaLista.some((c) => c.is_selected) && nuevaLista.length > 0) {
+      let bestIdx = 0;
+      let bestUsd = Infinity;
+      nuevaLista.forEach((c, idx) => {
+        const u = Number(c.price_usd_equiv || c.price) || Infinity;
+        if (u > 0 && u < bestUsd) {
+          bestUsd = u;
+          bestIdx = idx;
+        }
+      });
+      nuevaLista = nuevaLista.map((c, idx) => ({ ...c, is_selected: idx === bestIdx }));
+      ganadoraParaAplicar = nuevaLista[bestIdx];
+    }
+
     setSaving(true);
     try {
-      const ganadora = nuevaLista.find((c) => c.is_selected) || nuevaLista[0] || null;
-      await onSaveCotizaciones(nuevaLista, ganadora);
+      await onSaveCotizaciones(nuevaLista, ganadoraParaAplicar);
       setLista(nuevaLista);
       resetForm();
-      toast.success(editingIndex !== null ? 'Cotización actualizada.' : 'Cotización agregada exitosamente.');
+      toast.success(
+        elegirEsta
+          ? editingIndex !== null
+            ? 'Cotización ganadora actualizada.'
+            : 'Cotización agregada y elegida como ganadora.'
+          : 'Cotización competidora agregada al cuadro comparativo.'
+      );
     } catch (err: any) {
       toast.error(err?.message || 'No se pudo guardar la cotización.');
     } finally {
@@ -560,20 +631,56 @@ export function CotizacionesModal({
           </View>
 
           <ScrollView style={{ padding: spacing.md }} showsVerticalScrollIndicator={false}>
-            {/* Banner Informativo Multi-moneda */}
+            {/* Banner Informativo Multi-moneda + Estado de Comparativa (2+ cotizaciones) */}
             <View
               style={{
                 backgroundColor: colors.surfaceAlt,
                 borderRadius: radius.md,
                 padding: spacing.sm,
                 borderWidth: 1,
-                borderColor: colors.border,
+                borderColor: resumenComparativa.cumpleMinimoDos ? '#16A34A66' : lista.length === 1 ? '#D9770666' : colors.border,
                 marginBottom: spacing.md,
+                gap: 6,
               }}
             >
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <View
+                  style={{
+                    backgroundColor: resumenComparativa.cumpleMinimoDos
+                      ? (isDark ? '#143026' : '#DCFCE7')
+                      : (isDark ? '#3B260B' : '#FEF3C7'),
+                    borderWidth: 1,
+                    borderColor: resumenComparativa.cumpleMinimoDos ? '#16A34A' : '#D97706',
+                    paddingHorizontal: 9,
+                    paddingVertical: 3,
+                    borderRadius: radius.pill,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '900',
+                      color: resumenComparativa.cumpleMinimoDos
+                        ? (isDark ? '#86EFAC' : '#166534')
+                        : (isDark ? '#FCD34D' : '#92400E'),
+                    }}
+                  >
+                    {resumenComparativa.etiquetaBadge}
+                  </Text>
+                </View>
+                {resumenComparativa.cumpleMinimoDos && resumenComparativa.ahorroVsMasCaraUsd > 0 ? (
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#16A34A' }}>
+                    💰 Ahorro frente a la más alta: ${resumenComparativa.ahorroVsMasCaraUsd.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
+                  </Text>
+                ) : lista.length === 1 ? (
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: isDark ? '#FCD34D' : '#B45309' }}>
+                    Agrega al menos 1 oferta adicional para respaldar la compra (no bloquea).
+                  </Text>
+                ) : null}
+              </View>
               <Text style={{ fontSize: 11.5, color: colors.text, lineHeight: 16 }}>
                 💡 <Text style={{ fontWeight: '800' }}>Comparador Multi-Moneda:</Text> Puedes cotizar en{' '}
-                <Text style={{ fontWeight: '700' }}>USD ($), Bolívares (Bs.), Euros (€), Pesos (COP)</Text> o cualquier otra divisa. El sistema calcula automáticamente el valor normalizado en USD para que compares las ofertas de manera justa.
+                <Text style={{ fontWeight: '700' }}>USD ($), Bolívares (Bs.), Euros (€), Pesos (COP)</Text> o cualquier otra divisa. Todas las ofertas quedan visibles en el expediente y quien aprueba puede elegir cualquiera con un toque.
               </Text>
             </View>
 
@@ -639,22 +746,26 @@ export function CotizacionesModal({
                 </View>
               ) : (
                 lista.map((c, idx) => {
-                  const isSelected = !!c.is_selected;
+                  const ofertaComp = resumenComparativa.ofertas.find((o) => o.cotizacion.id === c.id);
+                  const isSelected = ofertaComp ? ofertaComp.esSeleccionada : !!c.is_selected;
+                  const esMasFavorable = !!ofertaComp?.esMasFavorable && lista.length >= 2;
+                  const difFav = ofertaComp?.diferenciaVsFavorableUsd || 0;
+                  const difFavPct = ofertaComp?.diferenciaVsFavorablePct || 0;
                   return (
                     <View
                       key={c.id || idx}
                       style={{
                         backgroundColor: isSelected ? (isDark ? '#143026' : '#F0FDF4') : colors.surface,
                         borderWidth: isSelected ? 2 : 1,
-                        borderColor: isSelected ? '#16A34A' : colors.border,
+                        borderColor: isSelected ? '#16A34A' : esMasFavorable ? '#0284C7' : colors.border,
                         borderRadius: radius.md,
                         padding: spacing.sm + 2,
                         marginBottom: spacing.sm,
                       }}
                     >
-                      {/* Fila superior: Proveedor y Badge de Ganadora */}
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6, marginBottom: 4 }}>
-                        <View style={{ flex: 1 }}>
+                      {/* Fila superior: Proveedor y Badges de Ganadora / Más Favorable */}
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6, marginBottom: 4, flexWrap: 'wrap' }}>
+                        <View style={{ flex: 1, minWidth: 180 }}>
                           <Text style={{ fontSize: 14, fontWeight: '900', color: colors.text }} numberOfLines={1}>
                             🏭 {c.supplier_name}
                           </Text>
@@ -663,20 +774,51 @@ export function CotizacionesModal({
                             {c.payment_terms ? ` · Pago: ${c.payment_terms}` : ''}
                           </Text>
                         </View>
-                        {isSelected ? (
-                          <View
-                            style={{
-                              backgroundColor: '#16A34A',
-                              paddingHorizontal: 8,
-                              paddingVertical: 3,
-                              borderRadius: radius.pill,
-                            }}
-                          >
-                            <Text style={{ color: '#fff', fontSize: 10.5, fontWeight: '900' }}>
-                              ⭐ SELECCIONADA
-                            </Text>
-                          </View>
-                        ) : null}
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+                          {esMasFavorable ? (
+                            <View
+                              style={{
+                                backgroundColor: '#0284C7',
+                                paddingHorizontal: 8,
+                                paddingVertical: 3,
+                                borderRadius: radius.pill,
+                              }}
+                            >
+                              <Text style={{ color: '#fff', fontSize: 10, fontWeight: '900' }}>
+                                🏷️ MÁS FAVORABLE
+                              </Text>
+                            </View>
+                          ) : difFav > 0.005 && lista.length >= 2 ? (
+                            <View
+                              style={{
+                                backgroundColor: colors.surfaceAlt,
+                                borderWidth: 1,
+                                borderColor: colors.border,
+                                paddingHorizontal: 7,
+                                paddingVertical: 2.5,
+                                borderRadius: radius.pill,
+                              }}
+                            >
+                              <Text style={{ color: colors.muted, fontSize: 10, fontWeight: '800' }}>
+                                +${difFav.toFixed(2)} ({difFavPct > 0 ? `+${difFavPct.toFixed(1)}%` : ''})
+                              </Text>
+                            </View>
+                          ) : null}
+                          {isSelected ? (
+                            <View
+                              style={{
+                                backgroundColor: '#16A34A',
+                                paddingHorizontal: 8,
+                                paddingVertical: 3,
+                                borderRadius: radius.pill,
+                              }}
+                            >
+                              <Text style={{ color: '#fff', fontSize: 10.5, fontWeight: '900' }}>
+                                ⭐ ELEGIDA
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
                       </View>
 
                       {/* Montos: Monto en moneda original + Equivalente USD */}
@@ -1486,6 +1628,50 @@ export function CotizacionesModal({
                     </View>
                   ) : null}
                 </View>
+
+                {/* Selector explícito: Ganadora vs. Competidora de respaldo */}
+                {lista.length > 0 && !(editingIndex !== null && lista.length === 1) ? (
+                  <TouchableOpacity
+                    onPress={() => {
+                      setUsarComoGanadoraManual(true);
+                      setUsarComoGanadora((v) => !v);
+                    }}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 8,
+                      padding: spacing.sm,
+                      borderRadius: radius.md,
+                      borderWidth: 1,
+                      borderColor: usarComoGanadora ? '#16A34A' : colors.border,
+                      backgroundColor: usarComoGanadora ? (isDark ? '#143026' : '#F0FDF4') : colors.surfaceAlt,
+                      marginBottom: spacing.md,
+                    }}
+                  >
+                    <Text style={{ fontSize: 16 }}>{usarComoGanadora ? '☑️' : '⬜'}</Text>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: colors.text }}>
+                        {usarComoGanadora
+                          ? '⭐ Elegir esta cotización como la ganadora (aplicar proveedor y precio a la compra)'
+                          : '🏁 Guardar como cotización competidora (mantener el precio y proveedor actual)'}
+                      </Text>
+                      {liveUsdEquiv > 0 && minUsdOtras > 0 ? (
+                        <Text
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: '700',
+                            color: liveUsdEquiv < minUsdOtras - 0.005 ? '#16A34A' : colors.muted,
+                            marginTop: 2,
+                          }}
+                        >
+                          {liveUsdEquiv < minUsdOtras - 0.005
+                            ? `🏷️ Esta oferta (≈ $${liveUsdEquiv.toFixed(2)}) es más favorable que la menor actual ($${minUsdOtras.toFixed(2)}).`
+                            : `Comparación: esta oferta es ≈ $${liveUsdEquiv.toFixed(2)} frente a $${minUsdOtras.toFixed(2)} de la más económica registrada.`}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </TouchableOpacity>
+                ) : null}
 
                 {/* Botón Guardar Cotización */}
                 <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.sm }}>
