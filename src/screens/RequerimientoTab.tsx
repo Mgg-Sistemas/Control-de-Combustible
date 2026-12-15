@@ -554,7 +554,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
   const companiesById = useMemo(() => new Map((companies || []).map((c) => [c.id, c])), [companies]);
   const companyName = (id: string | null) => (id ? companiesById.get(id)?.name ?? null : null);
   // Proveedores del catálogo (para asignar al requerimiento — opcional).
-  const { data: suppliers } = useTable<Supplier>('suppliers', { orderBy: 'name' });
+  const { data: suppliers, refetch: refetchSuppliers } = useTable<Supplier>('suppliers', { orderBy: 'name' });
   const suppliersById = useMemo(() => new Map((suppliers || []).map((s) => [s.id, s])), [suppliers]);
   // Cuentas por pagar sincronizadas (misma llave de caché que Por Pagar / Solicitudes / Servicios)
   const { data: cuentasData, refetch: refetchCuentas } = useTable<Cuenta>('cuentas', {
@@ -1017,6 +1017,8 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
   const [planForm, setPlanForm] = useState<PlanPago | null>(null);
   const [planFormAntes, setPlanFormAntes] = useState('null');
   const [planFormOpen, setPlanFormOpen] = useState(false);
+  const [draftCotizacionesReq, setDraftCotizacionesReq] = useState<CotizacionAlternativa[]>([]);
+  const [draftCotModalReqOpen, setDraftCotModalReqOpen] = useState(false);
   const [observaciones, setObservaciones] = useState('');
   const [personas, setPersonas] = useState<PersonaNomina[]>([]);
   const [contactosLista, setContactosLista] = useState<{ id: string; name: string }[]>([]);
@@ -2452,6 +2454,131 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     setDestino(null); setReqMachineryId(null); setReqVehicleId(null); setReqPickEquipoOpen(false); setReqBusqEquipo('');
     setArea(''); setAreaLibre(false); setCondicionesPago(''); setObservaciones('');
     setPlanForm(null); setPlanFormAntes('null');
+    setDraftCotizacionesReq([]); setDraftCotModalReqOpen(false);
+  };
+
+  const draftRequirementItems = useMemo<RequirementLine[]>(() => {
+    return rows
+      .filter((x) => x.name.trim())
+      .map((x) => {
+        const qNum = Math.max(0.0001, parseNum(x.qty) || 1);
+        const modo = x.modo_precio || 'unidad';
+        const rawTotalUsd = parseNum(x.total_usd || '0');
+        const rawUnitUsd = parseNum(x.price);
+        const pUsd =
+          modo === 'total' && rawTotalUsd > 0
+            ? Math.round((rawTotalUsd / qNum) * 10000) / 10000
+            : rawUnitUsd;
+        const totUsd =
+          modo === 'total' && rawTotalUsd > 0
+            ? rawTotalUsd
+            : Math.round(pUsd * qNum * 100) / 100;
+        const supObj = x.supplier_id
+          ? suppliers.find((s) => s.id === x.supplier_id)
+          : supplierId
+          ? suppliers.find((s) => s.id === supplierId)
+          : null;
+        return {
+          product_id: x.product_id,
+          name: x.name.trim().toUpperCase(),
+          unit: x.unit.trim().toUpperCase() || null,
+          qty: parseNum(x.qty) || 1,
+          modo_precio: modo,
+          est_price: pUsd,
+          price_usd: pUsd,
+          total_usd: totUsd,
+          currency: 'USD',
+          exento: Boolean(x.exento),
+          supplier_id: x.supplier_id || supplierId || null,
+          supplier_name: x.supplier_name || supObj?.name || null,
+        };
+      });
+  }, [rows, supplierId, suppliers]);
+
+  const draftCotizacionesReqEfectivas = useMemo<CotizacionAlternativa[]>(() => {
+    return resolverCotizacionesCompra({
+      req: {
+        supplier_id: supplierId,
+        items: draftRequirementItems,
+        cotizaciones: draftCotizacionesReq,
+      },
+      suppliers,
+      rateBcv: rate || 0,
+    });
+  }, [supplierId, draftRequirementItems, draftCotizacionesReq, suppliers, rate]);
+
+  const aplicarCotizacionesEnDraftReq = async (
+    nuevas: CotizacionAlternativa[],
+    ganadora?: CotizacionAlternativa | null
+  ) => {
+    const limpias: CotizacionAlternativa[] = (nuevas || []).map((x) => {
+      const { es_base_actual: _b, ...rest } = x;
+      return rest;
+    });
+    setDraftCotizacionesReq(limpias);
+
+    if (ganadora) {
+      let supIdFinal =
+        ganadora.supplier_id ||
+        suppliers.find((s) => norm(s.name) === norm(ganadora.supplier_name))?.id ||
+        null;
+      const nombreLimpio = String(ganadora.supplier_name || '').trim();
+      if (!supIdFinal && nombreLimpio) {
+        try {
+          const { data: nuevoSup, error: errSup } = await supabase
+            .from('suppliers')
+            .insert({ name: nombreLimpio.toUpperCase() })
+            .select('id')
+            .maybeSingle();
+          if (!errSup && nuevoSup?.id) {
+            supIdFinal = String(nuevoSup.id);
+            invalidateTableCache('suppliers');
+            refetchSuppliers();
+          }
+        } catch {
+          // Silencioso
+        }
+      }
+      if (supIdFinal) setSupplierId(supIdFinal);
+      if (!condicionesPago.trim() && ganadora.payment_terms) {
+        setCondicionesPago(ganadora.payment_terms);
+      }
+
+      if (draftRequirementItems.length > 0) {
+        const resGan = aplicarCotizacionGanadoraARequerimiento({
+          itemsActuales: draftRequirementItems,
+          ivaAlicuota: createAlicuotaNum,
+          ganadora: { ...ganadora, supplier_id: supIdFinal || ganadora.supplier_id },
+          todasLasCotizaciones: limpias,
+          suppliers,
+          rateBcv: rate || 0,
+        });
+        setDraftCotizacionesReq(resGan.cotizacionesActualizadas);
+        let validIdx = 0;
+        setRows((prev) =>
+          prev.map((row) => {
+            if (!row.name.trim()) return row;
+            const updItem = resGan.itemsActualizados[validIdx++];
+            if (!updItem) return row;
+            const uUsd = Number(updItem.price_usd ?? updItem.est_price) || 0;
+            const tUsd = Number(updItem.total_usd) || Math.round(uUsd * (parseNum(row.qty) || 1) * 100) / 100;
+            const uBs = Number(updItem.price_bs) || (rate && rate > 0 ? Math.round(uUsd * rate * 100) / 100 : 0);
+            const tBs = Number(updItem.total_bs) || (rate && rate > 0 ? Math.round(tUsd * rate * 100) / 100 : 0);
+            return {
+              ...row,
+              modo_precio: updItem.modo_precio || row.modo_precio || 'unidad',
+              price: fmtClean(uUsd),
+              total_usd: fmtClean(tUsd),
+              price_bs: fmtClean(uBs),
+              total_bs: fmtClean(tBs),
+              usd_manual: uUsd > 0,
+              supplier_id: supIdFinal || updItem.supplier_id || row.supplier_id,
+              supplier_name: updItem.supplier_name || nombreLimpio || row.supplier_name,
+            };
+          })
+        );
+      }
+    }
   };
 
   // 💳 Modal de edición rápida de datos financieros del proveedor
@@ -3471,6 +3598,10 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     } : null) ?? obsCompuesta;
     obsCompuesta = inyectarResponsableCompras(obsCompuesta, respComprasEfectivo) ?? obsCompuesta;
 
+    if (draftCotizacionesReq.length > 0) {
+      obsCompuesta = empaquetarCotizacionesEnTexto(obsCompuesta, draftCotizacionesReq);
+    }
+
     const ahoraEdit = nowISO();
     let eventoItemsHist: any = null;
     let eventoCabHist: any = null;
@@ -3487,7 +3618,9 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       const apPrev = extraerAprobacionCxp(reqAnterior.observaciones);
       if (apPrev) obsCompuesta = inyectarAprobacionCxpEnNota(obsCompuesta, apPrev) ?? obsCompuesta;
       const cotPrev =
-        Array.isArray(reqAnterior.cotizaciones) && reqAnterior.cotizaciones.length > 0
+        draftCotizacionesReq.length > 0
+          ? draftCotizacionesReq
+          : Array.isArray(reqAnterior.cotizaciones) && reqAnterior.cotizaciones.length > 0
           ? reqAnterior.cotizaciones
           : extraerCotizacionesDeTexto(reqAnterior.observaciones);
       if (cotPrev.length > 0) obsCompuesta = empaquetarCotizacionesEnTexto(obsCompuesta, cotPrev);
@@ -3627,6 +3760,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
         title: tituloEfectivo, note: note.trim() || null, company_id: companyId, supplier_id: supplierIdEfectivo,
         empresa_pagadora_id: empresaPagadoraId, empresa_pagadora_nombre: empresaPagadoraNombre,
         iva_alicuota: alicNum,
+        ...(draftCotizacionesReq.length > 0 ? { cotizaciones: draftCotizacionesReq } : {}),
         items: itemsFinales, ...adj
       };
       // 👤 Solicitante, autorizado, destino, área y observaciones (20-oct-2026).
@@ -3640,6 +3774,11 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       let nuevosGuardados = true;
       let { data: upReqRows, error } = await supabase.from('inventory_requirements').update({ ...conResp, ...nuevos, ...equipoReqPatch }).eq('id', editId).select('id');
       if (error && /(machinery_id|vehicle_id)/i.test(error.message)) {
+        ({ data: upReqRows, error } = await supabase.from('inventory_requirements').update({ ...conResp, ...nuevos }).eq('id', editId).select('id'));
+      }
+      if (error && /cotizaciones/i.test(error.message)) {
+        delete (conResp as any).cotizaciones;
+        delete (base as any).cotizaciones;
         ({ data: upReqRows, error } = await supabase.from('inventory_requirements').update({ ...conResp, ...nuevos }).eq('id', editId).select('id'));
       }
       // Si el SQL de iva_alicuota aún no se corrió, reintenta sin ella
@@ -3703,6 +3842,9 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
               totalFacturaUsd: montoEditConIva > 0 ? montoEditConIva : createTotalUsd,
             } : null);
             nuevaNotaCxp = inyectarEmpresaEnNota(nuevaNotaCxp, empCxpId, empCxpNombre);
+            if (draftCotizacionesReq.length > 0) {
+              nuevaNotaCxp = empaquetarCotizacionesEnTexto(nuevaNotaCxp, draftCotizacionesReq);
+            }
             nuevaNotaCxp = preservarHistorialYEnvioEnTexto(obsCompuesta, nuevaNotaCxp);
             if (eventoItemsHist) {
               nuevaNotaCxp = anexarEventoHistorial(nuevaNotaCxp, { ...eventoItemsHist, cuentaId: cxp.id });
@@ -3792,6 +3934,8 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       vehicle_id: destino === 'vehiculo' ? reqVehicleId : null,
     };
     let ivaCampos: Record<string, any> = { iva_alicuota: alicNum };
+    let cotCampos: Record<string, any> =
+      draftCotizacionesReq.length > 0 ? { cotizaciones: draftCotizacionesReq } : {};
     let insertedId: string | null = null;
     for (let intento = 0; intento < 6 && !saved; intento++) {
       const { data: codeRows, error: readErr } = await supabase.from('inventory_requirements').select('code');
@@ -3805,9 +3949,10 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       // leemos el código REAL que quedó para mostrarlo.
       const { data: inserted, error } = await supabase.from('inventory_requirements').insert({
         code, title: title.trim() || null, note: note.trim() || null, company_id: companyId, supplier_id: supplierIdEfectivo, status: 'pendiente', items,
-        requested_by: uid, requested_by_name: reqName, ...adj, ...respCampos, ...nuevosCampos, ...empresaCampos, ...ivaCampos, ...equipoCampos,
+        requested_by: uid, requested_by_name: reqName, ...adj, ...respCampos, ...nuevosCampos, ...empresaCampos, ...ivaCampos, ...equipoCampos, ...cotCampos,
       }).select('id, code').single();
       if (!error) { if ((inserted as any)?.code) code = (inserted as any).code; insertedId = (inserted as any)?.id ?? null; saved = true; break; }
+      if (Object.keys(cotCampos).length && /cotizaciones/i.test(error.message)) { cotCampos = {}; intento--; continue; }
       if (Object.keys(equipoCampos).length && /(machinery_id|vehicle_id)/i.test(error.message)) { equipoCampos = {}; intento--; continue; }
       // Falta la columna de iva_alicuota: se reintenta sin ella
       if (Object.keys(ivaCampos).length && /iva_alicuota/i.test(error.message)) { ivaCampos = {}; intento--; continue; }
@@ -3894,6 +4039,12 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
         : { activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) },
     );
     setFormatos(extraerFormatosAdjuntos(r));
+    const cotsExistEdit =
+      Array.isArray(r.cotizaciones) && r.cotizaciones.length > 0
+        ? r.cotizaciones
+        : extraerCotizacionesDeTexto(r.observaciones);
+    setDraftCotizacionesReq(cotsExistEdit);
+    setDraftCotModalReqOpen(false);
     // 26-nov-2026: si algún renglón no trae precio en $, buscamos la tasa BCV que
     // estaba guardada el día de creación (hora Caracas) para mostrar el histórico.
     let tasaCreacion: number | null = null;
@@ -7736,7 +7887,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                               <Text style={{ fontSize: 10, color: colors.muted, marginBottom: 3, fontWeight: '700' }}>
                                 💳 Condición / Método de Pago:
                               </Text>
-                              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 4 }}>
+                              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
                                 {METODOS_PAGO_COTIZACION.map((m) => {
                                   const active = (cot.metodo_pago || 'efectivo_usd') === m.key;
                                   return (
@@ -7762,7 +7913,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                     </TouchableOpacity>
                                   );
                                 })}
-                              </ScrollView>
+                              </View>
                             </View>
 
                             {/* 🎯 Selector: Precio por Unidad vs Precio Total en este presupuesto */}
@@ -8117,6 +8268,31 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                 })()}
               </Card>
             ) : <EmptyState title="Sin productos" subtitle="Agrega productos del inventario o nuevos." />}
+
+            {/* ⚖️ Cotizaciones Comparativas del Requerimiento (1 o varias ofertas desde la creación/edición) */}
+            <Card>
+              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 14, marginBottom: 2 }}>
+                ⚖️ Cotizaciones Comparativas (1 o varias ofertas)
+              </Text>
+              <Text style={{ color: colors.muted, fontSize: 11.5, marginBottom: 4 }}>
+                Registra aquí 2 o más cotizaciones de distintos proveedores (en USD, Bs., EUR, COP…) con sus PDFs o fotos. La oferta elegida actualiza el proveedor y los precios de los ítems automáticamente.
+              </Text>
+              <ComparativaCotizacionesBox
+                cotizaciones={draftCotizacionesReqEfectivas}
+                rateBcv={rate || 0}
+                canManage
+                canSelectWinner
+                onOpenModal={() => setDraftCotModalReqOpen(true)}
+                onSelectWinner={async (ganadora, todas) => {
+                  await aplicarCotizacionesEnDraftReq(todas, ganadora);
+                  toast.success(`Oferta de "${ganadora.supplier_name}" aplicada al requerimiento.`);
+                }}
+                onOpenFile={(url, label) => {
+                  const esPdf = /\.pdf($|\?|#)/i.test(url);
+                  abrirVisorFactura(url, esPdf ? 'pdf' : 'image', label || 'Cotización adjunta');
+                }}
+              />
+            </Card>
 
             {/* Adjuntar FORMATOS (imágenes o PDFs múltiples): cotizaciones, fotos del repuesto, planillas… */}
             <Card>
@@ -9741,6 +9917,20 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
         canEdit={cotizacionesTarget ? puedeGestionarCotizacionesReq(cotizacionesTarget) : false}
         onSaveCotizaciones={guardarCotizacionesReq}
       />
+      {draftCotModalReqOpen ? (
+        <CotizacionesModal
+          visible
+          onClose={() => setDraftCotModalReqOpen(false)}
+          title={editId ? 'Cotizaciones Comparativas del Requerimiento' : 'Cotizaciones Comparativas (Nuevo Requerimiento)'}
+          requirementCode={editId ? ((allReqs || []).find((x) => x.id === editId)?.code ?? null) : null}
+          requirementItems={draftRequirementItems}
+          cotizaciones={draftCotizacionesReqEfectivas}
+          suppliers={suppliers}
+          rateBcv={rate || 0}
+          canEdit
+          onSaveCotizaciones={aplicarCotizacionesEnDraftReq}
+        />
+      ) : null}
 
       {/* ✏️ Editar factura / comprobante ya subidos (al final: en web gana el último montado) */}
       {soporteEdit ? (

@@ -341,7 +341,13 @@ test('8. Alcance estricto (solo Requerimiento y Por Pagar) y usabilidad PC/Telé
   assert.ok(cuentasSrc.includes('if (c.servicio_id) return true;'));
   assert.ok(cuentasSrc.includes('if (c.revisionContadoInfo || extraerContadoMeta(c.nota)) return false;'));
   assert.ok(cuentasSrc.includes('<ComparativaCotizacionesBox'));
+  assert.ok(cuentasSrc.includes('draftCotizacionesCxp'));
+  assert.ok(cuentasSrc.includes('aplicarCotizacionesEnDraftCxp'));
+  assert.ok(cuentasSrc.includes('asegurarSupplierIdPorNombre'));
+  assert.ok(!cuentasSrc.includes('patchCta.supplier_id = null;'));
   assert.ok(reqSrc.includes('<ComparativaCotizacionesBox'));
+  assert.ok(reqSrc.includes('draftCotizacionesReq'));
+  assert.ok(reqSrc.includes('aplicarCotizacionesEnDraftReq'));
   assert.ok(!/horizontal\s*=\s*\{?\s*true|ScrollView[^>]+horizontal/i.test(boxSrc));
 });
 

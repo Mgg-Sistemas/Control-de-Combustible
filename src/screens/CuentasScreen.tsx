@@ -32,6 +32,7 @@ import {
   aplicarCotizacionGanadoraARequerimiento,
   calcularEquivalenteUsd,
   empaquetarCotizacionesEnTexto,
+  extraerCotizacionesDeTexto,
   formatearMoneda,
   resolverCotizacionesCompra,
 } from '../lib/cotizaciones';
@@ -1387,6 +1388,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const [condicionesPago, setCondicionesPago] = useState('');
   const [draftPlanPago, setDraftPlanPago] = useState<PlanPago | null>(null);
   const [draftPlanModalOpen, setDraftPlanModalOpen] = useState(false);
+  const [draftCotizacionesCxp, setDraftCotizacionesCxp] = useState<CotizacionAlternativa[]>([]);
+  const [draftCotizacionesModalOpen, setDraftCotizacionesModalOpen] = useState(false);
   const [nota, setNota] = useState('');
   const [prioridad, setPrioridad] = useState<Prioridad | null>(null);   // grado de prioridad (opcional)
   const [orderId, setOrderId] = useState<string | null>(null);          // orden de compra atada (opcional)
@@ -1906,6 +1909,42 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   // ── ⚖️ Comparativa de Cotizaciones en Por Pagar (sincronizada con Requerimiento) ──
   const [cotizacionesCuentaCxp, setCotizacionesCuentaCxp] = useState<CuentaCalc | null>(null);
 
+  const asegurarSupplierIdPorNombre = async (
+    nombreRaw: string | null | undefined,
+    idExistente?: string | null
+  ): Promise<string | null> => {
+    if (idExistente && suppliers.some((s) => s.id === idExistente)) return idExistente;
+    const limpio = String(nombreRaw ?? '').trim();
+    if (!limpio) return idExistente || null;
+    const matchLocal = suppliers.find((s) => norm(s.name) === norm(limpio));
+    if (matchLocal) return matchLocal.id;
+    try {
+      const { data: nuevoSup, error: errSup } = await supabase
+        .from('suppliers')
+        .insert({ name: limpio.toUpperCase() })
+        .select('id')
+        .maybeSingle();
+      if (!errSup && nuevoSup?.id) {
+        invalidateTableCache('suppliers');
+        refetchSuppliers();
+        return String(nuevoSup.id);
+      }
+      const { data: buscado } = await supabase
+        .from('suppliers')
+        .select('id, name')
+        .ilike('name', limpio)
+        .limit(1);
+      if (buscado && buscado[0]?.id) {
+        invalidateTableCache('suppliers');
+        refetchSuppliers();
+        return String(buscado[0].id);
+      }
+    } catch {
+      // Silencioso si no tiene permiso de alta en catálogo de proveedores
+    }
+    return idExistente || null;
+  };
+
   const codigosServicioSet = useMemo(() => {
     const s = new Set<string>();
     for (const srv of servicios || []) {
@@ -2131,10 +2170,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           is_selected: x.id === ganadora.id,
         }));
         supplierNameGanador = String(ganadora.supplier_name || '').trim() || ctaObj.contraparte;
-        supplierIdGanador =
-          ganadora.supplier_id ||
-          suppliers.find((s) => norm(s.name) === norm(supplierNameGanador || ''))?.id ||
-          null;
+        supplierIdGanador = await asegurarSupplierIdPorNombre(supplierNameGanador, ganadora.supplier_id);
         const usdBase =
           ganadora.currency && ganadora.currency !== 'USD'
             ? calcularEquivalenteUsd(ganadora.price, ganadora.currency, tasaBcv || 0, ganadora.exchange_rate)
@@ -2168,12 +2204,10 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       };
       if (ganadora && ctaObj.situacion !== 'pagada') {
         if (totalConIvaGanador > 0) patchCta.monto = totalConIvaGanador;
+        // En por_pagar la BD exige supplier_id IS NOT NULL (cuentas_contraparte_segun_tipo)
         if (supplierIdGanador) {
           patchCta.supplier_id = supplierIdGanador;
           patchCta.contraparte = null;
-        } else if (supplierNameGanador) {
-          patchCta.supplier_id = null;
-          patchCta.contraparte = supplierNameGanador;
         }
       }
       const { error: errCta } = await supabase.from('cuentas').update(patchCta).eq('id', ctaObj.id);
@@ -2375,6 +2409,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     setFormMontoBruto('');
     setDraftPlanPago(null);
     setDraftPlanModalOpen(false);
+    setDraftCotizacionesCxp([]);
+    setDraftCotizacionesModalOpen(false);
     setFormContadoYaPagada(false);
     setOpen(true);
   };
@@ -2455,8 +2491,91 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     }
     setDraftPlanPago(normalizarPlan((c as any).plan_pago ?? null));
     setDraftPlanModalOpen(false);
+    if (c.tipo === 'por_pagar') {
+      const reqVincCot = resolverRequerimientoVinculadoACuenta(c, requirements, orders);
+      const deNota = extraerCotizacionesDeTexto(c.nota);
+      const deReq =
+        reqVincCot && Array.isArray(reqVincCot.cotizaciones) && reqVincCot.cotizaciones.length > 0
+          ? reqVincCot.cotizaciones
+          : extraerCotizacionesDeTexto(reqVincCot?.observaciones);
+      setDraftCotizacionesCxp(deNota.length >= deReq.length && deNota.length > 0 ? deNota : deReq);
+    } else {
+      setDraftCotizacionesCxp([]);
+    }
+    setDraftCotizacionesModalOpen(false);
     setFormContadoYaPagada(false);
     setOpen(true);
+  };
+
+  const cotizacionesDraftEfectivas = useMemo<CotizacionAlternativa[]>(() => {
+    if (tipo !== 'por_pagar') return [];
+    const alicNum = aplicaIvaForm ? Number(alicuotaIvaForm) || 0 : 0;
+    const totNum = parseNum(monto);
+    const baseManual = parseNum(montoBaseForm);
+    const baseSinIva =
+      baseManual > 0
+        ? baseManual
+        : alicNum > 0 && totNum > 0
+        ? Math.round((totNum / (1 + alicNum / 100)) * 100) / 100
+        : totNum;
+    return resolverCotizacionesCompra({
+      req: atadaReq ? reqAtado : null,
+      cuentaNota:
+        draftCotizacionesCxp.length > 0
+          ? empaquetarCotizacionesEnTexto('', draftCotizacionesCxp)
+          : null,
+      cuentaMontoUsd: baseSinIva,
+      cuentaSupplierId: contraparteId,
+      suppliers,
+      rateBcv: tasaBcv || 0,
+    });
+  }, [
+    tipo,
+    aplicaIvaForm,
+    alicuotaIvaForm,
+    monto,
+    montoBaseForm,
+    atadaReq,
+    reqAtado,
+    draftCotizacionesCxp,
+    contraparteId,
+    suppliers,
+    tasaBcv,
+  ]);
+
+  const aplicarCotizacionesEnDraftCxp = async (
+    nuevas: CotizacionAlternativa[],
+    ganadora?: CotizacionAlternativa | null
+  ) => {
+    const limpias: CotizacionAlternativa[] = (nuevas || []).map((x) => {
+      const { es_base_actual: _b, ...rest } = x;
+      return rest;
+    });
+    setDraftCotizacionesCxp(limpias);
+
+    if (ganadora && !proveedorBloqueado) {
+      const supId = await asegurarSupplierIdPorNombre(ganadora.supplier_name, ganadora.supplier_id);
+      if (supId) setContraparteId(supId);
+      if (!atadaReq) {
+        const alicNum = aplicaIvaForm ? Number(alicuotaIvaForm) || 0 : 0;
+        const usdBase =
+          ganadora.currency && ganadora.currency !== 'USD'
+            ? calcularEquivalenteUsd(ganadora.price, ganadora.currency, tasaBcv || 0, ganadora.exchange_rate)
+            : Number(ganadora.price_usd_equiv || ganadora.price) || 0;
+        if (usdBase > 0) {
+          const baseRed = Math.round(usdBase * 100) / 100;
+          const totConIva =
+            alicNum > 0
+              ? Math.round(baseRed * (1 + alicNum / 100) * 100) / 100
+              : baseRed;
+          setMontoBaseForm(String(baseRed));
+          setMonto(String(totConIva));
+        }
+      }
+      if (!condicionesPago.trim() && ganadora.payment_terms) {
+        setCondicionesPago(ganadora.payment_terms);
+      }
+    }
   };
 
   // Sube uno o varios ARCHIVOS DE PRESUPUESTO / COTIZACIÓN (imágenes o PDFs)
@@ -2649,8 +2768,11 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       }) || '';
     }
 
-    // Empaquetar presupuestos en observaciones/nota
+    // Empaquetar presupuestos y cotizaciones comparativas en observaciones/nota
     notaFinal = empaquetarFormatosEnObservaciones(notaFinal, presupuestos);
+    if (tipo === 'por_pagar' && !formContadoYaPagada && draftCotizacionesCxp.length > 0) {
+      notaFinal = empaquetarCotizacionesEnTexto(notaFinal, draftCotizacionesCxp);
+    }
 
     if (edit?.nota) {
       notaFinal = preservarHistorialYEnvioEnTexto(edit.nota, notaFinal) || '';
@@ -2836,6 +2958,9 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           .eq('id', reqIdTarget)
           .maybeSingle();
         let obsReqNueva = rRow?.observaciones ?? reqVincEdit?.observaciones ?? null;
+        if (tipo === 'por_pagar' && !formContadoYaPagada && draftCotizacionesCxp.length > 0) {
+          obsReqNueva = empaquetarCotizacionesEnTexto(obsReqNueva, draftCotizacionesCxp);
+        }
         if (eventoEdicionCta) {
           obsReqNueva = anexarEventoHistorial(obsReqNueva, eventoEdicionCta);
         }
@@ -8296,6 +8421,28 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
               )}
             </Card>
 
+            {tipo === 'por_pagar' && !formContadoYaPagada ? (
+              <Card>
+                <Text style={{ color: colors.brandText, fontSize: 13, fontWeight: '800', marginBottom: 2 }}>
+                  ⚖️ Cotizaciones Comparativas (1 o varias ofertas)
+                </Text>
+                <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>
+                  Puedes cargar aquí mismo 2 o más cotizaciones con proveedor, precio, moneda (USD, Bs., EUR, COP…) y sus PDFs/fotos. Al elegir una como ganadora se rellenan automáticamente el proveedor y el monto de esta cuenta.
+                </Text>
+                <ComparativaCotizacionesBox
+                  cotizaciones={cotizacionesDraftEfectivas}
+                  rateBcv={tasaBcv || 0}
+                  canManage={!proveedorBloqueado}
+                  canSelectWinner={!proveedorBloqueado && !atadaReq}
+                  onOpenModal={() => setDraftCotizacionesModalOpen(true)}
+                  onSelectWinner={async (ganadora, todas) => {
+                    await aplicarCotizacionesEnDraftCxp(todas, ganadora);
+                    toast.success(`Oferta de "${ganadora.supplier_name}" aplicada al formulario.`);
+                  }}
+                />
+              </Card>
+            ) : null}
+
             <Card>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: 4 }}>Fecha de emisión (AAAA-MM-DD)</Text>
               <TextInput value={emision} onChangeText={setEmision} placeholder={hoy} placeholderTextColor={colors.muted} style={inputStyle} />
@@ -10993,6 +11140,37 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
             </Card>
           </View>
         </Modal>
+      ) : null}
+      {draftCotizacionesModalOpen ? (
+        <CotizacionesModal
+          visible
+          onClose={() => setDraftCotizacionesModalOpen(false)}
+          title={edit ? 'Cotizaciones Comparativas de la Cuenta' : 'Cotizaciones Comparativas (Nueva Cuenta por Pagar)'}
+          requirementCode={documento.trim() || reqAtado?.code || null}
+          requirementItems={
+            atadaReq && reqAtado?.items
+              ? reqAtado.items
+              : concepto.trim()
+              ? [
+                  {
+                    product_id: null,
+                    name: concepto.trim(),
+                    qty: 1,
+                    unit: 'UND',
+                    est_price: parseNum(montoBaseForm) || parseNum(monto) || 0,
+                    currency: 'USD',
+                  },
+                ]
+              : []
+          }
+          cotizaciones={cotizacionesDraftEfectivas}
+          suppliers={suppliers}
+          rateBcv={tasaBcv || 0}
+          canEdit={!proveedorBloqueado}
+          onSaveCotizaciones={async (nuevas, ganadora) => {
+            await aplicarCotizacionesEnDraftCxp(nuevas, ganadora);
+          }}
+        />
       ) : null}
       {cotizacionesCuentaCxp ? (
         <CotizacionesModal
