@@ -1485,6 +1485,88 @@ const DG = { filas: FG, desde: '2026-10-12', hasta: '2026-10-18' };
     && cardHorasSrc.includes('Quitar logos de horómetro y jornada'));
 }
 
+// ═══ 🎟️↕️ PARIDAD CON INFORME OPERATIVO: FORMATO DE TICKET Y SENTIDO (14-dic-2026) ═══
+{
+  const maqFija = {
+    id: 'maq-jumbo-1',
+    code: 'JUMBO 320',
+    placa: 'CAT0320',
+    empresa: 'GOLDEN TOUCH 1127 CA',
+    frente: 'PARCELA 10',
+    montos: { horometros: 12000 },
+    cant: { horometros: 100 },
+  };
+  const viajesMixtos = [
+    { frente_nombre: 'PARCELA 10', peso_neto_kg: 30000, material_nombre: 'ESCOMBRO', formato_nombre: 'Formato Principal', sentido: 'salida' },
+    { frente_nombre: 'PARCELA 10', peso_neto_kg: 25000, material_nombre: 'MATERIAL TRITURADO', formato_nombre: 'Formato Principal', sentido: 'entrada' },
+    { frente_nombre: 'PARCELA 10', peso_neto_kg: 40000, material_nombre: 'ESCOMBRO', formato_nombre: 'Miyamoto', sentido: 'salida' },
+  ];
+
+  // 1) Helpers de clasificación y filtro compuesto de acarreo
+  eq('🎟️ formatoTicketDeViajeConsolidado cae en Formato Principal si no viene formato',
+    [C.formatoTicketDeViajeConsolidado({}), C.formatoTicketDeViajeConsolidado({ formato_nombre: 'Miyamoto' })],
+    ['Formato Principal', 'Miyamoto']);
+  eq('↕️ sentidoDeViajeConsolidado normaliza entrada / salida / Sin sentido',
+    [C.sentidoDeViajeConsolidado({ sentido: 'ENTRADA' }), C.sentidoDeViajeConsolidado({ sentido: 'salida' }), C.sentidoDeViajeConsolidado({})],
+    ['Entrada', 'Salida', 'Sin sentido']);
+  eq('🎟️↕️ pasaFiltroAcarreoViaje combina material + formato + sentido',
+    [
+      C.pasaFiltroAcarreoViaje(viajesMixtos[0], { tipoMaterial: 'ambos', soloFormatosTicket: ['Formato Principal'] }),
+      C.pasaFiltroAcarreoViaje(viajesMixtos[1], { tipoMaterial: 'ambos', soloFormatosTicket: ['Formato Principal'] }),
+      C.pasaFiltroAcarreoViaje(viajesMixtos[2], { tipoMaterial: 'ambos', soloFormatosTicket: ['Formato Principal'] }),
+      C.pasaFiltroAcarreoViaje(viajesMixtos[1], { tipoMaterial: 'escombros', soloFormatosTicket: ['Formato Principal'] }),
+      C.pasaFiltroAcarreoViaje(viajesMixtos[0], { tipoMaterial: 'ambos', soloFormatosTicket: ['Formato Principal'], soloSentidosViaje: ['Salida'] }),
+      C.pasaFiltroAcarreoViaje(viajesMixtos[1], { tipoMaterial: 'ambos', soloFormatosTicket: ['Formato Principal'], soloSentidosViaje: ['Salida'] }),
+    ],
+    [true, true, false, false, true, false]);
+
+  // 2) Paridad con Informe Operativo (Material = Ambos + Formato = Formato Principal → 55 t exactas, conservando 100% maquinaria $12.000)
+  const opFmtAmbos = {
+    ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO,
+    tipoMaterial: 'ambos',
+    soloFormatosTicket: ['Formato Principal'],
+  };
+  const ctFmtAmbos = C.costoPorTonelada([maqFija], opFmtAmbos, viajesMixtos);
+  eq('🎟️⭐ Formato Principal + Ambos da exactamente las toneladas de ese formato (30 t + 25 t = 55 t, 2 viajes) SIN quitar la maquinaria ($12.000)',
+    [ctFmtAmbos.toneladas, ctFmtAmbos.viajes, ctFmtAmbos.costo, ctFmtAmbos.usdPorTon],
+    [55, 2, 12000, 218.18]);
+
+  // 3) Si además se filtra Sentido = Salida → 30 t (1 viaje), maquinaria intacta ($12.000 → $400/t)
+  const opFmtSalida = {
+    ...opFmtAmbos,
+    soloSentidosViaje: ['Salida'],
+  };
+  const ctFmtSalida = C.costoPorTonelada([maqFija], opFmtSalida, viajesMixtos);
+  eq('↕️⭐ Formato Principal + Salida recorta solo viajes a 30 t (1 viaje) y mantiene maquinaria intacta ($12.000 → $400/t)',
+    [ctFmtSalida.toneladas, ctFmtSalida.viajes, ctFmtSalida.costo, ctFmtSalida.usdPorTon],
+    [30, 1, 12000, 400]);
+
+  // 4) Tabla diaria (diasConsolidados) también filtra sus viajes por formato/sentido sin perder maquinaria del día
+  const diasMixtos = [
+    { jornada: '2026-12-01', filas: [maqFija], viajes: viajesMixtos },
+  ];
+  const dsFmt = C.diasConsolidados(diasMixtos, opFmtAmbos, [maqFija]);
+  eq('📅 diasConsolidados respeta soloFormatosTicket en Toneladas del día y $/t del día',
+    [dsFmt.length, dsFmt[0].toneladas, dsFmt[0].viajes, dsFmt[0].usdPorTon],
+    [1, 55, 2, 218.18]);
+
+  // 5) Sufijo de archivo y candados de lectura de listero_id + resolverFormatoDeViaje
+  ok('📄 sufijoArchivoConsolidado refleja formato y sentido activos',
+    C.sufijoArchivoConsolidado(opFmtSalida).includes('formato Formato Principal')
+    && C.sufijoArchivoConsolidado(opFmtSalida).includes('sentido salida'));
+
+  const cardFmtSrc = leer('src/components/ReporteConsolidadoCard.tsx');
+  const dbViajesSrc = leer('src/lib/pagoViajesDb.ts');
+  const dbPesoSrc = leer('src/lib/pagoPesoDb.ts');
+  ok('🖥️ ReporteConsolidadoCard resuelve formato con leerConfigTique + resolverFormatoDeViaje igual que InformeOperativoCard',
+    cardFmtSrc.includes('leerConfigTique')
+    && cardFmtSrc.includes('resolverFormatoDeViaje')
+    && cardFmtSrc.includes('FORMATO DE TICKET')
+    && cardFmtSrc.includes('SENTIDO DEL VIAJE'));
+  ok('🗄️ pagoViajesDb y pagoPesoDb incluyen listero_id para paridad 100% en formatos asignados por listero',
+    dbViajesSrc.includes('listero_id') && dbPesoSrc.includes('listero_id'));
+}
+
 if (fail) {
   console.error(failures.join('\n'));
   console.error(`\n✗ reporte consolidado: ${fail} fallo(s), ${pass} ok`);

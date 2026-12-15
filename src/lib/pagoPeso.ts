@@ -62,6 +62,7 @@ export type ViajePeso = {
   fuera_catalogo?: boolean | null;
   placa_snap?: string | null;
   ubicacion_nombre?: string | null;
+  listero_id?: string | null;
   listero_name?: string | null;
   frente_nombre?: string | null;
   peso_bruto_kg?: number | string | null;

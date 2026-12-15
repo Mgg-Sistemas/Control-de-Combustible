@@ -13,7 +13,7 @@ import { CAMPOS_VIAJE_PAGO, completarFrentes, mapaAsignaciones } from './frentes
 // ⭐ Las lecturas LANZAN si fallan; las escrituras piden `.select('id')`.
 
 const COLS_VIAJE =
-  'id, machinery_id, machine_code, company_id, zona_pago, registered_at, folio, fuera_catalogo, placa_snap, ubicacion_nombre, listero_name, frente_nombre, peso_bruto_kg, peso_tara_kg, peso_neto_kg';
+  'id, machinery_id, machine_code, company_id, zona_pago, registered_at, folio, fuera_catalogo, placa_snap, ubicacion_nombre, listero_id, listero_name, frente_nombre, peso_bruto_kg, peso_tara_kg, peso_neto_kg';
 // 🧑‍🔧 Escalón de compatibilidad: sin el SQL de responsables/clasificación, el papel sale igual.
 const COLS_VIAJE_RESP = `${COLS_VIAJE}, sentido, material_nombre, proyecto_operacion, responsable_id, responsable_nombre`;
 

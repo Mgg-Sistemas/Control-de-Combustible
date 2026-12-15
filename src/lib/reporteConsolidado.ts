@@ -126,6 +126,60 @@ export function pasaFiltroMaterialViaje(
   return clasificarMaterialViaje(v) === modo;
 }
 
+export const FORMATO_TICKET_CONSOLIDADO_DEFECTO = 'Formato Principal';
+export const SIN_SENTIDO_CONSOLIDADO = 'Sin sentido';
+
+/** Nombre de formato de ticket resuelto del viaje (misma regla que `formatoDeViajeOp` en `informeOperativo.ts`). */
+export function formatoTicketDeViajeConsolidado(
+  v: { formato_nombre?: string | null; formato_id?: string | null } | null | undefined,
+): string {
+  return String(v?.formato_nombre ?? v?.formato_id ?? '').trim() || FORMATO_TICKET_CONSOLIDADO_DEFECTO;
+}
+
+/** Sentido operativo resuelto del viaje ('Entrada' | 'Salida' | 'Sin sentido', misma regla que `sentidoDeViajeOp`). */
+export function sentidoDeViajeConsolidado(
+  v: { sentido?: string | null } | null | undefined,
+): string {
+  const s = String(v?.sentido ?? '').trim().toLowerCase();
+  return s === 'entrada' ? 'Entrada' : s === 'salida' ? 'Salida' : SIN_SENTIDO_CONSOLIDADO;
+}
+
+export type FiltroAcarreoConsolidado = {
+  tipoMaterial?: TipoMaterialConsolidado | null;
+  soloFormatosTicket?: readonly string[] | null;
+  soloSentidosViaje?: readonly string[] | null;
+};
+
+/**
+ * Evalúa si un viaje de camión pasa los filtros exclusivos de acarreo
+ * (Material + Formato de Ticket + Sentido Entrada/Salida).
+ * Igual que `pasaFiltroMaterialViaje`, SOLO recorta viajes/peso de camiones y
+ * NUNCA quita maquinaria pesada (horómetros/jornadas) de sus frentes.
+ */
+export function pasaFiltroAcarreoViaje(
+  v: {
+    material_nombre?: string | null;
+    tipo_viaje_nombre?: string | null;
+    formato_nombre?: string | null;
+    formato_id?: string | null;
+    sentido?: string | null;
+  } | null | undefined,
+  filtro?: FiltroAcarreoConsolidado | null,
+): boolean {
+  if (!pasaFiltroMaterialViaje(v, filtro?.tipoMaterial)) return false;
+  const fmts = (filtro?.soloFormatosTicket ?? []).map((x) => String(x ?? '').trim().toLowerCase()).filter(Boolean);
+  if (fmts.length > 0) {
+    const actualFmt = formatoTicketDeViajeConsolidado(v).toLowerCase();
+    if (!fmts.includes(actualFmt)) return false;
+  }
+  const sents = (filtro?.soloSentidosViaje ?? []).map((x) => String(x ?? '').trim().toLowerCase()).filter(Boolean);
+  if (sents.length > 0) {
+    const actualSent = sentidoDeViajeConsolidado(v).toLowerCase();
+    if (!sents.includes(actualSent)) return false;
+  }
+  return true;
+}
+
 export function esFilaTriturado(
   f: Pick<FilaConsolidada, 'code' | 'montos' | 'cant' | 'acarreoPorFrente' | 'materialConsolidado'>,
 ): boolean {
@@ -286,11 +340,11 @@ export const encargadoDe = (f: Pick<FilaConsolidada, 'encargado'>): string => St
 function nombresDeFrente(
   filas: readonly FilaConsolidada[] | null | undefined,
   viajes?: readonly ViajeToneladas[] | null,
-  tipoMaterial?: TipoMaterialConsolidado | null,
+  filtroAcarreo?: FiltroAcarreoConsolidado | null,
 ): string[] {
   const s = new Set<string>();
   for (const f of filas ?? []) {
-    if (!pasaFiltroMaterialFila(f, tipoMaterial)) continue;
+    if (!pasaFiltroMaterialFila(f, filtroAcarreo?.tipoMaterial)) continue;
     const n = String(f?.frente ?? '').trim();
     if (n) s.add(n);
     for (const fn of Object.keys(f?.acarreoPorFrente ?? {})) {
@@ -299,7 +353,7 @@ function nombresDeFrente(
     }
   }
   for (const v of viajes ?? []) {
-    if (!pasaFiltroMaterialViaje(v, tipoMaterial)) continue;
+    if (!pasaFiltroAcarreoViaje(v, filtroAcarreo)) continue;
     const n = String(v?.frente_nombre ?? '').trim();
     if (n) s.add(n);
   }
@@ -310,13 +364,13 @@ function nombresDeFrente(
 export function indiceFrentesConsolidado(
   filas: readonly FilaConsolidada[] | null | undefined,
   viajes: readonly ViajeToneladas[] | null | undefined,
-  op: Pick<OpcionesConsolidado, 'soloFrentes' | 'catalogoFrentes' | 'tipoMaterial'>,
+  op: Pick<OpcionesConsolidado, 'soloFrentes' | 'catalogoFrentes' | 'tipoMaterial' | 'soloFormatosTicket' | 'soloSentidosViaje'>,
 ): IndiceFrentes {
   // Lo MARCADO en el filtro también entra: así marcar «RESIDENCIAS CORAL»
   // alcanza a los viajes que decían «RES. CORAL», aunque esa fila ya no esté.
   const marcados = (op.soloFrentes ?? []).map((m) => String(m ?? '').trim()).filter(Boolean);
   const catalogo = (op.catalogoFrentes ?? []).map((m) => String(m ?? '').trim()).filter(Boolean);
-  return indiceFrentes([...nombresDeFrente(filas, viajes, op.tipoMaterial), ...marcados, ...catalogo], catalogo);
+  return indiceFrentes([...nombresDeFrente(filas, viajes, op), ...marcados, ...catalogo], catalogo);
 }
 
 export type OpcionesConsolidado = {
@@ -453,6 +507,11 @@ export type OpcionesConsolidado = {
   /** 🧱🪨 Qué material de operación entra al reporte: 'escombros' (por defecto, sin ligar
    *  frentes de triturado como Castromán/TFI), 'triturado' o 'ambos' (14-dic-2026). */
   tipoMaterial?: TipoMaterialConsolidado;
+  /** 🎟️ Formatos de ticket seleccionados para filtrar SOLO el acarreo/toneladas de camiones
+   *  (ej. ['Formato Principal'] para cuadrar al decimal con el Informe Operativo sin quitar maquinaria). Vacío = todos. */
+  soloFormatosTicket?: string[];
+  /** ↕️ Sentidos de viaje seleccionados ('Entrada' | 'Salida' | 'Sin sentido') para filtrar SOLO camiones sin quitar maquinaria. Vacío = todos. */
+  soloSentidosViaje?: string[];
   /** 🧰 Cómo aplican las Cuentas por Cobrar tildadas en el Consolidado: 'sumar' (por defecto) o 'descontar' (14-dic-2026). */
   modoCxc?: ModoCxcConsolidado;
   /** Cantidad de CxC activas aplicadas (solo para reflejarlo en el nombre del archivo cuando > 0). */
@@ -1263,6 +1322,9 @@ export type ViajeToneladas = {
   placa?: string | null;
   material_nombre?: string | null;
   tipo_viaje_nombre?: string | null;
+  formato_id?: string | null;
+  formato_nombre?: string | null;
+  sentido?: string | null;
 };
 
 export type FrenteTonelada = { frente: string; costo: number; horas: number; toneladas: number; usdPorTon: number | null };
@@ -1343,7 +1405,7 @@ export function costoPorTonelada(
   let nViajes = 0;
   let sinPeso = 0;
   for (const v of viajes ?? []) {
-    if (!pasaFiltroMaterialViaje(v, op.tipoMaterial)) continue;
+    if (!pasaFiltroAcarreoViaje(v, op)) continue;
     const fnom = String(v.frente_nombre ?? '').trim() || SIN_FRENTE;
     if (soloFrentes.size > 0 && !soloFrentes.has(idxF.clave(fnom))) continue;
     nViajes += 1;
@@ -2309,7 +2371,7 @@ export function cuerpoConsolidado(d: {
   const idxFrentesRef = indiceFrentesConsolidado(elegidas, d.viajesTon, op);
   const tonPorFrenteMap = new Map<string, number>();
   for (const v of d.viajesTon ?? []) {
-    if (!pasaFiltroMaterialViaje(v, op.tipoMaterial)) continue;
+    if (!pasaFiltroAcarreoViaje(v, op)) continue;
     const kg = Number(v.peso_neto_kg);
     if (!Number.isFinite(kg) || kg <= 0) continue;
     const fk = idxFrentesRef.clave(String(v.frente_nombre ?? '').trim() || SIN_FRENTE);
@@ -2529,7 +2591,7 @@ export function cuerpoConsolidado(d: {
           : tonGeneralDetalle;
       if (op.agruparPor === 'frente' && (d.viajesTon?.length ?? 0) > 0) {
         const bKey = bKeyBloque;
-        const vFrente = (d.viajesTon ?? []).filter((v) => pasaFiltroMaterialViaje(v, op.tipoMaterial) && claveB(String(v.frente_nombre ?? '').trim() || SIN_FRENTE) === bKey);
+        const vFrente = (d.viajesTon ?? []).filter((v) => pasaFiltroAcarreoViaje(v, op) && claveB(String(v.frente_nombre ?? '').trim() || SIN_FRENTE) === bKey);
         if (vFrente.length > 0) {
           const kgFis = vFrente.reduce((s, v) => s + (Number(v.peso_neto_kg) > 0 ? Number(v.peso_neto_kg) : 0), 0);
           const tFis = r2(kgFis / 1000);
@@ -2678,6 +2740,12 @@ export function sufijoArchivoConsolidado(op: OpcionesConsolidado): string {
   const tm = op.tipoMaterial ?? 'escombros';
   if (tm === 'triturado') partes.push('solo triturado');
   else if (tm === 'ambos') partes.push('escombros y triturado');
+  const fmtsSel = (op.soloFormatosTicket ?? []).map((x) => x.trim()).filter(Boolean);
+  if (fmtsSel.length === 1) partes.push(`formato ${fmtsSel[0]}`);
+  else if (fmtsSel.length > 1) partes.push(`${fmtsSel.length} formatos de ticket`);
+  const sentsSel = (op.soloSentidosViaje ?? []).map((x) => x.trim()).filter(Boolean);
+  if (sentsSel.length === 1) partes.push(`sentido ${sentsSel[0].toLowerCase()}`);
+  else if (sentsSel.length > 1) partes.push(`${sentsSel.length} sentidos`);
   if (!op.sinPagos && (op.cxcAplicadasCount ?? 0) > 0) {
     partes.push(op.modoCxc === 'descontar' ? 'con CxC descontadas' : 'con CxC sumadas');
   }

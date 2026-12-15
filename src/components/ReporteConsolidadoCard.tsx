@@ -53,6 +53,8 @@ import { calcularPagoViajes, viajesEnRango, indexarModos, indexarMarcas } from '
 import { cargarDatosPagoViajes, } from '../lib/pagoViajesDb';
 import { calcularPagoPeso, viajesPesoEnRango, indexarMarcasPeso, renglonesPorCamionPeso, type LineaPeso } from '../lib/pagoPeso';
 import { cargarDatosPagoPeso } from '../lib/pagoPesoDb';
+import { leerConfigTique } from '../lib/tiqueConfigDatos';
+import { resolverFormatoDeViaje } from '../lib/tiqueConfig';
 import {
   FUENTES_META, FUENTES_ORDEN, OPCIONES_CONSOLIDADO_POR_DEFECTO, CSS_CONSOLIDADO,
   cuerpoConsolidado, subtituloConsolidado, nombreArchivoConsolidado, totalesConsolidado,
@@ -62,7 +64,8 @@ import {
   resolverHorasConsolidadoDia, diasDelPeriodo, metricasTurnosFila, resumenTurnosLista, tons,
   costoPorTonelada, totalFila, pctParticipacion,
   MATERIALES_CONSOLIDADO_META, MATERIALES_CONSOLIDADO_ORDEN, clasificarMaterialViaje,
-  pasaFiltroMaterialViaje, type TipoMaterialConsolidado,
+  pasaFiltroMaterialViaje, pasaFiltroAcarreoViaje, formatoTicketDeViajeConsolidado, sentidoDeViajeConsolidado,
+  SIN_SENTIDO_CONSOLIDADO, type TipoMaterialConsolidado, type FiltroAcarreoConsolidado,
   calcularAjusteCxcConsolidado, type CuentaPorCobrarConsolidado, type ModoCxcConsolidado,
   columnasPapel, montoColumna, cantColumna,
 } from '../lib/reporteConsolidado';
@@ -109,6 +112,9 @@ export function ReporteConsolidadoCard() {
   const [filasAnt, setFilasAnt] = useState<FilaConsolidada[] | null>(null);
   // ⚖️ Los viajes del rango cargado (frente + peso), para el costo por tonelada.
   const [viajesTon, setViajesTon] = useState<ViajeToneladas[]>([]);
+  // 🎟️↕️ Universo crudo de viajes del rango (antes de recortar por material/formato/sentido)
+  //    para mostrar contadores y toneladas por Formato de Ticket y Sentido al instante.
+  const [viajesRangoCrudos, setViajesRangoCrudos] = useState<ViajeToneladas[]>([]);
   // 📅 El día por día del rango (21-oct-2026, a pedido): las filas de CADA día,
   //    armadas con los mismos motores. Vacío = la sección no sale.
   const [porDia, setPorDia] = useState<DiaCrudoConsolidado[]>([]);
@@ -122,7 +128,7 @@ export function ReporteConsolidadoCard() {
   const [excelBusy, setExcelBusy] = useState(false);
   const coberturaHoroRef = useRef<Map<string, any>>(new Map());
   const desgloseJornadaRef = useRef<Map<string, any>>(new Map());
-  const rearmarMaterialRef = useRef<((modo: TipoMaterialConsolidado) => void) | null>(null);
+  const rearmarAcarreoRef = useRef<((filtro: FiltroAcarreoConsolidado) => void) | null>(null);
   const [buscaMaq, setBuscaMaq] = useState('');
   const [verMaquinas, setVerMaquinas] = useState(false);
   const [verDetalleTurnosVivo, setVerDetalleTurnosVivo] = useState(false);
@@ -275,9 +281,41 @@ export function ReporteConsolidadoCard() {
     setOp((p) => ({ ...p, fuentes: { ...p.fuentes, [k]: orden[(orden.indexOf(p.fuentes[k]) + 1) % 3] } }));
   };
 
+  const aplicarFiltroAcarreoEnVivo = (parcial: Partial<FiltroAcarreoConsolidado>) => {
+    const siguiente: FiltroAcarreoConsolidado = {
+      tipoMaterial: parcial.tipoMaterial !== undefined ? (parcial.tipoMaterial ?? 'escombros') : (op.tipoMaterial ?? 'escombros'),
+      soloFormatosTicket: parcial.soloFormatosTicket !== undefined ? [...(parcial.soloFormatosTicket ?? [])] : [...(op.soloFormatosTicket ?? [])],
+      soloSentidosViaje: parcial.soloSentidosViaje !== undefined ? [...(parcial.soloSentidosViaje ?? [])] : [...(op.soloSentidosViaje ?? [])],
+    };
+    setOp((p) => ({
+      ...p,
+      tipoMaterial: siguiente.tipoMaterial ?? 'escombros',
+      soloFormatosTicket: [...(siguiente.soloFormatosTicket ?? [])],
+      soloSentidosViaje: [...(siguiente.soloSentidosViaje ?? [])],
+    }));
+    rearmarAcarreoRef.current?.(siguiente);
+  };
+
   const cambiarTipoMaterial = (modo: TipoMaterialConsolidado) => {
-    setOp((p) => ({ ...p, tipoMaterial: modo }));
-    rearmarMaterialRef.current?.(modo);
+    aplicarFiltroAcarreoEnVivo({ tipoMaterial: modo });
+  };
+
+  const toggleFormatoTicket = (nombre: string) => {
+    const actual = op.soloFormatosTicket ?? [];
+    const existe = actual.some((x) => x.toLowerCase() === nombre.toLowerCase());
+    const siguiente = existe
+      ? actual.filter((x) => x.toLowerCase() !== nombre.toLowerCase())
+      : [...actual, nombre];
+    aplicarFiltroAcarreoEnVivo({ soloFormatosTicket: siguiente });
+  };
+
+  const toggleSentidoViaje = (nombre: string) => {
+    const actual = op.soloSentidosViaje ?? [];
+    const existe = actual.some((x) => x.toLowerCase() === nombre.toLowerCase());
+    const siguiente = existe
+      ? actual.filter((x) => x.toLowerCase() !== nombre.toLowerCase())
+      : [...actual, nombre];
+    aplicarFiltroAcarreoEnVivo({ soloSentidosViaje: siguiente });
   };
 
   const calcular = async () => {
@@ -293,7 +331,7 @@ export function ReporteConsolidadoCard() {
       // (el precio por rango es semanal) cubriendo también el período anterior.
       const rondasDesde = periodStartISO(antDesde);
       const rondasHasta = periodEndISO(periodStartISO(hasta));
-      const [rounds, hist, vDatos, pDatos, maqsH, lecturas, precios, ajustes, cierres, cambios, catalogo, asigsFrente, asigsFrenteViajes, frentesMaq, frentesVia] = await Promise.all([
+      const [rounds, hist, vDatos, pDatos, maqsH, lecturas, precios, ajustes, cierres, cambios, catalogo, asigsFrente, asigsFrenteViajes, frentesMaq, frentesVia, tiqueCfg] = await Promise.all([
         selectAllRows('machine_rounds',
           'round_date, round_no, hours_stopped, overtime_hours, day_hours, night_hours, status, frozen_price, machinery:machinery_id(id, code, serial, plate, tipo, price_per_hour, company:company_id(id, name))',
           (q: any) => q.gte('round_date', rondasDesde).lte('round_date', rondasHasta)),
@@ -321,8 +359,26 @@ export function ReporteConsolidadoCard() {
         //    pone prudente y junta menos — nunca de más.
         listFrentes(FRENTES_MAQUINARIA).catch(() => ({ frentes: [], missing: true })),
         listFrentes(FRENTES_VIAJES).catch(() => ({ frentes: [], missing: true })),
+        // 🎟️ Formatos de ticket (Formato Principal, Miyamoto, etc.) con la misma receta exacta de Informe Operativo.
+        leerConfigTique().catch(() => ({ formatos: [], asignaciones: {}, foliosFormatos: {}, sinTabla: false, config: null as any })),
       ]);
       void supabase;
+      const enriquecerViajesConFormato = <T extends Record<string, any>>(lista: T[] | null | undefined): T[] =>
+        (lista ?? []).map((r) => {
+          const fmt = resolverFormatoDeViaje(
+            { folio: r.folio != null ? String(r.folio) : null, listeroId: r.listero_id ?? null },
+            tiqueCfg.formatos ?? [],
+            tiqueCfg.asignaciones ?? {},
+            tiqueCfg.foliosFormatos ?? {},
+          );
+          return {
+            ...r,
+            formato_id: fmt.id,
+            formato_nombre: fmt.nombre,
+          };
+        });
+      (vDatos as any).viajes = enriquecerViajesConFormato((vDatos as any).viajes);
+      (pDatos as any).viajes = enriquecerViajesConFormato((pDatos as any).viajes);
       const avisosBase: string[] = [];
       if (precios.error || precios.missing) avisosBase.push('⚙️ Horómetros: no se pudieron leer los precios — esa columna puede salir incompleta.');
       if (pDatos.faltaSql) avisosBase.push('⚖️ Peso: falta el SQL de tarifas por peso — esa columna sale en $0.');
@@ -409,7 +465,40 @@ export function ReporteConsolidadoCard() {
         return { frentesEsc, frentesTri, puroTriturado };
       };
 
-      const aplicarModoMaterial = (modoMat: TipoMaterialConsolidado) => {
+      const viajesCrudosRango: ViajeToneladas[] = viajesEnRango((vDatos as any).viajes, desde, hasta).map((v: any) => ({
+        frente_nombre: String(v?.frente_nombre ?? '').trim()
+          || (v?.machinery_id ? (frenteBasePorId.get(String(v.machinery_id)) ?? '') : '')
+          || null,
+        peso_neto_kg: v.peso_neto_kg ?? null,
+        code: v.machine_code ?? null,
+        placa: v.placa_snap ?? null,
+        material_nombre: v.material_nombre ?? null,
+        tipo_viaje_nombre: v.tipo_viaje_nombre ?? null,
+        formato_id: v.formato_id ?? null,
+        formato_nombre: v.formato_nombre ?? null,
+        sentido: v.sentido ?? null,
+      }));
+      setViajesRangoCrudos(viajesCrudosRango);
+      const formatosDisponiblesClaves = new Set(
+        viajesCrudosRango.map((v) => formatoTicketDeViajeConsolidado(v).toLowerCase()),
+      );
+      const sentidosDisponiblesClaves = new Set(
+        viajesCrudosRango.map((v) => sentidoDeViajeConsolidado(v).toLowerCase()),
+      );
+
+      const aplicarFiltrosAcarreo = (filtroRaw: FiltroAcarreoConsolidado) => {
+        const modoMat: TipoMaterialConsolidado = filtroRaw.tipoMaterial ?? 'escombros';
+        const soloFmts = (filtroRaw.soloFormatosTicket ?? []).filter((f) =>
+          formatosDisponiblesClaves.has(String(f ?? '').trim().toLowerCase()),
+        );
+        const soloSents = (filtroRaw.soloSentidosViaje ?? []).filter((s) =>
+          sentidosDisponiblesClaves.has(String(s ?? '').trim().toLowerCase()),
+        );
+        const filtroEfectivo: FiltroAcarreoConsolidado = {
+          tipoMaterial: modoMat,
+          soloFormatosTicket: soloFmts,
+          soloSentidosViaje: soloSents,
+        };
         const nuevosAvisos = [...avisosBase];
         const infoActual = detectarFrentesMaterial(desde, hasta);
 
@@ -591,7 +680,7 @@ export function ReporteConsolidadoCard() {
 
         // 🚛 Viajes (un solo grupo por empresa con semanaDe fija, como la tarjeta del módulo)
         const grupos = calcularPagoViajes({
-          viajes: viajesEnRango((vDatos as any).viajes, d1, d2).filter((v: any) => pasaFiltroMaterialViaje(v, modoMat)),
+          viajes: viajesEnRango((vDatos as any).viajes, d1, d2).filter((v: any) => pasaFiltroAcarreoViaje(v, filtroEfectivo)),
           modos: indexarModos((vDatos as any).modos),
           tarifas: (vDatos as any).tarifas,
           marcas: indexarMarcas((vDatos as any).marcas),
@@ -620,7 +709,7 @@ export function ReporteConsolidadoCard() {
         });
         // ⚖️ Peso (todos los camiones; el solape con viajes lo marca el papel)
         const lineasPeso = calcularPagoPeso({
-          viajes: viajesPesoEnRango((pDatos as any).viajes, d1, d2).filter((v: any) => pasaFiltroMaterialViaje(v, modoMat)),
+          viajes: viajesPesoEnRango((pDatos as any).viajes, d1, d2).filter((v: any) => pasaFiltroAcarreoViaje(v, filtroEfectivo)),
           tarifas: (pDatos as any).tarifas,
           marcas: indexarMarcasPeso((pDatos as any).marcas),
         });
@@ -789,27 +878,29 @@ export function ReporteConsolidadoCard() {
         String(v?.frente_nombre ?? '').trim()
         || (v?.machinery_id ? frentePorId.get(String(v.machinery_id)) : '')
         || null;
-      const viajesTonFiltrados = viajesEnRango((vDatos as any).viajes, desde, hasta)
-        .filter((v: any) => pasaFiltroMaterialViaje(v, modoMat))
-        .map((v: any) => ({
-          frente_nombre: frenteDeViaje(v),
-          peso_neto_kg: v.peso_neto_kg ?? null,
-          code: v.machine_code ?? null,
-          placa: v.placa_snap ?? null,
-          material_nombre: v.material_nombre ?? null,
-          tipo_viaje_nombre: v.tipo_viaje_nombre ?? null,
-        }));
+      const mapearViajeTon = (v: any): ViajeToneladas => ({
+        frente_nombre: frenteDeViaje(v),
+        peso_neto_kg: v.peso_neto_kg ?? null,
+        code: v.machine_code ?? null,
+        placa: v.placa_snap ?? null,
+        material_nombre: v.material_nombre ?? null,
+        tipo_viaje_nombre: v.tipo_viaje_nombre ?? null,
+        formato_id: v.formato_id ?? null,
+        formato_nombre: v.formato_nombre ?? null,
+        sentido: v.sentido ?? null,
+      });
+      const viajesTonFiltrados: ViajeToneladas[] = viajesEnRango((vDatos as any).viajes, desde, hasta)
+        .filter((v: any) => pasaFiltroAcarreoViaje(v, filtroEfectivo))
+        .map(mapearViajeTon);
       setViajesTon(viajesEnRango((vDatos as any).viajes, desde, hasta)
-        .filter((v: any) => pasaFiltroMaterialViaje(v, modoMat))
-        .map((v: any) => ({
-          frente_nombre: frenteDeViaje(v),
-          peso_neto_kg: v.peso_neto_kg ?? null,
-          code: v.machine_code ?? null,
-          placa: v.placa_snap ?? null,
-          material_nombre: v.material_nombre ?? null,
-          tipo_viaje_nombre: v.tipo_viaje_nombre ?? null,
-        })));
-      const idxPodar = indiceFrentesConsolidado(filasNuevas, viajesTonFiltrados, { catalogoFrentes: catFrentesList, tipoMaterial: modoMat });
+        .filter((v: any) => pasaFiltroAcarreoViaje(v, filtroEfectivo))
+        .map(mapearViajeTon));
+      const idxPodar = indiceFrentesConsolidado(filasNuevas, viajesTonFiltrados, {
+        catalogoFrentes: catFrentesList,
+        tipoMaterial: modoMat,
+        soloFormatosTicket: soloFmts,
+        soloSentidosViaje: soloSents,
+      });
       const frentesDisponiblesClaves = new Set<string>();
       for (const f of filasNuevas) {
         frentesDisponiblesClaves.add(idxPodar.clave(frenteDe(f)));
@@ -823,6 +914,8 @@ export function ReporteConsolidadoCard() {
       setOp((p) => ({
         ...p,
         tipoMaterial: modoMat,
+        soloFormatosTicket: soloFmts,
+        soloSentidosViaje: soloSents,
         camionesPorJornada: (p.camionesPorJornada ?? []).filter((id) => conPesoIds.has(id)),
         soloFrentes: (p.soloFrentes ?? []).filter((fr) => frentesDisponiblesClaves.has(idxPodar.clave(fr))),
       }));
@@ -873,12 +966,15 @@ export function ReporteConsolidadoCard() {
               };
             }),
             viajes: viajesEnRango((vDatos as any).viajes, dd, dd)
-              .filter((v: any) => pasaFiltroMaterialViaje(v, modoMat))
+              .filter((v: any) => pasaFiltroAcarreoViaje(v, filtroEfectivo))
               .map((v: any) => ({
                 frente_nombre: frenteDeViaje(v),
                 peso_neto_kg: v.peso_neto_kg ?? null,
                 material_nombre: v.material_nombre ?? null,
                 tipo_viaje_nombre: v.tipo_viaje_nombre ?? null,
+                formato_id: v.formato_id ?? null,
+                formato_nombre: v.formato_nombre ?? null,
+                sentido: v.sentido ?? null,
               })),
           });
         }
@@ -896,14 +992,19 @@ export function ReporteConsolidadoCard() {
       setAvisos(nuevosAvisos);
       };
 
-      rearmarMaterialRef.current = aplicarModoMaterial;
-      aplicarModoMaterial(op.tipoMaterial ?? 'escombros');
+      rearmarAcarreoRef.current = aplicarFiltrosAcarreo;
+      aplicarFiltrosAcarreo({
+        tipoMaterial: op.tipoMaterial ?? 'escombros',
+        soloFormatosTicket: op.soloFormatosTicket ?? [],
+        soloSentidosViaje: op.soloSentidosViaje ?? [],
+      });
       setRangoCalculado({ desde, hasta });
       setEdicion((e) => edicionAlCambiarDeDia(e)); // los valores a mano no viajan a otro rango
     } catch (e: any) {
       toast.error(`No se pudo calcular: ${String(e?.message ?? e)}`);
       setFilas(null);
       setViajesTon([]); // sin viajes pegados de un cálculo anterior
+      setViajesRangoCrudos([]);
       setPorDia([]);
     } finally {
       setCargando(false);
@@ -1042,6 +1143,7 @@ export function ReporteConsolidadoCard() {
       const filtrado = (op.soloMaquinas ?? []).length > 0 || (op.soloEmpresas ?? []).length > 0
         || (op.soloCategorias ?? []).length > 0 || (op.soloFrentes ?? []).length > 0
         || (op.soloEncargados ?? []).length > 0 || (op.soloEstados ?? []).length > 0
+        || (op.soloFormatosTicket ?? []).length > 0 || (op.soloSentidosViaje ?? []).length > 0
         || (op.tipoMaterial ?? 'escombros') === 'triturado';
       const tituloFinal = op.sinTitulo
         ? ''
@@ -1157,6 +1259,103 @@ export function ReporteConsolidadoCard() {
   // 🚛⚖️ Los camiones que facturan por peso: se puede pasar cada uno a jornada.
   const camionesPeso = useMemo(() => camionesConPeso(filas), [filas]);
   const porJornadaSel = new Set(op.camionesPorJornada ?? []);
+
+  // 🎟️↕️ Opciones en vivo de Formato de Ticket y Sentido del Viaje sobre el rango calculado
+  const formatosTicketOpciones = useMemo(() => {
+    const porClave = new Map<string, {
+      nombre: string;
+      viajesMatActual: number;
+      kgMatActual: number;
+      viajesTodosMat: number;
+      kgTodosMat: number;
+    }>();
+    const modoMat = op.tipoMaterial ?? 'escombros';
+    const soloSents = op.soloSentidosViaje ?? [];
+    for (const v of viajesRangoCrudos) {
+      if (!pasaFiltroAcarreoViaje(v, { tipoMaterial: 'ambos', soloSentidosViaje: soloSents })) continue;
+      const nom = formatoTicketDeViajeConsolidado(v);
+      const k = nom.toLowerCase();
+      const cur = porClave.get(k) ?? {
+        nombre: nom,
+        viajesMatActual: 0,
+        kgMatActual: 0,
+        viajesTodosMat: 0,
+        kgTodosMat: 0,
+      };
+      const kg = Number(v.peso_neto_kg);
+      const kgVal = Number.isFinite(kg) && kg > 0 ? kg : 0;
+      cur.viajesTodosMat += 1;
+      cur.kgTodosMat = Math.round((cur.kgTodosMat + kgVal) * 100) / 100;
+      if (pasaFiltroMaterialViaje(v, modoMat)) {
+        cur.viajesMatActual += 1;
+        cur.kgMatActual = Math.round((cur.kgMatActual + kgVal) * 100) / 100;
+      }
+      porClave.set(k, cur);
+    }
+    for (const sel of op.soloFormatosTicket ?? []) {
+      const k = sel.trim().toLowerCase();
+      if (k && !porClave.has(k)) {
+        porClave.set(k, { nombre: sel.trim(), viajesMatActual: 0, kgMatActual: 0, viajesTodosMat: 0, kgTodosMat: 0 });
+      }
+    }
+    return Array.from(porClave.values())
+      .map((x) => ({
+        nombre: x.nombre,
+        viajesMatActual: x.viajesMatActual,
+        tonMatActual: Math.round((x.kgMatActual / 1000) * 100) / 100,
+        viajesTodosMat: x.viajesTodosMat,
+        tonTodosMat: Math.round((x.kgTodosMat / 1000) * 100) / 100,
+      }))
+      .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' }));
+  }, [viajesRangoCrudos, op.tipoMaterial, op.soloSentidosViaje, op.soloFormatosTicket]);
+
+  const paridadTodosMaterialesFormato = useMemo(() => {
+    if ((op.tipoMaterial ?? 'escombros') === 'ambos' || !viajesRangoCrudos.length) return null;
+    const selClaves = new Set((op.soloFormatosTicket ?? []).map((s) => s.toLowerCase()));
+    const candidatos = selClaves.size > 0
+      ? formatosTicketOpciones.filter((f) => selClaves.has(f.nombre.toLowerCase()))
+      : formatosTicketOpciones;
+    if (!candidatos.length) return null;
+    const viajesActual = candidatos.reduce((s, f) => s + f.viajesMatActual, 0);
+    const viajesAmbos = candidatos.reduce((s, f) => s + f.viajesTodosMat, 0);
+    const tonAmbos = Math.round(candidatos.reduce((s, f) => s + f.tonTodosMat, 0) * 100) / 100;
+    if (viajesAmbos === viajesActual) return null;
+    return {
+      viajesActual,
+      viajesAmbos,
+      tonAmbos,
+      tieneFormatoElegido: selClaves.size > 0,
+    };
+  }, [op.tipoMaterial, op.soloFormatosTicket, formatosTicketOpciones, viajesRangoCrudos.length]);
+
+  const sentidosViajeOpciones = useMemo(() => {
+    const ordenSentido: Record<string, number> = { entrada: 0, salida: 1, [SIN_SENTIDO_CONSOLIDADO.toLowerCase()]: 2 };
+    const porClave = new Map<string, { nombre: string; viajes: number; kg: number }>();
+    const modoMat = op.tipoMaterial ?? 'escombros';
+    const soloFmts = op.soloFormatosTicket ?? [];
+    for (const v of viajesRangoCrudos) {
+      if (!pasaFiltroAcarreoViaje(v, { tipoMaterial: modoMat, soloFormatosTicket: soloFmts })) continue;
+      const nom = sentidoDeViajeConsolidado(v);
+      const k = nom.toLowerCase();
+      const cur = porClave.get(k) ?? { nombre: nom, viajes: 0, kg: 0 };
+      const kg = Number(v.peso_neto_kg);
+      const kgVal = Number.isFinite(kg) && kg > 0 ? kg : 0;
+      cur.viajes += 1;
+      cur.kg = Math.round((cur.kg + kgVal) * 100) / 100;
+      porClave.set(k, cur);
+    }
+    for (const sel of op.soloSentidosViaje ?? []) {
+      const k = sel.trim().toLowerCase();
+      if (k && !porClave.has(k)) porClave.set(k, { nombre: sel.trim(), viajes: 0, kg: 0 });
+    }
+    return Array.from(porClave.values())
+      .map((x) => ({
+        nombre: x.nombre,
+        viajes: x.viajes,
+        ton: Math.round((x.kg / 1000) * 100) / 100,
+      }))
+      .sort((a, b) => (ordenSentido[a.nombre.toLowerCase()] ?? 9) - (ordenSentido[b.nombre.toLowerCase()] ?? 9) || a.nombre.localeCompare(b.nombre, 'es'));
+  }, [viajesRangoCrudos, op.tipoMaterial, op.soloFormatosTicket, op.soloSentidosViaje]);
 
   const dmyCxc = (iso?: string | null): string => {
     const [y, m, d] = String(iso ?? '').slice(0, 10).split('-');
@@ -1417,6 +1616,79 @@ export function ReporteConsolidadoCard() {
               : '🧱+🪨 Trae los camiones de Escombros y Material Triturado juntos, con toda la maquinaria.'}
         </Text>
       </View>
+
+      {/* 🎟️ 14-dic-2026, a pedido: Formato de Ticket (Formato Principal, Miyamoto, etc.) para cuadrar
+          toneladas exactas con 📊 Informe Operativo sin quitar nunca la maquinaria de ningún frente. */}
+      {formatosTicketOpciones.length > 0 ? (
+        <View>
+          <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>
+            🎟️ ACARREO DE CAMIONES: FORMATO DE TICKET ({(op.soloFormatosTicket ?? []).length > 0 ? `${(op.soloFormatosTicket ?? []).length} seleccionado(s)` : 'todos'} · no afecta la maquinaria)
+          </Text>
+          <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginTop: 4 }}>
+            <Pastilla
+              on={(op.soloFormatosTicket ?? []).length === 0}
+              label="⬛ Todos"
+              onPress={() => aplicarFiltroAcarreoEnVivo({ soloFormatosTicket: [] })}
+            />
+            {formatosTicketOpciones.map((fmt) => {
+              const on = (op.soloFormatosTicket ?? []).some((x) => x.toLowerCase() === fmt.nombre.toLowerCase());
+              return (
+                <Pastilla
+                  key={`fmt-tkt-${fmt.nombre}`}
+                  on={on}
+                  label={`🎟️ ${fmt.nombre} (${fmt.viajesMatActual} · ${tons(fmt.tonMatActual)})`}
+                  onPress={() => toggleFormatoTicket(fmt.nombre)}
+                />
+              );
+            })}
+          </View>
+          {paridadTodosMaterialesFormato ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs, marginTop: 4 }}>
+              <Text style={{ color: colors.muted, fontSize: 10.5 }}>
+                💡 {paridadTodosMaterialesFormato.tieneFormatoElegido
+                  ? `Incluyendo Escombros + Triturado juntos (como «Material: Todos» en 📊 Informe Operativo), este formato suma ${paridadTodosMaterialesFormato.viajesAmbos} viaje(s) · ${tons(paridadTodosMaterialesFormato.tonAmbos)}.`
+                  : `Hay viajes de ambos materiales en el rango (${paridadTodosMaterialesFormato.viajesAmbos} viaje(s) · ${tons(paridadTodosMaterialesFormato.tonAmbos)} en total).`}
+              </Text>
+              <TouchableOpacity
+                onPress={() => aplicarFiltroAcarreoEnVivo({ tipoMaterial: 'ambos' })}
+                style={{ paddingHorizontal: spacing.sm, paddingVertical: 3, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.primary, backgroundColor: colors.surface }}
+              >
+                <Text style={{ color: colors.primary, fontSize: 10.5, fontWeight: '800' }}>
+                  🧱+🪨 Pasar material a Ambos ({tons(paridadTodosMaterialesFormato.tonAmbos)})
+                </Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* ↕️ 14-dic-2026, a pedido: Sentido del viaje (Entrada / Salida) solo sobre camiones de acarreo */}
+      {sentidosViajeOpciones.length > 1 || (op.soloSentidosViaje ?? []).length > 0 ? (
+        <View>
+          <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>
+            ↕️ ACARREO DE CAMIONES: SENTIDO DEL VIAJE ({(op.soloSentidosViaje ?? []).length > 0 ? `${(op.soloSentidosViaje ?? []).length} seleccionado(s)` : 'todos'} · no afecta la maquinaria)
+          </Text>
+          <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginTop: 4 }}>
+            <Pastilla
+              on={(op.soloSentidosViaje ?? []).length === 0}
+              label="⬛ Todos"
+              onPress={() => aplicarFiltroAcarreoEnVivo({ soloSentidosViaje: [] })}
+            />
+            {sentidosViajeOpciones.map((st) => {
+              const on = (op.soloSentidosViaje ?? []).some((x) => x.toLowerCase() === st.nombre.toLowerCase());
+              const icono = st.nombre === 'Entrada' ? '⬇️' : st.nombre === 'Salida' ? '⬆️' : '↕️';
+              return (
+                <Pastilla
+                  key={`sent-vj-${st.nombre}`}
+                  on={on}
+                  label={`${icono} ${st.nombre} (${st.viajes} · ${tons(st.ton)})`}
+                  onPress={() => toggleSentidoViaje(st.nombre)}
+                />
+              );
+            })}
+          </View>
+        </View>
+      ) : null}
 
       {/* Fuentes: 3 posiciones */}
       <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>QUÉ FUENTES ENTRAN (toca para rotar: suma → sin sumar → oculta)</Text>

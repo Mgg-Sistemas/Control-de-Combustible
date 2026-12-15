@@ -107,6 +107,7 @@ export type ViajePago = {
   fuera_catalogo?: boolean | null;
   placa_snap?: string | null;
   ubicacion_nombre?: string | null;
+  listero_id?: string | null;
   listero_name?: string | null;
   /**
    * TIPO DE VIAJE (26-sep-2026): tarifa con nombre, CONGELADA en el viaje al
