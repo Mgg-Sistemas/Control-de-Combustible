@@ -1104,3 +1104,31 @@ export function resolverTrazabilidadComprobanteCxp(params: {
     mensajeExito,
   };
 }
+
+/**
+ * Indica si es seguro enlazar `inventory_requirement_id = reqId` a `cuentaId`
+ * sin violar el índice único `cuentas_invreq_uniq` (una sola cuenta enlazada
+ * por requerimiento). Si otra cuenta ya ocupa ese `reqId`, devuelve `false`.
+ */
+export function puedeEnlazarReqIdACuenta(
+  cuentaId: string,
+  reqId: string | null | undefined,
+  cuentasExistentes: readonly Pick<Cuenta, 'id' | 'inventory_requirement_id'>[],
+): boolean {
+  if (!reqId) return false;
+  return !cuentasExistentes.some((c) => c.id !== cuentaId && c.inventory_requirement_id === reqId);
+}
+
+/**
+ * Detecta errores de unicidad/conflicto (HTTP 409 / Postgres 23505) al intentar
+ * enlazar `inventory_requirement_id` en `cuentas`.
+ */
+export function esErrorConflictoReqIdUnico(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; status?: unknown; message?: unknown; details?: unknown };
+  const code = String(e.code ?? '').trim();
+  const status = Number(e.status ?? 0);
+  const txt = `${String(e.message ?? '')} ${String(e.details ?? '')}`.toLowerCase();
+  if (code === '23505' || status === 409) return true;
+  return txt.includes('cuentas_invreq_uniq') || txt.includes('duplicate key') || txt.includes('unique constraint');
+}

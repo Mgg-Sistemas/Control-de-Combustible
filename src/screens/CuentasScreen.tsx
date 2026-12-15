@@ -173,6 +173,8 @@ import {
   toggleChipCondicionPago,
   inyectarCondicionesPagoEnNota,
   resolverTrazabilidadComprobanteCxp,
+  puedeEnlazarReqIdACuenta,
+  esErrorConflictoReqIdUnico,
   resolverCondicionesYNotaCuenta,
   resolverInfoMetodoPagoPorPagar,
   type ReciboPagoInfo,
@@ -544,6 +546,23 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     if (!cta) return null;
     if (cta.inventory_requirement_id) return cta.inventory_requirement_id;
     return resolverRequerimientoVinculadoACuenta(cta, requirements, orders)?.id ?? null;
+  };
+  const actualizarCuentaSegura = async (cuentaId: string, patch: Record<string, any>) => {
+    const res = await supabase.from('cuentas').update(patch).eq('id', cuentaId).select('id');
+    if (res.error && 'inventory_requirement_id' in patch && esErrorConflictoReqIdUnico(res.error)) {
+      const { inventory_requirement_id: _omit, ...sinReq } = patch;
+      const retry = await supabase.from('cuentas').update(sinReq).eq('id', cuentaId).select('id');
+      if (retry.error) return { error: retry.error };
+      if (!retry.data || retry.data.length === 0) {
+        return { error: { message: 'No se guardó la cuenta: tu usuario no tiene permiso o la cuenta no existe.' } };
+      }
+      return { error: null };
+    }
+    if (res.error) return { error: res.error };
+    if (!res.data || res.data.length === 0) {
+      return { error: { message: 'No se guardó la cuenta: tu usuario no tiene permiso o la cuenta no existe.' } };
+    }
+    return { error: null };
   };
   const invalidarCachesSyncCompras = () => {
     invalidateTableCache('inventory_requirements');
@@ -1667,8 +1686,10 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const [compMarcarPagada, setCompMarcarPagada] = useState(true);
   const [subiendoComp, setSubiendoComp] = useState(false);
   const [guardandoComp, setGuardandoComp] = useState(false);
+  const [compError, setCompError] = useState<string | null>(null);
 
   const abrirSubirComprobante = (c: CuentaCalc) => {
+    setCompError(null);
     setComprobanteDe(c);
     const rp = extraerReciboPagoCuenta(c);
     const reqVinc = c.inventory_requirement_id ? reqPorIdBs.get(c.inventory_requirement_id) ?? null : null;
@@ -1727,8 +1748,11 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
 
   const guardarComprobanteDirecto = async () => {
     if (!comprobanteDe) return;
+    setCompError(null);
     if (compArchivos.length === 0 && !compRef.trim() && !compNota.trim()) {
-      return toast.error('Adjunta al menos una foto/PDF del comprobante o escribe el número de referencia.');
+      const msg = 'Adjunta al menos una foto/PDF del comprobante o escribe el número de referencia.';
+      setCompError(msg);
+      return toast.error(msg);
     }
     const trazaComp = resolverTrazabilidadComprobanteCxp({
       tipoCuenta: tipo,
@@ -1781,10 +1805,10 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         patchCuenta.settled_at = nowISO();
       }
       const reqIdComp = resolverReqIdDeCuenta(comprobanteDe);
-      if (reqIdComp && !comprobanteDe.inventory_requirement_id) {
+      if (reqIdComp && !comprobanteDe.inventory_requirement_id && puedeEnlazarReqIdACuenta(comprobanteDe.id, reqIdComp, todas)) {
         patchCuenta.inventory_requirement_id = reqIdComp;
       }
-      const { error } = await supabase.from('cuentas').update(patchCuenta).eq('id', comprobanteDe.id);
+      const { error } = await actualizarCuentaSegura(comprobanteDe.id, patchCuenta);
       if (error) throw error;
 
       // Sincronizar también con el Requerimiento asociado si existe (solo inyecta recibo de pago
@@ -1830,7 +1854,9 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       refetch();
       toast.success(trazaComp.mensajeExito);
     } catch (e: any) {
-      toast.error(e?.message || 'No se pudo guardar el comprobante de pago.');
+      const msg = e?.message || 'No se pudo guardar el comprobante de pago.';
+      setCompError(msg);
+      toast.error(msg);
     } finally {
       setGuardandoComp(false);
     }
@@ -1869,14 +1895,11 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     }
     const nuevaNota = anexarEventoHistorial(baseNotaAp, evAp);
     const reqIdAp = resolverReqIdDeCuenta(c);
-    const { error } = await supabase
-      .from('cuentas')
-      .update({
-        nota: nuevaNota,
-        ...(reqIdAp && !c.inventory_requirement_id ? { inventory_requirement_id: reqIdAp } : {}),
-        updated_at: nowISO(),
-      })
-      .eq('id', c.id);
+    const { error } = await actualizarCuentaSegura(c.id, {
+      nota: nuevaNota,
+      ...(reqIdAp && !c.inventory_requirement_id && puedeEnlazarReqIdACuenta(c.id, reqIdAp, todas) ? { inventory_requirement_id: reqIdAp } : {}),
+      updated_at: nowISO(),
+    });
     if (error) return toast.error(error.message);
 
     if (reqIdAp) {
@@ -3024,16 +3047,14 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       });
     const notaConPag = anexarEventoHistorial(notaConRecibo, evPag);
     const reqIdPag = resolverReqIdDeCuenta(c);
-    const { error } = await supabase.from('cuentas')
-      .update({
-        estado: 'pagada',
-        settled_by: session?.user?.id ?? null,
-        settled_at: ahoraPago,
-        nota: notaConPag,
-        ...(reqIdPag && !c.inventory_requirement_id ? { inventory_requirement_id: reqIdPag } : {}),
-        updated_at: ahoraPago,
-      })
-      .eq('id', c.id);
+    const { error } = await actualizarCuentaSegura(c.id, {
+      estado: 'pagada',
+      settled_by: session?.user?.id ?? null,
+      settled_at: ahoraPago,
+      nota: notaConPag,
+      ...(reqIdPag && !c.inventory_requirement_id && puedeEnlazarReqIdACuenta(c.id, reqIdPag, todas) ? { inventory_requirement_id: reqIdPag } : {}),
+      updated_at: ahoraPago,
+    });
     if (error) return toast.error(error.message);
 
     // Sincronización automática con el requerimiento de compras si nació de uno.
@@ -3170,16 +3191,14 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       detalle: `Proveedor: ${c.contraparte} · Monto: ${usd(Number(c.monto) || 0)}`,
     };
     const notaSinRecibo = anexarEventoHistorial(inyectarReciboPagoEnNota(c.nota, null), evReab);
-    const { error } = await supabase.from('cuentas')
-      .update({
-        estado: 'pendiente',
-        settled_by: null,
-        settled_at: null,
-        nota: notaSinRecibo,
-        ...(reqIdReab && !c.inventory_requirement_id ? { inventory_requirement_id: reqIdReab } : {}),
-        updated_at: nowISO(),
-      })
-      .eq('id', c.id);
+    const { error } = await actualizarCuentaSegura(c.id, {
+      estado: 'pendiente',
+      settled_by: null,
+      settled_at: null,
+      nota: notaSinRecibo,
+      ...(reqIdReab && !c.inventory_requirement_id && puedeEnlazarReqIdACuenta(c.id, reqIdReab, todas) ? { inventory_requirement_id: reqIdReab } : {}),
+      updated_at: nowISO(),
+    });
     if (error) return toast.error(error.message);
 
     // Sincronizar con el requerimiento si está ligado (quitar recibo de pago y devolver a aprobado / pendiente por pago)
@@ -3626,15 +3645,12 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       c.estado === 'pagada' || (Number(c.saldo) || 0) + (Number(a.monto) || 0) > 0.005;
     const baseNotaDelAb = quedaPendienteTrasEliminar ? inyectarReciboPagoEnNota(c.nota, null) : c.nota;
     const notaConEvDel = anexarEventoHistorial(baseNotaDelAb, evDelAb);
-    await supabase
-      .from('cuentas')
-      .update({
-        ...(c.estado === 'pagada' ? { estado: 'pendiente', settled_by: null, settled_at: null } : {}),
-        ...(reqIdDelAb && !c.inventory_requirement_id ? { inventory_requirement_id: reqIdDelAb } : {}),
-        nota: notaConEvDel,
-        updated_at: nowISO(),
-      })
-      .eq('id', c.id);
+    await actualizarCuentaSegura(c.id, {
+      ...(c.estado === 'pagada' ? { estado: 'pendiente', settled_by: null, settled_at: null } : {}),
+      ...(reqIdDelAb && !c.inventory_requirement_id && puedeEnlazarReqIdACuenta(c.id, reqIdDelAb, todas) ? { inventory_requirement_id: reqIdDelAb } : {}),
+      nota: notaConEvDel,
+      updated_at: nowISO(),
+    });
     if (reqIdDelAb) {
       try {
         const { data: rRow } = await supabase
@@ -3858,8 +3874,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     const reqIdAb = resolverReqIdDeCuenta(abonoDe);
     if (reqIdAb) {
       try {
-        if (!abonoDe.inventory_requirement_id) {
-          await supabase.from('cuentas').update({ inventory_requirement_id: reqIdAb }).eq('id', abonoDe.id);
+        if (!abonoDe.inventory_requirement_id && puedeEnlazarReqIdACuenta(abonoDe.id, reqIdAb, todas)) {
+          await actualizarCuentaSegura(abonoDe.id, { inventory_requirement_id: reqIdAb });
         }
         const { data: reqRows } = await supabase
           .from('inventory_requirements')
@@ -9083,6 +9099,21 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                   ) : null}
                 </Card>
               </>
+            ) : null}
+
+            {compError ? (
+              <View
+                style={{
+                  backgroundColor: '#FEE2E2',
+                  borderWidth: 1,
+                  borderColor: '#EF4444',
+                  borderRadius: radius.md,
+                  padding: spacing.sm,
+                  marginTop: spacing.xs,
+                }}
+              >
+                <Text style={{ color: '#991B1B', fontWeight: '700', fontSize: 12.5 }}>{compError}</Text>
+              </View>
             ) : null}
 
             <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
