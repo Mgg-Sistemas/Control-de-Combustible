@@ -2402,7 +2402,17 @@ export function ReporteConsolidadoCard() {
       {op.resumen ? (
         <View style={{ paddingLeft: spacing.md }}>
           <Toggle on={op.tarjetasFuente} label="Tarjetas por fuente (con su Participación Porcentual %)" onPress={() => setOp((p) => ({ ...p, tarjetasFuente: !p.tarjetasFuente }))} />
-          <Toggle on={op.cuadroEmpresas && !op.sinEmpresas} label="🏢 Cuánto se le paga a cada empresa (con fila TOTAL y Participación Porcentual %)" onPress={() => setOp((p) => ({ ...p, cuadroEmpresas: !p.cuadroEmpresas }))} />
+          <Toggle
+            on={op.cuadroEmpresas && !op.sinEmpresas}
+            label="🏢 Cuánto se le paga a cada empresa (con Horas, Toneladas, Costo/Ton, fila TOTAL y Participación %)"
+            onPress={() => setOp((p) => ({ ...p, cuadroEmpresas: !p.cuadroEmpresas }))}
+          />
+          <Toggle
+            on={!!op.cuadroResumenFrentes}
+            label="⛏️ Resumen por frente (arriba del todo, con fila TOTAL y participación %)"
+            ayuda="Agrega arriba del todo un cuadro ejecutivo con Frente, Máquinas, Horas, Toneladas, Monto ($), Costo/Ton ($/t) y Participación Porcentual (%)."
+            onPress={() => setOp((p) => ({ ...p, cuadroResumenFrentes: !p.cuadroResumenFrentes }))}
+          />
           <Toggle on={op.top5} label="🏆 Las 5 máquinas más costosas" onPress={() => setOp((p) => ({ ...p, top5: !p.top5 }))} />
           <Toggle on={op.solapes} label="⚠️ Cobran por dos fuentes a la vez" onPress={() => setOp((p) => ({ ...p, solapes: !p.solapes }))} />
           <Toggle on={op.comparacion} label="📊 Comparación con el período anterior" onPress={() => setOp((p) => ({ ...p, comparacion: !p.comparacion }))} />
@@ -2445,6 +2455,16 @@ export function ReporteConsolidadoCard() {
           ))}
         </View>
       ) : null}
+      <Toggle
+        on={!!op.soloResumenEjecutivo}
+        label="📋 Solo resumen ejecutivo (ocultar detalle de máquinas/frentes)"
+        ayuda="Imprime únicamente el encabezado, el Resumen Ejecutivo y los cuadros resumen superiores activos, omitiendo los desgloses largos máquina por máquina de abajo."
+        onPress={() => setOp((p) => ({
+          ...p,
+          soloResumenEjecutivo: !p.soloResumenEjecutivo,
+          ...(!p.soloResumenEjecutivo && !p.resumen ? { resumen: true } : {}),
+        }))}
+      />
       <Toggle
         on={!op.sinCostoOperativoTon}
         label="⚖️ Costo Operativo Toneladas ($/t por equipo, fila total y tarjeta real /t)"

@@ -518,6 +518,10 @@ export type OpcionesConsolidado = {
   cxcAplicadasCount?: number;
   /** ⏱️ Quita los íconos de horómetro (⚙️) y jornada (🕐) del papel y muestra solo la sumatoria total de horas de maquinaria (14-dic-2026). Nace apagada. */
   unificarHorasSinIconos?: boolean;
+  /** ⛏️ Muestra arriba del todo (debajo de las tarjetas del Resumen Ejecutivo) el cuadro resumen por frente con Máquinas, Horas, Toneladas, Monto ($), Costo/Ton ($/t) y Participación (%) + fila TOTAL (15-dic-2026). Nace apagada. */
+  cuadroResumenFrentes?: boolean;
+  /** 📋 Imprime únicamente el encabezado, el Resumen Ejecutivo y los cuadros resumen superiores activos, omitiendo el detalle largo máquina por máquina / frente por frente (15-dic-2026). Nace apagada. */
+  soloResumenEjecutivo?: boolean;
 };
 
 export type ModoCxcConsolidado = 'sumar' | 'descontar';
@@ -598,6 +602,8 @@ export const OPCIONES_CONSOLIDADO_POR_DEFECTO: OpcionesConsolidado = {
   sinParticipacionPorcentual: false,
   tipoMaterial: 'escombros',
   unificarHorasSinIconos: false,
+  cuadroResumenFrentes: false,
+  soloResumenEjecutivo: false,
 };
 
 export const usd = (n: number) => `$${Number(n || 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -1269,6 +1275,213 @@ export function porEmpresaConsolidado(filas: readonly FilaConsolidada[], op: Opc
   return Array.from(m.values()).sort((a, b) => b.total - a.total || cmpTx(a.empresa, b.empresa));
 }
 
+export type FilaResumenFrenteConsolidado = {
+  clave: string;
+  frente: string;
+  maquinas: number;
+  horas: number;
+  horasJornada: number;
+  horasHorometro: number;
+  toneladas: number;
+  monto: number;
+  costoPorTon: number | null;
+  participacionPct: string;
+};
+
+export type ResumenPorFrenteConsolidado = {
+  filas: FilaResumenFrenteConsolidado[];
+  totalMaquinasSuma: number;
+  totalMaquinasUnicas: number;
+  totalHoras: number;
+  totalHorasJornada: number;
+  totalHorasHorometro: number;
+  totalToneladas: number;
+  totalMonto: number;
+  costoPorTonTotal: number | null;
+};
+
+/**
+ * ⛏️ Cuadro ejecutivo superior por frente de trabajo (15-dic-2026):
+ * agrupa maquinaria y camiones (repartiendo `acarreoPorFrente` exactamente igual
+ * que el detalle por frente) y cruza las toneladas salidas de cada frente
+ * respetando los filtros de material (Escombros/Triturado/Ambos), Formato de Ticket y Sentido.
+ */
+export function resumenPorFrenteConsolidado(
+  d: {
+    filas: readonly FilaConsolidada[];
+    viajesTon?: readonly ViajeToneladas[] | null;
+    dias?: readonly DiaCrudoConsolidado[] | null;
+  },
+  op: OpcionesConsolidado,
+): ResumenPorFrenteConsolidado {
+  const elegidas = filasElegidas(d.filas, op, d.dias);
+  const idxF = indiceFrentesConsolidado(elegidas, d.viajesTon, op);
+  const claveF = (nombre: string) => idxF.clave(nombre);
+  const nombreF = (nombre: string) => idxF.nombre(nombre);
+  const soloFrentesClaves = new Set((op.soloFrentes ?? []).map((e) => claveF(e)).filter(Boolean));
+
+  const tonPorFrenteViajes = new Map<string, { nombre: string; ton: number }>();
+  for (const v of d.viajesTon ?? []) {
+    if (!pasaFiltroAcarreoViaje(v, op)) continue;
+    const rawNom = String(v.frente_nombre ?? '').trim() || SIN_FRENTE;
+    const fk = claveF(rawNom);
+    if (soloFrentesClaves.size > 0 && !soloFrentesClaves.has(fk)) continue;
+    const kg = Number(v.peso_neto_kg);
+    if (!Number.isFinite(kg) || kg <= 0) continue;
+    const prev = tonPorFrenteViajes.get(fk);
+    tonPorFrenteViajes.set(fk, {
+      nombre: prev?.nombre ?? nombreF(rawNom),
+      ton: r2((prev?.ton ?? 0) + kg / 1000),
+    });
+  }
+
+  const bloques = new Map<string, { clave: string; nombre: string; lista: FilaConsolidada[] }>();
+  const agregarAlBloque = (frenteNombreRaw: string, item: FilaConsolidada) => {
+    const k = claveF(frenteNombreRaw);
+    if (soloFrentesClaves.size > 0 && !soloFrentesClaves.has(k)) return;
+    let b = bloques.get(k);
+    if (!b) {
+      b = { clave: k, nombre: nombreF(frenteNombreRaw), lista: [] };
+      bloques.set(k, b);
+    }
+    const ex = b.lista.find((x) => x.id === item.id);
+    if (ex) {
+      for (const fk of FUENTES_ORDEN) {
+        if (item.montos[fk]) ex.montos[fk] = r2((ex.montos[fk] ?? 0) + (item.montos[fk] ?? 0));
+        if (item.cant?.[fk]) {
+          ex.cant = ex.cant ?? {};
+          ex.cant[fk] = r2((ex.cant[fk] ?? 0) + (item.cant[fk] ?? 0));
+        }
+      }
+    } else {
+      b.lista.push({
+        ...item,
+        montos: { ...item.montos },
+        ...(item.cant ? { cant: { ...item.cant } } : {}),
+      });
+    }
+  };
+
+  for (const f of elegidas) {
+    if (f.acarreoPorFrente && Object.keys(f.acarreoPorFrente).length > 0) {
+      const tieneMaq = (f.montos.jornadas ?? 0) !== 0 || (f.montos.horometros ?? 0) !== 0
+        || (f.cant?.jornadas ?? 0) !== 0 || (f.cant?.horometros ?? 0) !== 0;
+      if (tieneMaq) {
+        agregarAlBloque(frenteDe(f), {
+          ...f,
+          montos: { jornadas: f.montos.jornadas, horometros: f.montos.horometros },
+          cant: f.cant ? { jornadas: f.cant.jornadas, horometros: f.cant.horometros } : undefined,
+          acarreoPorFrente: undefined,
+        });
+      }
+      const descPesoViajes = (f.descartadoPorPeso?.viajes ?? 0) !== 0;
+      const descJor = (f.descartadoPorJornada?.peso ?? 0) !== 0 || (f.descartadoPorJornada?.viajes ?? 0) !== 0;
+      for (const [frNom, sl] of Object.entries(f.acarreoPorFrente)) {
+        const mp = descJor ? 0 : r2(sl.peso ?? 0);
+        const cp = descJor ? 0 : r2(sl.pesoKg ?? 0);
+        const tienePesoEnFrente = mp !== 0 || cp !== 0;
+        const ocultarViajesPorPeso = descPesoViajes || descJor || (op.seleccionAutomatica && op.fuentes.peso === 'suma' && tienePesoEnFrente);
+        const mv = ocultarViajesPorPeso ? 0 : r2(sl.viajes ?? 0);
+        const cv = ocultarViajesPorPeso ? 0 : Math.round(sl.viajesCant ?? 0);
+        if (mv === 0 && mp === 0 && cv === 0 && cp === 0) continue;
+        agregarAlBloque(frNom || SIN_FRENTE, {
+          ...f,
+          frente: frNom || SIN_FRENTE,
+          montos: { ...(mv ? { viajes: mv } : {}), ...(mp ? { peso: mp } : {}) },
+          cant: (cv || cp) ? { ...(cv ? { viajes: cv } : {}), ...(cp ? { peso: cp } : {}) } : undefined,
+          acarreoPorFrente: undefined,
+        });
+      }
+    } else {
+      agregarAlBloque(frenteDe(f), f);
+    }
+  }
+
+  const sinFiltroEquipo =
+    !(op.soloMaquinas ?? []).length &&
+    !(op.soloEmpresas ?? []).length &&
+    !(op.soloCategorias ?? []).length &&
+    !(op.soloEncargados ?? []).length &&
+    !(op.soloEstados ?? []).length;
+  if (sinFiltroEquipo && op.fuentes.peso !== 'oculta') {
+    for (const [fk, info] of tonPorFrenteViajes.entries()) {
+      if (!bloques.has(fk) && info.ton > 0) {
+        bloques.set(fk, { clave: fk, nombre: info.nombre, lista: [] });
+      }
+    }
+  }
+
+  const fuentesCant = fuentesQueSuman(op).length ? fuentesQueSuman(op) : fuentesVisibles(op);
+  const usaJornadasH = fuentesCant.includes('jornadas');
+  const usaHorometrosH = fuentesCant.includes('horometros');
+  const idsUnicos = new Set<string>();
+
+  const filasPrelim: Omit<FilaResumenFrenteConsolidado, 'participacionPct'>[] = [];
+  for (const b of bloques.values()) {
+    for (const f of b.lista) idsUnicos.add(f.id);
+    const horasJornada = usaJornadasH
+      ? r2(b.lista.reduce((s, f) => s + Number(f.cant?.jornadas ?? 0), 0))
+      : 0;
+    const horasHorometro = usaHorometrosH
+      ? r2(b.lista.reduce((s, f) => s + Number(f.cant?.horometros ?? 0), 0))
+      : 0;
+    const horas = r2(horasJornada + horasHorometro);
+    const tonViajes = tonPorFrenteViajes.get(b.clave)?.ton ?? 0;
+    const tonFilas = op.fuentes.peso !== 'oculta'
+      ? r2(b.lista.reduce((s, f) => s + Number(f.cant?.peso ?? 0), 0) / 1000)
+      : 0;
+    const toneladas = op.fuentes.peso === 'oculta' && !(d.viajesTon?.length)
+      ? 0
+      : (tonViajes > 0 ? tonViajes : tonFilas);
+    const monto = r2(b.lista.reduce((s, f) => s + totalFila(f, op), 0));
+    const costoPorTon = !op.sinPagos && toneladas > 0 ? r2(monto / toneladas) : null;
+    if (b.lista.length === 0 && toneladas <= 0 && monto === 0 && horas === 0) continue;
+    filasPrelim.push({
+      clave: b.clave,
+      frente: b.nombre,
+      maquinas: b.lista.length,
+      horas,
+      horasJornada,
+      horasHorometro,
+      toneladas,
+      monto,
+      costoPorTon,
+    });
+  }
+
+  filasPrelim.sort((a, z) =>
+    op.sinPagos
+      ? (z.horas - a.horas || z.toneladas - a.toneladas || cmpTx(a.frente, z.frente))
+      : (z.monto - a.monto || z.toneladas - a.toneladas || cmpTx(a.frente, z.frente)),
+  );
+
+  const totalMaquinasSuma = filasPrelim.reduce((s, x) => s + x.maquinas, 0);
+  const totalHorasJornada = r2(filasPrelim.reduce((s, x) => s + x.horasJornada, 0));
+  const totalHorasHorometro = r2(filasPrelim.reduce((s, x) => s + x.horasHorometro, 0));
+  const totalHoras = r2(totalHorasJornada + totalHorasHorometro);
+  const totalToneladas = r2(filasPrelim.reduce((s, x) => s + x.toneladas, 0));
+  const totalMonto = r2(filasPrelim.reduce((s, x) => s + x.monto, 0));
+  const costoPorTonTotal = !op.sinPagos && totalToneladas > 0 ? r2(totalMonto / totalToneladas) : null;
+  const denomPct = op.sinPagos ? totalHoras : totalMonto;
+
+  const filas: FilaResumenFrenteConsolidado[] = filasPrelim.map((x) => ({
+    ...x,
+    participacionPct: pctParticipacion(op.sinPagos ? x.horas : x.monto, denomPct),
+  }));
+
+  return {
+    filas,
+    totalMaquinasSuma,
+    totalMaquinasUnicas: idsUnicos.size,
+    totalHoras,
+    totalHorasJornada,
+    totalHorasHorometro,
+    totalToneladas,
+    totalMonto,
+    costoPorTonTotal,
+  };
+}
+
 export function topMaquinas(filas: readonly FilaConsolidada[], op: OpcionesConsolidado, n = 5, dias?: readonly DiaCrudoConsolidado[] | null): { fila: FilaConsolidada; total: number; principal: FuenteKey | null }[] {
   return filasElegidas(filas, op, dias)
     .map((f) => {
@@ -1884,6 +2097,20 @@ export function resumenConsolidado(d: {
     tarjetas.push({ k: 'comparacion', titulo: '📊 vs período anterior', valor: varPct(t.total, ant.total), nota: `antes ${usd(ant.total)}${detalle ? ` · ${detalle}` : ''}` });
   }
 
+  if (op.cuadroResumenFrentes) {
+    const rf = resumenPorFrenteConsolidado(d, op);
+    if (rf.filas.length > 0) {
+      cuadros.unshift({
+        k: 'por_frente',
+        titulo: '⛏️ Resumen por frente de trabajo',
+        filas: rf.filas.map((f) => ({
+          clave: `${f.frente} (${f.maquinas})`,
+          n: op.sinPagos ? f.horas : f.monto,
+        })),
+      });
+    }
+  }
+
   if (op.cuadroEmpresas && !op.sinEmpresas) {
     const empsBase = porEmpresaConsolidado(d.filas, op, d.dias);
     const tieneExtrasCxc = !op.sinPagos && Array.from(cxcAj.porEmpresa.keys()).some(
@@ -2172,27 +2399,125 @@ export function cuerpoConsolidado(d: {
   };
 
   const conParticipacion = !op.sinParticipacionPorcentual;
+  const fuentesCantRes = fuentesQueSuman(op).length ? fuentesQueSuman(op) : fuentesVisibles(op);
+  const celdaHorasResumen = (hJRaw: number, hHRaw: number): string => {
+    const hJ = fuentesCantRes.includes('jornadas') ? r2(Number(hJRaw) || 0) : 0;
+    const hH = fuentesCantRes.includes('horometros') ? r2(Number(hHRaw) || 0) : 0;
+    const hTot = r2(hJ + hH);
+    if (hTot <= 0) return '—';
+    const txtTot = `${hTot.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h`;
+    if (op.unificarHorasSinIconos) return txtTot;
+    const sub = [
+      hJ > 0 ? `🕐 ${cantTexto('jornadas', hJ)}` : '',
+      hH > 0 ? `⚙️ ${cantTexto('horometros', hH)}` : '',
+    ].filter(Boolean).join(' · ');
+    return `${txtTot}${sub ? `<div class="q">${esc(sub)}</div>` : ''}`;
+  };
+  const kgAcarreoPorEmpresa = new Map<string, number>();
+  if (op.fuentes.peso !== 'oculta') {
+    for (const f of elegidas) {
+      const kEmp = norm(f.empresa);
+      const kgFila = (f.cant?.peso ?? 0) > 0
+        ? r2(Number(f.cant!.peso!))
+        : (f.desgloseTurnos ? r2((f.desgloseTurnos.pesoDiaKg ?? 0) + (f.desgloseTurnos.pesoNocheKg ?? 0)) : 0);
+      if (kgFila > 0) {
+        kgAcarreoPorEmpresa.set(kEmp, r2((kgAcarreoPorEmpresa.get(kEmp) ?? 0) + kgFila));
+      }
+    }
+  }
+  const tonDeEmpresa = (empNombre: string, q: MontosF): number => {
+    if (op.fuentes.peso === 'oculta') return 0;
+    const kgMap = kgAcarreoPorEmpresa.get(norm(empNombre)) ?? 0;
+    const kgBase = kgMap > 0 ? kgMap : r2(Number(q?.peso ?? 0));
+    return kgBase > 0 ? r2(kgBase / 1000) : 0;
+  };
 
   // ── 📊 Resumen ejecutivo (editable) ──
-  if (op.resumen) {
+  if (op.resumen || op.soloResumenEjecutivo) {
     const r = aplicarEdicionResumen(resumenConsolidado(d, op), edicion ?? {});
     html += `<h2>📊 Resumen ejecutivo</h2>`;
     html += `<div class="tjs">${r.tarjetas.map((x) => `<div class="tj"><div class="v">${esc(x.valor)}</div><div class="t">${esc(x.titulo)}</div>${x.nota ? `<div class="n">${esc(x.nota)}</div>` : ''}</div>`).join('')}</div>`;
     for (const c of r.cuadros) {
       if (!c.filas.length) continue;
+      if (c.k === 'por_frente') {
+        const rf = resumenPorFrenteConsolidado(d, op);
+        if (!rf.filas.length) continue;
+        type ColFr = { th: string; cls: string; td: (x: FilaResumenFrenteConsolidado) => string; tot: string };
+        const colsFr: ColFr[] = [
+          { th: 'Frente', cls: '', td: (x) => esc(x.frente), tot: 'TOTAL' },
+          {
+            th: 'Máquinas',
+            cls: 'r',
+            td: (x) => String(x.maquinas),
+            tot: rf.totalMaquinasSuma !== rf.totalMaquinasUnicas && rf.totalMaquinasUnicas > 0
+              ? `${rf.totalMaquinasSuma}<div class="q">${rf.totalMaquinasUnicas} únicos</div>`
+              : String(rf.totalMaquinasSuma),
+          },
+          ...(conCant || op.sinPagos
+            ? [{
+                th: 'Horas',
+                cls: 'r',
+                td: (x: FilaResumenFrenteConsolidado) => celdaHorasResumen(x.horasJornada, x.horasHorometro),
+                tot: celdaHorasResumen(rf.totalHorasJornada, rf.totalHorasHorometro),
+              }]
+            : []),
+          ...(conCant
+            ? [{
+                th: 'Toneladas',
+                cls: 'r',
+                td: (x: FilaResumenFrenteConsolidado) => (x.toneladas > 0 ? tons(x.toneladas) : '—'),
+                tot: rf.totalToneladas > 0 ? tons(rf.totalToneladas) : '—',
+              }]
+            : []),
+          ...(!op.sinPagos
+            ? [{
+                th: 'Monto / Costo Operativo ($)',
+                cls: 'r b',
+                td: (x: FilaResumenFrenteConsolidado) => usd(x.monto),
+                tot: usd(rf.totalMonto),
+              }]
+            : []),
+          ...(!op.sinPagos && !op.sinCostoOperativoTon
+            ? [{
+                th: 'Costo / Ton ($/t)',
+                cls: 'r',
+                td: (x: FilaResumenFrenteConsolidado) => (x.costoPorTon != null ? `${usd(x.costoPorTon)} /t` : '—'),
+                tot: rf.costoPorTonTotal != null ? `${usd(rf.costoPorTonTotal)} /t` : '—',
+              }]
+            : []),
+          ...(conParticipacion
+            ? [{
+                th: 'Participación Porcentual (%)',
+                cls: 'r',
+                td: (x: FilaResumenFrenteConsolidado) => x.participacionPct,
+                tot: (op.sinPagos ? rf.totalHoras : rf.totalMonto) > 0 ? '100,00%' : '—',
+              }]
+            : []),
+        ];
+        html += `<h3>${esc(c.titulo)}</h3><table><thead><tr>${colsFr.map((col) => `<th${col.cls ? ` class="${col.cls.includes('r') ? 'r' : ''}"` : ''}>${col.th}</th>`).join('')}</tr></thead><tbody>`
+          + rf.filas.map((x) => `<tr>${colsFr.map((col) => `<td${col.cls ? ` class="${col.cls}"` : ''}>${col.td(x)}</td>`).join('')}</tr>`).join('')
+          + `<tr class="tot">${colsFr.map((col) => `<td${col.cls ? ` class="${col.cls}"` : ''}>${col.tot}</td>`).join('')}</tr></tbody></table>`;
+        continue;
+      }
       if (c.k === 'por_empresa') {
-        // El cuadro por empresa COMPLETO: desglose por fuente, Participación Porcentual (%), máquinas y fila TOTAL abajo.
+        // El cuadro por empresa COMPLETO: Máquinas, Horas totales, Toneladas, desglose por fuente, Costo/Ton ($/t), TOTAL y Participación Porcentual (%).
         const empresas = porEmpresaConsolidado(d.filas, op, d.dias);
         const totMaqEmp = empresas.reduce((s, e) => s + e.maquinas, 0);
         const sMEmp = sumaRec(empresas, (e) => e.porFuente);
         const sQEmp = sumaRec(empresas, (e) => e.cantPorFuente);
+        const totTonEmp = r2(empresas.reduce((s, e) => s + tonDeEmpresa(e.empresa, e.cantPorFuente), 0));
+        const conCostoTonEmp = !op.sinPagos && !op.sinCostoOperativoTon;
         if (op.sinPagos) {
           const totHGen = r2(empresas.reduce((s, e) => s + (e.cantPorFuente.jornadas ?? 0) + (e.cantPorFuente.horometros ?? 0), 0));
+          const thTonEmp = conCant ? '<th class="r">Toneladas</th>' : '';
           const thPctEmp = conParticipacion ? '<th class="r">Participación Porcentual (%)</th>' : '';
-          const filaTotEmp = `<tr class="tot"><td>TOTAL</td><td class="r">${totMaqEmp}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, sMEmp, sQEmp, conCant, true, true, op)}</td>`).join('')}<td class="r b">${totHGen > 0 ? `${totHGen.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h` : '—'}</td>${conParticipacion ? `<td class="r">${totHGen > 0 ? '100,00%' : '—'}</td>` : ''}</tr>`;
-          html += `<h3>${esc(c.titulo)}</h3><table><thead><tr><th>Empresa</th><th class="r">Máquinas</th>${colsP.map((col) => `<th class="r">${col.th}</th>`).join('')}<th class="r">TOTAL HORAS</th>${thPctEmp}</tr></thead><tbody>${empresas.map((e) => {
+          const tdTonTot = conCant ? `<td class="r">${totTonEmp > 0 ? tons(totTonEmp) : '—'}</td>` : '';
+          const filaTotEmp = `<tr class="tot"><td>TOTAL</td><td class="r">${totMaqEmp}</td>${tdTonTot}${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, sMEmp, sQEmp, conCant, true, true, op)}</td>`).join('')}<td class="r b">${totHGen > 0 ? `${totHGen.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h` : '—'}</td>${conParticipacion ? `<td class="r">${totHGen > 0 ? '100,00%' : '—'}</td>` : ''}</tr>`;
+          html += `<h3>${esc(c.titulo)}</h3><table><thead><tr><th>Empresa</th><th class="r">Máquinas</th>${thTonEmp}${colsP.map((col) => `<th class="r">${col.th}</th>`).join('')}<th class="r">TOTAL HORAS</th>${thPctEmp}</tr></thead><tbody>${empresas.map((e) => {
             const eh = r2((e.cantPorFuente.jornadas ?? 0) + (e.cantPorFuente.horometros ?? 0));
-            return `<tr><td>${esc(e.empresa)}</td><td class="r">${e.maquinas}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, e.porFuente, e.cantPorFuente, conCant, false, true, op)}</td>`).join('')}<td class="r b">${eh > 0 ? `${eh.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h` : '—'}</td>${conParticipacion ? `<td class="r">${pctParticipacion(eh, totHGen)}</td>` : ''}</tr>`;
+            const eTon = tonDeEmpresa(e.empresa, e.cantPorFuente);
+            const tdTon = conCant ? `<td class="r">${eTon > 0 ? tons(eTon) : '—'}</td>` : '';
+            return `<tr><td>${esc(e.empresa)}</td><td class="r">${e.maquinas}</td>${tdTon}${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, e.porFuente, e.cantPorFuente, conCant, false, true, op)}</td>`).join('')}<td class="r b">${eh > 0 ? `${eh.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h` : '—'}</td>${conParticipacion ? `<td class="r">${pctParticipacion(eh, totHGen)}</td>` : ''}</tr>`;
           }).join('')}${filaTotEmp}</tbody></table>`;
         } else if (hayCxc) {
           const esDesc = cxcAj.modo === 'descontar';
@@ -2211,19 +2536,51 @@ export function cuerpoConsolidado(d: {
             }
           }
           empresasConExtras.sort((a, b) => cmpTx(a.empresa, b.empresa));
+          const thHorasTon = conCant ? '<th class="r">Horas totales</th><th class="r">Toneladas</th>' : '';
+          const thCostoTon = conCostoTonEmp ? '<th class="r">Costo / Ton ($/t)</th>' : '';
           const thPctEmp = conParticipacion ? '<th class="r">Participación Porcentual (%)</th>' : '';
           const thCxc = `<th class="r">${esDesc ? '➖ CxC Servicios' : '➕ CxC Servicios'}</th><th class="r">${esDesc ? 'TOTAL NETO' : 'TOTAL CON CXC'}</th>`;
-          const filaTotEmp = `<tr class="tot"><td>TOTAL</td><td class="r">${totMaqEmp}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, sMEmp, sQEmp, conCant, true, false, op)}</td>`).join('')}<td class="r b">${usd(t.total)}</td><td class="r b">${signoPref}${usd(cxcAj.totalCxc)}</td><td class="r b">${usd(cxcAj.totalFinal)}</td>${conParticipacion ? `<td class="r">${t.total > 0 ? '100,00%' : '—'}</td>` : ''}</tr>`;
-          html += `<h3>${esc(c.titulo)}</h3><table><thead><tr><th>Empresa</th><th class="r">Máquinas</th>${colsP.map((col) => `<th class="r">${col.th}</th>`).join('')}<th class="r">SUBTOTAL OP.</th>${thCxc}${thPctEmp}</tr></thead><tbody>${empresasConExtras.map((e) => {
+          const tdHorasTonTot = conCant
+            ? `<td class="r">${celdaHorasResumen(sQEmp.jornadas ?? 0, sQEmp.horometros ?? 0)}</td><td class="r">${totTonEmp > 0 ? tons(totTonEmp) : '—'}</td>`
+            : '';
+          const tdCostoTonTot = conCostoTonEmp
+            ? `<td class="r">${totTonEmp > 0 ? `${usd(r2(t.total / totTonEmp))} /t` : '—'}</td>`
+            : '';
+          const filaTotEmp = `<tr class="tot"><td>TOTAL</td><td class="r">${totMaqEmp}</td>${tdHorasTonTot}${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, sMEmp, sQEmp, conCant, true, false, op)}</td>`).join('')}${tdCostoTonTot}<td class="r b">${usd(t.total)}</td><td class="r b">${signoPref}${usd(cxcAj.totalCxc)}</td><td class="r b">${usd(cxcAj.totalFinal)}</td>${conParticipacion ? `<td class="r">${t.total > 0 ? '100,00%' : '—'}</td>` : ''}</tr>`;
+          html += `<h3>${esc(c.titulo)}</h3><table><thead><tr><th>Empresa</th><th class="r">Máquinas</th>${thHorasTon}${colsP.map((col) => `<th class="r">${col.th}</th>`).join('')}${thCostoTon}<th class="r">SUBTOTAL OP.</th>${thCxc}${thPctEmp}</tr></thead><tbody>${empresasConExtras.map((e) => {
             const cxcEmp = cxcAj.porEmpresa.get(norm(e.empresa))?.totalCxc ?? 0;
             const netoEmp = r2(e.total + cxcAj.signo * cxcEmp);
             const txtCxc = cxcEmp > 0 ? `${signoPref}${usd(cxcEmp)}` : usd(0);
-            return `<tr><td>${esc(e.empresa)}</td><td class="r">${e.maquinas}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, e.porFuente, e.cantPorFuente, conCant, false, false, op)}</td>`).join('')}<td class="r b">${usd(e.total)}</td><td class="r">${txtCxc}</td><td class="r b">${usd(netoEmp)}</td>${conParticipacion ? `<td class="r">${pctParticipacion(e.total, t.total)}</td>` : ''}</tr>`;
+            const eTon = tonDeEmpresa(e.empresa, e.cantPorFuente);
+            const tdHorasTon = conCant
+              ? `<td class="r">${celdaHorasResumen(e.cantPorFuente.jornadas ?? 0, e.cantPorFuente.horometros ?? 0)}</td><td class="r">${eTon > 0 ? tons(eTon) : '—'}</td>`
+              : '';
+            const tdCostoTon = conCostoTonEmp
+              ? `<td class="r">${eTon > 0 ? `${usd(r2(e.total / eTon))} /t` : '—'}</td>`
+              : '';
+            return `<tr><td>${esc(e.empresa)}</td><td class="r">${e.maquinas}</td>${tdHorasTon}${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, e.porFuente, e.cantPorFuente, conCant, false, false, op)}</td>`).join('')}${tdCostoTon}<td class="r b">${usd(e.total)}</td><td class="r">${txtCxc}</td><td class="r b">${usd(netoEmp)}</td>${conParticipacion ? `<td class="r">${pctParticipacion(e.total, t.total)}</td>` : ''}</tr>`;
           }).join('')}${filaTotEmp}</tbody></table>`;
         } else {
+          const thHorasTon = conCant ? '<th class="r">Horas totales</th><th class="r">Toneladas</th>' : '';
+          const thCostoTon = conCostoTonEmp ? '<th class="r">Costo / Ton ($/t)</th>' : '';
           const thPctEmp = conParticipacion ? '<th class="r">Participación Porcentual (%)</th>' : '';
-          const filaTotEmp = `<tr class="tot"><td>TOTAL</td><td class="r">${totMaqEmp}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, sMEmp, sQEmp, conCant, true, false, op)}</td>`).join('')}<td class="r b">${usd(t.total)}</td>${conParticipacion ? `<td class="r">${t.total > 0 ? '100,00%' : '—'}</td>` : ''}</tr>`;
-          html += `<h3>${esc(c.titulo)}</h3><table><thead><tr><th>Empresa</th><th class="r">Máquinas</th>${colsP.map((col) => `<th class="r">${col.th}</th>`).join('')}<th class="r">TOTAL</th>${thPctEmp}</tr></thead><tbody>${empresas.map((e) => `<tr><td>${esc(e.empresa)}</td><td class="r">${e.maquinas}</td>${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, e.porFuente, e.cantPorFuente, conCant, false, false, op)}</td>`).join('')}<td class="r b">${usd(e.total)}</td>${conParticipacion ? `<td class="r">${pctParticipacion(e.total, t.total)}</td>` : ''}</tr>`).join('')}${filaTotEmp}</tbody></table>`;
+          const tdHorasTonTot = conCant
+            ? `<td class="r">${celdaHorasResumen(sQEmp.jornadas ?? 0, sQEmp.horometros ?? 0)}</td><td class="r">${totTonEmp > 0 ? tons(totTonEmp) : '—'}</td>`
+            : '';
+          const tdCostoTonTot = conCostoTonEmp
+            ? `<td class="r">${totTonEmp > 0 ? `${usd(r2(t.total / totTonEmp))} /t` : '—'}</td>`
+            : '';
+          const filaTotEmp = `<tr class="tot"><td>TOTAL</td><td class="r">${totMaqEmp}</td>${tdHorasTonTot}${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, sMEmp, sQEmp, conCant, true, false, op)}</td>`).join('')}${tdCostoTonTot}<td class="r b">${usd(t.total)}</td>${conParticipacion ? `<td class="r">${t.total > 0 ? '100,00%' : '—'}</td>` : ''}</tr>`;
+          html += `<h3>${esc(c.titulo)}</h3><table><thead><tr><th>Empresa</th><th class="r">Máquinas</th>${thHorasTon}${colsP.map((col) => `<th class="r">${col.th}</th>`).join('')}${thCostoTon}<th class="r">TOTAL</th>${thPctEmp}</tr></thead><tbody>${empresas.map((e) => {
+            const eTon = tonDeEmpresa(e.empresa, e.cantPorFuente);
+            const tdHorasTon = conCant
+              ? `<td class="r">${celdaHorasResumen(e.cantPorFuente.jornadas ?? 0, e.cantPorFuente.horometros ?? 0)}</td><td class="r">${eTon > 0 ? tons(eTon) : '—'}</td>`
+              : '';
+            const tdCostoTon = conCostoTonEmp
+              ? `<td class="r">${eTon > 0 ? `${usd(r2(e.total / eTon))} /t` : '—'}</td>`
+              : '';
+            return `<tr><td>${esc(e.empresa)}</td><td class="r">${e.maquinas}</td>${tdHorasTon}${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, e.porFuente, e.cantPorFuente, conCant, false, false, op)}</td>`).join('')}${tdCostoTon}<td class="r b">${usd(e.total)}</td>${conParticipacion ? `<td class="r">${pctParticipacion(e.total, t.total)}</td>` : ''}</tr>`;
+          }).join('')}${filaTotEmp}</tbody></table>`;
         }
         continue;
       }
@@ -2254,6 +2611,10 @@ export function cuerpoConsolidado(d: {
         html += `<h3>${esc(c.titulo)}</h3><table><tbody>${c.filas.map((f, i) => `<tr${ultimaEsTotal && i === c.filas.length - 1 ? ' class="tot"' : ''}><td>${esc(f.clave)}</td><td class="r b">${op.sinPagos && c.k === 'top5' ? `${Number(f.n).toLocaleString('es-VE', { maximumFractionDigits: 2 })} h` : usd(f.n)}</td></tr>`).join('')}</tbody></table>`;
       }
     }
+  }
+
+  if (op.soloResumenEjecutivo) {
+    return `${html}</div>`;
   }
 
   // ── 📅 La operación día por día (21-oct-2026, a pedido) ──
@@ -2720,7 +3081,9 @@ export function sufijoArchivoConsolidado(op: OpcionesConsolidado): string {
   // pero sí en el nombre (regla de la casa: lo cambiado se dice ahí).
   if (op.seleccionAutomatica && op.rellenoAutomaticoDia) partes.push('con relleno automático por día');
   if (!op.avisoHuecosHorometro) partes.push('sin aviso de huecos');
-  if (!op.resumen) partes.push('sin resumen');
+  if (op.cuadroResumenFrentes) partes.push('con resumen por frente');
+  if (op.soloResumenEjecutivo) partes.push('solo resumen ejecutivo');
+  if (!op.resumen && !op.soloResumenEjecutivo) partes.push('sin resumen');
   // 📅 El día por día y sus columnas: lo apagado va al NOMBRE, no al papel.
   if (!op.tablaDiaria) partes.push('sin tabla diaria');
   if (!op.graficoDiario) partes.push('sin gráfico');

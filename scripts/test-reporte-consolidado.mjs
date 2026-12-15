@@ -1567,6 +1567,198 @@ const DG = { filas: FG, desde: '2026-10-12', hasta: '2026-10-18' };
     dbViajesSrc.includes('listero_id') && dbPesoSrc.includes('listero_id'));
 }
 
+// ═══ ⛏️🏢📋 CUADRO SUPERIOR RESUMEN POR FRENTE, SOLO RESUMEN EJECUTIVO Y MÉTRICAS COMPLETAS POR EMPRESA (15-dic-2026) ═══
+{
+  // 1) Nacen apagados por defecto para no alterar reportes anteriores ni el sufijo limpio
+  eq('⛏️📋 cuadroResumenFrentes y soloResumenEjecutivo nacen apagados por defecto',
+    [
+      C.OPCIONES_CONSOLIDADO_POR_DEFECTO.cuadroResumenFrentes,
+      C.OPCIONES_CONSOLIDADO_POR_DEFECTO.soloResumenEjecutivo,
+      C.sufijoArchivoConsolidado(C.OPCIONES_CONSOLIDADO_POR_DEFECTO),
+    ],
+    [false, false, '']);
+
+  // Escenario multi-empresa y multi-frente:
+  // · GOLDEN TOUCH: Jumbo 320 en PARCELA 10 (horómetro 20 h, $2.000) + jornada máquina 2 en PARCELA 10 (10 h, $800)
+  //   + Camión Volteo repartido en 2 frentes (PARCELA 10: 300 t = $600; PLAYA ESCONDIDA: 100 t triturado = $200)
+  // · CONSTRUCCIONES LICCIONE: Excavadora en CASTRO MAR (horómetro 15 h, $1.500, 0 toneladas)
+  const filasEjec = [
+    {
+      id: 'gt-j1', code: 'JUMBO 320', placa: 'CAT-01', empresa: 'GOLDEN TOUCH 1127 CA',
+      frente: 'PARCELA 10', montos: { horometros: 2000 }, cant: { horometros: 20 },
+    },
+    {
+      id: 'gt-p1', code: 'PAYLOADER 966', placa: 'CAT-02', empresa: 'GOLDEN TOUCH 1127 CA',
+      frente: 'PARCELA 10', montos: { jornadas: 800 }, cant: { jornadas: 10 },
+    },
+    {
+      id: 'gt-cam1', code: 'CAMION VOLTEO TORONTO', placa: 'A12BC3D', empresa: 'GOLDEN TOUCH 1127 CA',
+      frente: 'PARCELA 10',
+      montos: { peso: 800 },
+      cant: { peso: 400000 },
+      acarreoPorFrente: {
+        'PARCELA 10': { peso: 600, pesoKg: 300000, viajesCant: 10 },
+        'PLAYA ESCONDIDA': { peso: 200, pesoKg: 100000, viajesCant: 4 },
+      },
+    },
+    {
+      id: 'lic-ex1', code: 'EXCAVADORA 330', placa: 'LIC-99', empresa: 'CONSTRUCCIONES LICCIONE, C.A',
+      frente: 'CASTRO MAR', montos: { horometros: 1500 }, cant: { horometros: 15 },
+    },
+  ];
+  const viajesEjec = [
+    { frente_nombre: 'PARCELA 10', peso_neto_kg: 200000, material_nombre: 'ESCOMBRO', formato_nombre: 'Formato Principal' },
+    { frente_nombre: 'PARCELA 10', peso_neto_kg: 100000, material_nombre: 'ESCOMBRO', formato_nombre: 'Miyamoto' },
+    { frente_nombre: 'PLAYA ESCONDIDA', peso_neto_kg: 100000, material_nombre: 'MATERIAL TRITURADO', formato_nombre: 'Formato Principal' },
+  ];
+  const datosEjec = {
+    filas: filasEjec,
+    viajesTon: viajesEjec,
+    desde: '2026-12-01',
+    hasta: '2026-12-13',
+    dias: [{ jornada: '2026-12-01', filas: filasEjec, viajes: viajesEjec }],
+  };
+
+  // 2) Apagado por defecto: NO renderiza «⛏️ Resumen por frente de trabajo»
+  const htmlDefault = C.cuerpoConsolidado(datosEjec, { ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO, tipoMaterial: 'ambos' });
+  ok('⛏️ apagado por defecto: no aparece el cuadro superior de Resumen por frente',
+    !htmlDefault.includes('⛏️ Resumen por frente de trabajo'));
+
+  // 3) Cuadro «🏢 Cuánto se le paga a cada empresa» completado con Horas totales, Toneladas y Costo / Ton ($/t)
+  const idxEmp = htmlDefault.indexOf('🏢 Cuánto se le paga a cada empresa');
+  const tablaEmp = htmlDefault.slice(idxEmp, htmlDefault.indexOf('</table>', idxEmp) + 8);
+  ok('🏢 "Cuánto se le paga a cada empresa" incluye Horas totales, Toneladas y Costo / Ton ($/t)',
+    tablaEmp.includes('<th class="r">Horas totales</th>')
+    && tablaEmp.includes('<th class="r">Toneladas</th>')
+    && tablaEmp.includes('<th class="r">Costo / Ton ($/t)</th>'));
+  // GOLDEN TOUCH: 30 h (10 h jornada + 20 h horómetro), 400,00 t, Total $3.600,00 → $9,00 /t
+  // LICCIONE: 15 h, 0 t ("—"), Total $1.500,00 → Costo/Ton "—"
+  // TOTAL: 4 máquinas, 45 h, 400,00 t, Total $5.100,00 → $12,75 /t ($5.100 ÷ 400 t), 100,00%
+  ok('🏢 GOLDEN TOUCH muestra 30 h, 400,00 t y $9,00 /t; LICCIONE sin toneladas muestra "—"; fila TOTAL muestra 45 h, 400,00 t y $12,75 /t',
+    tablaEmp.includes('30 h')
+    && tablaEmp.includes('400,00 t')
+    && tablaEmp.includes('$9,00 /t')
+    && tablaEmp.includes('15 h')
+    && tablaEmp.includes('45 h')
+    && tablaEmp.includes('$12,75 /t')
+    && tablaEmp.includes('$5.100,00')
+    && tablaEmp.includes('100,00%'));
+  {
+    const nThEmp = (tablaEmp.match(/<th[ >]/g) || []).length;
+    const trsEmp = tablaEmp.split('<tr').slice(1).filter((x) => !/<th/.test(x));
+    ok('🏢 th === td en todas las filas (incluyendo fila TOTAL) de Cuánto se le paga a cada empresa',
+      nThEmp > 0 && trsEmp.every((r) => (r.match(/<td[ >]/g) || []).length === nThEmp));
+  }
+
+  // 4) Encendido «⛏️ Resumen por frente»: sale ARRIBA DEL TODO (antes de Cuánto se le paga a cada empresa) con sus 7 columnas exactas
+  const opConFrente = {
+    ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO,
+    tipoMaterial: 'ambos',
+    cuadroResumenFrentes: true,
+  };
+  const rfAmbos = C.resumenPorFrenteConsolidado(datosEjec, opConFrente);
+  eq('⛏️ resumenPorFrenteConsolidado calcula exacto cada frente (PARCELA 10, CASTRO MAR, PLAYA ESCONDIDA) y totales',
+    [
+      rfAmbos.filas.map((x) => [x.frente, x.maquinas, x.horas, x.toneladas, x.monto, x.costoPorTon, x.participacionPct]),
+      rfAmbos.totalMaquinasSuma,
+      rfAmbos.totalMaquinasUnicas,
+      rfAmbos.totalHoras,
+      rfAmbos.totalToneladas,
+      rfAmbos.totalMonto,
+      rfAmbos.costoPorTonTotal,
+    ],
+    [
+      [
+        ['PARCELA 10', 3, 30, 300, 3400, 11.33, '66,67%'],
+        ['CASTRO MAR', 1, 15, 0, 1500, null, '29,41%'],
+        ['PLAYA ESCONDIDA', 1, 0, 100, 200, 2, '3,92%'],
+      ],
+      5, // 3 + 1 + 1 (el camión acarreó en 2 frentes)
+      4, // 4 equipos únicos
+      45,
+      400,
+      5100,
+      12.75,
+    ]);
+
+  const htmlConFrente = C.cuerpoConsolidado(datosEjec, opConFrente);
+  const idxFr = htmlConFrente.indexOf('⛏️ Resumen por frente de trabajo');
+  const idxEmp2 = htmlConFrente.indexOf('🏢 Cuánto se le paga a cada empresa');
+  ok('⛏️⭐ el cuadro Resumen por frente sale ARRIBA DEL TODO (antes de Cuánto se le paga a cada empresa)',
+    idxFr > 0 && idxEmp2 > idxFr);
+  const tablaFr = htmlConFrente.slice(idxFr, htmlConFrente.indexOf('</table>', idxFr) + 8);
+  ok('⛏️⭐ contiene las 7 columnas exactas y fila TOTAL con 100,00% y "—" cuando toneladas = 0',
+    tablaFr.includes('<th>Frente</th>')
+    && tablaFr.includes('<th class="r">Máquinas</th>')
+    && tablaFr.includes('<th class="r">Horas</th>')
+    && tablaFr.includes('<th class="r">Toneladas</th>')
+    && tablaFr.includes('<th class="r">Monto / Costo Operativo ($)</th>')
+    && tablaFr.includes('<th class="r">Costo / Ton ($/t)</th>')
+    && tablaFr.includes('<th class="r">Participación Porcentual (%)</th>')
+    && tablaFr.includes('$11,33 /t')
+    && tablaFr.includes('$12,75 /t')
+    && tablaFr.includes('66,67%')
+    && tablaFr.includes('29,41%')
+    && tablaFr.includes('3,92%')
+    && tablaFr.includes('<tr class="tot"><td>TOTAL</td>')
+    && tablaFr.includes('100,00%'));
+  {
+    const nThFr = (tablaFr.match(/<th[ >]/g) || []).length;
+    const trsFr = tablaFr.split('<tr').slice(1).filter((x) => !/<th/.test(x));
+    eq('⛏️ th === td (7 columnas) en cada fila y en la fila TOTAL del Resumen por frente',
+      [nThFr, trsFr.every((r) => (r.match(/<td[ >]/g) || []).length === 7)],
+      [7, true]);
+  }
+
+  // 5) Filtros de material (Solo Escombros) y Formato de Ticket (Formato Principal) se respetan en Toneladas del Resumen por Frente
+  const rfEscFmt = C.resumenPorFrenteConsolidado(datosEjec, {
+    ...opConFrente,
+    tipoMaterial: 'escombros',
+    soloFormatosTicket: ['Formato Principal'],
+  });
+  const p10EscFmt = rfEscFmt.filas.find((x) => x.frente === 'PARCELA 10');
+  eq('⛏️🎟️ Resumen por frente respeta material Escombros + Formato Principal (200 t en PARCELA 10)',
+    p10EscFmt?.toneladas, 200);
+
+  // 6) Respeto a unificarHorasSinIconos (quitar logos ⚙️ / 🕐) y a sinEmpresas (🏢 Nombres de empresa apagado)
+  const htmlSinIconosNiEmp = C.cuerpoConsolidado(datosEjec, {
+    ...opConFrente,
+    unificarHorasSinIconos: true,
+    sinEmpresas: true,
+  });
+  ok('⏱️🏢 con unificarHorasSinIconos + sinEmpresas: cero íconos ⚙️/🕐, cero nombres de empresa, y el Resumen por frente sigue intacto',
+    htmlSinIconosNiEmp.includes('⛏️ Resumen por frente de trabajo')
+    && !htmlSinIconosNiEmp.includes('⚙️')
+    && !htmlSinIconosNiEmp.includes('🕐')
+    && !htmlSinIconosNiEmp.includes('GOLDEN TOUCH')
+    && !htmlSinIconosNiEmp.includes('LICCIONE')
+    && !htmlSinIconosNiEmp.includes('🏢 Cuánto se le paga a cada empresa'));
+
+  // 7) Toggle «📋 Solo resumen ejecutivo»: imprime Resumen Ejecutivo + cuadros superiores activos y oculta tabla diaria y Detalle inferior
+  const opSoloEjec = {
+    ...opConFrente,
+    soloResumenEjecutivo: true,
+  };
+  const htmlSoloEjec = C.cuerpoConsolidado(datosEjec, opSoloEjec);
+  ok('📋⭐ Solo resumen ejecutivo conserva Resumen Ejecutivo, Resumen por frente y Empresas, pero omite tabla diaria y Detalle máquina por máquina',
+    htmlSoloEjec.includes('📊 Resumen ejecutivo')
+    && htmlSoloEjec.includes('⛏️ Resumen por frente de trabajo')
+    && htmlSoloEjec.includes('🏢 Cuánto se le paga a cada empresa')
+    && !htmlSoloEjec.includes('📅 Operación día por día')
+    && !htmlSoloEjec.includes('📑 Detalle'));
+  ok('📁 sufijoArchivoConsolidado nombra "con resumen por frente" y "solo resumen ejecutivo"',
+    C.sufijoArchivoConsolidado(opSoloEjec).includes('con resumen por frente')
+    && C.sufijoArchivoConsolidado(opSoloEjec).includes('solo resumen ejecutivo'));
+
+  // 8) Candados de UI en ReporteConsolidadoCard.tsx
+  const cardEjecSrc = leer('src/components/ReporteConsolidadoCard.tsx');
+  ok('🖥️ ReporteConsolidadoCard expone los interruptores de Resumen por frente y Solo resumen ejecutivo',
+    cardEjecSrc.includes('cuadroResumenFrentes')
+    && cardEjecSrc.includes('soloResumenEjecutivo')
+    && cardEjecSrc.includes('⛏️ Resumen por frente')
+    && cardEjecSrc.includes('📋 Solo resumen ejecutivo'));
+}
+
 if (fail) {
   console.error(failures.join('\n'));
   console.error(`\n✗ reporte consolidado: ${fail} fallo(s), ${pass} ok`);
