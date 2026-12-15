@@ -482,6 +482,31 @@ export async function guardarMovimiento(m: Partial<Movimiento>): Promise<string>
 }
 
 /**
+ * Anota (sin id) o edita un renglón de entrada/recuperación diaria de segregación
+ * (`tipo: 'produccion'`, peso en `toneladas`, sin piezas ni m³). Intenta primero con
+ * `viajes: null`; si la base exige un entero cuando `cantidad` es null (23514), reintenta
+ * con `viajes: 0` (que `esRecuperacionSegregada` ignora como sin viajes).
+ */
+export async function guardarRecuperacionSegregada(m: Partial<Movimiento>): Promise<string> {
+  const base: Partial<Movimiento> = {
+    ...m,
+    tipo: 'produccion',
+    estado: 'confirmado',
+    m3: null,
+    cantidad: null,
+    ...(m.id ? {} : { viajes: null }),
+  };
+  try {
+    return await guardarMovimiento(base);
+  } catch (e: any) {
+    if (!m.id && /hay un dato que no cuadra/i.test(String(e?.message ?? ''))) {
+      return guardarMovimiento({ ...base, viajes: 0 });
+    }
+    throw e;
+  }
+}
+
+/**
  * Borra un renglón (la RLS pide 'full'; sin él vuelve con 0 filas y se avisa). Con 0
  * filas o sin permiso el aviso es PROPIO del borrado (`NO_SE_BORRO`), no «No se
  * guardó…»: para quien tiene Full, 0 filas casi siempre es que el renglón ya no existe
@@ -531,11 +556,11 @@ async function cargarPiezasAnteriores(sitioId: string, antesDe: string): Promise
       .eq('sitio_id', sitioId)
       .lt('fecha', antesDe)
       .in('tipo', ['produccion', 'salida'])
-      .not('cantidad', 'is', null)
+      .or('cantidad.not.is.null,and(m3.is.null,toneladas.not.is.null)')
       .order('fecha', { ascending: true })
       .order('created_at', { ascending: true }));
   } catch (e) {
-    throw errorDeLectura(e, 'la historia de los bloques');
+    throw errorDeLectura(e, 'la historia de inventario (bloques y segregación)');
   }
   return filas.map(filaAMovimiento);
 }

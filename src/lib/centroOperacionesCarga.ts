@@ -22,6 +22,7 @@
 // `./text`. `scripts/test-centro-operaciones-carga.mjs` la prueba sola.
 import {
   clavePlaca,
+  esRecuperacionSegregada,
   fechaValida,
   m3De,
   numeroDeCampo,
@@ -80,12 +81,21 @@ export function bloquesDe(movs: Movimiento[]): number {
   return (movs ?? []).reduce((s, m) => s + (piezasDe(m) ?? 0), 0);
 }
 
+/** Los kilos recuperados por segregación (confirmados) en un conjunto de renglones. */
+export function segregadoKgDe(movs: Movimiento[]): number {
+  return (movs ?? []).reduce((s, m) => {
+    if (!esRecuperacionSegregada(m) || m.estado !== 'confirmado' || typeof m.toneladas !== 'number' || !Number.isFinite(m.toneladas)) return s;
+    return s + Math.round((m.toneladas + Number.EPSILON) * 1000);
+  }, 0);
+}
+
 /**
  * Los viajes de UN renglón, dichos en la lista: «3 viajes», «1 viaje»; sin viajes,
  * «viajes por confirmar» SOLO si el renglón está por confirmar (una producción o una
- * venta de bloques no lleva viajes y está confirmada: no se dice nada).
+ * venta de bloques o recuperación segregada no lleva viajes y está confirmada: no se dice nada).
  */
 export function textoViajesRenglon(m: Movimiento): string {
+  if (esRecuperacionSegregada(m)) return '';
   const v = typeof m?.viajes === 'number' && Number.isFinite(m.viajes) ? m.viajes : null;
   if (v !== null) return `${v.toLocaleString('es-VE', { maximumFractionDigits: 2 })} ${v === 1 ? 'viaje' : 'viajes'}`;
   return m?.estado === 'por_confirmar' ? 'viajes por confirmar' : '';
@@ -93,12 +103,15 @@ export function textoViajesRenglon(m: Movimiento): string {
 
 /**
  * ¿Se puede corregir este renglón en ✍️ Carga libre? Una PRODUCCIÓN o una VENTA DE
- * BLOQUES (un renglón con piezas) no: su formulario no tiene piezas ni el tipo
- * «producción», y guardarlo allá la convertiría en otra cosa (una entrada con 120
- * piezas, una venta con 1 viaje inventado). Devuelve el aviso de dónde se corrige, o null.
+ * BLOQUES (un renglón con piezas) o una RECUPERACIÓN SEGREGADA no: su formulario no
+ * tiene piezas ni el tipo «producción», y guardarlo allá la convertiría en otra cosa.
+ * Devuelve el aviso de dónde se corrige, o null.
  */
 export function avisoEdicionBloques(m: Movimiento): string | null {
   if (!m) return null;
+  if (esRecuperacionSegregada(m)) {
+    return '♻️ Se anotó en 📅 Parte diario → 7 · ♻️ Aluminio y plástico: se corrige allá, no aquí.';
+  }
   if (m.tipo !== 'produccion' && piezasDe(m) === null) return null;
   return '🧱 Se anotó en 📅 Parte diario → 🧱 Bloques: se corrige allá, no aquí.';
 }
@@ -652,6 +665,7 @@ type CeldaExcel = string | number;
  */
 export function filasExcel(movs: Movimiento[]): CeldaExcel[][] {
   const n = (v: number | null | undefined): CeldaExcel => (typeof v === 'number' && isFinite(v) ? v : '');
+  const viajesCelda = (m: Movimiento): CeldaExcel => (esRecuperacionSegregada(m) ? '' : n(m.viajes));
   const toneladasCelda = (m: Movimiento): CeldaExcel => (m.estado === 'confirmado' ? n(m.toneladas) : '');
   const m3Celda = (m: Movimiento): CeldaExcel => (m.estado === 'por_confirmar' ? '' : n(m3De(m)));
   // «Bloques» (lote 5, A4): las piezas de la producción y de las ventas de bloques; sin
@@ -664,7 +678,7 @@ export function filasExcel(movs: Movimiento[]): CeldaExcel[][] {
     filas.push([
       dmy(m.fecha), horaDeCampo(m.hora ?? '').valor ?? '', etiquetaTipo(m.tipo), m.unidadTexto ?? '', m.placa ?? '',
       m.transportista ?? '', m.origen ?? '', m.destino ?? '', m.material ?? '',
-      n(m.capacidadM3), n(m.viajes), toneladasCelda(m), m3Celda(m), n(m.cantidad), etiquetaEstado(m.estado),
+      n(m.capacidadM3), viajesCelda(m), toneladasCelda(m), m3Celda(m), n(m.cantidad), etiquetaEstado(m.estado),
       m.observacion ?? '', m.creadoPor ?? '', m.editadoPor ?? '',
     ]);
   }

@@ -67,6 +67,7 @@ import { BloqueProduccion } from './BloqueProduccion';
 import { moverJornada, puedeAvanzar, textoToneladasRg, textoViajesRg } from './parteDiario';
 import { resumenSalidas } from './salidasParteDiario';
 import type { ClaseSalida } from './salidasParteDiario';
+import { resumenEncabezadoSegregacion } from '../../lib/centroOperacionesSegregacion';
 import { bloquesSinGuardar } from './pantallaParteDiario';
 import type { ClaveSinGuardar } from './pantallaParteDiario';
 
@@ -213,7 +214,9 @@ export function ParteDiarioTab({ sitio, nivel, fecha, alCambiarFecha, alSinGuard
 
   const resAgregados = resumenDeSalidas(salidas, 'agregados', sitio.id);
   const resAcero = resumenDeSalidas(salidas, 'acero', sitio.id);
-  const resAluminio = resumenDeSalidas(salidas, 'aluminioPlastico', sitio.id);
+  const resAluminio = !salidas.listasCargadas
+    ? resumenDeSalidas(salidas, 'aluminioPlastico', sitio.id)
+    : resumenEncabezadoSegregacion(salidas.delDia);
   // Mesa de maquinaria (F1b): «✅ n · 🔧 m» y, solo si hay, «· ⛔ k · ❔ j · ⚠️ d» (la misma regla del bloque).
   const resumenMaq = conteoMaq ? textoConteoDelSitio(conteoMaq, 'corto') : 'Disponible o averiada';
   // Con alguna que no coincide con inspección, o que no se pudo comparar (sin verificar / sin dato tras una

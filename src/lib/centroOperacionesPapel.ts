@@ -32,8 +32,8 @@
 // TODO ESTE ARCHIVO ES PURO: solo importa de `./centroOperaciones` y de
 // `./frentesReporte` (las dos puras). `scripts/test-centro-operaciones-papel.mjs`
 // lo prueba solo.
-import { cmpMovimientoJornada, juntarFilasVisibles, m3De, momentoDelCorte, textoSalidasDe, textoViajes, totalesDe, unidadDeLosRenglones } from './centroOperaciones';
-import type { EstadoMov, FilaTabla, FiltrosCop, ModeloConsolidado, ModeloCorte, Movimiento, PendientesCop, RangoCop, TipoMov, Totales } from './centroOperaciones';
+import { cmpMovimientoJornada, esRecuperacionSegregada, juntarFilasVisibles, m3De, momentoDelCorte, textoSalidasDe, textoViajes, totalesDe, unidadDeLosRenglones } from './centroOperaciones';
+import type { EstadoMov, FilaSaldoSegregacion, FilaTabla, FiltrosCop, ModeloConsolidado, ModeloCorte, Movimiento, PendientesCop, RangoCop, ResumenSegregacion, TipoMov, Totales } from './centroOperaciones';
 import { aplicarEdicionResumen, CSS_FRENTES } from './frentesReporte';
 import type { EdicionResumen, ResumenFrentes, TarjetaFrentes } from './frentesReporte';
 
@@ -45,7 +45,7 @@ import type { EdicionResumen, ResumenFrentes, TarjetaFrentes } from './frentesRe
 export type PapelCop = 'completo' | 'consolidado' | 'corte' | 'listado';
 /** Las 8 secciones del Reporte completo, en el orden de su hoja (⚙️ producción, 06-nov-2026). */
 export type SeccionCompleto = 'reporteGeneral' | 'produccion' | 'patios' | 'agregados' | 'acero' | 'aluminioPlastico' | 'maquinaria' | 'bloques';
-export type SeccionConsolidado = 'presentacion' | 'tarjetas' | 'transportistas' | 'internos' | 'salidas' | 'origenes' | 'textoSalidas';
+export type SeccionConsolidado = 'presentacion' | 'tarjetas' | 'transportistas' | 'internos' | 'salidas' | 'origenes' | 'textoSalidas' | 'segregacion';
 /** Las secciones del corte que se pueden esconder (viven en el mismo `ocultosSecciones`). */
 export type SeccionCorte = 'tarjetas' | 'consideraciones';
 export type ColumnaCop = 'pct' | 'toneladas' | 'm3' | 'placa' | 'transportista' | 'observaciones' | 'capacidad' | 'estado';
@@ -147,6 +147,7 @@ export const SECCIONES_COP: Record<PapelCop, OcultableCop<string>[]> = {
     { k: 'salidas', etiqueta: 'Salidas / despacho', enArchivo: 'salidas' },
     { k: 'origenes', etiqueta: 'Recepción por frente u obra de origen', enArchivo: 'orígenes' },
     { k: 'textoSalidas', etiqueta: 'Resumen de salidas en texto', enArchivo: 'resumen de salidas' },
+    { k: 'segregacion', etiqueta: 'Material segregado (recuperado y saldo)', enArchivo: 'segregación' },
   ],
   corte: [
     { k: 'tarjetas', etiqueta: 'Tarjetas del resumen', enArchivo: 'tarjetas' },
@@ -548,10 +549,12 @@ export function cuerpoConsolidado(
   op: OpcionesPapelCop,
   ed: EdicionResumen | null,
   cabecera: { sitio: string; corte: string },
+  segregacion?: ResumenSegregacion | null,
 ): string {
   const ocS = new Set(op.ocultosSecciones ?? []);
   const oc = new Set<string>(op.ocultosColumnas ?? []);
   const ve = (s: SeccionConsolidado): boolean => !ocS.has(s);
+  const haySegregacion = ve('segregacion') && !!segregacion && !segregacion.vacio;
   // ⭐ Lo oculto no deja rastro, ni derivado: las filas se JUNTAN por lo que se ve (sin
   //    capacidad o sin estado, dos filas iguales a la vista serían una sola cosa contada
   //    dos veces) y el texto de salidas no dice lo apagado. Las cuentas son de la librería.
@@ -571,73 +574,94 @@ export function cuerpoConsolidado(
   }
   if (ve('tarjetas')) partes.push(htmlTarjetas(aplicarEdicionResumen(resumenConsolidado(m, op), ed)));
 
-  if (m.vacio) {
+  if (m.vacio && !haySegregacion) {
     partes.push(LEYENDA_VACIO);
     return partes.join('');
   }
 
-  // Con entradas por confirmar (que no van en las tablas), «Sin entradas» contradiría a la
-  // tarjeta que las anuncia: se dice que no hay entradas CONFIRMADAS.
-  const sinEntradas = vacioDe(m.totales.pendientesSinNumero > 0 || m.totales.porConfirmarViajes > 0
-    ? 'Sin entradas confirmadas en el período.'
-    : 'Sin entradas en el período.');
+  if (!m.vacio) {
+    // Con entradas por confirmar (que no van en las tablas), «Sin entradas» contradiría a la
+    // tarjeta que las anuncia: se dice que no hay entradas CONFIRMADAS.
+    const sinEntradas = vacioDe(m.totales.pendientesSinNumero > 0 || m.totales.porConfirmarViajes > 0
+      ? 'Sin entradas confirmadas en el período.'
+      : 'Sin entradas en el período.');
 
-  if (ve('transportistas')) {
-    const t = tablaRecepcion('Transportista', m.porTransportista, m.totales, oc);
-    partes.push(seccion('Recepción por empresa transportista', m.porTransportista.length ? t : sinEntradas));
+    if (ve('transportistas')) {
+      const t = tablaRecepcion('Transportista', m.porTransportista, m.totales, oc);
+      partes.push(seccion('Recepción por empresa transportista', m.porTransportista.length ? t : sinEntradas));
+    }
+
+    if (ve('internos')) {
+      const pend = m.pendientesInternos;
+      const internos = filas.internos;
+      const viajes = internos.reduce((s, g) => s + g.viajes, 0);
+      type Fila = ModeloConsolidado['internos'][number];
+      const cols: Col<Fila>[] = [{ titulo: 'Recorrido', celda: (g) => `${esc(g.origen)} → ${esc(g.destino)}` }];
+      if (!oc.has('capacidad')) cols.push({ titulo: 'Capacidad', num: true, celda: (g) => fmtCapacidad(g.capacidadM3) });
+      cols.push({ titulo: 'Viajes', num: true, celda: (g) => fmtViajes(g.viajes), total: celdaTotalViajes({ viajes, ...pend }) });
+      if (!oc.has('m3')) cols.push({ titulo: 'm³', num: true, celda: (g) => fmt2(g.m3), total: fmt2(internos.reduce((s, g) => s + g.m3, 0)) });
+      const hay = internos.length > 0 || pend.pendientesSinNumero > 0 || pend.porConfirmarViajes > 0;
+      partes.push(seccion('Movimientos internos (terraza a terraza)', hay ? tabla(cols, internos) : vacioDe('Sin movimientos internos en el período.')));
+    }
+
+    if (ve('salidas')) {
+      const pend = m.pendientesSalidas;
+      const salidas = filas.salidas;
+      const viajes = salidas.reduce((s, g) => s + g.viajes, 0);
+      type Fila = ModeloConsolidado['salidas'][number];
+      const cols: Col<Fila>[] = [
+        { titulo: 'Material', celda: (g) => esc(g.material) },
+        { titulo: 'Destino', celda: (g) => esc(g.destino) },
+      ];
+      if (!oc.has('capacidad')) cols.push({ titulo: 'Capacidad', num: true, celda: (g) => fmtCapacidad(g.capacidadM3) });
+      cols.push({ titulo: 'Viajes', num: true, celda: (g) => fmtViajes(g.viajes), total: celdaTotalViajes({ viajes, ...pend }) });
+      // Lo que espera pesaje todavía no tiene peso neto: «—», no un 0 que parezca dato.
+      // Lo que no se pesó (confirmado sin toneladas, o esperando pesaje) dice «—», no un 0 que parezca dato.
+      if (!oc.has('toneladas')) cols.push({ titulo: 'Toneladas', num: true, celda: (g) => (g.estado === 'confirmado' ? fmtTon(g.toneladas, g.viajes) : '—'), total: fmtTon(salidas.reduce((s, g) => s + g.toneladas, 0), viajes) });
+      if (!oc.has('m3')) cols.push({ titulo: 'm³', num: true, celda: (g) => fmt2(g.m3), total: fmt2(salidas.reduce((s, g) => s + g.m3, 0)) });
+      if (!oc.has('estado')) cols.push({ titulo: 'Estado', celda: (g) => esc(ETIQUETA_ESTADO[g.estado] ?? g.estado) });
+      const hay = salidas.length > 0 || pend.pendientesSinNumero > 0 || pend.porConfirmarViajes > 0;
+      partes.push(seccion('Salidas / despacho', hay ? tabla(cols, salidas) : vacioDe('Sin salidas en el período.')));
+    }
+
+    if (ve('origenes')) {
+      const t = tablaRecepcion('Frente / obra de origen', m.porOrigen, m.totales, oc);
+      partes.push(seccion('Recepción por frente u obra de origen', m.porOrigen.length ? t : sinEntradas));
+    }
+
+    if (ve('textoSalidas')) {
+      const pend = m.pendientesSalidas;
+      const viajes = m.salidas.reduce((s, g) => s + g.viajes, 0);
+      const m3 = m.salidas.reduce((s, g) => s + g.m3, 0);
+      const lineas = textoSalidasDe(m.salidas, orden, ver);
+      const totalM3 = ver.m3 ? `${fmt2(m3)} m³ · ` : '';
+      // La lista y su total van en UN bloque que no se parte: si no, «Total despachado»
+      // quedaba sola en la hoja siguiente (el pie corrido que el diseño pide no repetir).
+      const contenido = lineas.length
+        ? `<div class="cop-junto"><ul class="cop-lista">${lineas.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`
+          + `<p class="fr-tot">Total despachado: ${totalM3}Viajes: ${esc(textoViajes({ viajes, ...pend }))}</p></div>`
+        : vacioDe('Sin salidas en el período.');
+      partes.push(seccion('Resumen de salidas', contenido));
+    }
   }
 
-  if (ve('internos')) {
-    const pend = m.pendientesInternos;
-    const internos = filas.internos;
-    const viajes = internos.reduce((s, g) => s + g.viajes, 0);
-    type Fila = ModeloConsolidado['internos'][number];
-    const cols: Col<Fila>[] = [{ titulo: 'Recorrido', celda: (g) => `${esc(g.origen)} → ${esc(g.destino)}` }];
-    if (!oc.has('capacidad')) cols.push({ titulo: 'Capacidad', num: true, celda: (g) => fmtCapacidad(g.capacidadM3) });
-    cols.push({ titulo: 'Viajes', num: true, celda: (g) => fmtViajes(g.viajes), total: celdaTotalViajes({ viajes, ...pend }) });
-    if (!oc.has('m3')) cols.push({ titulo: 'm³', num: true, celda: (g) => fmt2(g.m3), total: fmt2(internos.reduce((s, g) => s + g.m3, 0)) });
-    const hay = internos.length > 0 || pend.pendientesSinNumero > 0 || pend.porConfirmarViajes > 0;
-    partes.push(seccion('Movimientos internos (terraza a terraza)', hay ? tabla(cols, internos) : vacioDe('Sin movimientos internos en el período.')));
-  }
-
-  if (ve('salidas')) {
-    const pend = m.pendientesSalidas;
-    const salidas = filas.salidas;
-    const viajes = salidas.reduce((s, g) => s + g.viajes, 0);
-    type Fila = ModeloConsolidado['salidas'][number];
-    const cols: Col<Fila>[] = [
-      { titulo: 'Material', celda: (g) => esc(g.material) },
-      { titulo: 'Destino', celda: (g) => esc(g.destino) },
+  if (haySegregacion && segregacion) {
+    const fmtEntero = (n: number): string => Math.round(finito(n)).toLocaleString('es-VE', { maximumFractionDigits: 0 });
+    const fmt3 = (n: number): string => finito(n).toLocaleString('es-VE', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+    const filasSeg = segregacion.rubros.filter((r) => r.conActividad || r.esBase);
+    const colsSeg: Col<FilaSaldoSegregacion>[] = [
+      { titulo: 'Material segregado', celda: (f) => esc(f.material) },
+      { titulo: 'Recuperado (kg)', num: true, celda: (f) => fmtEntero(f.recuperadoKg), total: fmtEntero(segregacion.totales.recuperadoKg) },
+      { titulo: 'Despachado (kg)', num: true, celda: (f) => fmtEntero(f.despachadoKg), total: fmtEntero(segregacion.totales.despachadoKg) },
+      { titulo: 'Saldo período (kg)', num: true, celda: (f) => fmtEntero(f.disponibleKg), total: fmtEntero(segregacion.totales.disponibleKg) },
     ];
-    if (!oc.has('capacidad')) cols.push({ titulo: 'Capacidad', num: true, celda: (g) => fmtCapacidad(g.capacidadM3) });
-    cols.push({ titulo: 'Viajes', num: true, celda: (g) => fmtViajes(g.viajes), total: celdaTotalViajes({ viajes, ...pend }) });
-    // Lo que espera pesaje todavía no tiene peso neto: «—», no un 0 que parezca dato.
-    // Lo que no se pesó (confirmado sin toneladas, o esperando pesaje) dice «—», no un 0 que parezca dato.
-    if (!oc.has('toneladas')) cols.push({ titulo: 'Toneladas', num: true, celda: (g) => (g.estado === 'confirmado' ? fmtTon(g.toneladas, g.viajes) : '—'), total: fmtTon(salidas.reduce((s, g) => s + g.toneladas, 0), viajes) });
-    if (!oc.has('m3')) cols.push({ titulo: 'm³', num: true, celda: (g) => fmt2(g.m3), total: fmt2(salidas.reduce((s, g) => s + g.m3, 0)) });
-    if (!oc.has('estado')) cols.push({ titulo: 'Estado', celda: (g) => esc(ETIQUETA_ESTADO[g.estado] ?? g.estado) });
-    const hay = salidas.length > 0 || pend.pendientesSinNumero > 0 || pend.porConfirmarViajes > 0;
-    partes.push(seccion('Salidas / despacho', hay ? tabla(cols, salidas) : vacioDe('Sin salidas en el período.')));
-  }
-
-  if (ve('origenes')) {
-    const t = tablaRecepcion('Frente / obra de origen', m.porOrigen, m.totales, oc);
-    partes.push(seccion('Recepción por frente u obra de origen', m.porOrigen.length ? t : sinEntradas));
-  }
-
-  if (ve('textoSalidas')) {
-    const pend = m.pendientesSalidas;
-    const viajes = m.salidas.reduce((s, g) => s + g.viajes, 0);
-    const m3 = m.salidas.reduce((s, g) => s + g.m3, 0);
-    const lineas = textoSalidasDe(m.salidas, orden, ver);
-    const totalM3 = ver.m3 ? `${fmt2(m3)} m³ · ` : '';
-    // La lista y su total van en UN bloque que no se parte: si no, «Total despachado»
-    // quedaba sola en la hoja siguiente (el pie corrido que el diseño pide no repetir).
-    const contenido = lineas.length
-      ? `<div class="cop-junto"><ul class="cop-lista">${lineas.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`
-        + `<p class="fr-tot">Total despachado: ${totalM3}Viajes: ${esc(textoViajes({ viajes, ...pend }))}</p></div>`
-      : vacioDe('Sin salidas en el período.');
-    partes.push(seccion('Resumen de salidas', contenido));
+    if (!oc.has('toneladas')) {
+      colsSeg.push(
+        { titulo: 'Recuperado (t)', num: true, celda: (f) => fmt3(f.recuperadoTon), total: fmt3(segregacion.totales.recuperadoTon) },
+        { titulo: 'Saldo período (t)', num: true, celda: (f) => fmt3(f.disponibleTon), total: fmt3(segregacion.totales.disponibleTon) },
+      );
+    }
+    partes.push(seccion('Material segregado (recuperado por segregadores vs. despachado)', tabla(colsSeg, filasSeg)));
   }
 
   return partes.join('');
@@ -839,6 +863,7 @@ export function cuerpoListado(movs: Movimiento[], op: OpcionesPapelCop, unidadDe
   // Un por confirmar NO suma: su celda lo dice, aunque la columna de estado esté apagada.
   cols.push({
     titulo: 'Viajes', num: true, celda: (m) => {
+      if (esRecuperacionSegregada(m)) return '—';
       const v = typeof m.viajes === 'number' && isFinite(m.viajes) ? m.viajes : null;
       if (m.estado === 'por_confirmar') return v !== null && v > 0 ? `${fmtViajes(v)} por confirmar` : 'Por confirmar';
       return v === null ? '—' : fmtViajes(v);
@@ -852,15 +877,36 @@ export function cuerpoListado(movs: Movimiento[], op: OpcionesPapelCop, unidadDe
     cols.push({ titulo: 'Cantidad', num: true, celda: (m) => { const c = piezasDe(m); return c === null ? '—' : fmtViajes(c); } });
   }
   // Solo lo confirmado tiene peso neto (lo demás no suma, así que tampoco se imprime).
-  if (ve('toneladas')) cols.push({ titulo: 'Ton.', num: true, celda: (m) => (m.estado === 'confirmado' && typeof m.toneladas === 'number' && isFinite(m.toneladas) ? fmt2(m.toneladas) : '—') });
+  if (ve('toneladas')) {
+    cols.push({
+      titulo: 'Ton.',
+      num: true,
+      celda: (m) => {
+        if (m.estado !== 'confirmado' || typeof m.toneladas !== 'number' || !isFinite(m.toneladas)) return '—';
+        if (esRecuperacionSegregada(m)) {
+          const kg = Math.round((m.toneladas + Number.EPSILON) * 1000).toLocaleString('es-VE', { maximumFractionDigits: 0 });
+          const t3 = m.toneladas.toLocaleString('es-VE', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+          return `${t3}<small class="cop-pend">${esc(kg)} kg</small>`;
+        }
+        return fmt2(m.toneladas);
+      },
+    });
+  }
   if (ve('m3')) cols.push({ titulo: 'm³', num: true, celda: (m) => { const v = m.estado === 'por_confirmar' ? null : m3De(m); return v === null ? '—' : fmt2(v); } });
   if (ve('estado')) cols.push({ titulo: 'Estado', celda: (m) => esc(ETIQUETA_ESTADO[m.estado] ?? m.estado) });
   if (ve('observaciones')) cols.push({ titulo: 'Observaciones', celda: (m) => escPartible(limpia(m.observacion)) });
+
+  const segKgTotal = movs.reduce((s, m) => (esRecuperacionSegregada(m) && m.estado === 'confirmado' && typeof m.toneladas === 'number' && isFinite(m.toneladas)
+    ? s + Math.round((m.toneladas + Number.EPSILON) * 1000)
+    : s), 0);
 
   /** La línea de totales de un conjunto: lo apagado no sale ni acá. */
   const lineaTotales = (t: Totales): string => [
     `Viajes: ${esc(textoViajes(t))}`,
     ve('toneladas') ? `Toneladas: ${fmtTon(t.toneladas, t.viajes)}` : '',
+    ve('toneladas') && segKgTotal > 0
+      ? `Recuperado segregación: ${segKgTotal.toLocaleString('es-VE')} kg (${(segKgTotal / 1000).toLocaleString('es-VE', { maximumFractionDigits: 3 })} t)`
+      : '',
     ve('m3') ? `m³: ${fmt2(t.m3)}` : '',
   ].filter(Boolean).join(' · ');
   const totalGeneral = (t: Totales): string =>

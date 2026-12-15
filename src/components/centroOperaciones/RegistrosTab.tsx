@@ -58,6 +58,7 @@ import {
   rangoRapido,
   resumenVincular,
   secuenciaDePedidos,
+  segregadoKgDe,
   textoBloques,
   textoDeUnidad,
 } from '../../lib/centroOperacionesCarga';
@@ -181,9 +182,10 @@ export function RegistrosTab({ sitio, nivel }: Props) {
     [base, rango, filtros, busca],
   );
   const totales = useMemo(() => totalesDe(filtrados), [filtrados]);
-  // Por tipo, también la 🧱 Producción (lote 5 A4): con sus piezas, no «0 viajes».
+  const segTotalKg = useMemo(() => segregadoKgDe(filtrados), [filtrados]);
+  // Por tipo, también la 🧱 Producción (lote 5 A4): con sus piezas y/o kg segregados, no «0 viajes».
   const porTipo = useMemo(
-    () => TIPOS_FILTRO.map((t) => ({ t, tot: totalesDe(filtrados.filter((m) => m.tipo === t.key)), bloques: bloquesDe(filtrados.filter((m) => m.tipo === t.key)) }))
+    () => TIPOS_FILTRO.map((t) => ({ t, tot: totalesDe(filtrados.filter((m) => m.tipo === t.key)), bloques: bloquesDe(filtrados.filter((m) => m.tipo === t.key)), segKg: segregadoKgDe(filtrados.filter((m) => m.tipo === t.key)) }))
       .filter((x) => x.tot.renglones > 0),
     [filtrados],
   );
@@ -423,13 +425,18 @@ export function RegistrosTab({ sitio, nivel }: Props) {
             </View>
           ))}
         </View>
-        {porTipo.length > 1 ? porTipo.map(({ t, tot, bloques }) => (
+        {porTipo.length > 1 ? porTipo.map(({ t, tot, bloques, segKg }) => (
           <Text key={t.key} style={{ color: colors.muted, fontSize: 12 }}>
             {t.ico} {t.label}: {t.key === 'produccion'
-              ? `${fmt(tot.renglones)} ${tot.renglones === 1 ? 'renglón' : 'renglones'} · ${textoBloques(bloques)}`
+              ? `${fmt(tot.renglones)} ${tot.renglones === 1 ? 'renglón' : 'renglones'}${bloques > 0 || segKg === 0 ? ` · ${textoBloques(bloques)}` : ''}${segKg > 0 ? ` · ♻️ ${segKg.toLocaleString('es-VE')} kg segregados` : ''}`
               : `${textoViajes(tot)} viajes · ${fmt(tot.toneladas)} t · ${fmt(tot.m3)} m³${bloques > 0 ? ` · ${textoBloques(bloques)}` : ''}`}
           </Text>
         )) : null}
+        {listo && segTotalKg > 0 ? (
+          <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '700' }}>
+            ♻️ Recuperado por segregadores en el filtro: {segTotalKg.toLocaleString('es-VE')} kg ({(segTotalKg / 1000).toLocaleString('es-VE', { maximumFractionDigits: 3 })} t)
+          </Text>
+        ) : null}
       </Card>
 
       {/* ── ACCIONES ── */}

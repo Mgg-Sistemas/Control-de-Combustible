@@ -51,7 +51,7 @@ import { useTheme } from '../../theme/ThemeContext';
 import { spacing, radius } from '../../theme';
 import { levelMeets, PermLevel } from '../../lib/permissions';
 import { cmpText, norm } from '../../lib/text';
-import type { ItemLista, Movimiento, Sitio, Unidad } from '../../lib/centroOperaciones';
+import type { ItemLista, Movimiento, ResumenSegregacion, Sitio, Unidad } from '../../lib/centroOperaciones';
 import { cifraDeCampo, dmy, secuenciaDePedidos, sugerenciasDeLista, textoDeUnidad } from '../../lib/centroOperacionesCarga';
 import type { ValorLista } from '../../lib/centroOperacionesCarga';
 import {
@@ -64,6 +64,8 @@ import {
   guardarMovimiento,
 } from '../../lib/centroOperacionesDb';
 import { CampoSugerido } from './CampoSugerido';
+import { BloqueSegregacion } from './BloqueSegregacion';
+import { avisoDespachoSobreSaldo } from '../../lib/centroOperacionesSegregacion';
 import { averiadaEnSalidas, pideloAQuienAdministra } from './pantallaParteDiario';
 import type { GrupoSitio } from '../../lib/centroOperacionesMaquinariaBloques';
 import {
@@ -72,7 +74,9 @@ import {
   FormAgregado,
   FormAluminio,
   MATERIAL_ALUMINIO,
+  MATERIAL_COBRE,
   MATERIAL_PLASTICO,
+  MATERIAL_TELA,
   NOSOTROS,
   Resultado,
   UNIDADES_AGREGADOS,
@@ -940,7 +944,11 @@ export function SalidasAcero({ sitio, nivel, fecha, datos, incrustado, alSinGuar
 
 export function SalidasAluminioPlastico({ sitio, nivel, fecha, datos, incrustado, alSinGuardar }: PropsSeccion) {
   const e = useEstilos();
-  const s = useSeccion<FormAluminio>({ sitio, nivel, fecha, datos, nuevo: formAluminioNuevo, desde: formAluminioDesde, validar: validarAluminio, alSinGuardar });
+  const s = useSeccion<FormAluminio>({ sitio, nivel, fecha, datos, nuevo: formAluminioNuevo, desde: formAluminioDesde, validar: validarAluminio });
+  const [segSinGuardar, setSegSinGuardar] = useState(false);
+  const [saldoSeg, setSaldoSeg] = useState<ResumenSegregacion | null>(null);
+  const sinGuardarTotal = s.sinGuardar || segSinGuardar;
+  useEffect(() => { alSinGuardar?.(sinGuardarTotal); }, [sinGuardarTotal, alSinGuardar]);
   const { listas } = datos;
   const items = (clase: ItemLista['clase']) => listas.filter((i) => i.clase === clase);
   const sugMaterial = useMemo(() => materialesPara(listas, 'aluminioPlastico'), [listas]);
@@ -951,19 +959,38 @@ export function SalidasAluminioPlastico({ sitio, nivel, fecha, datos, incrustado
   const cifra = cifraDeCampo(s.form.cantidad, { mayorQueCero: true });
   const daCero = !cifra.error && (cifra.valor ?? 0) > 0 && t === 0;
   const aviso = avisoKg(s.form.cantidad, s.form.unidad);
+  const avisoSaldo = avisoDespachoSobreSaldo(s.form.material.texto, t, saldoSeg, s.editando);
   const materialPastilla = norm(s.form.material.texto.trim());
+  const valorPastillaMat = materialPastilla === norm(MATERIAL_PLASTICO) ? MATERIAL_PLASTICO
+    : materialPastilla === norm(MATERIAL_ALUMINIO) ? MATERIAL_ALUMINIO
+      : materialPastilla === norm(MATERIAL_COBRE) ? MATERIAL_COBRE
+        : materialPastilla === norm(MATERIAL_TELA) ? MATERIAL_TELA
+          : null;
   const Caja = incrustado ? View : Card;
 
   return (
     <Caja style={{ gap: spacing.xs }}>
       <AvisoDatos datos={datos} />
+      <BloqueSegregacion
+        sitio={sitio}
+        nivel={nivel}
+        fecha={fecha}
+        datos={datos}
+        alSinGuardar={setSegSinGuardar}
+        alSaldo={setSaldoSeg}
+      />
       {s.puedeEscribir ? (
         <>
-          <Encabezado titulo="♻️ Salida de aluminio y plástico" s={s} incrustado={incrustado} />
+          <Encabezado titulo="📤 Salida / despacho de material segregado" s={s} incrustado={incrustado} />
           <Text style={e.etiqueta}>MATERIAL</Text>
           <Pastillas
-            opciones={[{ key: MATERIAL_ALUMINIO, label: MATERIAL_ALUMINIO }, { key: MATERIAL_PLASTICO, label: MATERIAL_PLASTICO }]}
-            valor={materialPastilla === norm(MATERIAL_ALUMINIO) ? MATERIAL_ALUMINIO : materialPastilla === norm(MATERIAL_PLASTICO) ? MATERIAL_PLASTICO : null}
+            opciones={[
+              { key: MATERIAL_PLASTICO, label: `🧴 ${MATERIAL_PLASTICO}` },
+              { key: MATERIAL_ALUMINIO, label: `🥫 ${MATERIAL_ALUMINIO}` },
+              { key: MATERIAL_COBRE, label: `🟠 ${MATERIAL_COBRE}` },
+              { key: MATERIAL_TELA, label: `🧵 ${MATERIAL_TELA}` },
+            ]}
+            valor={valorPastillaMat}
             onChange={fijarMaterial}
           />
           <CampoSugerido etiqueta="U otro de la lista" valor={s.form.material} onChange={(v) => s.cambiar({ material: v })}
@@ -982,6 +1009,7 @@ export function SalidasAluminioPlastico({ sitio, nivel, fecha, datos, incrustado
                 : t !== null ? `= ${fmt(t, 3)} t` : 'En toneladas o en kg (los kg se pasan a toneladas).'}
           </Text>
           {aviso ? <Text style={{ fontSize: 12, fontWeight: '800', color: e.colors.warning }}>{aviso}</Text> : null}
+          {avisoSaldo ? <Text style={{ fontSize: 12, fontWeight: '700', color: e.colors.warning }}>{avisoSaldo}</Text> : null}
 
           <Text style={e.etiqueta}>EMPRESA</Text>
           <Pastillas opciones={[{ key: NOSOTROS, label: `🚛 ${NOSOTROS}` }]} valor={esNosotros(s.form.empresa.texto) ? NOSOTROS : null}
@@ -997,7 +1025,7 @@ export function SalidasAluminioPlastico({ sitio, nivel, fecha, datos, incrustado
           <PieGuardar s={s} fecha={fecha} />
         </>
       ) : null}
-      <ListaDelDia titulo="Salidas de aluminio y plástico" clase="aluminioPlastico" fecha={fecha} datos={datos} s={s} />
+      <ListaDelDia titulo="Salidas de material segregado" clase="aluminioPlastico" fecha={fecha} datos={datos} s={s} />
     </Caja>
   );
 }

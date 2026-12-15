@@ -42,8 +42,8 @@
 //
 // TODO ESTE ARCHIVO ES PURO: sin React ni Supabase (de la capa de datos solo se importa el
 // TIPO de lo que carga). `scripts/test-centro-operaciones-reporte-completo.mjs` lo prueba.
-import { conTope, enRango, fechaValida, m3De, textoViajes, totalesDe } from './centroOperaciones';
-import type { Movimiento, ReporteGeneralGuardado, Unidad } from './centroOperaciones';
+import { calcularSaldoSegregacion, conTope, enRango, fechaValida, m3De, textoViajes, totalesDe } from './centroOperaciones';
+import type { FilaJornadaSegregacion, FilaSaldoSegregacion, Movimiento, ReporteGeneralGuardado, ResumenSegregacion, Unidad } from './centroOperaciones';
 // Solo TIPOS de la capa de datos: lo de inspección le llega ya leído (`leerInspeccionAlEmitir`
 // recibe el lector; quien lo llama es la pestaña).
 import type { DatosReporteCompleto, EstadoInspeccion } from './centroOperacionesDb';
@@ -191,6 +191,9 @@ export type ModeloReporteCompleto = {
     vacio: boolean;
     filas: ({ material: string; empresa: string; destino: string } & CifrasCompleto)[];
     total: CifrasCompleto;
+    /** ♻️ Recuperación diaria por segregadores y saldo acumulado en patio al `alDia` (14-dic-2026). */
+    alDia: string;
+    segregacion: ResumenSegregacion;
   };
   /** ⭐ El modelo de la sección 🚜 de la regla única (`modeloMaquinariaPapel`, mesa de
    *  maquinaria §4.3): estado al emitir, tarjetas por grupo, Estado (sitio) + Inspección con
@@ -516,7 +519,12 @@ const empresaDe = (m: Movimiento): string => {
   return t ? (esNosotros(t) ? NOSOTROS : t) : 'Sin empresa';
 };
 
-function seccionAluminioPlastico(movs: Movimiento[]): ModeloReporteCompleto['aluminioPlastico'] {
+function seccionAluminioPlastico(
+  movs: Movimiento[],
+  anteriores: Movimiento[] | null | undefined,
+  desde: string,
+  hasta: string,
+): ModeloReporteCompleto['aluminioPlastico'] {
   const salidas = salidasDeClase(movs, 'aluminioPlastico');
   const filas = agrupar(
     salidas,
@@ -525,7 +533,15 @@ function seccionAluminioPlastico(movs: Movimiento[]): ModeloReporteCompleto['alu
   )
     .sort((a, b) => cmpText(a.base.material, b.base.material) || cmpText(a.base.empresa, b.base.empresa) || cmpText(a.base.destino, b.base.destino))
     .map(({ base, movs: g }) => ({ ...base, ...cifrasDe(g) }));
-  return { vacio: salidas.length === 0, filas, total: cifrasDe(salidas) };
+  const previos = (anteriores ?? []).filter((m) => m && fechaValida(m.fecha) && m.fecha < desde);
+  const segregacion = calcularSaldoSegregacion(movs, previos);
+  return {
+    vacio: salidas.length === 0 && segregacion.vacio,
+    filas,
+    total: cifrasDe(salidas),
+    alDia: hasta,
+    segregacion,
+  };
 }
 
 // ═══════════════════════════ 6) Maquinaria ═══════════════════════════
@@ -689,7 +705,7 @@ export function modeloReporteCompleto(e: EntradaReporteCompleto): ModeloReporteC
     patios: seccionPatios(movs, listas, dias, porFecha),
     agregados: seccionAgregados(movs),
     acero: seccionAcero(movs),
-    aluminioPlastico: seccionAluminioPlastico(movs),
+    aluminioPlastico: seccionAluminioPlastico(movs, dias.length ? e?.anteriores : [], desde, hasta),
     maquinaria: seccionMaquinaria(e?.unidades ?? [], e?.inspeccion, e?.emitidoMs, hasta, String(e?.hoy ?? ''), dias.length),
     bloques: seccionBloques(movs, dias.length ? e?.anteriores : [], listas, desde, hasta),
   };
@@ -867,14 +883,67 @@ function htmlAcero(m: ModeloReporteCompleto): string {
 
 function htmlAluminioPlastico(m: ModeloReporteCompleto): string {
   const a = m.aluminioPlastico;
+  const s = a.segregacion;
+  const fmt3 = (n: number): string => finito(n).toLocaleString('es-VE', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+  const corte = fechaCop(a.alDia);
+  const partes: string[] = [];
+
+  if (s && !s.vacio) {
+    partes.push(tarjetas([
+      ['Recuperado (segregadores)', `${fmtEntero(s.totales.recuperadoKg)} kg`, `${fmt3(s.totales.recuperadoTon)} t`],
+      ['Despachado (salidas)', `${fmtEntero(s.totales.despachadoKg)} kg`, `${fmt3(s.totales.despachadoTon)} t`],
+      [`Disponible en patio al ${corte}`, `${fmtEntero(s.totales.disponibleKg)} kg`, `${fmt3(s.totales.disponibleTon)} t`],
+    ]));
+
+    if (s.recuperadoFilas.length > 0) {
+      partes.push(tablaSiHay<FilaSaldoSegregacion>([
+        {
+          titulo: 'Material recuperado (segregadores)',
+          celda: (f) => `${esc(f.material)}${f.inicialKg > 0 ? `<small>incluye ${esc(fmtEntero(f.inicialKg))} kg de inventario inicial</small>` : ''}`,
+        },
+        { titulo: 'Registros', num: true, celda: (f) => fmtEntero(f.registrosRecuperado), total: fmtEntero(s.totales.registrosRecuperado) },
+        { titulo: 'Peso (kg)', num: true, celda: (f) => fmtEntero(f.recuperadoKg), total: fmtEntero(s.totales.recuperadoKg) },
+        { titulo: 'Toneladas (t)', num: true, celda: (f) => fmt3(f.recuperadoTon), total: fmt3(s.totales.recuperadoTon) },
+      ], s.recuperadoFilas, 'Total recuperado'));
+    }
+
+    if (m.jornadas > 1 && s.porJornada.length > 0) {
+      partes.push(tablaSiHay<FilaJornadaSegregacion>([
+        { titulo: 'Jornada', celda: (f) => esc(fechaCop(f.fecha)) },
+        { titulo: 'Material', celda: (f) => esc(f.material) },
+        { titulo: 'Origen', celda: (f) => esc(f.esInicial ? 'Inventario inicial en patio' : 'Segregación') },
+        { titulo: 'Peso (kg)', num: true, celda: (f) => fmtEntero(f.kg), total: fmtEntero(s.totales.recuperadoKg) },
+        { titulo: 'Toneladas (t)', num: true, celda: (f) => fmt3(f.toneladas), total: fmt3(s.totales.recuperadoTon) },
+        { titulo: 'Observación', celda: (f) => esc(f.observacion ?? SIN_DATO) },
+      ], s.porJornada, 'Total del período'));
+    }
+  }
+
   type Fila = ModeloReporteCompleto['aluminioPlastico']['filas'][number];
-  return tablaSiHay<Fila>([
-    { titulo: 'Material', celda: (f) => esc(f.material) },
-    { titulo: 'Empresa', celda: (f) => esc(f.empresa) },
-    { titulo: 'Destino', celda: (f) => esc(f.destino) },
-    { titulo: 'Viajes', num: true, celda: (f) => viajesDe(f), total: viajesDe(a.total) },
-    { titulo: 'Toneladas', num: true, celda: (f) => fmtDato(f.toneladas), total: fmtDato(a.total.toneladas) },
-  ], a.filas);
+  if (a.filas.length > 0) {
+    partes.push(tablaSiHay<Fila>([
+      { titulo: 'Material', celda: (f) => esc(f.material) },
+      { titulo: 'Empresa', celda: (f) => esc(f.empresa) },
+      { titulo: 'Destino', celda: (f) => esc(f.destino) },
+      { titulo: 'Viajes', num: true, celda: (f) => viajesDe(f), total: viajesDe(a.total) },
+      { titulo: 'Toneladas', num: true, celda: (f) => fmtDato(f.toneladas), total: fmtDato(a.total.toneladas) },
+    ], a.filas));
+  }
+
+  if (s && !s.vacio) {
+    const filasSaldo = s.rubros.filter((r) => r.esBase || r.conActividad);
+    partes.push(tablaSiHay<FilaSaldoSegregacion>([
+      { titulo: `Saldo en patio al ${corte}`, celda: (f) => esc(f.material) },
+      { titulo: 'Saldo ant. (kg)', num: true, celda: (f) => fmtEntero(f.saldoAnteriorKg), total: fmtEntero(s.totales.saldoAnteriorKg) },
+      { titulo: 'Recuperado (kg)', num: true, celda: (f) => fmtEntero(f.recuperadoKg), total: fmtEntero(s.totales.recuperadoKg) },
+      { titulo: 'Despachado (kg)', num: true, celda: (f) => fmtEntero(f.despachadoKg), total: fmtEntero(s.totales.despachadoKg) },
+      { titulo: 'Disponible (kg)', num: true, celda: (f) => fmtEntero(f.disponibleKg), total: fmtEntero(s.totales.disponibleKg) },
+      { titulo: 'Disponible (t)', num: true, celda: (f) => fmt3(f.disponibleTon), total: fmt3(s.totales.disponibleTon) },
+    ], filasSaldo, 'TOTAL EN PATIO'));
+    for (const av of s.avisos) partes.push(nota(av));
+  }
+
+  return partes.join('');
 }
 
 /** La marca «≠» de una fila que no coincide con inspección. */

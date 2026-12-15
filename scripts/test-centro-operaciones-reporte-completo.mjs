@@ -656,9 +656,9 @@ if (typeof D.cargarDatosReporteCompleto !== 'function') {
     [['eq', ['sitio_id', SITIO]], ['gte', ['fecha', '2026-10-06']], ['lte', ['fecha', '2026-10-08']]]);
   eq('datos: los reportes del período', filtros(lecturas.find((l) => l.tabla === 'cop_reportes_generales') ?? { ops: [] }),
     [['eq', ['sitio_id', SITIO]], ['gte', ['fecha', '2026-10-06']], ['lte', ['fecha', '2026-10-08']]]);
-  eq('⭐ datos: lo ANTERIOR al período son solo producciones y ventas con piezas (sin repetir el período)',
-    (anterior?.ops ?? []).filter(([v]) => ['eq', 'lt', 'in', 'not', 'gte', 'lte'].includes(v)),
-    [['eq', ['sitio_id', SITIO]], ['lt', ['fecha', '2026-10-06']], ['in', ['tipo', ['produccion', 'salida']]], ['not', ['cantidad', 'is', null]]]);
+  eq('⭐ datos: lo ANTERIOR al período son solo producciones y ventas de inventario (bloques con piezas o segregación sin m³)',
+    (anterior?.ops ?? []).filter(([v]) => ['eq', 'lt', 'in', 'not', 'or', 'gte', 'lte'].includes(v)),
+    [['eq', ['sitio_id', SITIO]], ['lt', ['fecha', '2026-10-06']], ['in', ['tipo', ['produccion', 'salida']]], ['or', ['cantidad.not.is.null,and(m3.is.null,toneladas.not.is.null)']]]);
   ok('datos: lo anterior pide las mismas columnas que los movimientos', !!anterior && anterior.columnas === periodo?.columnas);
   eq('datos: devuelve lo leído ya traducido', [d.reportes.length, d.movimientos.length, d.movimientos[0]?.destino, d.anteriores?.[0]?.fecha, d.unidades[0]?.codigo, d.listas[0]?.nombre],
     [1, 2, 'Patio A', '2026-09-25', 'U-1', 'Bloques']);

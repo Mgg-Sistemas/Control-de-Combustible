@@ -49,7 +49,7 @@ import { spacing, radius } from '../../theme';
 import { levelMeets, PermLevel } from '../../lib/permissions';
 import { caracasBusinessToday } from '../../lib/caracasDay';
 import { cmpText, norm } from '../../lib/text';
-import { cmpMovimientoJornada, m3De, textoViajes, totalesDe } from '../../lib/centroOperaciones';
+import { cmpMovimientoJornada, esRecuperacionSegregada, m3De, textoViajes, totalesDe } from '../../lib/centroOperaciones';
 import type { ItemLista, Movimiento, Sitio, Unidad } from '../../lib/centroOperaciones';
 import {
   ESTADOS_MOV,
@@ -148,12 +148,20 @@ export function FilaMovimiento({ m, mostrarFecha, onEditar, onBorrar, selecciona
     hora ?? '',
     `${tipo?.ico ?? ''} ${etiquetaTipo(m.tipo)}`,
   ].filter(Boolean).join(' · ');
-  const quien = `${m.unidadId ? '🔗 ' : ''}${unidad || 'Sin unidad'}${placa && norm(placa) !== norm(unidad) ? ` (${placa})` : ''}`;
+  const esSegregado = esRecuperacionSegregada(m);
+  const quien = !unidad && esSegregado
+    ? `♻️ ${m.material || 'Segregación'}`
+    : `${m.unidadId ? '🔗 ' : ''}${unidad || 'Sin unidad'}${placa && norm(placa) !== norm(unidad) ? ` (${placa})` : ''}`;
   const ruta = [m.transportista, `${m.origen || '—'} → ${m.destino || '—'}`, m.material].filter((x) => x && String(x).trim()).join(' · ');
+  const textoTon = m.toneladas !== null
+    ? ((m.unidadIngresada === 'kg' || esSegregado)
+      ? `${Math.round((m.toneladas + Number.EPSILON) * 1000).toLocaleString('es-VE')} kg (${m.toneladas.toLocaleString('es-VE', { maximumFractionDigits: 3 })} t)`
+      : `${fmt(m.toneladas)} t`)
+    : '';
   const cifras = [
     piezas !== null ? textoBloques(piezas) : '',
     textoViajesRenglon(m),
-    m.toneladas !== null ? `${fmt(m.toneladas)} t` : '',
+    textoTon,
     m3 !== null ? `${fmt(m3)} m³${m.m3 === null ? ' (calc.)' : ''}` : '',
     `${estado?.ico ?? ''} ${etiquetaEstado(m.estado)}`,
   ].filter(Boolean).join(' · ');

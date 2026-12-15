@@ -387,6 +387,306 @@ export function esVentaEnPiezas(m: Movimiento): boolean {
   return !!m && m.tipo === 'salida' && num(m.viajes) === null && (num(m.cantidad) !== null || m.unidadIngresada === 'u');
 }
 
+// ═══════════════════════════ ♻️ Segregación (entrada diaria y saldo en patio) ═══════════════════════════
+
+/** Los cuatro rubros base que recuperan a diario los segregadores en el CDT (14-dic-2026). */
+export const RUBROS_SEGREGADOS = ['Plástico', 'Aluminio', 'Cobre', 'Tela'] as const;
+export type RubroSegregadoBase = (typeof RUBROS_SEGREGADOS)[number];
+
+/** Cómo se marca en `origen` lo recuperado de los escombros vs. un ajuste de stock inicial. */
+export const ORIGEN_SEGREGACION = 'Segregación';
+export const ORIGEN_SALDO_INICIAL_SEGREGACION = 'Inventario inicial en patio';
+
+const MAPA_RUBRO_BASE: Record<string, RubroSegregadoBase> = {
+  plastico: 'Plástico',
+  aluminio: 'Aluminio',
+  cobre: 'Cobre',
+  tela: 'Tela',
+};
+
+/** ¿Es uno de los cuatro rubros base de segregación (Plástico, Aluminio, Cobre o Tela)? */
+export function esRubroSegregadoBase(material: string | null | undefined): boolean {
+  const k = norm(limpia(material));
+  return Object.prototype.hasOwnProperty.call(MAPA_RUBRO_BASE, k);
+}
+
+/** Rótulo canónico del rubro segregado («plastico» → «Plástico»; otro → texto limpio). */
+export function rotuloRubroSegregado(material: string | null | undefined): string {
+  const limpio = limpia(material);
+  const k = norm(limpio);
+  return MAPA_RUBRO_BASE[k] ?? (limpio || SIN_DATO.material);
+}
+
+/** ¿El renglón de recuperación segregada se cargó como inventario inicial en patio? */
+export function esSaldoInicialSegregacion(m: Pick<Movimiento, 'origen'> | null | undefined): boolean {
+  return !!m && norm(limpia(m.origen)) === norm(ORIGEN_SALDO_INICIAL_SEGREGACION);
+}
+
+/**
+ * ⭐ UNA ENTRADA / RECUPERACIÓN DIARIA DE SEGREGADORES (14-dic-2026):
+ * se guarda con `tipo: 'produccion'`, peso en `toneladas` (3 decimales cuando viene en kg),
+ * SIN piezas (`cantidad === null`, `unidadIngresada !== 'u'`) y SIN `m3`.
+ * Así no contamina los camiones externos de escombros (`tipo: 'entrada'`) ni los bloques (`cantidad`).
+ */
+export function esRecuperacionSegregada(m: Movimiento | null | undefined): boolean {
+  if (!m || m.tipo !== 'produccion') return false;
+  if (num(m.cantidad) !== null || m.unidadIngresada === 'u') return false;
+  if (num(m.m3) !== null) return false;
+  return num(m.toneladas) !== null;
+}
+
+/**
+ * ⭐ UNA SALIDA / DESPACHO DE MATERIAL SEGREGADO (misma frontera que `claseDeSalida === 'aluminioPlastico'`):
+ * Aluminio o Plástico (siempre), Cobre o Tela sin m³, o cualquier otro material despachado en t/kg sin m³
+ * (excluyendo Acero y Bloques).
+ */
+export function esSalidaSegregada(m: Movimiento | null | undefined): boolean {
+  if (!m || m.tipo !== 'salida') return false;
+  const mat = norm(limpia(m.material));
+  if (mat === 'bloques' || m.unidadIngresada === 'u' || mat === 'acero') return false;
+  if (mat === 'aluminio' || mat === 'plastico') return true;
+  if ((mat === 'cobre' || mat === 'tela') && num(m.m3) === null) return true;
+  if ((m.unidadIngresada === 't' || m.unidadIngresada === 'kg') && num(m.m3) === null) return true;
+  return false;
+}
+
+export type FilaSaldoSegregacion = {
+  material: string;
+  esBase: boolean;
+  saldoAnteriorKg: number;
+  saldoAnteriorTon: number;
+  recuperadoKg: number;
+  recuperadoTon: number;
+  inicialKg: number;
+  inicialTon: number;
+  registrosRecuperado: number;
+  despachadoKg: number;
+  despachadoTon: number;
+  disponibleKg: number;
+  disponibleTon: number;
+  /** Si en el período salió más peso del registrado en entradas + saldo anterior. */
+  sinRegistrarKg: number;
+  conActividad: boolean;
+};
+
+export type FilaJornadaSegregacion = {
+  id: string;
+  fecha: string;
+  hora: string | null;
+  material: string;
+  kg: number;
+  toneladas: number;
+  unidadIngresada: UnidadIngresada | null;
+  esInicial: boolean;
+  observacion: string | null;
+};
+
+export type ResumenSegregacion = {
+  /** `true` si no hay saldo anterior > 0, ni recuperación en el período, ni salidas en el período. */
+  vacio: boolean;
+  /** Los 4 rubros base siempre en orden (Plástico, Aluminio, Cobre, Tela) + otros segregados activos A→Z. */
+  rubros: FilaSaldoSegregacion[];
+  /** Solo los rubros con recuperación > 0 en el período. */
+  recuperadoFilas: FilaSaldoSegregacion[];
+  /** Detalle cronológico de las entradas/recuperaciones confirmadas del período. */
+  porJornada: FilaJornadaSegregacion[];
+  totales: {
+    saldoAnteriorKg: number;
+    saldoAnteriorTon: number;
+    recuperadoKg: number;
+    recuperadoTon: number;
+    inicialKg: number;
+    inicialTon: number;
+    registrosRecuperado: number;
+    despachadoKg: number;
+    despachadoTon: number;
+    disponibleKg: number;
+    disponibleTon: number;
+  };
+  /** Notas informativas (por ejemplo, si hubo despachos previos sin entradas y el saldo partió en 0). */
+  avisos: string[];
+};
+
+const kgExactos = (ton: number): number => Math.round((ton + Number.EPSILON) * 1000);
+const tonDeKg = (kg: number): number => redondear(kg / 1000, 3);
+
+/**
+ * ⭐ CONTROL DE INVENTARIO / SALDO ACUMULADO POR MATERIAL SEGREGADO (14-dic-2026):
+ *   Disponible en patio = Saldo anterior + Entradas diarias de segregadores − Salidas despachadas.
+ *
+ * · Cuenta en kilos enteros exactos (`1.234 kg = 1,234 t`) para no perder ni un kilo por redondeo.
+ * · Si antes de `movsPeriodo` (`movsAnteriores`) hubo despachos históricos cargados cuando aún no se
+ *   anotaba la entrada diaria, el saldo anterior de ese rubro parte en `0 kg` (no arrastra negativos
+ *   eternos) y deja constancia en `avisos`.
+ * · No altera `consolidadoSitio`, `totalesDe` ni los despachos históricos ya guardados.
+ */
+export function calcularSaldoSegregacion(
+  movsPeriodo: Movimiento[],
+  movsAnteriores?: Movimiento[] | null,
+): ResumenSegregacion {
+  type Acum = {
+    material: string;
+    esBase: boolean;
+    ordenBase: number;
+    prevRecKg: number;
+    prevSalKg: number;
+    recKg: number;
+    iniKg: number;
+    registros: number;
+    salKg: number;
+  };
+  const mapa = new Map<string, Acum>();
+
+  const asegurar = (nombreCrudo: string | null | undefined): Acum => {
+    const rotulo = rotuloRubroSegregado(nombreCrudo);
+    const k = llaveDe(rotulo, 'material');
+    let g = mapa.get(k);
+    if (!g) {
+      const idx = RUBROS_SEGREGADOS.findIndex((r) => norm(r) === k);
+      g = {
+        material: rotulo,
+        esBase: idx >= 0,
+        ordenBase: idx >= 0 ? idx : 999,
+        prevRecKg: 0,
+        prevSalKg: 0,
+        recKg: 0,
+        iniKg: 0,
+        registros: 0,
+        salKg: 0,
+      };
+      mapa.set(k, g);
+    }
+    return g;
+  };
+
+  for (const r of RUBROS_SEGREGADOS) asegurar(r);
+
+  for (const m of movsAnteriores ?? []) {
+    if (!m || m.estado !== 'confirmado') continue;
+    const t = toneladasDe(m);
+    if (!(t > 0)) continue;
+    if (esRecuperacionSegregada(m)) {
+      asegurar(m.material).prevRecKg += kgExactos(t);
+    } else if (esSalidaSegregada(m)) {
+      asegurar(m.material).prevSalKg += kgExactos(t);
+    }
+  }
+
+  const porJornada: FilaJornadaSegregacion[] = [];
+  const ordenados = [...(movsPeriodo ?? [])].sort(cmpMovimientoJornada);
+  for (const m of ordenados) {
+    if (!m || m.estado !== 'confirmado') continue;
+    const t = toneladasDe(m);
+    if (!(t > 0)) continue;
+    if (esRecuperacionSegregada(m)) {
+      const g = asegurar(m.material);
+      const kg = kgExactos(t);
+      const esInicial = esSaldoInicialSegregacion(m);
+      g.recKg += kg;
+      if (esInicial) g.iniKg += kg;
+      g.registros += 1;
+      porJornada.push({
+        id: m.id,
+        fecha: m.fecha,
+        hora: limpia(m.hora) || null,
+        material: g.material,
+        kg,
+        toneladas: tonDeKg(kg),
+        unidadIngresada: m.unidadIngresada ?? null,
+        esInicial,
+        observacion: limpia(m.observacion) || null,
+      });
+    } else if (esSalidaSegregada(m)) {
+      asegurar(m.material).salKg += kgExactos(t);
+    }
+  }
+
+  const avisos: string[] = [];
+  const conDeficitPrevio: string[] = [];
+  const conExcesoPeriodo: string[] = [];
+
+  const grupos = [...mapa.values()].sort((a, b) => (a.ordenBase - b.ordenBase) || cmpText(a.material, b.material));
+  const rubros: FilaSaldoSegregacion[] = [];
+
+  let totAntKg = 0;
+  let totRecKg = 0;
+  let totIniKg = 0;
+  let totReg = 0;
+  let totSalKg = 0;
+  let totDispKg = 0;
+
+  for (const g of grupos) {
+    const prevNeto = g.prevRecKg - g.prevSalKg;
+    if (prevNeto < 0) conDeficitPrevio.push(g.material);
+    const saldoAnteriorKg = Math.max(0, prevNeto);
+    const brutoDisp = saldoAnteriorKg + g.recKg - g.salKg;
+    const disponibleKg = Math.max(0, brutoDisp);
+    const sinRegistrarKg = Math.max(0, -brutoDisp);
+    if (sinRegistrarKg > 0) conExcesoPeriodo.push(`${g.material} (${fmt(sinRegistrarKg)} kg)`);
+    const conActividad = saldoAnteriorKg > 0 || g.recKg > 0 || g.salKg > 0;
+    if (!g.esBase && !conActividad) continue;
+
+    totAntKg += saldoAnteriorKg;
+    totRecKg += g.recKg;
+    totIniKg += g.iniKg;
+    totReg += g.registros;
+    totSalKg += g.salKg;
+    totDispKg += disponibleKg;
+
+    rubros.push({
+      material: g.material,
+      esBase: g.esBase,
+      saldoAnteriorKg,
+      saldoAnteriorTon: tonDeKg(saldoAnteriorKg),
+      recuperadoKg: g.recKg,
+      recuperadoTon: tonDeKg(g.recKg),
+      inicialKg: g.iniKg,
+      inicialTon: tonDeKg(g.iniKg),
+      registrosRecuperado: g.registros,
+      despachadoKg: g.salKg,
+      despachadoTon: tonDeKg(g.salKg),
+      disponibleKg,
+      disponibleTon: tonDeKg(disponibleKg),
+      sinRegistrarKg,
+      conActividad,
+    });
+  }
+
+  if (conDeficitPrevio.length > 0) {
+    avisos.push(
+      `Despachos anteriores sin entrada registrada en ${enumerar(conDeficitPrevio)}: el saldo anterior parte en 0 kg `
+      + '(puedes registrar el stock físico actual con «Inventario inicial en patio»).',
+    );
+  }
+  if (conExcesoPeriodo.length > 0) {
+    avisos.push(
+      `Salidas mayores que las entradas registradas en el período para ${enumerar(conExcesoPeriodo)}: el disponible en patio queda en 0 kg.`,
+    );
+  }
+
+  const vacio = totAntKg === 0 && totRecKg === 0 && totSalKg === 0;
+  return {
+    vacio,
+    rubros,
+    recuperadoFilas: rubros.filter((r) => r.recuperadoKg > 0),
+    porJornada,
+    totales: {
+      saldoAnteriorKg: totAntKg,
+      saldoAnteriorTon: tonDeKg(totAntKg),
+      recuperadoKg: totRecKg,
+      recuperadoTon: tonDeKg(totRecKg),
+      inicialKg: totIniKg,
+      inicialTon: tonDeKg(totIniKg),
+      registrosRecuperado: totReg,
+      despachadoKg: totSalKg,
+      despachadoTon: tonDeKg(totSalKg),
+      disponibleKg: totDispKg,
+      disponibleTon: tonDeKg(totDispKg),
+    },
+    avisos,
+  };
+}
+
 const cmpCapacidad = (a: number | null, b: number | null): number =>
   a === b ? 0 : a === null ? 1 : b === null ? -1 : a - b;
 const ORDEN_ESTADO: Record<EstadoMov, number> = { confirmado: 0, esperando_pesaje: 1, por_confirmar: 2 };

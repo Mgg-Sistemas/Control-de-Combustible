@@ -95,6 +95,8 @@ const MODULO_FIJOS = [
   'src/lib/centroOperacionesInternos.ts',
   // La librería pura del 📋 reporte de la flota (11-nov-2026).
   'src/lib/centroOperacionesFlotaReporte.ts',
+  // La librería pura de ♻️ entrada diaria y saldo de segregación (14-dic-2026).
+  'src/lib/centroOperacionesSegregacion.ts',
   'src/screens/CentroOperacionesScreen.tsx',
 ];
 const DIR_COMPONENTES = 'src/components/centroOperaciones/';

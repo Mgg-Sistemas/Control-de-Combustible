@@ -46,6 +46,8 @@ import { cmpText, norm } from '../../lib/text';
 export const MATERIAL_ACERO = 'Acero';
 export const MATERIAL_ALUMINIO = 'Aluminio';
 export const MATERIAL_PLASTICO = 'Plástico';
+export const MATERIAL_COBRE = 'Cobre';
+export const MATERIAL_TELA = 'Tela';
 /** La opción rápida de «somos nosotros» (acero y aluminio). Las demás empresas salen de
  *  la lista de transportistas del sitio: ningún nombre real en el código. */
 export const NOSOTROS = 'Nosotros';
@@ -75,6 +77,8 @@ const VACIO_LISTA = (): ValorLista => ({ texto: '', listaId: null });
 const esAcero = (material: unknown): boolean => llave(material) === llave(MATERIAL_ACERO);
 const esAluminioOPlastico = (material: unknown): boolean =>
   llave(material) === llave(MATERIAL_ALUMINIO) || llave(material) === llave(MATERIAL_PLASTICO);
+const esCobreOTela = (material: unknown): boolean =>
+  llave(material) === llave(MATERIAL_COBRE) || llave(material) === llave(MATERIAL_TELA);
 /** Los bloques de la cantera tienen su propio bloque (🧱): no son una salida de estos.
  *  Solo por el NOMBRE «Bloques»: lo usa `claseDeSalida`, que no recibe las listas (y la
  *  venta de bloques ya se separa por su cantidad en piezas, 'u'). */
@@ -113,6 +117,7 @@ export function claseDeSalida(m: Movimiento): ClaseSalida | null {
   if (esBloques(m.material) || m.unidadIngresada === 'u') return null;
   if (esAcero(m.material)) return 'acero';
   if (esAluminioOPlastico(m.material)) return 'aluminioPlastico';
+  if (esCobreOTela(m.material) && m.m3 === null) return 'aluminioPlastico';
   if ((m.unidadIngresada === 't' || m.unidadIngresada === 'kg') && m.m3 === null) return 'aluminioPlastico';
   return 'agregados';
 }

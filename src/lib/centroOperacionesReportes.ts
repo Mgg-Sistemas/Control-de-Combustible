@@ -41,7 +41,7 @@
 //
 // PURA: sin React, sin Supabase y sin el almacenamiento del equipo (la pestaña lo
 // usa). `scripts/test-centro-operaciones-reportes.mjs` la prueba sola.
-import { consolidadoSitio, corteCop, cortePorUnidad, esVentaEnPiezas, fechaValida, filtrarMovimientos, momentoDelCorte, tablaPor, unidadDeLosRenglones } from './centroOperaciones';
+import { calcularSaldoSegregacion, consolidadoSitio, corteCop, cortePorUnidad, esVentaEnPiezas, fechaValida, filtrarMovimientos, momentoDelCorte, tablaPor, unidadDeLosRenglones } from './centroOperaciones';
 import type { EstadoMov, FilaTabla, FiltrosCop, Movimiento, RangoCop, TipoMov, Unidad } from './centroOperaciones';
 import {
   COLUMNAS_COP,
@@ -580,10 +580,11 @@ export function armarPapelCop(e: EntradaPapelCop, opciones?: { conCuerpo?: boole
 
   if (papel === 'consolidado') {
     const m = consolidadoSitio(movs, op.orden);
+    const segregacion = conCuerpo ? calcularSaldoSegregacion(movs) : null;
     return {
       titulo, subtitulo, emitida, renglones: movs.length, hojas: 1, porUnidad, nombresHojas: [], completo: null,
       // Lo que el filtro de tipo deja fuera por completo no deja rastro (B6).
-      cuerpo: conCuerpo ? cuerpoConsolidado(m, opDelCuerpo(papel, op, e.filtros), e.edicion, { sitio: e.sitio, corte: corteCop(rango) }) : '',
+      cuerpo: conCuerpo ? cuerpoConsolidado(m, opDelCuerpo(papel, op, e.filtros), e.edicion, { sitio: e.sitio, corte: corteCop(rango) }, segregacion) : '',
       resumen: resumenConsolidado(m, op),
     };
   }
