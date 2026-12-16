@@ -117,6 +117,8 @@ import {
   encontrarRequerimientoOrigenDeContado,
   enriquecerRenglonesContadoConReqOrigen,
   desgloseProveedoresDeCompraContado,
+  extraerCotizacionesContado,
+  inyectarCotizacionesContado,
 } from '../lib/comprasDirectas';
 import {
   anexarEventoHistorial,
@@ -136,6 +138,9 @@ import { rawCaseField } from '../lib/fonts';
 import { ComprasViewToggle, useComprasVista } from '../components/compras/ComprasViewToggle';
 import { FiltrosAnalistaSolicitanteBar } from '../components/compras/FiltrosAnalistaSolicitanteBar';
 import { filtrarPorAnalistaYSolicitante } from '../lib/filtrosComprasResponsables';
+import { CotizacionesModal } from '../components/CotizacionesModal';
+import { ComparativaCotizacionesBox } from '../components/ComparativaCotizacionesBox';
+import type { CotizacionAlternativa } from '../lib/cotizaciones';
 import { ComprasListaTable } from '../components/compras/ComprasListaTable';
 import { ComprasKanbanBoard } from '../components/compras/ComprasKanbanBoard';
 import { ComprasDetalleModal } from '../components/compras/ComprasDetalleModal';
@@ -1941,6 +1946,9 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   const [cdFrente, setCdFrente] = useState('');
   const [cdMoneda, setCdMoneda] = useState<'USD' | 'VES'>('USD');
   const [cdTasaTexto, setCdTasaTexto] = useState('');
+  const [cdCotizaciones, setCdCotizaciones] = useState<CotizacionAlternativa[]>([]);
+  const [cdCotizacionesModalOpen, setCdCotizacionesModalOpen] = useState(false);
+  const [cdCardCotizTarget, setCdCardCotizTarget] = useState<DirectPurchase | null>(null);
   const [cdSalidaInmediata, setCdSalidaInmediata] = useState(false);
   const [cdSalidaTouched, setCdSalidaTouched] = useState(false);
   const [comprobantePago, setComprobantePago] = useState<{ url: string; kind: 'image' | 'pdf'; name: string } | null>(null);
@@ -2075,6 +2083,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setCdAutorizado(SIN_PERSONA); setCdPagadoPor(SIN_PERSONA); setCdFrente('');
     setCdMoneda('USD'); setCdTasaTexto(tasaBcv ? String(tasaBcv) : '');
     setCdSalidaInmediata(false); setCdSalidaTouched(false);
+    setCdCotizaciones([]);
     setComprobantePago(null); setCdRefPago('');
   };
 
@@ -2106,6 +2115,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setCdAutorizado(SIN_PERSONA); setCdPagadoPor(SIN_PERSONA); setCdFrente('');
     setCdMoneda('USD'); setCdTasaTexto(tasaBcv ? String(tasaBcv) : '');
     setCdSalidaInmediata(false); setCdSalidaTouched(false);
+    setCdCotizaciones([]);
     setComprobantePago(null); setCdRefPago('');
     setFormKey((k) => k + 1); setOpen(true);
   };
@@ -2144,6 +2154,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     const tasaPrev = metaPrev?.tasaBcv || (c.items || []).find((l) => (Number(l.exchange_rate) || 0) > 0)?.exchange_rate || tasaBcv || 0;
     setCdTasaTexto(tasaPrev > 0 ? String(tasaPrev) : '');
     setCdSalidaInmediata(Boolean(metaPrev?.salidaInmediata));
+    setCdCotizaciones(extraerCotizacionesContado(c.note));
     setCdSalidaTouched(true);
     setComprobantePago(
       reciboPrev?.url
@@ -2367,6 +2378,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     const notaConFoto = empaquetarNotaConFotoProducto(note.trim().toUpperCase(), fotoDefinitiva);
     let notaGuardar = inyectarCondicionesPagoEnNota(notaConFoto, condicionesPago.trim().toUpperCase());
     notaGuardar = inyectarContadoMetaEnNota(notaGuardar, metaContado);
+    notaGuardar = inyectarCotizacionesContado(notaGuardar, cdCotizaciones);
     notaGuardar = inyectarReciboPagoEnNota(notaGuardar, reciboContadoObj);
     if (factura?.url) {
       if (facPrevEdicion && compraAnterior?.factura_url === factura.url) {
@@ -3766,6 +3778,37 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                       </TouchableOpacity>
                     ) : null}
 
+                {(() => {
+                  const cotizCard = extraerCotizacionesContado(c.note);
+                  return (
+                    <View style={{ marginTop: 8, marginBottom: 4 }}>
+                      {cotizCard.length > 0 ? (
+                        <ComparativaCotizacionesBox
+                          cotizaciones={cotizCard}
+                          rateBcv={tasaEfectivaCd || 0}
+                        />
+                      ) : canWrite && !esAnulada ? (
+                        <TouchableOpacity
+                          onPress={() => setCdCardCotizTarget(c)}
+                          style={{
+                            alignSelf: 'flex-start',
+                            paddingHorizontal: spacing.sm,
+                            paddingVertical: 5,
+                            borderRadius: radius.sm,
+                            borderWidth: 1,
+                            borderColor: colors.border,
+                            backgroundColor: colors.surfaceAlt,
+                          }}
+                        >
+                          <Text style={{ color: colors.brandText, fontSize: 11.5, fontWeight: '800' }}>
+                            📑 Cargar / Comparar cotizaciones
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+                  );
+                })()}
+
                     {/* ⚡ Bloque homologado de acciones de Por Pagar (Plan de pago, Histórico, Soportes, Ítems, Recibo, Mensaje/PDF, Abonos, Pagada y Anular) */}
                     <CompraContadoAccionesBlock
                       compra={c}
@@ -4150,6 +4193,33 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                   );
                 })}
               </View>
+              <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '800', marginTop: spacing.sm, marginBottom: 4 }}>
+                📑 Cotizaciones / Presupuestos de Proveedores (Opcional)
+              </Text>
+              <TouchableOpacity
+                onPress={() => setCdCotizacionesModalOpen(true)}
+                activeOpacity={0.85}
+                style={{
+                  padding: spacing.sm,
+                  borderRadius: radius.md,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  backgroundColor: colors.surfaceAlt,
+                  marginBottom: cdCotizaciones.length > 0 ? 8 : 0,
+                }}
+              >
+                <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12.5 }}>
+                  {cdCotizaciones.length > 0
+                    ? `📑 Gestionar cotizaciones (${cdCotizaciones.length} cargada${cdCotizaciones.length > 1 ? 's' : ''})`
+                    : '+ Agregar / Comparar cotizaciones (PDF o foto)'}
+                </Text>
+              </TouchableOpacity>
+              {cdCotizaciones.length > 0 ? (
+                <ComparativaCotizacionesBox
+                  cotizaciones={cdCotizaciones}
+                  rateBcv={tasaEfectivaCd || 0}
+                />
+              ) : null}
             </Card>
             <Card>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: spacing.xs }}>
@@ -4556,6 +4626,61 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           </View>
         </View>
       </Modal>
+
+      {cdCotizacionesModalOpen ? (
+        <CotizacionesModal
+          visible
+          onClose={() => setCdCotizacionesModalOpen(false)}
+          title="Cotizaciones Comparativas (Compra de Contado)"
+          requirementCode={null}
+          requirementItems={[]}
+          cotizaciones={cdCotizaciones}
+          suppliers={suppliers}
+          rateBcv={tasaEfectivaCd || 0}
+          canEdit
+          onSaveCotizaciones={async (nuevas, ganadora) => {
+            setCdCotizaciones(nuevas);
+            if (ganadora?.supplier_id && !supplier) {
+              setSupplier(ganadora.supplier_id);
+            }
+          }}
+        />
+      ) : null}
+
+      {cdCardCotizTarget ? (
+        <CotizacionesModal
+          visible
+          onClose={() => setCdCardCotizTarget(null)}
+          title={`Cotizaciones · ${cdCardCotizTarget.code || 'Compra de Contado'}`}
+          requirementCode={cdCardCotizTarget.code || null}
+          requirementItems={(Array.isArray(cdCardCotizTarget.items) ? cdCardCotizTarget.items : []).map((it: any) => ({
+            product_id: it.item_id || null,
+            name: String(it.description || it.name || 'Ítem'),
+            qty: Number(it.qty) || 1,
+            unit: String(it.unit || 'UND'),
+            est_price: Number(it.price) || 0,
+            currency: 'USD',
+          }))}
+          cotizaciones={extraerCotizacionesContado(cdCardCotizTarget.note)}
+          suppliers={suppliers}
+          rateBcv={tasaEfectivaCd || 0}
+          canEdit={Boolean(canWrite)}
+          onSaveCotizaciones={async (nuevas, ganadora) => {
+            const nextNote = inyectarCotizacionesContado(cdCardCotizTarget.note, nuevas);
+            const upd: Record<string, unknown> = { note: nextNote };
+            if (!cdCardCotizTarget.supplier_id && ganadora?.supplier_id) {
+              upd.supplier_id = ganadora.supplier_id;
+            }
+            const { error } = await supabase.from('direct_purchases').update(upd).eq('id', cdCardCotizTarget.id);
+            if (error) {
+              toast.error('No se pudieron guardar las cotizaciones: ' + error.message);
+              return;
+            }
+            invalidateTableCache('direct_purchases');
+            toast.success('✅ Cotizaciones guardadas.');
+          }}
+        />
+      ) : null}
 
       {/* Ver foto del objeto comprado */}
       <Modal visible={!!previewFoto} animationType="slide" transparent onRequestClose={() => setPreviewFoto(null)}>

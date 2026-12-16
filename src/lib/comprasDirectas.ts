@@ -1,6 +1,7 @@
 import type { DirectPurchase, InventoryRequirement, PurchaseLine, RequirementLine, Supplier } from '../types/database';
 import { calcularRetencionIslr, leerIslrDeNota, aplicarIslrEnNota, type DesgloseIslr } from './islrRetencion';
 import { extraerCapturaPago, limpiarNotasUsuario, type CapturaPagoInfo } from './proveedorPago';
+import type { CotizacionAlternativa } from './cotizaciones';
 
 export interface FotoProductoData {
   url: string;
@@ -123,6 +124,30 @@ export function empaquetarNotaConFotoProducto(
 /**
  * Limpia la nota para mostrar solo el texto escrito por el usuario sin etiquetas técnicas
  */
+export function extraerCotizacionesContado(nota?: string | null): CotizacionAlternativa[] {
+  if (!nota) return [];
+  const m = String(nota).match(/\[\[CONTADO_COTIZACIONES:([\s\S]*?):FIN_COTIZACIONES\]\]/i);
+  if (!m?.[1]) return [];
+  try {
+    const parsed = JSON.parse(m[1]);
+    return Array.isArray(parsed) ? (parsed as CotizacionAlternativa[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function inyectarCotizacionesContado(
+  nota: string | null | undefined,
+  cotizaciones: readonly CotizacionAlternativa[],
+): string {
+  const sinTag = String(nota || '')
+    .replace(/\[\[CONTADO_COTIZACIONES:[\s\S]*?:FIN_COTIZACIONES\]\]/gi, '')
+    .trim();
+  if (!cotizaciones || cotizaciones.length === 0) return sinTag;
+  const tag = `[[CONTADO_COTIZACIONES:${JSON.stringify(cotizaciones)}:FIN_COTIZACIONES]]`;
+  return [sinTag, tag].filter(Boolean).join('\n');
+}
+
 export function limpiarNotaFotoProducto(nota?: string | null): string {
   if (!nota) return '';
   return nota
@@ -134,6 +159,7 @@ export function limpiarNotaFotoProducto(nota?: string | null): string {
     .replace(/\[ORIGEN_REQ_ID:[^\]]*\]/gi, '')
     .replace(/\[CONTADO_ANULADA:[^\]]*\]/gi, '')
     .replace(/\[CONTADO_ITEMS_BACKUP:[\s\S]*?:FIN_ITEMS_BACKUP\]/gi, '')
+    .replace(/\[\[CONTADO_COTIZACIONES:[\s\S]*?:FIN_COTIZACIONES\]\]/gi, '')
     .replace(/\[RECIBO_PAGO:[^\]]+\]/gi, '')
     .replace(/\[FACTURA_CUENTA:[^\]]+\]/gi, '')
     .replace(/\[SIN_FACTURA_JUSTIFICADA:[^\]]+\]/gi, '')
@@ -719,6 +745,7 @@ export function inyectarAnulacionContadoEnNota(
   const limpia = String(notaActual ?? '')
     .replace(/\[CONTADO_ANULADA:[^\]]*\]/gi, '')
     .replace(/\[CONTADO_ITEMS_BACKUP:[\s\S]*?:FIN_ITEMS_BACKUP\]/gi, '')
+    .replace(/\[\[CONTADO_COTIZACIONES:[\s\S]*?:FIN_COTIZACIONES\]\]/gi, '')
     .trim();
   if (!info) return limpia || null;
 
