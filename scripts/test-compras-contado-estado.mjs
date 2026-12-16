@@ -214,24 +214,19 @@ ok(
   'RequerimientoTab excluye archivados de la lista activa',
   reqSrc.includes('esRequerimientoEnviadoAContado'),
 );
-// 🔎 Regla financiera: al pasar a contado también nace la cuenta PAGADA en por_revisión.
-const iFilaCta = reqSrc.indexOf('const filaCta');
-const bloqueFilaCta = iFilaCta >= 0 ? reqSrc.slice(iFilaCta, iFilaCta + 1400) : '';
+// 🔎 Regla financiera (16-dic-2026): una compra de contado ya se realizó, pagó y
+//    registró, por lo que NO se envía a Por Pagar ni a aprobación/revisión de Jesús Lozada.
 ok(
-  'pasarACompraContado registra la cuenta pagada en cuentas',
-  reqSrc.includes('.insert(filaCta)') && bloqueFilaCta.includes("estado: 'pagada'"),
-);
-ok(
-  'la cuenta de contado queda en «Pagadas — Por revisión» (revisión pendiente)',
-  reqSrc.includes('inyectarRevisionContadoCxpEnNota') &&
-    /inyectarRevisionContadoCxpEnNota\(notaCta,\s*\{[\s\S]{0,120}estado:\s*'pendiente'/.test(reqSrc),
-);
-ok(
-  'la cuenta de contado se enlaza a la compra directa y no genera deuda',
-  reqSrc.includes('[COMPRA_DIRECTA_ID:${savedCd.id}]'),
+  'pasarACompraContado NO crea cuenta en cuentas (no va a Por Pagar ni a revisión de Chely)',
+  !reqSrc.includes('const filaCta') && !reqSrc.includes('.insert(filaCta)'),
 );
 
 const comprasSrc = fs.readFileSync(path.join(ROOT, 'src/screens/ComprasScreen.tsx'), 'utf8');
+ok(
+  'Compras de Contado inicia enviarARevisionChely en false (no va a Por Pagar ni a revisión de Chely)',
+  comprasSrc.includes('const [enviarARevisionChely, setEnviarARevisionChely] = useState(false);') &&
+    comprasSrc.includes("setEnviarARevisionChely(false); setCdEstadoPagoInicial('pagada');"),
+);
 ok(
   'Compras de Contado permite Tarjetas / Kanban / Lista',
   comprasSrc.includes("useComprasVista('directas', session?.user?.id, ['actual', 'kanban', 'lista'])") &&

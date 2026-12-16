@@ -4575,8 +4575,8 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
         title: 'Pasar a Compra de Contado / Urgente',
         message:
           `¿Pasar ${r.code || 'este requerimiento'} a «⚡ Compras de Contado / Urgentes»?\n\n` +
-          '1. Se creará la compra de contado con su empresa, proveedor, ítems, equipo/frente y factura.\n' +
-          '2. Este requerimiento quedará en el estado «⚡ Enviado a Compras de Contado», se archivará de la lista activa (sin borrarlo) y su cuenta pendiente previa se anulará para no duplicar gastos.',
+          '1. Se creará la compra de contado con su empresa, proveedor, ítems, equipo/frente y factura (ya pagada, sin ir a Por Pagar ni a aprobación).\n' +
+          '2. Este requerimiento quedará en el estado «⚡ Enviado a Compras de Contado», se archivará de la lista activa (sin borrarlo) y su cuenta pendiente previa (si existía) se anulará para no duplicar gastos.',
         confirmText: '⚡ Pasar a Contado',
         cancelText: 'Cancelar',
       });
@@ -4686,113 +4686,16 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
         return;
       }
 
-      // 🔎 REGLA FINANCIERA (11-dic-2026): la compra de contado nace PAGADA, con
-      //    saldo $0,00, y entra a la bandeja «🔎 Pagadas — Por revisión de Jesús
-      //    Lozada». Se crea DESPUÉS de archivar el requerimiento para que el
-      //    trigger haya anulado la cuenta pendiente anterior: nunca queda deuda
-      //    duplicada ni cae en «👔 Esperando aprobación».
-      let avisoCxp: string | null = null;
-      if (payloadCd.total > 0) {
-        try {
-          const compCd = payloadCd.company_id
-            ? companies.find((c) => c.id === payloadCd.company_id) ?? null
-            : null;
-          const provCdName = payloadCd.supplier_id
-            ? suppliersById.get(payloadCd.supplier_id)?.name ?? ''
-            : '';
-          const fechaCd = savedCd.created_at || nowISO();
-          const diaCd = fechaCd.slice(0, 10);
-          const tasaCd = Number(rate) > 0 ? Number(rate) : 0;
-          const lineaTasaCd = tasaCd > 0 ? `(Bs ${tasaCd.toFixed(2)} por $)` : '';
-          const resumenItemsCd = (payloadCd.items || [])
-            .map((l) => `${l.qty} ${l.unit || ''} ${l.description}`.trim())
-            .join(', ');
-
-          let notaCta = [
-            String(payloadCd.note || '').trim(),
-            lineaTasaCd,
-            `[COMPRA_DIRECTA_ID:${savedCd.id}]`,
-          ]
-            .filter(Boolean)
-            .join('\n');
-          notaCta = inyectarEmpresaEnNota(notaCta, payloadCd.company_id, compCd?.name || null) || notaCta;
-          notaCta = inyectarContadoMetaEnNota(notaCta, meta) || notaCta;
-          notaCta = inyectarCondicionesPagoEnNota(notaCta, condContadoFinal) || notaCta;
-          if (facUrl) {
-            notaCta =
-              inyectarFacturaEnCuentaNota(notaCta, {
-                numero: savedCd.code || 'CONTADO',
-                empresa: provCdName,
-                fecha: diaCd,
-                url: facUrl,
-                tipo: facKind,
-                nombre: facName || 'Factura compra de contado',
-                subidaPor: r.autorizado_nombre || fullName || null,
-                subidaAt: fechaCd,
-              }) || notaCta;
-          }
-          notaCta =
-            inyectarRevisionContadoCxpEnNota(notaCta, {
-              estado: 'pendiente',
-              revisadoPor: null,
-              revisadoPorId: null,
-              fecha: fechaCd,
-              observacion: `Compra de contado ${savedCd.code || ''}`.trim(),
-            }) || notaCta;
-          notaCta =
-            inyectarAprobacionCxpEnNota(notaCta, {
-              estado: 'pendiente',
-              aprobadoPor: null,
-              aprobadoPorId: null,
-              fecha: fechaCd,
-            }) || notaCta;
-          const islrReqCd = leerIslrDeNota(r.observaciones);
-          if (islrReqCd) {
-            notaCta = aplicarIslrEnNota(notaCta, islrReqCd) || notaCta;
-          }
-
-          const filaCta: Record<string, any> = {
-            tipo: 'por_pagar',
-            supplier_id: payloadCd.supplier_id,
-            concepto: `Compra de contado ${savedCd.code ? `(${savedCd.code}) ` : ''}· ${resumenItemsCd}`.slice(0, 480),
-            documento: savedCd.code || 'CONTADO',
-            factura_url: facUrl,
-            alicuota_iva: payloadCd.alicuota_iva,
-            monto: payloadCd.total,
-            fecha_emision: diaCd,
-            fecha_vencimiento: diaCd,
-            nota: notaCta,
-            machinery_id: payloadCd.machinery_id,
-            vehicle_id: payloadCd.vehicle_id,
-            estado: 'pagada',
-            settled_by: uid ?? null,
-            settled_at: fechaCd,
-            created_by: uid ?? null,
-          };
-          const { data: ctaRows, error: errCta } = await supabase
-            .from('cuentas')
-            .insert(filaCta)
-            .select('id');
-          if (errCta) {
-            avisoCxp = `La compra ${savedCd.code || 'CD'} se creó, pero no se pudo enviar a «🔎 Pagadas — Por revisión»: ${errCta.message}`;
-          } else if (!ctaRows || ctaRows.length === 0) {
-            avisoCxp = `La compra ${savedCd.code || 'CD'} se creó, pero tu usuario no tiene permiso de escritura en Cuentas por Pagar para enviarla a revisión.`;
-          }
-        } catch (cxpErr: any) {
-          avisoCxp = `La compra se creó, pero no se pudo enviar a «🔎 Pagadas — Por revisión»: ${cxpErr?.message || cxpErr}`;
-        }
-      }
-
+      // ⚡ REGLA (16-dic-2026): la compra de contado ya se realizó, pagó y registró,
+      //    por lo que NO se envía a Por Pagar ni a aprobación/revisión de Jesús Lozada.
+      //    Solo queda registrada en `direct_purchases` y el requerimiento archivado en `enviado_contado`.
       invalidateTableCache('direct_purchases');
       invalidateTableCache('inventory_requirements');
       invalidateTableCache('cuentas');
       refetch();
-      if (avisoCxp) toast.error(avisoCxp);
-      else {
-        toast.success(
-          `Listo: ${r.code || 'Requerimiento'} pasó a «⚡ Compras de Contado / Urgentes» (${savedCd.code || 'CD'}) y su pago quedó en «🔎 Pagadas — Por revisión».`,
-        );
-      }
+      toast.success(
+        `Listo: ${r.code || 'Requerimiento'} pasó a «⚡ Compras de Contado / Urgentes» (${savedCd.code || 'CD'}), sin enviarse a Por Pagar ni a aprobación.`,
+      );
     } catch (e: any) {
       toast.error('Error al pasar a compra de contado: ' + (e?.message ?? e));
     } finally {

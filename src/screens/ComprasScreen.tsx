@@ -1589,7 +1589,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   const [previewFoto, setPreviewFoto] = useState<{ url: string; title: string } | null>(null);
 
   const [subiendoItemIndex, setSubiendoItemIndex] = useState<number | null>(null);
-  const [enviarARevisionChely, setEnviarARevisionChely] = useState(true);
+  const [enviarARevisionChely, setEnviarARevisionChely] = useState(false);
   const [cdEstadoPagoInicial, setCdEstadoPagoInicial] = useState<'pagada' | 'pendiente'>('pagada');
   const [cdAutorizado, setCdAutorizado] = useState<PersonaElegida>(SIN_PERSONA);
   const [cdPagadoPor, setCdPagadoPor] = useState<PersonaElegida>(SIN_PERSONA);
@@ -1726,7 +1726,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setCondicionesPago(''); setNote(''); setItems([{ description: '', qty: 1, unit: '', price: 0 }]);
     setAlicuota(String(IVA_POR_DEFECTO)); setFactura(null); setFotoProducto(null); setSubiendoItemIndex(null);
     setIslrCfg({ activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) });
-    setEnviarARevisionChely(true); setCdEstadoPagoInicial('pagada');
+    setEnviarARevisionChely(false); setCdEstadoPagoInicial('pagada');
     setCdAutorizado(SIN_PERSONA); setCdPagadoPor(SIN_PERSONA); setCdFrente('');
     setCdMoneda('USD'); setCdTasaTexto(tasaBcv ? String(tasaBcv) : '');
     setCdSalidaInmediata(false); setCdSalidaTouched(false);
@@ -1757,7 +1757,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setItems([{ description: '', qty: 1, unit: '', price: 0 }]); setAlicuota(String(IVA_POR_DEFECTO));
     setIslrCfg({ activo: false, codigo: CONCEPTO_ISLR_SERVICIO_DEFAULT, pct: String(ISLR_PCT_SERVICIO_DEFAULT) });
     setFactura(null); setFotoProducto(null); setSubiendoItemIndex(null);
-    setEnviarARevisionChely(true); setCdEstadoPagoInicial('pagada');
+    setEnviarARevisionChely(false); setCdEstadoPagoInicial('pagada');
     setCdAutorizado(SIN_PERSONA); setCdPagadoPor(SIN_PERSONA); setCdFrente('');
     setCdMoneda('USD'); setCdTasaTexto(tasaBcv ? String(tasaBcv) : '');
     setCdSalidaInmediata(false); setCdSalidaTouched(false);
@@ -1821,7 +1821,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setFotoProducto(extraerFotoProducto(c));
     setSubiendoItemIndex(null);
     setCdEstadoPagoInicial(ctaPrev?.estado === 'pendiente' ? 'pendiente' : 'pagada');
-    setEnviarARevisionChely(ctaPrev ? true : true);
+    setEnviarARevisionChely(Boolean(ctaPrev && ctaPrev.estado !== 'anulada'));
     setFormKey((k) => k + 1); setOpen(true);
   };
 
@@ -2502,7 +2502,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           </TouchableOpacity>
         ) : null}
       </View>
-      <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.xs }}>Compras urgentes o de contado ya pagadas: entran al inventario (con opción de salida inmediata al equipo o frente para no inflar almacén), aceptan Bs o $ y pasan con saldo $0.00 a «🔎 Pagadas — Por revisión de {aprobadoresLabel}» sin caer en «Esperando aprobación».</Text>
+      <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.xs }}>Compras urgentes o de contado ya pagadas: entran al inventario (con opción de salida inmediata al equipo o frente para no inflar almacén), aceptan Bs o $ y quedan registradas directo aquí sin pasar a Por Pagar ni a aprobación de {aprobadoresLabel}.</Text>
 
       {/* Buscador y Selector de Vista (Tarjetas / Lista) */}
       {(() => {
@@ -3966,7 +3966,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
               </Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: spacing.sm }}>
                 <TouchableOpacity
-                  onPress={() => setCdEstadoPagoInicial('pagada')}
+                  onPress={() => { setCdEstadoPagoInicial('pagada'); setEnviarARevisionChely(false); }}
                   style={{
                     flex: 1,
                     minWidth: 165,
@@ -3981,7 +3981,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                     {cdEstadoPagoInicial === 'pagada' ? '● ' : '○ '}✅ Ya pagada (contado)
                   </Text>
                   <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>
-                    Queda en saldo $0.00 y pasa a revisión post-pago.
+                    Se registra directo en Compras de Contado (no va a Por Pagar ni a aprobación).
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
