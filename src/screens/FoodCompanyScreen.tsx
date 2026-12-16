@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, TouchableOpacity, TextInput, Modal, ScrollView } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Screen, Card, SkeletonList } from '../components/ui';
 import { ConfigBanner } from '../components/ConfigBanner';
 import { useAuth } from '../context/AuthContext';
@@ -72,12 +73,28 @@ export default function FoodCompanyScreen({ companyId, onExit }: { companyId: st
   const [meals, setMeals] = useState<FoodCompanyMeal[]>([]);
   const [extraItems, setExtraItems] = useState<FoodExtraItem[]>([]);
   const [cook, setCook] = useState<{ name: string; cargo: string } | null>(null);
-  // ⭐ ADMIN = ACCESO A TODO (27-sep-2026): el «+ Agregar» pedía carnet de cocina
-  //    y al admin le salía un 🔒. Entra verificado con su nombre; sus registros
-  //    quedan a nombre del admin. Misma regla que CocinaScreen.
+  const COOK_CACHE_KEY = '@food_cook_verified_v1';
+  // ⭐ ADMIN y COCINA con sesión activa entran verificados automáticamente (16-dic-2026);
+  //    además recordamos la verificación manual del día para no pedir carnet en cada QR.
   useEffect(() => {
-    if (role === 'admin') setCook((c) => c ?? { name: (fullName ?? '').trim() || 'Administrador', cargo: 'ADMINISTRADOR' });
-  }, [role, fullName]);
+    if (role === 'admin' || role === 'cocina') {
+      const defCargo = role === 'admin' ? 'ADMINISTRADOR' : 'COCINA / ALIMENTACIÓN';
+      const defName = (fullName ?? '').trim() || (role === 'admin' ? 'Administrador' : 'Cocina');
+      setCook((c) => c ?? { name: defName, cargo: defCargo });
+      return;
+    }
+    let alive = true;
+    AsyncStorage.getItem(COOK_CACHE_KEY)
+      .then((raw) => {
+        if (!alive || !raw) return;
+        const parsed = JSON.parse(raw);
+        if (parsed?.date === today && parsed?.name && parsed?.cargo) {
+          setCook((c) => c ?? { name: String(parsed.name), cargo: String(parsed.cargo) });
+        }
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [role, fullName, today]);
   const [scanOpen, setScanOpen] = useState(false);
   const [cookCedula, setCookCedula] = useState('');
   const [verifying, setVerifying] = useState(false);
@@ -146,6 +163,7 @@ export default function FoodCompanyScreen({ companyId, onExit }: { companyId: st
       return false;
     }
     setCook({ name, cargo });
+    AsyncStorage.setItem(COOK_CACHE_KEY, JSON.stringify({ date: today, name, cargo })).catch(() => {});
     setNotice(`✅ Verificado: ${name} — ${cargo}. Ya puedes registrar las comidas.`);
     return true;
   };
@@ -422,7 +440,7 @@ export default function FoodCompanyScreen({ companyId, onExit }: { companyId: st
         </View>
         {onExit ? (
           <TouchableOpacity onPress={onExit} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
-            <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>Salir</Text>
+            <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>← Volver</Text>
           </TouchableOpacity>
         ) : null}
       </View>
@@ -470,7 +488,7 @@ export default function FoodCompanyScreen({ companyId, onExit }: { companyId: st
               <Text style={{ color: colors.success, fontWeight: '800', fontSize: 14 }}>👨‍🍳 {cook.name}</Text>
               <Text style={{ color: colors.muted, fontSize: 11 }}>{cook.cargo} · autorizado para repartir</Text>
             </View>
-            <TouchableOpacity onPress={() => { setCook(null); setNotice(null); }} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
+            <TouchableOpacity onPress={() => { setCook(null); setNotice(null); AsyncStorage.removeItem(COOK_CACHE_KEY).catch(() => {}); }} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
               <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>Cambiar</Text>
             </TouchableOpacity>
           </View>

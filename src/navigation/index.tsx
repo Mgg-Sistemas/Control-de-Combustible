@@ -1108,8 +1108,8 @@ export default function RootNavigator() {
   // login. Escanear un QR NO es una puerta al sistema: la vista (operador / control de
   // cocina) queda aislada; su única salida es cerrar sesión (no entrar a la app).
   const exitQr = React.useCallback(() => { signOut(); clearQr(); clearWantLogin(); setQrOperator(false); setQrEntered(false); }, [signOut, clearQr, clearWantLogin]);
-  const exitQrEmp = React.useCallback(() => { signOut(); clearQrEmp(); clearWantLogin(); }, [signOut, clearQrEmp, clearWantLogin]);
-  const exitQrComida = React.useCallback(() => { signOut(); clearQrComida(); }, [signOut, clearQrComida]);
+  const exitQrEmp = React.useCallback(() => { if (isAnon) { signOut(); } clearQrEmp(); clearWantLogin(); }, [isAnon, signOut, clearQrEmp, clearWantLogin]);
+  const exitQrComida = React.useCallback(() => { if (isAnon) { signOut(); } clearQrComida(); }, [isAnon, signOut, clearQrComida]);
   // El QR de aliado es solo INFORMACIÓN pública: si era anónimo, cierra esa sesión temporal.
   const exitQrAliado = React.useCallback(() => { if (isAnon) { signOut(); } clearQrAliado(); }, [isAnon, signOut, clearQrAliado]);
   // Pide iniciar sesión desde una vista abierta por QR (para que quede el nombre

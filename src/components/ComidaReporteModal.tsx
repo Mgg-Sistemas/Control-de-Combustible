@@ -26,7 +26,7 @@ import { EncargadoCocinaSelector } from './EncargadoCocinaSelector';
 import { useTheme } from '../theme/ThemeContext';
 import { spacing, radius } from '../theme';
 import { exportPdf, pdfDocument } from '../lib/pdf';
-import { supabase } from '../lib/supabase';
+import { supabase, selectAllRows } from '../lib/supabase';
 import { EncargadoCocina, filtrarEncargadosCocina, mapaEncargadoPorEmpleado, normalizarTextoEncargado, resolverEncargadoSeleccion } from '../lib/comidaEncargados';
 import { cargarAsignacionesEncargadoEmpleados, cargarEncargadosCocina } from '../lib/comidaEncargadosDb';
 import { COMPANY_MEALS, MEALS } from '../lib/foodCompanyMeals';
@@ -82,11 +82,16 @@ export function ComidaReporteModal({
   const [empresasSel, setEmpresasSel] = useState<Set<string>>(new Set());
   const [personasSel, setPersonasSel] = useState<Set<string>>(new Set());
   const [comidasSel, setComidasSel] = useState<Set<string>>(new Set());
-  const [conEmpresas, setConEmpresas] = useState(true);
-  const [conPersonas, setConPersonas] = useState(true);
-  // Tercer interruptor (21-sep-2026): las entregas a contactos de cocina. Arranca
-  // encendido como los otros dos: «lo que no se tocó, entra».
-  const [conContactos, setConContactos] = useState(true);
+  const [conEmpresas, setConEmpresas] = useState(false);
+  const [conPersonas, setConPersonas] = useState(false);
+  const [conContactos, setConContactos] = useState(false);
+  const [cargandoFechas, setCargandoFechas] = useState(false);
+  const [rangoExtra, setRangoExtra] = useState<{
+    desde: string;
+    hasta: string;
+    empresas: FoodCompanyMeal[];
+    personas: FoodDistribution[];
+  } | null>(null);
   const [opciones, setOpciones] = useState<OpcionesComida>(OPCIONES_COMIDA_COMO_ANTES);
   const [ocupado, setOcupado] = useState(false);
   const [aviso, setAviso] = useState<string | null>(null);
@@ -140,12 +145,14 @@ export function ComidaReporteModal({
     setAjustesPrecio({});
     const unaEmpresa = empresaInicial && empresaInicial !== 'all';
     setEmpresasSel(unaEmpresa ? new Set([empresaInicial]) : new Set());
-    setConEmpresas(true);
-    setConPersonas(!unaEmpresa);
-    // Con una empresa elegida los contactos quedan fuera por el MISMO motivo que el
-    // carnet: van en el cuadro de personas, con nombre y cédula, y esa hoja se le
-    // entrega a la empresa. Lo que sus contactos le cargan a ella se avisa aparte.
-    setConContactos(!unaEmpresa);
+    // Optimización responsiva (16-dic-2026): arrancan desmarcadas por defecto
+    // para no renderizar cientos de chips de golpe al abrir el modal (salvo si
+    // arriba ya viene filtrada una empresa puntual).
+    setConEmpresas(Boolean(unaEmpresa));
+    setConPersonas(false);
+    setConContactos(false);
+    setRangoExtra(null);
+    setCargandoFechas(false);
     Promise.all([
       cargarEncargadosCocina().catch(() => [] as EncargadoCocina[]),
       supabase.from('comida_contactos').select('id, encargado_id'),
@@ -163,6 +170,49 @@ export function ComidaReporteModal({
     }).catch(() => {});
   }, [visible, desdeInicial, hastaInicial, empresaInicial]);
 
+  // Fix de fecha en desglose (16-dic-2026): si dentro del modal eligen fechas
+  // fuera del rango externo precargado, consultamos automáticamente ese rango
+  // en Supabase para que el reporte y el desglose tomen la fecha exacta elegida.
+  React.useEffect(() => {
+    if (!visible || !desde || !hasta) return;
+    let d1 = desde;
+    let d2 = hasta;
+    if (d1 > d2) { const tmp = d1; d1 = d2; d2 = tmp; }
+    const dentroPrecargado = d1 >= desdeInicial && d2 <= hastaInicial;
+    if (dentroPrecargado) {
+      setRangoExtra(null);
+      setCargandoFechas(false);
+      return;
+    }
+    let cancelado = false;
+    setCargandoFechas(true);
+    Promise.all([
+      selectAllRows('food_company_meals', '*', (q) => q.gte('meal_date', d1).lte('meal_date', d2)),
+      selectAllRows('food_distributions', '*', (q) => q.gte('distribution_date', d1).lte('distribution_date', d2)),
+      cargarEntradasHieloAgua(d1, d2).catch(() => ({ entradas: [] as EntradaHieloAgua[], sinTabla: false })),
+    ])
+      .then(([emps, pers, haRes]) => {
+        if (cancelado) return;
+        setRangoExtra({
+          desde: d1,
+          hasta: d2,
+          empresas: emps as FoodCompanyMeal[],
+          personas: pers as FoodDistribution[],
+        });
+        setEntradasHieloAgua(haRes.entradas);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelado) setCargandoFechas(false);
+      });
+    return () => { cancelado = true; };
+  }, [visible, desde, hasta, desdeInicial, hastaInicial]);
+
+  const entregasEmpresaActivas = rangoExtra ? rangoExtra.empresas : entregasEmpresa;
+  const entregasPersonaActivas = rangoExtra ? rangoExtra.personas : entregasPersona;
+  const rangoDesdeEfectivo = rangoExtra ? rangoExtra.desde : desdeInicial;
+  const rangoHastaEfectivo = rangoExtra ? rangoExtra.hasta : hastaInicial;
+
   // Sin permiso de cobro no hay montos posibles: la pastilla queda encendida y
   // no se puede apagar, en vez de sacar un papel con todo en $0,00.
   const opcionesReales: OpcionesComida = useMemo(
@@ -173,28 +223,28 @@ export function ComidaReporteModal({
   // Las empresas y personas que EXISTEN en lo cargado, para ofrecerlas.
   const empresasDisponibles = useMemo(() => {
     const m = new Map<string, string>();
-    entregasEmpresa.forEach((r) => m.set(claveEmpresa(r), r.company_name));
+    entregasEmpresaActivas.forEach((r) => m.set(claveEmpresa(r), r.company_name));
     return Array.from(m, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, 'es'));
-  }, [entregasEmpresa]);
+  }, [entregasEmpresaActivas]);
 
   // Solo se ofrecen las personas de los interruptores ENCENDIDOS: ofrecer a alguien
   // que el papel no va a traer es invitar a sacar una hoja vacía. Los contactos van
   // marcados con 📇 para no confundirlos con la gente de nómina.
   const personasDisponibles = useMemo(() => {
     const m = new Map<string, string>();
-    entregasPersona.forEach((r) => {
+    entregasPersonaActivas.forEach((r) => {
       const contacto = esDeContacto(r);
       if (contacto ? !conContactos : !conPersonas) return;
       m.set(clavePersona(r), `${contacto ? '📇 ' : ''}${r.employee_name}`);
     });
     return Array.from(m, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, 'es'));
-  }, [entregasPersona, conPersonas, conContactos]);
+  }, [entregasPersonaActivas, conPersonas, conContactos]);
 
   const contactoIds = useMemo(() => {
     const s = new Set<string>();
-    entregasPersona.forEach((r) => { if (esDeContacto(r)) s.add(clavePersona(r)); });
+    entregasPersonaActivas.forEach((r) => { if (esDeContacto(r)) s.add(clavePersona(r)); });
     return s;
-  }, [entregasPersona]);
+  }, [entregasPersonaActivas]);
 
   const nombreEncargadoPorId = useMemo(
     () => new Map(encargados.map((e) => [e.id, e.name])),
@@ -203,7 +253,7 @@ export function ComidaReporteModal({
 
   const encargadoNombrePorClave = useMemo(() => {
     const m = new Map<string, string>();
-    entregasPersona.forEach((r) => {
+    entregasPersonaActivas.forEach((r) => {
       const clave = clavePersona(r);
       const eid = (r.encargado_id ? String(r.encargado_id) : '')
         || (esDeContacto(r)
@@ -215,7 +265,7 @@ export function ComidaReporteModal({
       }
     });
     return m;
-  }, [entregasPersona, encargadoPorContacto, encargadoPorEmpleado, nombreEncargadoPorId]);
+  }, [entregasPersonaActivas, encargadoPorContacto, encargadoPorEmpleado, nombreEncargadoPorId]);
 
   const encargadosFiltrados = useMemo(
     () => filtrarEncargadosCocina(encargados, busqEncargado),
@@ -263,12 +313,12 @@ export function ComidaReporteModal({
       conEmpresas, conPersonas, conContactos,
     },
     {
-      desde: desdeInicial,
-      hasta: hastaInicial < hoy ? hastaInicial : hoy,
+      desde: rangoDesdeEfectivo,
+      hasta: rangoHastaEfectivo < hoy ? rangoHastaEfectivo : hoy,
       empresas: empresasDisponibles.map((e) => e.id),
       personas: personasDisponibles.map((p) => p.id),
     },
-  ), [desde, hasta, empresasSel, personasSel, comidasSel, encargadosSel, conEmpresas, conPersonas, conContactos, desdeInicial, hastaInicial, hoy, empresasDisponibles, personasDisponibles]);
+  ), [desde, hasta, empresasSel, personasSel, comidasSel, encargadosSel, conEmpresas, conPersonas, conContactos, rangoDesdeEfectivo, rangoHastaEfectivo, hoy, empresasDisponibles, personasDisponibles]);
 
   // Elegir una EMPRESA apaga lo de carnet la primera vez: las entregas por
   // carnet no dicen de qué empresa son, y dejarlas encendidas metería en el papel
@@ -318,7 +368,7 @@ export function ComidaReporteModal({
   // Se calcula en vivo para poder decir CUÁNTO va a salir antes de generar: un
   // botón que produce una hoja vacía se toca dos veces y se pierde la confianza.
   const previo = useMemo(() => {
-    const e = filtrarComidas({ empresas: entregasEmpresa, personas: entregasPersona }, filtro, encargadoPorContacto, encargadoPorEmpleado);
+    const e = filtrarComidas({ empresas: entregasEmpresaActivas, personas: entregasPersonaActivas }, filtro, encargadoPorContacto, encargadoPorEmpleado);
     const gE = agruparEmpresas(e.empresas, precios, platoAPrecio, optsPrecio);
     const gP = optsPrecio ? agruparPersonas(e.personas, precios, platoAPrecio, optsPrecio) : agruparPersonas(e.personas, precios, platoAPrecio);
     return {
@@ -327,9 +377,9 @@ export function ComidaReporteModal({
       cuenta: cuentaDeContacto(e),
       // Comidas de contactos que se le cobran a la(s) empresa(s) elegida(s) y que este
       // papel NO trae: la tarjeta de cobro sí se las suma, y hay que decirlo.
-      deContactosFuera: conContactos ? 0 : comidasDeContactosACobrarA(entregasPersona, filtro),
+      deContactosFuera: conContactos ? 0 : comidasDeContactosACobrarA(entregasPersonaActivas, filtro),
     };
-  }, [entregasEmpresa, entregasPersona, filtro, precios, platoAPrecio, conContactos, encargadoPorContacto, encargadoPorEmpleado, optsPrecio]);
+  }, [entregasEmpresaActivas, entregasPersonaActivas, filtro, precios, platoAPrecio, conContactos, encargadoPorContacto, encargadoPorEmpleado, optsPrecio]);
 
   const platosActivos = useMemo(() => ordenarPlatos(platos ?? []).filter(platoActivo), [platos]);
 
@@ -380,11 +430,11 @@ export function ComidaReporteModal({
   const resumenHieloAgua = useMemo(() => {
     const d1 = filtro.desde;
     const d2 = filtro.hasta;
-    const empRango = entregasEmpresa.filter((r) => {
+    const empRango = entregasEmpresaActivas.filter((r) => {
       const f = String(r.meal_date ?? '').slice(0, 10);
       return (!d1 || f >= d1) && (!d2 || f <= d2);
     });
-    const perRango = entregasPersona.filter((r) => {
+    const perRango = entregasPersonaActivas.filter((r) => {
       const f = String(r.distribution_date ?? '').slice(0, 10);
       return (!d1 || f >= d1) && (!d2 || f <= d2);
     });
@@ -397,7 +447,7 @@ export function ComidaReporteModal({
       entregasEmpresa: empRango,
       entregasPersona: perRango,
     });
-  }, [entradasHieloAgua, entregasEmpresa, entregasPersona, filtro.desde, filtro.hasta]);
+  }, [entradasHieloAgua, entregasEmpresaActivas, entregasPersonaActivas, filtro.desde, filtro.hasta]);
 
   const generar = async () => {
     setOcupado(true);
@@ -488,17 +538,14 @@ export function ComidaReporteModal({
           </View>
 
           <ScrollView keyboardShouldPersistTaps="handled">
-            {/* ⚠️ LAS FECHAS NO PUEDEN SALIRSE DE LO QUE LA PANTALLA CARGÓ. El
-                modal filtra sobre las entregas ya traídas del rango de arriba: si
-                dejara ampliar las fechas, el papel saldría INCOMPLETO diciendo
-                «del 1 al 30» con solo una semana adentro, y nadie lo notaría al
-                leerlo. Por eso el calendario solo deja achicar, nunca ampliar. */}
             <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800', marginBottom: 2 }}>DESDE</Text>
-            <DateField value={desde} onChange={setDesde} minISO={desdeInicial} maxISO={hasta} />
+            <DateField value={desde} onChange={setDesde} maxISO={hasta && hasta <= hoy ? hasta : hoy} />
             <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800', marginTop: spacing.sm, marginBottom: 2 }}>HASTA</Text>
-            <DateField value={hasta} onChange={setHasta} minISO={desde} maxISO={hastaInicial < hoy ? hastaInicial : hoy} />
-            <Text style={{ color: colors.muted, fontSize: 11, marginTop: spacing.xs }}>
-              Aquí solo se puede achicar el rango. Para otras fechas, cámbialas primero en el rango de arriba y vuelve a abrir esto.
+            <DateField value={hasta} onChange={setHasta} minISO={desde} maxISO={hoy} />
+            <Text style={{ color: cargandoFechas ? colors.brandText : colors.muted, fontSize: 11, marginTop: spacing.xs, fontWeight: cargandoFechas ? '700' : '400' }}>
+              {cargandoFechas
+                ? '⏳ Cargando entregas del rango seleccionado…'
+                : 'Puedes elegir cualquier fecha o rango hasta hoy; el desglose se actualiza automáticamente.'}
             </Text>
 
             {rotulo('🍽️ Qué entra')}
@@ -507,6 +554,11 @@ export function ComidaReporteModal({
               {casilla('carnet', '👤 Entregas por carnet', conPersonas, () => { setConPersonas((v) => !v); setNotaCarnet(false); })}
               {casilla('contactos', '📇 Contactos de cocina', conContactos, () => { setConContactos((v) => !v); setNotaCarnet(false); })}
             </View>
+            {!conEmpresas && !conPersonas && !conContactos ? (
+              <Text style={{ color: colors.muted, fontSize: 11.5, marginTop: spacing.xs }}>
+                Marca arriba qué deseas incluir en el reporte (Empresas, Carnet y/o Contactos).
+              </Text>
+            ) : null}
             {previo.cuenta ? (
               <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '700', marginTop: spacing.xs }}>
                 📇 Este papel es de una sola persona: sale encabezado como {previo.cuenta.aEmpresa.length === 0 ? 'la cuenta' : 'las comidas'} de {previo.cuenta.nombre}.
