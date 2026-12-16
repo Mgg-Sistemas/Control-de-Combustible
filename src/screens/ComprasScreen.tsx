@@ -134,6 +134,8 @@ import { norm, cmpText } from '../lib/text';
 import { leerNumero } from '../lib/numeros';
 import { rawCaseField } from '../lib/fonts';
 import { ComprasViewToggle, useComprasVista } from '../components/compras/ComprasViewToggle';
+import { FiltrosAnalistaSolicitanteBar } from '../components/compras/FiltrosAnalistaSolicitanteBar';
+import { filtrarPorAnalistaYSolicitante } from '../lib/filtrosComprasResponsables';
 import { ComprasListaTable } from '../components/compras/ComprasListaTable';
 import { ComprasKanbanBoard } from '../components/compras/ComprasKanbanBoard';
 import { ComprasDetalleModal } from '../components/compras/ComprasDetalleModal';
@@ -1876,6 +1878,8 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   const [cdFiltroFactura, setCdFiltroFactura] = useState<FiltroFacturaCd>('todas');
   // 🏢 Filtro por Empresa (una o varias) para las compras de contado / urgentes.
   const [cdEmpresaSel, setCdEmpresaSel] = useState<string[]>([]);
+  const [cdAnalistaSel, setCdAnalistaSel] = useState('TODOS');
+  const [cdSolicitanteSel, setCdSolicitanteSel] = useState('TODOS');
   const [cdEmpresasOpen, setCdEmpresasOpen] = useState(false);
   const [cdEmpresaQ, setCdEmpresaQ] = useState('');
   const toggleCdEmpresa = (id: string) =>
@@ -3234,6 +3238,14 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         ) : null}
       </View>
 
+      <FiltrosAnalistaSolicitanteBar
+        listaBase={cdEmpresaSel.length === 0 ? compras : compras.filter((c) => cdEmpresaSel.includes(c.company_id || '__sin_empresa__'))}
+        analistaSel={cdAnalistaSel}
+        onChangeAnalista={setCdAnalistaSel}
+        solicitanteSel={cdSolicitanteSel}
+        onChangeSolicitante={setCdSolicitanteSel}
+      />
+
       {(() => {
         const nq = norm(qDirectas);
         const etiquetaEquipoCd = (c: DirectPurchase): string | null => {
@@ -3247,9 +3259,13 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           }
           return null;
         };
-        const comprasPorEmpresa = cdEmpresaSel.length === 0
-          ? compras
-          : compras.filter((c) => cdEmpresaSel.includes(c.company_id || '__sin_empresa__'));
+        const comprasPorEmpresa = filtrarPorAnalistaYSolicitante(
+          cdEmpresaSel.length === 0
+            ? compras
+            : compras.filter((c) => cdEmpresaSel.includes(c.company_id || '__sin_empresa__')),
+          cdAnalistaSel,
+          cdSolicitanteSel,
+        );
         const comprasPorFecha = cdModoFecha === 'todas'
           ? comprasPorEmpresa
           : comprasPorEmpresa.filter((c) =>

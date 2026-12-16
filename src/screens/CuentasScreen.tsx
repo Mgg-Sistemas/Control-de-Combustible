@@ -130,6 +130,8 @@ import { matchNorm, norm, cmpText } from '../lib/text';
 import { leerNumero } from '../lib/numeros';
 import { useBcvRate, fmtBs, bsFromUsd } from '../lib/bcv';
 import { ComprasViewToggle, useComprasVista } from '../components/compras/ComprasViewToggle';
+import { FiltrosAnalistaSolicitanteBar } from '../components/compras/FiltrosAnalistaSolicitanteBar';
+import { filtrarPorAnalistaYSolicitante } from '../lib/filtrosComprasResponsables';
 import { ComprasKanbanBoard } from '../components/compras/ComprasKanbanBoard';
 import { ComprasListaTable } from '../components/compras/ComprasListaTable';
 import { ComprasDetalleModal } from '../components/compras/ComprasDetalleModal';
@@ -1236,6 +1238,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
 
   // Filtro por empresa (una o varias)
   const [empresaSel, setEmpresaSel] = useState<Set<string>>(new Set());
+  const [cxpAnalistaSel, setCxpAnalistaSel] = useState('TODOS');
+  const [cxpSolicitanteSel, setCxpSolicitanteSel] = useState('TODOS');
   const [empresasOpen, setEmpresasOpen] = useState(false);
   const [empresaQ, setEmpresaQ] = useState('');
 
@@ -4133,7 +4137,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       if (campoFechaCxp === 'solicitud') return cumpleFecha(dSol);
       return cumpleFecha(dAprob) || cumpleFecha(dEnvio) || cumpleFecha(dSol);
     };
-    const basePreEstado = porEmpresas
+    const basePreEstado = filtrarPorAnalistaYSolicitante(porEmpresas, cxpAnalistaSel, cxpSolicitanteSel)
       .filter((c) => tipo !== 'por_pagar' || monedaFiltroCxp === 'todas' || c.pagoResuelto?.monedaReal === monedaFiltroCxp)
       .filter(pasaFiltroFechaCxp)
       .filter((c) =>
@@ -6083,7 +6087,14 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
 
       {/* Selector de vista (Actual / Kanban / Lista) */}
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: spacing.sm }}>
-        <ComprasViewToggle
+        <FiltrosAnalistaSolicitanteBar
+        listaBase={porEmpresasLista}
+        analistaSel={cxpAnalistaSel}
+        onChangeAnalista={setCxpAnalistaSel}
+        solicitanteSel={cxpSolicitanteSel}
+        onChangeSolicitante={setCxpSolicitanteSel}
+      />
+      <ComprasViewToggle
           value={modoVista}
           onChange={setModoVista}
           permitidos={permitidosVistaCuentas}

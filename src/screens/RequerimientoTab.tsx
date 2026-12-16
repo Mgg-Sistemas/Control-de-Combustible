@@ -115,6 +115,8 @@ import {
 import { useBcvRate, useTasasBcv, bsFromUsd, usdFromBs, fmtBs } from '../lib/bcv';
 import { formatearTasasBcv, fechaBcvLegible } from '../lib/bcvTasas';
 import { ComprasViewToggle, useComprasVista } from '../components/compras/ComprasViewToggle';
+import { FiltrosAnalistaSolicitanteBar } from '../components/compras/FiltrosAnalistaSolicitanteBar';
+import { filtrarPorAnalistaYSolicitante } from '../lib/filtrosComprasResponsables';
 import { ComprasKanbanBoard } from '../components/compras/ComprasKanbanBoard';
 import { ComprasListaTable } from '../components/compras/ComprasListaTable';
 import { ComprasDetalleModal } from '../components/compras/ComprasDetalleModal';
@@ -661,10 +663,16 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     () => calcularConteoEmpresasReq(reqsDelFiltroEmpresa, companies),
     [reqsDelFiltroEmpresa, companies]
   );
-  const reqsPorEmpresa = useMemo(() => {
+  const [reqAnalistaSel, setReqAnalistaSel] = useState('TODOS');
+  const [reqSolicitanteSel, setReqSolicitanteSel] = useState('TODOS');
+  const reqsPorEmpresaBase = useMemo(() => {
     if (empresaSel.length === 0) return reqsDelFiltroEmpresa;
     return reqsDelFiltroEmpresa.filter((r) => pasaFiltroEmpresasReq(r, empresaSel, companies));
   }, [reqsDelFiltroEmpresa, empresaSel, companies]);
+  const reqsPorEmpresa = useMemo(
+    () => filtrarPorAnalistaYSolicitante(reqsPorEmpresaBase, reqAnalistaSel, reqSolicitanteSel),
+    [reqsPorEmpresaBase, reqAnalistaSel, reqSolicitanteSel],
+  );
   // Lista activa (sin archivados) con el filtro de empresa: base de los conteos
   // de cada chip, para que «Todos (N)» siga significando los activos aunque se
   // esté consultando el chip «⚡ Enviado a Compras de Contado».
@@ -5732,7 +5740,14 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                 <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>Seleccionar todos ({filteredReqs.length})</Text>
               </TouchableOpacity>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.xs }}>
-                <ComprasViewToggle value={modoVista} onChange={setModoVista} />
+                <FiltrosAnalistaSolicitanteBar
+          listaBase={reqsPorEmpresaBase}
+          analistaSel={reqAnalistaSel}
+          onChangeAnalista={setReqAnalistaSel}
+          solicitanteSel={reqSolicitanteSel}
+          onChangeSolicitante={setReqSolicitanteSel}
+        />
+        <ComprasViewToggle value={modoVista} onChange={setModoVista} />
                 <TouchableOpacity onPress={pdfResumen} style={{ backgroundColor: colors.surfaceAlt ?? colors.border, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: 6 }}>
                   <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>📄 Resumen{reqSelIds.size ? ` (${reqSelIds.size})` : ` (${filteredReqs.length})`}</Text>
                 </TouchableOpacity>

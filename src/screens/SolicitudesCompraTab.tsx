@@ -69,6 +69,8 @@ import {
 import { suscribirConfigLimitesCompras } from '../lib/limitesComprasStorage';
 import { ContadorLimiteItemsBar, CupoLimiteBanner, UsuarioSimpleLimite } from '../components/CupoLimiteBanner';
 import { ComprasViewToggle, useComprasVista } from '../components/compras/ComprasViewToggle';
+import { FiltrosAnalistaSolicitanteBar } from '../components/compras/FiltrosAnalistaSolicitanteBar';
+import { filtrarPorAnalistaYSolicitante } from '../lib/filtrosComprasResponsables';
 import { ComprasKanbanBoard } from '../components/compras/ComprasKanbanBoard';
 import { ComprasListaTable } from '../components/compras/ComprasListaTable';
 import { ComprasDetalleModal } from '../components/compras/ComprasDetalleModal';
@@ -444,6 +446,8 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
 
   // 🏢 Filtro por empresa (una o varias)
   const [empresaSel, setEmpresaSel] = useState<string[]>([]);
+  const [solAnalistaSel, setSolAnalistaSel] = useState('TODOS');
+  const [solSolicitanteSel, setSolSolicitanteSel] = useState('TODOS');
   const [empresasOpen, setEmpresasOpen] = useState(false);
   const [empresaQ, setEmpresaQ] = useState('');
 
@@ -610,14 +614,15 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
 
   // 3. Evaluación dinámica de estados sincronizada con Requerimientos y Por Pagar
   const solicitudesConEstado = useMemo(() => {
-    return solicitudesBuscadas.map((r) => {
+    const filtradasResp = filtrarPorAnalistaYSolicitante(solicitudesBuscadas, solAnalistaSel, solSolicitanteSel);
+    return filtradasResp.map((r) => {
       const provGeneral = r.supplier_id ? suppliersById.get(r.supplier_id) : undefined;
       const syncCxp = syncCxpPorReqId.get(r.id) ?? null;
       const est = calcularEstadoRequerimiento(r, rate, provGeneral, configAprobacion, syncCxp?.estaPagadaEnCxp ?? null, syncCxp);
       const yaConvertido = estaSolicitudConvertidaEnRequerimiento(r);
       return { req: r, est, provGeneral, yaConvertido };
     });
-  }, [solicitudesBuscadas, suppliersById, rate, configAprobacion, syncCxpPorReqId]);
+  }, [solicitudesBuscadas, solAnalistaSel, solSolicitanteSel, suppliersById, rate, configAprobacion, syncCxpPorReqId]);
 
   const estadoSolicitudPorId = useMemo(() => {
     const m = new Map<string, (typeof solicitudesConEstado)[number]>();
@@ -1772,7 +1777,14 @@ export function SolicitudesCompraTab({ canWrite }: { canWrite: boolean }) {
         }}
       >
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-          <Text style={{ fontSize: 11.5, fontWeight: '800', color: colors.text }}>
+          <FiltrosAnalistaSolicitanteBar
+          listaBase={solicitudesBuscadas}
+          analistaSel={solAnalistaSel}
+          onChangeAnalista={setSolAnalistaSel}
+          solicitanteSel={solSolicitanteSel}
+          onChangeSolicitante={setSolSolicitanteSel}
+        />
+        <Text style={{ fontSize: 11.5, fontWeight: '800', color: colors.text }}>
             🏢 Filtrar por Empresa {empresaSel.length > 0 ? `(${empresaSel.length} seleccionada${empresaSel.length > 1 ? 's' : ''})` : '(Todas)'}
           </Text>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
