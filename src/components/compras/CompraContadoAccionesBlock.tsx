@@ -1642,7 +1642,7 @@ export function CompraContadoAccionesBlock({
       .map((l) => `${l.qty} ${l.unit || ''} ${l.description}`.trim())
       .join(', ');
     const solicitaPartes = [
-      metaCard?.pagadoPor ? `Pagó/Solicitó: ${metaCard.pagadoPor}` : null,
+      reqOrigen?.solicitante_nombre || null,
       equipoDestinoLbl,
       metaCard?.frente ? `Frente ${metaCard.frente}` : null,
     ].filter(Boolean);
@@ -1662,6 +1662,7 @@ export function CompraContadoAccionesBlock({
       prioridad: 'alta',
       proveedor: etiquetaProveedoresCompra,
       detalle: itemsDesc || ctaProp?.concepto || 'Compra de contado / urgente',
+      pagadoPor: metaCard?.pagadoPor || null,
       nota: limpiarNotaFotoProducto(c.note) || null,
       solicita: solicitaPartes.length > 0 ? solicitaPartes.join(' · ') : null,
       analista: null,

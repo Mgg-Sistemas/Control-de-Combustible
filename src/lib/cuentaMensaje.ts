@@ -54,6 +54,7 @@ export type DatosMensajeCuenta = {
   detalle?: string | null;
   nota?: string | null;
   solicita?: string | null;
+  pagadoPor?: string | null;
   analista?: string | null;
   autorizo?: string | null;
   condiciones?: string | null;
@@ -341,6 +342,7 @@ function cuerpoCuenta(d: DatosMensajeCuenta, op: OpcionesMensajeCuenta): string[
   if (op.nota && txt(d.nota)) L.push(`📌 *Nota:* ${txt(d.nota)}`);
   if (op.personas) {
     if (txt(d.solicita)) L.push(`🙋 *Solicitante:* ${txt(d.solicita)}`);
+    if (txt(d.pagadoPor)) L.push(`💳 *Pagado por:* ${txt(d.pagadoPor)}`);
     if (txt(d.analista)) L.push(`🛒 *Compras (Analista / Jefa):* ${txt(d.analista)}`);
     if (txt(d.autorizo)) L.push(`👔 *Autorizó:* ${txt(d.autorizo)}`);
   }
@@ -712,6 +714,7 @@ export function construirListaTesoreriaCuentas(
     if (cfg.incluirPersonas) {
       const partesPers = [
         txt(d.solicita) ? `🙋 Solicitante: ${txt(d.solicita)}` : '',
+        txt(d.pagadoPor) ? `💳 Pagado por: ${txt(d.pagadoPor)}` : '',
         txt(d.analista) ? `🛒 Compras: ${txt(d.analista)}` : '',
         txt(d.autorizo) ? `👔 Autorizó: ${txt(d.autorizo)}` : '',
       ].filter(Boolean);

@@ -4,7 +4,7 @@
 // web y en nativo, con el mismo estilo en ambos.
 // Uso:  const toast = useToast();  toast.success('Guardado'); toast.error('Error: ...');
 import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
-import { Animated, Text, TouchableOpacity } from 'react-native';
+import { Animated, Platform, Text, TouchableOpacity } from 'react-native';
 import { useTheme } from '../theme/ThemeContext';
 import { spacing, radius } from '../theme';
 
@@ -65,26 +65,38 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 
   const tone = item ? TONE[item.type] : TONE.info;
 
+  const toastNode = item ? (
+    <Animated.View
+      pointerEvents="box-none"
+      style={{
+        position: (Platform.OS === 'web' ? 'fixed' : 'absolute') as any,
+        left: spacing.md,
+        right: spacing.md,
+        bottom: spacing.xl,
+        zIndex: 2147483647,
+        elevation: 9999,
+        opacity: anim,
+        transform: [{ translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [16, 0] }) }],
+      }}
+    >
+      <TouchableOpacity
+        activeOpacity={0.9}
+        onPress={dismiss}
+        style={{ backgroundColor: tone.bg, borderRadius: radius.md, paddingVertical: spacing.md, paddingHorizontal: spacing.lg, shadowColor: '#000', shadowOpacity: 0.25, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 9999 }}
+      >
+        <Text style={[typography.body, { color: tone.fg, fontWeight: '700' }]}>{item.message}</Text>
+      </TouchableOpacity>
+    </Animated.View>
+  ) : null;
+
   return (
     <ToastCtx.Provider value={api}>
       {children}
-      {item ? (
-        <Animated.View
-          pointerEvents="box-none"
-          style={{
-            position: 'absolute', left: spacing.md, right: spacing.md, bottom: spacing.xl,
-            opacity: anim, transform: [{ translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [16, 0] }) }],
-          }}
-        >
-          <TouchableOpacity
-            activeOpacity={0.9}
-            onPress={dismiss}
-            style={{ backgroundColor: tone.bg, borderRadius: radius.md, paddingVertical: spacing.md, paddingHorizontal: spacing.lg, shadowColor: '#000', shadowOpacity: 0.25, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 6 }}
-          >
-            <Text style={[typography.body, { color: tone.fg, fontWeight: '700' }]}>{item.message}</Text>
-          </TouchableOpacity>
-        </Animated.View>
-      ) : null}
+      {toastNode
+        ? Platform.OS === 'web' && typeof document !== 'undefined' && document.body
+          ? (require('react-dom').createPortal(toastNode, document.body) as React.ReactNode)
+          : toastNode
+        : null}
     </ToastCtx.Provider>
   );
 }
