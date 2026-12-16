@@ -255,6 +255,21 @@ ok(
   /st\s*===\s*'enviado_contado'/.test(limitesSrc),
 );
 
+// 10. Candado anti-duplicados en pasarACompraContado (16-dic-2026):
+//     bloqueo sincrónico (pasandoContadoRef), botón disabled={busy} y verificación
+//     en vivo en BD (inventory_requirements y direct_purchases) antes de insertar.
+ok(
+  'pasarACompraContado usa bloqueo sincrónico pasandoContadoRef y disabled={busy}',
+  reqSrc.includes('pasandoContadoRef') &&
+    /if\s*\(busy\s*\|\|\s*pasandoContadoRef\.current\.has\(r\.id\)\)\s*return;/.test(reqSrc) &&
+    /disabled=\{busy\}\s*onPress=\{\(\)\s*=>\s*pasarACompraContado\(r\)\}/.test(reqSrc),
+);
+ok(
+  'pasarACompraContado verifica en BD (inventory_requirements y direct_purchases) antes de insertar',
+  reqSrc.includes(".from('inventory_requirements')\n        .select('id, status, observaciones')") &&
+    reqSrc.includes("ilike('note', `%CONVERTIDO DESDE ${r.code}%`)"),
+);
+
 // Resultado
 console.log(`\n${fail === 0 ? '✅' : '❌'} ${pass} correctas, ${fail} fallidas.`);
 if (fail > 0) {

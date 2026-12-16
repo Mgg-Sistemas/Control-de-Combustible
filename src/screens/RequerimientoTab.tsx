@@ -1073,6 +1073,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     return null;
   };
   const [busy, setBusy] = useState(false);
+  const pasandoContadoRef = useRef<Set<string>>(new Set());
   const [formErr, setFormErr] = useState<string | null>(null);                    // error visible DENTRO del Modal (el toast queda tapado)
   const [subiendoId, setSubiendoId] = useState<string | null>(null);              // formato subiendo
   const [previewReq, setPreviewReq] = useState<InventoryRequirement | null>(null); // vista previa del formato
@@ -4553,7 +4554,10 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
   };
 
   const pasarACompraContado = async (r: InventoryRequirement) => {
-    const yaConvertido = String(r.observaciones || '').includes('[CONVERTIDO_A_CONTADO_ID:');
+    if (busy || pasandoContadoRef.current.has(r.id)) return;
+    const yaConvertido =
+      r.status === 'enviado_contado' ||
+      String(r.observaciones || '').includes('[CONVERTIDO_A_CONTADO_ID:');
     if (yaConvertido) {
       toast.info('Este requerimiento ya fue pasado a Compras de Contado / Urgentes.');
       return;
@@ -4565,19 +4569,67 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       toast.error('Asigna primero un proveedor (con ✏️ Editar) antes de pasarlo a Compra de Contado.');
       return;
     }
-    const ok = await confirm({
-      title: 'Pasar a Compra de Contado / Urgente',
-      message:
-        `¿Pasar ${r.code || 'este requerimiento'} a «⚡ Compras de Contado / Urgentes»?\n\n` +
-        '1. Se creará la compra de contado con su empresa, proveedor, ítems, equipo/frente y factura.\n' +
-        '2. Este requerimiento quedará en el estado «⚡ Enviado a Compras de Contado», se archivará de la lista activa (sin borrarlo) y su cuenta pendiente previa se anulará para no duplicar gastos.',
-      confirmText: '⚡ Pasar a Contado',
-      cancelText: 'Cancelar',
-    });
-    if (!ok) return;
-
-    setBusy(true);
+    pasandoContadoRef.current.add(r.id);
     try {
+      const ok = await confirm({
+        title: 'Pasar a Compra de Contado / Urgente',
+        message:
+          `¿Pasar ${r.code || 'este requerimiento'} a «⚡ Compras de Contado / Urgentes»?\n\n` +
+          '1. Se creará la compra de contado con su empresa, proveedor, ítems, equipo/frente y factura.\n' +
+          '2. Este requerimiento quedará en el estado «⚡ Enviado a Compras de Contado», se archivará de la lista activa (sin borrarlo) y su cuenta pendiente previa se anulará para no duplicar gastos.',
+        confirmText: '⚡ Pasar a Contado',
+        cancelText: 'Cancelar',
+      });
+      if (!ok) return;
+
+      setBusy(true);
+      // 🔒 Verificación en BD en vivo antes de insertar: evita duplicados por
+      // doble toque, caché desactualizada o conversión concurrente desde otra sesión.
+      const { data: reqVivo } = await supabase
+        .from('inventory_requirements')
+        .select('id, status, observaciones')
+        .eq('id', r.id)
+        .maybeSingle();
+      if (
+        reqVivo &&
+        (reqVivo.status === 'enviado_contado' ||
+          String(reqVivo.observaciones || '').includes('[CONVERTIDO_A_CONTADO_ID:'))
+      ) {
+        invalidateTableCache('inventory_requirements');
+        refetch();
+        toast.info('Este requerimiento ya había sido pasado a Compras de Contado / Urgentes.');
+        return;
+      }
+      if (r.code) {
+        const { data: cdsExistentes } = await supabase
+          .from('direct_purchases')
+          .select('id, code, note')
+          .ilike('note', `%CONVERTIDO DESDE ${r.code}%`)
+          .limit(5);
+        const cdActivo = (cdsExistentes || []).find(
+          (cd: any) => !/\[ANULAD[AO]|ANULAD[AO]:/i.test(String(cd?.note || '')),
+        );
+        if (cdActivo) {
+          const obsBase = String(reqVivo?.observaciones ?? r.observaciones ?? '').trim();
+          const obsSync = obsBase.includes('[CONVERTIDO_A_CONTADO_ID:')
+            ? obsBase
+            : `${obsBase}\n[CONVERTIDO_A_CONTADO_ID:${cdActivo.id}]`.trim();
+          await supabase
+            .from('inventory_requirements')
+            .update({
+              status: 'enviado_contado',
+              decided_by: uid ?? null,
+              decided_at: nowISO(),
+              observaciones: obsSync,
+            })
+            .eq('id', r.id);
+          invalidateTableCache('direct_purchases');
+          invalidateTableCache('inventory_requirements');
+          refetch();
+          toast.info(`Este requerimiento ya tiene la compra de contado ${cdActivo.code || ''} registrada.`);
+          return;
+        }
+      }
       const facRes = resolverFacturaDeReqYCuenta(r);
       const facArchivo = facRes?.archivos?.[0] ?? null;
       const facUrl = facArchivo?.url || null;
@@ -4744,6 +4796,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     } catch (e: any) {
       toast.error('Error al pasar a compra de contado: ' + (e?.message ?? e));
     } finally {
+      pasandoContadoRef.current.delete(r.id);
       setBusy(false);
     }
   };
@@ -6966,7 +7019,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                 ) : null}
                                 {/* Editar todo el requerimiento (incluso con factura, comprobante o entrega directa cargada). */}
                                 {canWrite && r.status !== 'rechazado' && r.status !== 'recibido' && r.status !== 'enviado_contado' && !String(r.observaciones || '').includes('[CONVERTIDO_A_CONTADO_ID:') ? (
-                                  <TouchableOpacity onPress={() => pasarACompraContado(r)} style={{ backgroundColor: colors.warningSoftBg, borderWidth: 1, borderColor: colors.warningSoftBorder, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
+                                  <TouchableOpacity disabled={busy} onPress={() => pasarACompraContado(r)} style={{ backgroundColor: colors.warningSoftBg, borderWidth: 1, borderColor: colors.warningSoftBorder, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, opacity: busy ? 0.6 : 1 }}>
                                     <Text style={{ color: colors.warningSoftText, fontWeight: '800', fontSize: 12 }}>⚡ Pasar a Compra de Contado</Text>
                                   </TouchableOpacity>
                                 ) : null}
