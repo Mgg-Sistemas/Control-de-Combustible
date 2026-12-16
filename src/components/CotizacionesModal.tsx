@@ -1072,7 +1072,7 @@ export function CotizacionesModal({
                     />
                     <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled">
                       {suppliers
-                        .filter((s) => !supSearchQ.trim() || norm(s.name).includes(norm(supSearchQ)) || (s.rif && norm(s.rif).includes(norm(supSearchQ))))
+                        .filter((s) => s.active !== false && (!supSearchQ.trim() || norm(s.name).includes(norm(supSearchQ)) || (s.rif && norm(s.rif).includes(norm(supSearchQ)))))
                         .slice(0, 15)
                         .map((s) => (
                           <TouchableOpacity

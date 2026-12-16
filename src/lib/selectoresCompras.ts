@@ -94,17 +94,19 @@ export interface ContraparteItem {
   name: string;
   rif?: string | null;
   tags?: string[] | null;
+  active?: boolean | null;
 }
 
 /**
  * Filtra proveedores o empresas para mostrarlos en lista vertical buscable
  * (busca por nombre, RIF o etiquetas en cualquier orden de palabras).
+ * Excluye proveedores desactivados (`active === false`).
  */
 export function filtrarContrapartesLista<T extends ContraparteItem>(
   lista: readonly T[],
   query: string | null | undefined
 ): T[] {
-  const base = [...(lista ?? [])].sort((a, b) => cmpText(a.name, b.name));
+  const base = [...(lista ?? [])].filter((x) => x?.active !== false).sort((a, b) => cmpText(a.name, b.name));
   const qNorm = norm(String(query ?? '').trim());
   if (!qNorm) return base;
 

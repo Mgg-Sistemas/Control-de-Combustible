@@ -321,9 +321,10 @@ function ItemSupplierPicker({
   const currentName = selectedSupplier?.name || supplierName;
 
   const filteredSuppliers = useMemo(() => {
-    if (!search.trim()) return suppliers;
+    const activos = suppliers.filter((s) => s.active !== false);
+    if (!search.trim()) return activos;
     const q = norm(search);
-    return suppliers.filter((s) => norm(s.name).includes(q) || (s.rif && norm(s.rif).includes(q)));
+    return activos.filter((s) => norm(s.name).includes(q) || (s.rif && norm(s.rif).includes(q)));
   }, [suppliers, search]);
 
   return (
@@ -7061,7 +7062,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                   <TextInput value={supQ} onChangeText={setSupQ} placeholder="Buscar proveedor…" placeholderTextColor={colors.muted} style={[inp, { margin: 6 }]} />
                   <View style={{ maxHeight: 200 }}>
                     <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled>
-                      {[{ id: null as string | null, name: 'Sin proveedor' }, ...suppliers.filter((s) => !supQ.trim() || norm(s.name).includes(norm(supQ)))].map((s) => {
+                      {[{ id: null as string | null, name: 'Sin proveedor' }, ...suppliers.filter((s) => s.active !== false && (!supQ.trim() || norm(s.name).includes(norm(supQ))))].map((s) => {
                         const on = supplierId === s.id;
                         return (
                           <TouchableOpacity key={s.id ?? '__none__'} onPress={() => { setSupplierId(s.id); setSupOpen(false); setSupQ(''); }} style={{ paddingVertical: 9, paddingHorizontal: spacing.md, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: on ? colors.brand : 'transparent' }}>
@@ -7069,7 +7070,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                           </TouchableOpacity>
                         );
                       })}
-                      {suppliers.filter((s) => !supQ.trim() || norm(s.name).includes(norm(supQ))).length === 0 ? (
+                      {suppliers.filter((s) => s.active !== false && (!supQ.trim() || norm(s.name).includes(norm(supQ)))).length === 0 ? (
                         <Text style={{ color: colors.muted, fontSize: 12, padding: spacing.md }}>Sin coincidencias.</Text>
                       ) : null}
                     </ScrollView>

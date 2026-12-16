@@ -138,6 +138,15 @@ import { ComprasDetalleModal } from '../components/compras/ComprasDetalleModal';
 import { CompraContadoAccionesBlock } from '../components/compras/CompraContadoAccionesBlock';
 import { AreaDepartmentPicker, SupplierListPicker } from '../components/SelectoresComprasList';
 import { construirCatalogoAreas } from '../lib/selectoresCompras';
+import {
+  TABLAS_CON_SUPPLIER_ID,
+  crearDependenciasProveedor,
+  esProveedorActivo,
+  filtrarProveedoresDestino,
+  formatearErrorFkProveedor,
+  resumirDependenciasProveedor,
+  type DependenciasProveedor,
+} from '../lib/proveedoresBaja';
 import { OrdenVistaItem, construirFilasLista, construirColumnasKanban } from '../lib/comprasVista';
 
 const usd = (n: number) => `$${(Math.round((Number(n) || 0) * 100) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -709,14 +718,23 @@ function ProveedoresTab({ canWrite }: { canWrite: boolean }) {
 
   const [q, setQ] = useState('');
   const [tagFiltro, setTagFiltro] = useState('');
+  const [verInactivos, setVerInactivos] = useState(false);
+
+  const inactivosCount = useMemo(
+    () => suppliers.filter((p) => !esProveedorActivo(p)).length,
+    [suppliers],
+  );
 
   const allTags = useMemo(() => {
     const s = new Set<string>();
-    suppliers.forEach((p) => (p.tags ?? []).forEach((t) => t && s.add(t)));
+    suppliers
+      .filter((p) => (verInactivos ? !esProveedorActivo(p) : esProveedorActivo(p)))
+      .forEach((p) => (p.tags ?? []).forEach((t) => t && s.add(t)));
     return [...s].sort((a, b) => cmpText(a, b));
-  }, [suppliers]);
+  }, [suppliers, verInactivos]);
 
   const shown = useMemo(() => suppliers.filter((p) => {
+    if (verInactivos ? esProveedorActivo(p) : !esProveedorActivo(p)) return false;
     if (tagFiltro && !(p.tags ?? []).includes(tagFiltro)) return false;
     if (q.trim()) {
       const n = norm(q);
@@ -726,7 +744,7 @@ function ProveedoresTab({ canWrite }: { canWrite: boolean }) {
       if (!hay) return false;
     }
     return true;
-  }), [suppliers, q, tagFiltro]);
+  }), [suppliers, q, tagFiltro, verInactivos]);
 
   // Editor (alta/edición)
   const [open, setOpen] = useState(false);
@@ -768,6 +786,12 @@ function ProveedoresTab({ canWrite }: { canWrite: boolean }) {
   const [excelBusy, setExcelBusy] = useState(false);
   const [cargaExcel, setCargaExcel] = useState<FilaProveedorValidada[] | null>(null);
   const [guardandoExcel, setGuardandoExcel] = useState(false);
+  // 🚫🔄 Diálogo de proveedor con historial (Desactivar o Reasignar y eliminar)
+  const [depsModal, setDepsModal] = useState<{ proveedor: Supplier; deps: DependenciasProveedor } | null>(null);
+  const [reasignarAbierto, setReasignarAbierto] = useState(false);
+  const [destinoBusq, setDestinoBusq] = useState('');
+  const [destinoId, setDestinoId] = useState<string | null>(null);
+  const [accionBajaBusy, setAccionBajaBusy] = useState(false);
 
   const abrir = (s: Supplier | null) => {
     setEditing(s); setFormErr(null);
@@ -915,13 +939,148 @@ function ProveedoresTab({ canWrite }: { canWrite: boolean }) {
     if (error) { setFormErr(error.message); toast.error(error.message); return; }
     setOpen(false); refetch();
   };
+  const consultarDependenciasProveedor = async (supplierId: string): Promise<DependenciasProveedor> => {
+    const contar = async (tabla: string) => {
+      try {
+        const { count, error } = await supabase
+          .from(tabla)
+          .select('id', { count: 'exact', head: true })
+          .eq('supplier_id', supplierId);
+        if (error) return 0;
+        return count ?? 0;
+      } catch {
+        return 0;
+      }
+    };
+    const [purchase_orders, direct_purchases, cuentas, inventory_requirements, servicios, hose_services, contactos] =
+      await Promise.all(TABLAS_CON_SUPPLIER_ID.map((t) => contar(t)));
+    return crearDependenciasProveedor({
+      purchase_orders,
+      direct_purchases,
+      cuentas,
+      inventory_requirements,
+      servicios,
+      hose_services,
+      contactos,
+    });
+  };
+
+  const desactivarProveedor = async (prov: Supplier) => {
+    setAccionBajaBusy(true);
+    try {
+      const { error } = await supabase
+        .from('suppliers')
+        .update({ active: false })
+        .eq('id', prov.id);
+      if (error) {
+        toast.error(formatearErrorFkProveedor(error.message, prov.name));
+        return;
+      }
+      invalidateTableCache('suppliers');
+      setDepsModal(null);
+      setOpen(false);
+      await refetch();
+      toast.success(`Proveedor «${prov.name}» desactivado. Ya no saldrá en nuevas compras y su historial quedó intacto.`);
+    } finally {
+      setAccionBajaBusy(false);
+    }
+  };
+
+  const reactivarProveedor = async (prov: Supplier) => {
+    setAccionBajaBusy(true);
+    try {
+      const { error } = await supabase
+        .from('suppliers')
+        .update({ active: true })
+        .eq('id', prov.id);
+      if (error) {
+        toast.error(error.message);
+        return;
+      }
+      invalidateTableCache('suppliers');
+      setOpen(false);
+      await refetch();
+      toast.success(`Proveedor «${prov.name}» reactivado.`);
+    } finally {
+      setAccionBajaBusy(false);
+    }
+  };
+
+  const reasignarYEliminarProveedor = async () => {
+    if (!depsModal || !destinoId || accionBajaBusy) return;
+    const origen = depsModal.proveedor;
+    const destino = suppliers.find((s) => s.id === destinoId);
+    if (!destino) {
+      toast.error('Selecciona un proveedor destino válido.');
+      return;
+    }
+    setAccionBajaBusy(true);
+    try {
+      const tablasCriticas = new Set(['purchase_orders', 'direct_purchases', 'cuentas', 'inventory_requirements']);
+      for (const tabla of TABLAS_CON_SUPPLIER_ID) {
+        const { error: errUpd } = await supabase
+          .from(tabla)
+          .update({ supplier_id: destino.id })
+          .eq('supplier_id', origen.id);
+        if (errUpd && tablasCriticas.has(tabla)) {
+          toast.error(`No se pudieron reasignar los registros en ${tabla}: ${errUpd.message}`);
+          return;
+        }
+      }
+      const { error: errDel } = await supabase.from('suppliers').delete().eq('id', origen.id);
+      if (errDel) {
+        toast.error(formatearErrorFkProveedor(errDel.message, origen.name));
+        return;
+      }
+      for (const t of ['suppliers', ...TABLAS_CON_SUPPLIER_ID]) {
+        invalidateTableCache(t);
+      }
+      setDepsModal(null);
+      setReasignarAbierto(false);
+      setDestinoId(null);
+      setDestinoBusq('');
+      setOpen(false);
+      await refetch();
+      toast.success(`Registros reasignados a «${destino.name}» y duplicado «${origen.name}» eliminado.`);
+    } finally {
+      setAccionBajaBusy(false);
+    }
+  };
+
   const borrar = async () => {
-    if (!editing) return;
-    const ok = await confirm({ title: 'Eliminar proveedor', message: `¿Eliminar a "${editing.name}"?`, confirmText: 'Eliminar', danger: true });
+    if (!editing || busy || accionBajaBusy) return;
+    setBusy(true);
+    let deps: DependenciasProveedor;
+    try {
+      deps = await consultarDependenciasProveedor(editing.id);
+    } finally {
+      setBusy(false);
+    }
+    if (deps.total > 0) {
+      setReasignarAbierto(false);
+      setDestinoBusq('');
+      setDestinoId(null);
+      setDepsModal({ proveedor: editing, deps });
+      return;
+    }
+    const ok = await confirm({
+      title: 'Eliminar proveedor',
+      message: `¿Eliminar definitivamente a "${editing.name}"? (No tiene órdenes, compras ni cuentas asociadas).`,
+      confirmText: 'Eliminar',
+      danger: true,
+    });
     if (!ok) return;
     const { error } = await supabase.from('suppliers').delete().eq('id', editing.id);
-    if (error) return toast.error(error.message);
-    setOpen(false); refetch();
+    if (error) {
+      const msgClaro = formatearErrorFkProveedor(error.message, editing.name);
+      setFormErr(msgClaro);
+      toast.error(msgClaro);
+      return;
+    }
+    invalidateTableCache('suppliers');
+    setOpen(false);
+    await refetch();
+    toast.success(`Proveedor «${editing.name}» eliminado.`);
   };
 
   // ── Excel: plantilla, base actual y carga masiva ────────────────────────────
@@ -1009,32 +1168,84 @@ function ProveedoresTab({ canWrite }: { canWrite: boolean }) {
         </Card>
       ) : null}
 
-      {/* Filtro: búsqueda + etiquetas de rubro */}
+      {/* Filtro: búsqueda + ver inactivos + etiquetas de rubro */}
       <Card>
         <TextInput value={q} onChangeText={setQ} placeholder="🔎 Buscar por nombre, RIF o etiqueta…" placeholderTextColor={colors.muted} style={input} />
-        {allTags.length ? (
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: spacing.sm }}>
-            {['', ...allTags].map((t) => {
-              const on = tagFiltro === t;
-              return (
-                <TouchableOpacity key={t || '__all'} onPress={() => setTagFiltro(t)} style={{ paddingHorizontal: spacing.sm, paddingVertical: 6, borderRadius: radius.pill, backgroundColor: on ? colors.brand : colors.surfaceAlt, borderWidth: 1, borderColor: on ? colors.brand : colors.border }}>
-                  <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{t ? `🏷️ ${t}` : 'Todos'}</Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        ) : null}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: spacing.sm }}>
+          <TouchableOpacity
+            onPress={() => { setVerInactivos(false); setTagFiltro(''); }}
+            style={{
+              paddingHorizontal: spacing.sm,
+              paddingVertical: 6,
+              borderRadius: radius.pill,
+              backgroundColor: !verInactivos ? colors.primary : colors.surfaceAlt,
+              borderWidth: 1,
+              borderColor: !verInactivos ? colors.primary : colors.border,
+            }}
+          >
+            <Text style={{ color: !verInactivos ? colors.primaryContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
+              ✅ Activos ({suppliers.length - inactivosCount})
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => { setVerInactivos((v) => !v); setTagFiltro(''); }}
+            style={{
+              paddingHorizontal: spacing.sm,
+              paddingVertical: 6,
+              borderRadius: radius.pill,
+              backgroundColor: verInactivos ? colors.warning : colors.surfaceAlt,
+              borderWidth: 1,
+              borderColor: verInactivos ? colors.warning : colors.border,
+            }}
+          >
+            <Text style={{ color: verInactivos ? '#fff' : colors.text, fontWeight: '800', fontSize: 12 }}>
+              🚫 Ver inactivos ({inactivosCount})
+            </Text>
+          </TouchableOpacity>
+          {allTags.map((t) => {
+            const on = tagFiltro === t;
+            return (
+              <TouchableOpacity key={t} onPress={() => setTagFiltro(on ? '' : t)} style={{ paddingHorizontal: spacing.sm, paddingVertical: 6, borderRadius: radius.pill, backgroundColor: on ? colors.brand : colors.surfaceAlt, borderWidth: 1, borderColor: on ? colors.brand : colors.border }}>
+                <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>🏷️ {t}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
       </Card>
 
-      {/* 🖨️ Listado en PDF por rubro (03-nov-2026): solo lee esta misma lista. */}
-      {!loading && suppliers.length > 0 ? <ListadoProveedoresPdf proveedores={suppliers} /> : null}
+      {/* 🖨️ Listado en PDF por rubro (03-nov-2026): solo lee proveedores activos. */}
+      {!loading && suppliers.some(esProveedorActivo) ? <ListadoProveedoresPdf proveedores={suppliers.filter(esProveedorActivo)} /> : null}
 
       {loading ? <Loading /> : shown.length === 0 ? (
-        <EmptyState title={q || tagFiltro ? 'Sin resultados' : 'Sin proveedores'} subtitle={q || tagFiltro ? 'Prueba con otro filtro.' : 'Registra a quién le compras.'} />
+        <EmptyState
+          title={verInactivos ? 'Sin proveedores inactivos' : q || tagFiltro ? 'Sin resultados' : 'Sin proveedores'}
+          subtitle={verInactivos ? 'Los proveedores que desactives aparecerán aquí.' : q || tagFiltro ? 'Prueba con otro filtro.' : 'Registra a quién le compras.'}
+        />
       ) : shown.map((s) => (
         <TouchableOpacity key={s.id} activeOpacity={canWrite ? 0.7 : 1} onPress={() => canWrite && abrir(s)}>
           <Card>
-            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 16 }}>{s.name}</Text>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 16, flexShrink: 1 }}>{s.name}</Text>
+              {!esProveedorActivo(s) ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <View style={{ backgroundColor: colors.dangerSoftBg, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2, borderWidth: 1, borderColor: colors.dangerSoftBorder }}>
+                    <Text style={{ color: colors.danger, fontSize: 10.5, fontWeight: '800' }}>🚫 INACTIVO</Text>
+                  </View>
+                  {canWrite ? (
+                    <TouchableOpacity
+                      disabled={accionBajaBusy}
+                      onPress={(e) => {
+                        e.stopPropagation?.();
+                        void reactivarProveedor(s);
+                      }}
+                      style={{ backgroundColor: '#15803D', borderRadius: radius.pill, paddingHorizontal: 10, paddingVertical: 4 }}
+                    >
+                      <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>♻️ Reactivar</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
             {s.nombre_comercial ? <Text style={{ color: colors.text, fontSize: 13 }}>{s.nombre_comercial}</Text> : null}
             {s.rif ? <Text style={{ color: colors.muted, fontSize: 13 }}>RIF {s.rif}</Text> : null}
             {s.contacto ? <Text style={{ color: colors.muted, fontSize: 13 }}>👤 {s.contacto}</Text> : null}
@@ -1402,14 +1613,142 @@ function ProveedoresTab({ canWrite }: { canWrite: boolean }) {
                 </TouchableOpacity>
               </View>
               {editing ? (
-                <TouchableOpacity onPress={borrar} style={{ marginTop: spacing.sm, padding: spacing.sm, alignItems: 'center' }}>
-                  <Text style={{ color: colors.danger, fontWeight: '800' }}>Eliminar proveedor</Text>
-                </TouchableOpacity>
+                <View style={{ marginTop: spacing.sm, gap: 8 }}>
+                  {!esProveedorActivo(editing) ? (
+                    <TouchableOpacity
+                      disabled={accionBajaBusy}
+                      onPress={() => void reactivarProveedor(editing)}
+                      style={{ padding: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: '#15803D', opacity: accionBajaBusy ? 0.6 : 1 }}
+                    >
+                      <Text style={{ color: '#fff', fontWeight: '800' }}>♻️ Reactivar proveedor</Text>
+                    </TouchableOpacity>
+                  ) : (
+                    <TouchableOpacity
+                      disabled={accionBajaBusy}
+                      onPress={() => void desactivarProveedor(editing)}
+                      style={{ padding: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.warningSoftBg, borderWidth: 1, borderColor: colors.warningSoftBorder, opacity: accionBajaBusy ? 0.6 : 1 }}
+                    >
+                      <Text style={{ color: colors.warningSoftText, fontWeight: '800' }}>🚫 Desactivar / Ocultar proveedor</Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity disabled={busy || accionBajaBusy} onPress={borrar} style={{ padding: spacing.sm, alignItems: 'center', opacity: busy || accionBajaBusy ? 0.6 : 1 }}>
+                    <Text style={{ color: colors.danger, fontWeight: '800' }}>Eliminar proveedor</Text>
+                  </TouchableOpacity>
+                </View>
               ) : null}
             </ScrollView>
           </View>
         </View>
       </Modal>
+
+      {/* Modal proveedor con historial: Desactivar o Reasignar y eliminar */}
+      {depsModal ? (() => {
+        const infoDeps = resumirDependenciasProveedor(depsModal.deps);
+        const destinos = filtrarProveedoresDestino(suppliers, depsModal.proveedor.id, destinoBusq);
+        return (
+          <Modal visible transparent animationType="fade" onRequestClose={() => !accionBajaBusy && setDepsModal(null)}>
+            <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', padding: spacing.md, zIndex: 9999 }}>
+              <View style={{ backgroundColor: colors.background, borderRadius: radius.lg, padding: spacing.md, maxWidth: 540, width: '100%', maxHeight: '90%', alignSelf: 'center', gap: spacing.sm }}>
+                <Text style={{ color: colors.text, fontWeight: '900', fontSize: 16 }}>
+                  ⚠️ Proveedor con historial asociado
+                </Text>
+                <Text style={{ color: colors.text, fontSize: 13 }}>
+                  <Text style={{ fontWeight: '800' }}>«{depsModal.proveedor.name}»</Text>: {infoDeps.mensaje}
+                </Text>
+
+                <TouchableOpacity
+                  disabled={accionBajaBusy}
+                  onPress={() => void desactivarProveedor(depsModal.proveedor)}
+                  style={{ backgroundColor: colors.warningSoftBg, borderWidth: 1.5, borderColor: colors.warningSoftBorder, borderRadius: radius.md, padding: spacing.md, opacity: accionBajaBusy ? 0.6 : 1 }}
+                >
+                  <Text style={{ color: colors.warningSoftText, fontWeight: '900', fontSize: 13.5 }}>
+                    🚫 Desactivar proveedor (conservar historial)
+                  </Text>
+                  <Text style={{ color: colors.muted, fontSize: 11.5, marginTop: 2 }}>
+                    Lo oculta de los selectores de nuevas compras y del listado activo, sin tocar sus órdenes ni PDFs pasados.
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  disabled={accionBajaBusy}
+                  onPress={() => setReasignarAbierto((v) => !v)}
+                  style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1.5, borderColor: reasignarAbierto ? colors.brand : colors.border, borderRadius: radius.md, padding: spacing.md, opacity: accionBajaBusy ? 0.6 : 1 }}
+                >
+                  <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 13.5 }}>
+                    🔄 Reasignar registros a otro proveedor y eliminar {reasignarAbierto ? '▲' : '▼'}
+                  </Text>
+                  <Text style={{ color: colors.muted, fontSize: 11.5, marginTop: 2 }}>
+                    Útil para limpiar duplicados o registros de prueba: mueve todas sus órdenes, compras, cuentas y requerimientos al proveedor destino y luego elimina este registro.
+                  </Text>
+                </TouchableOpacity>
+
+                {reasignarAbierto ? (
+                  <View style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, gap: spacing.xs, maxHeight: 260 }}>
+                    <TextInput
+                      value={destinoBusq}
+                      onChangeText={setDestinoBusq}
+                      placeholder="🔎 Buscar proveedor destino por nombre o RIF…"
+                      placeholderTextColor={colors.muted}
+                      style={[input, { paddingVertical: 6, fontSize: 12.5 }]}
+                    />
+                    <ScrollView nestedScrollEnabled style={{ maxHeight: 150 }}>
+                      {destinos.length === 0 ? (
+                        <Text style={{ color: colors.muted, fontSize: 12, paddingVertical: 8 }}>No hay proveedores destino coincidentes.</Text>
+                      ) : destinos.map((d) => {
+                        const selDest = destinoId === d.id;
+                        return (
+                          <TouchableOpacity
+                            key={d.id}
+                            onPress={() => setDestinoId(d.id)}
+                            style={{
+                              paddingVertical: 7,
+                              paddingHorizontal: 8,
+                              borderRadius: radius.sm,
+                              backgroundColor: selDest ? colors.brand : 'transparent',
+                              borderBottomWidth: 1,
+                              borderBottomColor: colors.border,
+                            }}
+                          >
+                            <Text style={{ color: selDest ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 12.5 }}>
+                              {selDest ? '☑️ ' : ''}{d.name}
+                            </Text>
+                            {d.rif ? (
+                              <Text style={{ color: selDest ? colors.brandContrast : colors.muted, fontSize: 10.5 }}>{d.rif}</Text>
+                            ) : null}
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </ScrollView>
+                    <TouchableOpacity
+                      disabled={!destinoId || accionBajaBusy}
+                      onPress={() => void reasignarYEliminarProveedor()}
+                      style={{
+                        backgroundColor: colors.danger,
+                        borderRadius: radius.md,
+                        paddingVertical: spacing.sm,
+                        alignItems: 'center',
+                        opacity: !destinoId || accionBajaBusy ? 0.5 : 1,
+                      }}
+                    >
+                      <Text style={{ color: '#fff', fontWeight: '900', fontSize: 12.5 }}>
+                        {accionBajaBusy ? 'Reasignando…' : '🔄 Confirmar reasignación y eliminar'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+
+                <TouchableOpacity
+                  disabled={accionBajaBusy}
+                  onPress={() => setDepsModal(null)}
+                  style={{ paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', borderWidth: 1, borderColor: colors.border }}
+                >
+                  <Text style={{ color: colors.text, fontWeight: '700' }}>Cancelar</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </Modal>
+        );
+      })() : null}
 
       {/* Modal Visor de Captura / QR a Pantalla Completa */}
       <Modal visible={!!visorCaptura} transparent animationType="fade" onRequestClose={() => setVisorCaptura(null)}>

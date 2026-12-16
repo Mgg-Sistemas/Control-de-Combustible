@@ -157,9 +157,10 @@ function ConvertItemSupplierPicker({
   const assignedSupplierObj = suppliers.find((s) => s.id === currentSupplierId);
 
   const filteredSuppliers = useMemo(() => {
-    if (!search.trim()) return suppliers;
+    const activos = suppliers.filter((s) => s.active !== false);
+    if (!search.trim()) return activos;
     const q = norm(search);
-    return suppliers.filter((s) => norm(s.name).includes(q) || (s.rif && norm(s.rif).includes(q)));
+    return activos.filter((s) => norm(s.name).includes(q) || (s.rif && norm(s.rif).includes(q)));
   }, [suppliers, search]);
 
   return (
