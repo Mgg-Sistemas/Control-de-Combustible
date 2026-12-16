@@ -93,6 +93,7 @@ import {
   normalizarRenglonCompraContado,
   calcularResumenCompraContado,
   calcularDeltasSalidaInmediataContado,
+  reconciliarMovimientosContado,
   construirMotivoSalidaContado,
   inyectarAnulacionContadoEnNota,
   extraerAnulacionContado,
@@ -1080,8 +1081,8 @@ export function CompraContadoAccionesBlock({
         return;
       }
 
-      // Reconciliar salida inmediata de inventario si aplica (100% aditivo sin DELETE)
-      if (metaCard?.salidaInmediata) {
+      // Reconciliar inventario (100% aditivo sin DELETE)
+      {
         const [{ data: invItems }, { data: prevMovs }] = await Promise.all([
           supabase.from('inventory_items').select('id, name'),
           supabase
@@ -1100,18 +1101,14 @@ export function CompraContadoAccionesBlock({
             unit_cost: Number(l.price) || null,
           }))
           .filter((x) => Boolean(x.item_id) && x.qty > 0);
-        const deltas = calcularDeltasSalidaInmediataContado(
+        const deltas = reconciliarMovimientosContado(
           deseados,
-          true,
+          metaCard?.salidaInmediata ? 'consumo_directo' : 'inventario',
           (prevMovs || []) as { item_id: string; kind: string; qty: number }[],
         );
         if (deltas.length > 0) {
-          let filasMov: Record<string, unknown>[] = deltas.map((d) => ({
-            item_id: d.item_id,
-            kind: d.kind,
-            qty: d.qty,
-            unit_cost: d.unit_cost,
-            reason: construirMotivoSalidaContado({
+          let filasMov: Record<string, unknown>[] = deltas.map((d) => {
+            const baseReason = construirMotivoSalidaContado({
               cdId: c.id,
               code: c.code,
               equipoLabel: equipoDestinoLbl,
@@ -1119,12 +1116,22 @@ export function CompraContadoAccionesBlock({
               autorizadoPor: metaCard?.autorizadoPor,
               pagadoPor: metaCard?.pagadoPor,
               esReverso: d.esReverso,
-            }),
-            company_id: c.company_id || null,
-            machinery_id: d.esReverso ? null : (c.machinery_id ?? null),
-            vehicle_id: d.esReverso ? null : (c.vehicle_id ?? null),
-            created_by: uid,
-          }));
+            });
+            const reason = d.etiqueta === 'entrada_compra'
+              ? baseReason.replace('SALIDA INMEDIATA ·', 'ENTRADA COMPRA ·')
+              : baseReason;
+            return {
+              item_id: d.item_id,
+              kind: d.kind,
+              qty: d.qty,
+              unit_cost: d.unit_cost,
+              reason,
+              company_id: c.company_id || null,
+              machinery_id: d.esReverso || d.kind === 'entrada' ? null : (c.machinery_id ?? null),
+              vehicle_id: d.esReverso || d.kind === 'entrada' ? null : (c.vehicle_id ?? null),
+              created_by: uid,
+            };
+          });
           let resMov = await supabase.from('inventory_movements').insert(filasMov).select('id');
           for (const paso of PASOS_MOV_SIN_MIGRACION) {
             if (!resMov.error || !paso.detecta.test(resMov.error.message)) break;
@@ -2016,10 +2023,11 @@ export function CompraContadoAccionesBlock({
         .from('inventory_movements')
         .select('id, item_id, kind, qty')
         .ilike('reason', `%[SALIDA_CONTADO_ID:${c.id}]%`);
-      const deltasRev = calcularDeltasSalidaInmediataContado(
+      const deltasRev = reconciliarMovimientosContado(
         [],
-        false,
+        'inventario',
         (prevMovs || []) as { item_id: string; kind: string; qty: number }[],
+        true,
       );
       if (deltasRev.length > 0) {
         let filasMov: Record<string, unknown>[] = deltasRev.map((d) => ({

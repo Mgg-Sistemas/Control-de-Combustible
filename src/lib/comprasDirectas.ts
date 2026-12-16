@@ -402,6 +402,122 @@ export function calcularDeltasSalidaInmediataContado(
   return out;
 }
 
+export type ModoInventarioContado = 'inventario' | 'consumo_directo';
+
+export type MovimientoReconciliadoContado = {
+  item_id: string;
+  kind: 'entrada' | 'salida';
+  qty: number;
+  unit_cost: number | null;
+  esReverso: boolean;
+  etiqueta: 'entrada_compra' | 'salida_consumo' | 'reverso_entrada' | 'reverso_salida';
+};
+
+/**
+ * Reconciliación 100% ADITIVA de movimientos en `inventory_movements` para una Compra de Contado:
+ * - Modo `'inventario'` (Dejar en inventario): garantiza que exista la `entrada` por `qty`
+ *   (y si antes tenía `salida` por consumo directo, emite reverso de salida para devolver al stock).
+ *   Saldo neto en Existencias = `+qty`.
+ * - Modo `'consumo_directo'` (Entra y sale de una vez): garantiza que existan AMBOS movimientos:
+ *   1) `entrada` por `qty` (con `unit_cost`), y
+ *   2) `salida` por `qty` (consumo inmediato en equipo/frente).
+ *   Saldo neto en Existencias = `0`.
+ * - Anulación (`anulado = true`): revierte tanto entradas como salidas previas. Saldo neto = `0`.
+ */
+export function reconciliarMovimientosContado(
+  itemsDeseados: readonly ItemDeseadoSalidaContado[],
+  modo: ModoInventarioContado,
+  movimientosPrevios: readonly MovimientoPrevioSalidaContado[],
+  anulado = false,
+): MovimientoReconciliadoContado[] {
+  const entPrev = new Map<string, number>();
+  const salPrev = new Map<string, number>();
+
+  for (const m of movimientosPrevios || []) {
+    if (!m?.item_id) continue;
+    const q = Number(m.qty) || 0;
+    if (!(q > 0)) continue;
+    if (m.kind === 'entrada') {
+      entPrev.set(m.item_id, (entPrev.get(m.item_id) || 0) + q);
+    } else if (m.kind === 'salida' || m.kind === 'consumo') {
+      salPrev.set(m.item_id, (salPrev.get(m.item_id) || 0) + q);
+    }
+  }
+
+  const deseadoPorItem = new Map<string, { qty: number; unit_cost: number | null }>();
+  if (!anulado) {
+    for (const it of itemsDeseados || []) {
+      if (!it?.item_id) continue;
+      const q = Number(it.qty) || 0;
+      if (!(q > 0)) continue;
+      const prev = deseadoPorItem.get(it.item_id);
+      deseadoPorItem.set(it.item_id, {
+        qty: (prev?.qty || 0) + q,
+        unit_cost: it.unit_cost != null && Number(it.unit_cost) > 0 ? Number(it.unit_cost) : (prev?.unit_cost ?? null),
+      });
+    }
+  }
+
+  const todosIds = new Set<string>([...entPrev.keys(), ...salPrev.keys(), ...deseadoPorItem.keys()]);
+  const out: MovimientoReconciliadoContado[] = [];
+
+  for (const itemId of todosIds) {
+    const ePrev = Math.round((entPrev.get(itemId) || 0) * 10000) / 10000;
+    const sPrev = Math.round((salPrev.get(itemId) || 0) * 10000) / 10000;
+    const des = deseadoPorItem.get(itemId);
+    const desQty = Math.round((des?.qty || 0) * 10000) / 10000;
+    const cost = des?.unit_cost ?? null;
+
+    const entDeseada = anulado ? 0 : desQty;
+    const salDeseada = anulado ? 0 : modo === 'consumo_directo' ? desQty : 0;
+
+    const deltaEnt = Math.round((entDeseada - ePrev) * 10000) / 10000;
+    const deltaSal = Math.round((salDeseada - sPrev) * 10000) / 10000;
+
+    if (deltaEnt > 0.0001) {
+      out.push({
+        item_id: itemId,
+        kind: 'entrada',
+        qty: deltaEnt,
+        unit_cost: cost,
+        esReverso: false,
+        etiqueta: 'entrada_compra',
+      });
+    } else if (deltaEnt < -0.0001) {
+      out.push({
+        item_id: itemId,
+        kind: 'salida',
+        qty: Math.abs(deltaEnt),
+        unit_cost: null,
+        esReverso: true,
+        etiqueta: 'reverso_entrada',
+      });
+    }
+
+    if (deltaSal > 0.0001) {
+      out.push({
+        item_id: itemId,
+        kind: 'salida',
+        qty: deltaSal,
+        unit_cost: cost,
+        esReverso: false,
+        etiqueta: 'salida_consumo',
+      });
+    } else if (deltaSal < -0.0001) {
+      out.push({
+        item_id: itemId,
+        kind: 'entrada',
+        qty: Math.abs(deltaSal),
+        unit_cost: null,
+        esReverso: true,
+        etiqueta: 'reverso_salida',
+      });
+    }
+  }
+
+  return out;
+}
+
 /**
  * Construye el motivo (`reason`) legible y trazable para `inventory_movements`
  * incluyendo la marca `[SALIDA_CONTADO_ID:<uuid>]` para reconciliar futuras ediciones.

@@ -106,6 +106,8 @@ import {
   normalizarRenglonCompraContado,
   calcularResumenCompraContado,
   calcularDeltasSalidaInmediataContado,
+  reconciliarMovimientosContado,
+  ModoInventarioContado,
   construirMotivoSalidaContado,
   esCompraDirectaAnulada,
   extraerAnulacionContado,
@@ -2498,19 +2500,16 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         })
         .filter((x) => Boolean(x.item_id) && x.qty > 0);
 
-      const deltas = calcularDeltasSalidaInmediataContado(
+      const modoInv: ModoInventarioContado = cdSalidaInmediata ? 'consumo_directo' : 'inventario';
+      const deltas = reconciliarMovimientosContado(
         deseados,
-        cdSalidaInmediata,
+        modoInv,
         (prevMovs || []) as { item_id: string; kind: string; qty: number }[],
       );
 
       if (deltas.length > 0) {
-        let filasMov: Record<string, unknown>[] = deltas.map((d) => ({
-          item_id: d.item_id,
-          kind: d.kind,
-          qty: d.qty,
-          unit_cost: d.unit_cost,
-          reason: construirMotivoSalidaContado({
+        let filasMov: Record<string, unknown>[] = deltas.map((d) => {
+          const baseReason = construirMotivoSalidaContado({
             cdId: savedCd.id,
             code: savedCd.code,
             equipoLabel: equipoDestinoLbl,
@@ -2518,12 +2517,22 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
             autorizadoPor: metaContado.autorizadoPor,
             pagadoPor: metaContado.pagadoPor,
             esReverso: d.esReverso,
-          }),
-          company_id: company || null,
-          machinery_id: d.esReverso ? null : payload.machinery_id,
-          vehicle_id: d.esReverso ? null : payload.vehicle_id,
-          created_by: session?.user?.id ?? null,
-        }));
+          });
+          const reason = d.etiqueta === 'entrada_compra'
+            ? baseReason.replace('SALIDA INMEDIATA ·', 'ENTRADA COMPRA ·')
+            : baseReason;
+          return {
+            item_id: d.item_id,
+            kind: d.kind,
+            qty: d.qty,
+            unit_cost: d.unit_cost,
+            reason,
+            company_id: company || null,
+            machinery_id: d.esReverso || d.kind === 'entrada' ? null : payload.machinery_id,
+            vehicle_id: d.esReverso || d.kind === 'entrada' ? null : payload.vehicle_id,
+            created_by: session?.user?.id ?? null,
+          };
+        });
 
         let resMov = await supabase.from('inventory_movements').insert(filasMov).select('id');
         for (const paso of PASOS_SIN_MIGRACION) {
@@ -3632,9 +3641,114 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                       {esAnulada
                         ? '⛔ Inventario y cuenta revertidos en 0 por anulación (sin borrar el registro histórico)'
                         : metaCard?.salidaInmediata
-                          ? '⚡ Entró y salió del inventario (consumido directo en equipo / frente · no queda en estante)'
-                          : '📦 Cargada al stock disponible del inventario'}
+                          ? '⚡ Entró y salió del inventario (consumo directo en equipo / frente · no queda en estante)'
+                          : '📦 Ingresó a inventario (queda en stock en almacén)'}
                     </Text>
+                    {canWrite && !esAnulada ? (
+                      <TouchableOpacity
+                        onPress={async () => {
+                          try {
+                            const nextSalida = !metaCard?.salidaInmediata;
+                            const nextNote = inyectarContadoMetaEnNota(c.note, {
+                              ...(metaCard || {}),
+                              salidaInmediata: nextSalida,
+                            });
+                            const { error: errUpd } = await supabase
+                              .from('direct_purchases')
+                              .update({ note: nextNote })
+                              .eq('id', c.id);
+                            if (errUpd) {
+                              toast.error('No se pudo actualizar el modo de inventario: ' + errUpd.message);
+                              return;
+                            }
+                            const [{ data: invItems }, { data: prevMovs }] = await Promise.all([
+                              supabase.from('inventory_items').select('id, name'),
+                              supabase
+                                .from('inventory_movements')
+                                .select('id, item_id, kind, qty')
+                                .ilike('reason', `%[SALIDA_CONTADO_ID:${c.id}]%`),
+                            ]);
+                            const idPorNombre = new Map<string, string>();
+                            for (const row of (invItems || []) as { id: string; name: string }[]) {
+                              if (row?.id && row?.name) idPorNombre.set(norm(row.name), row.id);
+                            }
+                            const itemsCd = Array.isArray(c.items) ? c.items : [];
+                            const deseados = itemsCd
+                              .map((it: any) => ({
+                                item_id: it.item_id || idPorNombre.get(norm(it.description || it.name || '')) || '',
+                                qty: Number(it.qty) || 0,
+                                unit_cost: Number(it.price) || null,
+                              }))
+                              .filter((x) => Boolean(x.item_id) && x.qty > 0);
+                            const deltas = reconciliarMovimientosContado(
+                              deseados,
+                              nextSalida ? 'consumo_directo' : 'inventario',
+                              (prevMovs || []) as { item_id: string; kind: string; qty: number }[],
+                            );
+                            if (deltas.length > 0) {
+                              let filasMov: Record<string, unknown>[] = deltas.map((d) => {
+                                const baseReason = construirMotivoSalidaContado({
+                                  cdId: c.id,
+                                  code: c.code,
+                                  equipoLabel: null,
+                                  frente: metaCard?.frente,
+                                  autorizadoPor: metaCard?.autorizadoPor,
+                                  pagadoPor: metaCard?.pagadoPor,
+                                  esReverso: d.esReverso,
+                                });
+                                const reason = d.etiqueta === 'entrada_compra'
+                                  ? baseReason.replace('SALIDA INMEDIATA ·', 'ENTRADA COMPRA ·')
+                                  : baseReason;
+                                return {
+                                  item_id: d.item_id,
+                                  kind: d.kind,
+                                  qty: d.qty,
+                                  unit_cost: d.unit_cost,
+                                  reason,
+                                  company_id: c.company_id || null,
+                                  machinery_id: d.esReverso || d.kind === 'entrada' ? null : (c.machinery_id ?? null),
+                                  vehicle_id: d.esReverso || d.kind === 'entrada' ? null : (c.vehicle_id ?? null),
+                                  created_by: session?.user?.id ?? null,
+                                };
+                              });
+                              let resMov = await supabase.from('inventory_movements').insert(filasMov).select('id');
+                              for (const paso of PASOS_SIN_MIGRACION) {
+                                if (!resMov.error || !paso.detecta.test(resMov.error.message)) break;
+                                filasMov = quitarColumnas(filasMov, paso.columnas);
+                                resMov = await supabase.from('inventory_movements').insert(filasMov).select('id');
+                              }
+                              if (resMov.error) {
+                                toast.error('Modo actualizado, pero falló el movimiento en inventario: ' + resMov.error.message);
+                              }
+                            }
+                            invalidateTableCache('direct_purchases');
+                            invalidateTableCache('inventory_levels');
+                            invalidateTableCache('inventory_movements');
+                            toast.success(nextSalida
+                              ? '⚡ Cambiado a Consumo directo (Entrada + Salida registradas).'
+                              : '📦 Cambiado a Dejar en inventario (queda en stock de almacén).');
+                          } catch (err: any) {
+                            toast.error('Error al cambiar modo de inventario: ' + (err?.message || err));
+                          }
+                        }}
+                        style={{
+                          alignSelf: 'flex-start',
+                          marginTop: 6,
+                          paddingHorizontal: spacing.sm,
+                          paddingVertical: 5,
+                          borderRadius: radius.sm,
+                          borderWidth: 1,
+                          borderColor: colors.border,
+                          backgroundColor: colors.surfaceAlt,
+                        }}
+                      >
+                        <Text style={{ color: colors.brandText, fontSize: 11.5, fontWeight: '800' }}>
+                          {metaCard?.salidaInmediata
+                            ? '📦 Cambiar a: Dejar en inventario (queda en stock)'
+                            : '⚡ Cambiar a: Consumo directo (entra y sale de una vez)'}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
 
                     {/* ⚡ Bloque homologado de acciones de Por Pagar (Plan de pago, Histórico, Soportes, Ítems, Recibo, Mensaje/PDF, Abonos, Pagada y Anular) */}
                     <CompraContadoAccionesBlock
@@ -3983,38 +4097,43 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                 />
               </View>
 
-              <TouchableOpacity
-                onPress={() => {
-                  setCdSalidaTouched(true);
-                  setCdSalidaInmediata((v) => !v);
-                }}
-                activeOpacity={0.85}
-                style={{
-                  marginTop: spacing.sm,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 10,
-                  padding: spacing.sm,
-                  borderRadius: radius.md,
-                  backgroundColor: cdSalidaInmediata ? colors.successSoftBg : colors.surfaceAlt,
-                  borderWidth: 1.5,
-                  borderColor: cdSalidaInmediata ? colors.successSoftBorder : colors.border,
-                }}
-              >
-                <Text style={{ fontSize: 18, color: cdSalidaInmediata ? colors.successSoftText : colors.muted }}>
-                  {cdSalidaInmediata ? '☑' : '☐'}
-                </Text>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ color: cdSalidaInmediata ? colors.successSoftText : colors.text, fontWeight: '900', fontSize: 12.5 }}>
-                    ⚡ Dar salida inmediata / consumido en el equipo o frente (entra y sale del inventario)
-                  </Text>
-                  <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>
-                    {cdSalidaInmediata
-                      ? 'Registra la ENTRADA y de inmediato la SALIDA hacia el equipo o frente elegido, dejando trazabilidad completa sin que quede figurando como stock disponible en almacén.'
-                      : 'Desmarcado: los productos entrarán y quedarán disponibles en el estante de Almacén.'}
-                  </Text>
-                </View>
-              </TouchableOpacity>
+              <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '800', marginTop: spacing.sm, marginBottom: 4 }}>
+                📦 Destino en Inventario / Almacén
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                {([
+                  { key: false, title: '📦 Dejar en inventario (queda en stock / almacén)', desc: 'Registra solo la ENTRADA y suma a las existencias disponibles para despachos futuros.' },
+                  { key: true, title: '⚡ Consumo directo (entra y sale de una vez en equipo / frente)', desc: 'Registra ENTRADA y SALIDA/CONSUMO inmediato sin dejar stock en estante.' },
+                ] as const).map((opt) => {
+                  const active = cdSalidaInmediata === opt.key;
+                  return (
+                    <TouchableOpacity
+                      key={String(opt.key)}
+                      onPress={() => {
+                        setCdSalidaTouched(true);
+                        setCdSalidaInmediata(opt.key);
+                      }}
+                      activeOpacity={0.85}
+                      style={{
+                        flex: 1,
+                        minWidth: 220,
+                        padding: spacing.sm,
+                        borderRadius: radius.md,
+                        backgroundColor: active ? colors.successSoftBg : colors.surfaceAlt,
+                        borderWidth: 1.5,
+                        borderColor: active ? colors.successSoftBorder : colors.border,
+                      }}
+                    >
+                      <Text style={{ color: active ? colors.successSoftText : colors.text, fontWeight: '900', fontSize: 12 }}>
+                        {active ? '● ' : '○ '}{opt.title}
+                      </Text>
+                      <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>
+                        {opt.desc}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
             </Card>
             <Card>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: spacing.xs }}>

@@ -29,7 +29,7 @@ import { levelMeets } from '../lib/permissions';
 import { norm, onlyDecimal } from '../lib/text';
 import { leerNumero } from '../lib/numeros';
 import { limpiarBoilerplateNotaSolicitud } from '../lib/solicitudJustificacion';
-import { construirPayloadContadoDesdeRequerimiento, inyectarContadoMetaEnNota } from '../lib/comprasDirectas';
+import { construirPayloadContadoDesdeRequerimiento, construirMotivoSalidaContado, inyectarContadoMetaEnNota, reconciliarMovimientosContado, ModoInventarioContado } from '../lib/comprasDirectas';
 import { invalidateTableCache } from '../lib/tableCache';
 import { rawCaseField } from '../lib/fonts';
 import { InventoryRequirement, RequirementLine, InventoryLevel, Company, Supplier, RequirementStatus, Machinery, Vehicle, Employee, Cuenta, AuditLog } from '../types/database';
@@ -4583,6 +4583,17 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       });
       if (!ok) return;
 
+      const dejarEnInventario = await confirm({
+        title: 'Destino en Inventario / Almacén',
+        message:
+          '¿Cómo debe registrarse la mercancía en Almacén?\n\n' +
+          '• 📦 Dejar en inventario: registra solo la ENTRADA y queda en stock disponible para despachos futuros.\n' +
+          '• ⚡ Consumo directo: registra ENTRADA y SALIDA/CONSUMO inmediato en el equipo o frente sin dejar stock en estante.',
+        confirmText: '📦 Dejar en inventario',
+        cancelText: '⚡ Consumo directo',
+      });
+      const modoInvContado: ModoInventarioContado = dejarEnInventario ? 'inventario' : 'consumo_directo';
+
       setBusy(true);
       // 🔒 Verificación en BD en vivo antes de insertar: evita duplicados por
       // doble toque, caché desactualizada o conversión concurrente desde otra sesión.
@@ -4644,6 +4655,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
         facturaName: facName,
         pagadoPor: r.solicitante_nombre || fullName || null,
         notaLimpia: limpiarBoilerplateNotaSolicitud(r.note),
+        salidaInmediata: modoInvContado === 'consumo_directo',
       });
 
       const condReqPrev = extraerCondicionesPago(r.observaciones);
@@ -4668,6 +4680,55 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
         return;
       }
       const savedCd = filasCd[0] as { id: string; code?: string | null; created_at?: string | null };
+
+      // Registrar movimientos en inventory_movements según el modo elegido
+      try {
+        const itemsReq = Array.isArray(r.items) ? r.items : [];
+        const { data: invItems } = await supabase.from('inventory_items').select('id, name');
+        const idPorNombre = new Map<string, string>();
+        for (const row of (invItems || []) as { id: string; name: string }[]) {
+          if (row?.id && row?.name) idPorNombre.set(norm(row.name), row.id);
+        }
+        const deseados = itemsReq
+          .map((it: any) => ({
+            item_id: it.product_id || idPorNombre.get(norm(it.name || it.description || '')) || '',
+            qty: Number(it.qty) || 0,
+            unit_cost: Number(it.price) || null,
+          }))
+          .filter((x) => Boolean(x.item_id) && x.qty > 0);
+        const deltas = reconciliarMovimientosContado(deseados, modoInvContado, []);
+        if (deltas.length > 0) {
+          const filasMov = deltas.map((d) => {
+            const baseReason = construirMotivoSalidaContado({
+              cdId: savedCd.id,
+              code: savedCd.code,
+              frente: r.area || null,
+              autorizadoPor: r.autorizado_nombre || null,
+              pagadoPor: r.solicitante_nombre || fullName || null,
+              esReverso: d.esReverso,
+            });
+            const reason = d.etiqueta === 'entrada_compra'
+              ? baseReason.replace('SALIDA INMEDIATA ·', 'ENTRADA COMPRA ·')
+              : baseReason;
+            return {
+              item_id: d.item_id,
+              kind: d.kind,
+              qty: d.qty,
+              unit_cost: d.unit_cost,
+              reason,
+              company_id: r.company_id || null,
+              machinery_id: d.kind === 'entrada' ? null : (r.machinery_id ?? null),
+              vehicle_id: d.kind === 'entrada' ? null : (r.vehicle_id ?? null),
+              created_by: uid ?? null,
+            };
+          });
+          await supabase.from('inventory_movements').insert(filasMov).select('id');
+          invalidateTableCache('inventory_levels');
+          invalidateTableCache('inventory_movements');
+        }
+      } catch {
+        // No bloquear la conversión si falla la traza secundaria
+      }
 
       // ⚡ Archivar el requerimiento con estado propio (NUNCA 'rechazado').
       //    El trigger req_sync_compra anula la orden/cuenta pendientes que haya
