@@ -292,6 +292,23 @@ export function extraerRevisionContadoCxp(texto?: string | null): RevisionContad
 }
 
 /**
+ * Indica si una cuenta de `por_pagar` es un registro espejo de Compras de Contado (`CD-xxxx`)
+ * que ya vive en `⚡ Compras de Contado / Urgentes` y no debe duplicarse en `💸 Por Pagar`.
+ */
+export function esCuentaEspejoCompraContado(c: {
+  tipo?: string | null;
+  documento?: string | null;
+  nota?: string | null;
+} | null | undefined): boolean {
+  if (!c || c.tipo !== 'por_pagar') return false;
+  const nota = String(c.nota || '');
+  if (/\[COMPRA_DIRECTA_ID:[^\]]+\]/i.test(nota)) return true;
+  const doc = String(c.documento || '').trim();
+  if (/^CD-\d+/i.test(doc)) return true;
+  return false;
+}
+
+/**
  * Inyecta o actualiza la etiqueta de revisión post-pago de compras de contado en la nota.
  */
 export function inyectarRevisionContadoCxpEnNota(

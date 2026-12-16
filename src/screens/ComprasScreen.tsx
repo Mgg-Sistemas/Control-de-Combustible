@@ -2551,7 +2551,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     // Registra la compra de contado/urgente con su factura, comprobante, Bs y responsables en `cuentas`.
     let avisoSyncCxp: string | null = null;
     const existenteCtaPrevia = buscarCuentaEspejoDirecta(savedCd.id);
-    if ((enviarARevisionChely || cdEstadoPagoInicial === 'pendiente' || Boolean(existenteCtaPrevia)) && supplier && payload.total > 0) {
+    if ((enviarARevisionChely || cdEstadoPagoInicial === 'pendiente') && supplier && payload.total > 0) {
       try {
         const ahoraSync = ahoraMetaIso;
         const hoySync = hoyMetaYmd;

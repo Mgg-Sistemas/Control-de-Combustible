@@ -38,6 +38,7 @@ require.extensions['.ts'] = (m, filename) => {
 
 const flujo = require(path.join(ROOT, 'src/lib/requerimientoFlujo.ts'));
 const vista = require(path.join(ROOT, 'src/lib/comprasVista.ts'));
+const cp = require(path.join(ROOT, 'src/lib/cuentasPago.ts'));
 
 let pass = 0;
 let fail = 0;
@@ -263,6 +264,20 @@ ok(
   'pasarACompraContado verifica en BD (inventory_requirements y direct_purchases) antes de insertar',
   reqSrc.includes(".from('inventory_requirements')\n        .select('id, status, observaciones')") &&
     reqSrc.includes("ilike('note', `%CONVERTIDO DESDE ${r.code}%`)"),
+);
+
+// 11. Ocultar cuentas espejo CD- existentes de Por Pagar (16-dic-2026) para evitar duplicar información
+ok(
+  'esCuentaEspejoCompraContado detecta CD-xxxx y [COMPRA_DIRECTA_ID:...] solo en por_pagar',
+  cp.esCuentaEspejoCompraContado({ tipo: 'por_pagar', documento: 'CD-0194', nota: '' }) === true &&
+    cp.esCuentaEspejoCompraContado({ tipo: 'por_pagar', documento: 'FAC-1', nota: '[COMPRA_DIRECTA_ID:abc-1]' }) === true &&
+    cp.esCuentaEspejoCompraContado({ tipo: 'por_pagar', documento: 'REQ-0500', nota: 'Cuenta normal' }) === false &&
+    cp.esCuentaEspejoCompraContado({ tipo: 'por_cobrar', documento: 'CD-0194', nota: '' }) === false,
+);
+const cuentasSrc = fs.readFileSync(path.join(ROOT, 'src/screens/CuentasScreen.tsx'), 'utf8');
+ok(
+  'CuentasScreen excluye cuentas espejo de Compras de Contado de Por Pagar',
+  cuentasSrc.includes('esCuentaEspejoCompraContado(c)'),
 );
 
 // Resultado

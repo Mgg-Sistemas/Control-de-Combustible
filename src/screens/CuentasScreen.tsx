@@ -164,6 +164,7 @@ import {
   extraerAprobacionCxp,
   inyectarAprobacionCxpEnNota,
   extraerRevisionContadoCxp,
+  esCuentaEspejoCompraContado,
   inyectarRevisionContadoCxpEnNota,
   extraerIvaCuenta,
   inyectarIvaEnCuentaNota,
@@ -3940,7 +3941,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     const limiteRegla = exigirTodos ? 0 : Number(configAprobacion.montoLimiteUSD) || 1000;
 
     const calc = todas
-      .filter((c) => c.tipo === tipo)
+      .filter((c) => c.tipo === tipo && !(tipo === 'por_pagar' && esCuentaEspejoCompraContado(c)))
       .map((c) => {
         const empInfo = resolverEmpresaDeCuenta(c, {
           companies,
