@@ -31,6 +31,8 @@ const esc = (v: unknown) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g,
 const dmy = (iso: string): string => { const [y, m, d] = String(iso ?? '').split('-'); return y && m && d ? `${d}/${m}/${y}` : (iso || '—'); };
 /** Horas para el papel: coma decimal, sin ceros de sobra («8,5», «12», «0,25»). */
 const fmtH = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '—' : String(redondear(n)).replace('.', ','));
+/** Toneladas para el papel: siempre 2 decimales con coma decimal («12,50»). */
+const fmtT = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '—' : redondear(n).toFixed(2).replace('.', ','));
 /** Un número de horómetro tal cual se leyó del tablero (sin redondear a horas): un
  *  horómetro puede traer decimales y redondearlo escondería justo la corrección. */
 const fmtNum = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '—' : String(n).replace('.', ','));
@@ -982,12 +984,96 @@ export type ExtraFilaComparativo = {
 
 /** Cuerpo HTML del comparativo: resumen, máquinas listas para encender y una tabla por día.
  *  `o` dice qué se oculta (pastillas de arriba); sin `o`, sale completo, como siempre. */
+export type TipoMaterialHorometro = 'ambos' | 'escombros' | 'triturado';
+
+export type ViajeToneladaHorometro = {
+  machinery_id: string | null;
+  peso_neto_kg: number | null;
+  material_nombre?: string | null;
+  tipo_viaje_nombre?: string | null;
+  round_date?: string | null;
+  registered_at?: string | null;
+};
+
+export function pasaFiltroMaterialHorometro(
+  v: Pick<ViajeToneladaHorometro, 'material_nombre' | 'tipo_viaje_nombre'>,
+  tipoMaterial: TipoMaterialHorometro = 'ambos',
+): boolean {
+  if (tipoMaterial === 'ambos') return true;
+  const txt = `${v.material_nombre ?? ''} ${v.tipo_viaje_nombre ?? ''}`.toLowerCase();
+  const esTriturado = txt.includes('tritur');
+  return tipoMaterial === 'triturado' ? esTriturado : !esTriturado;
+}
+
+const fechaJornadaViaje = (v: Pick<ViajeToneladaHorometro, 'round_date' | 'registered_at'>): string => {
+  if (v.round_date) return String(v.round_date).slice(0, 10);
+  if (v.registered_at) {
+    const ms = Date.parse(v.registered_at);
+    if (Number.isFinite(ms)) {
+      // Jornada 7am-7am hora Caracas (UTC-4): restar 4h + 7h = 11h
+      return new Date(ms - 11 * 3600000).toISOString().slice(0, 10);
+    }
+  }
+  return '';
+};
+
+export function resumenToneladasHorometro(
+  viajes: ViajeToneladaHorometro[],
+  maquinasPorId: Map<string, { empresa?: string | null }>,
+  op: { desde: string; hasta: string; cos?: string[]; tipoMaterial?: TipoMaterialHorometro },
+): {
+  toneladasPorFila: Map<string, number>;
+  toneladasPorEmpresa: { empresa: string; toneladas: number }[];
+  totalToneladas: number;
+} {
+  const toneladasPorFila = new Map<string, number>();
+  const porEmpresa = new Map<string, number>();
+  let totalToneladas = 0;
+  const tipo = op.tipoMaterial ?? 'ambos';
+  const filtroCos = op.cos && op.cos.length > 0 ? new Set(op.cos) : null;
+
+  for (const v of viajes) {
+    if (!v.machinery_id) continue;
+    const kg = Number(v.peso_neto_kg);
+    if (!Number.isFinite(kg) || kg <= 0) continue;
+    const fecha = fechaJornadaViaje(v);
+    if (!fecha || fecha < op.desde || fecha > op.hasta) continue;
+    if (!pasaFiltroMaterialHorometro(v, tipo)) continue;
+
+    const emp = limpio(maquinasPorId.get(v.machinery_id)?.empresa) || 'Sin empresa';
+    if (filtroCos && !filtroCos.has(emp)) continue;
+
+    const ton = kg / 1000;
+    const key = `${v.machinery_id}|${fecha}`;
+    toneladasPorFila.set(key, (toneladasPorFila.get(key) ?? 0) + ton);
+    porEmpresa.set(emp, (porEmpresa.get(emp) ?? 0) + ton);
+    totalToneladas += ton;
+  }
+
+  for (const [k, val] of toneladasPorFila.entries()) {
+    toneladasPorFila.set(k, redondear(val));
+  }
+
+  const toneladasPorEmpresa = [...porEmpresa.entries()]
+    .map(([empresa, toneladas]) => ({ empresa, toneladas: redondear(toneladas) }))
+    .sort((a, b) => b.toneladas - a.toneladas || cmp(a.empresa, b.empresa));
+
+  return {
+    toneladasPorFila,
+    toneladasPorEmpresa,
+    totalToneladas: redondear(totalToneladas),
+  };
+}
+
 export function cuerpoComparativo(
   d: {
     desde: string;
     hasta: string;
     filas: FilaComparativa[];
     extrasPorFila?: Map<string, ExtraFilaComparativo>;
+    toneladasPorFila?: Map<string, number>;
+    toneladasPorEmpresa?: { empresa: string; toneladas: number }[];
+    totalToneladas?: number;
   },
   o: OpcionesComparativo = OPCIONES_COMPARATIVO_COMPLETO,
 ): string {
@@ -1046,6 +1132,14 @@ export function cuerpoComparativo(
     if (cajasHtml.length > 0) {
       html += `<div class="hc-res">${cajasHtml.join('')}</div>`;
     }
+    if (d.totalToneladas != null || (d.toneladasPorEmpresa && d.toneladasPorEmpresa.length > 0)) {
+      const cajasTon: string[] = [];
+      cajasTon.push(caja('total toneladas', `${fmtT(d.totalToneladas ?? 0)} t`));
+      for (const e of d.toneladasPorEmpresa ?? []) {
+        cajasTon.push(caja(`${esc(e.empresa)} (t)`, `${fmtT(e.toneladas)} t`));
+      }
+      html += `<div class="hc-res">${cajasTon.join('')}</div>`;
+    }
   }
 
   if (!o.sinListas && !o.sinJornada) {
@@ -1091,13 +1185,18 @@ export function cuerpoComparativo(
     if (showFin) ths.push('<th class="r">Fin</th>');
     if (showHoroH) ths.push('<th class="r">Horómetro h</th>');
     if (showDif) ths.push('<th class="r">Diferencia</th>');
+    ths.push('<th class="r">Toneladas</th>');
     if (showEst) ths.push('<th>Estado</th>');
     if (showInsp) ths.push('<th>Inspector</th>');
     if (showObsCol) ths.push('<th>Observación</th>');
 
     for (const fecha of fechas) {
       const del = [...(porDia.get(fecha) ?? [])].sort((a, b) => cmp(a.code, b.code));
-      html += `<h3 class="sect">${dmy(fecha)} <span>${del.length} máquina(s)</span></h3>`;
+      let tonDia = 0;
+      for (const f of del) {
+        tonDia += d.toneladasPorFila?.get(`${f.machineryId}|${f.fecha}`) ?? 0;
+      }
+      html += `<h3 class="sect">${dmy(fecha)} <span>${del.length} máquina(s)${tonDia > 0 ? ` · ${fmtT(tonDia)} t` : ''}</span></h3>`;
       if (ths.length === 0) {
         html += `<p class="nota">Todas las columnas de la tabla están ocultas.</p>`;
         continue;
@@ -1137,6 +1236,8 @@ export function cuerpoComparativo(
           const dif = f.diferencia == null ? '—' : (f.diferencia > 0 ? '+' : '') + fmtH(f.diferencia);
           tds.push(`<td class="r">${dif}</td>`);
         }
+        const tonFila = d.toneladasPorFila?.get(`${f.machineryId}|${f.fecha}`);
+        tds.push(`<td class="r">${tonFila != null && tonFila > 0 ? `${fmtT(tonFila)} t` : '—'}</td>`);
         if (showEst) tds.push(`<td class="est">${esc(etiquetaDeEstado(f))}</td>`);
         if (showInsp) tds.push(`<td>${esc(ex?.inspector ?? '')}</td>`);
         if (showObsCol) tds.push(`<td>${esc(textoObs)}</td>`);

@@ -67,6 +67,7 @@ import {
   ocultosComparativoEnPalabras, sufijoArchivoComparativo,
   tituloComparativo, subtituloComparativo, seccionFotosComparativo,
   horometroPorMaquina, lineaHorometroJornada, HorometroDeMaquina, ExtraFilaComparativo,
+  resumenToneladasHorometro, TipoMaterialHorometro, ViajeToneladaHorometro,
 } from '../lib/horometroTrabajo';
 import { cargarDatosComparativo } from '../lib/horometroComparativoDb';
 import { FrentesReportesCard } from '../components/FrentesReportesCard';
@@ -704,6 +705,7 @@ export default function ReportsScreen({ route }: any) {
   // 📷 Fotos de los tableros (26-sep-2026): NUNCA predefinido — arranca apagado
   // siempre, y solo si el usuario lo prende el PDF trae la galería.
   const [horoFotos, setHoroFotos] = useState(false);
+  const [horoTipoMaterial, setHoroTipoMaterial] = useState<TipoMaterialHorometro>('ambos');
   // 🛠️ INFORME POR JORNADA: logos del membrete y personalizaciones modificables
   const [roundsLogos, setRoundsLogos] = useState<ReporteLogos>({ sos: true, golden: false, renace: false, bcv: true, sinMarcaTexto: false });
   const [opRounds, setOpRounds] = useState<OpcionesJornadaReporte>({
@@ -2002,7 +2004,24 @@ export default function ReportsScreen({ route }: any) {
         (quien) => d.nombres.get(quien),
         extras.map((f) => ({ machineryId: f.machineryId, roundDate: f.roundDate, shift: f.shift, url: f.url, subidaAt: f.subidaAt, subidaPorNombre: f.subidaPorNombre })),
       );
-      const body = `<style>${CSS_COMPARATIVO}</style>` + cuerpoComparativo({ desde: from, hasta: to, filas }, opHoro) + fotos;
+      const { data: viajesData } = await supabase
+        .from('camion_viajes')
+        .select('machinery_id, peso_neto_kg, material_nombre, tipo_viaje_nombre, round_date, registered_at')
+        .gte('round_date', from)
+        .lte('round_date', to);
+      const { toneladasPorFila, toneladasPorEmpresa, totalToneladas } = resumenToneladasHorometro(
+        (viajesData ?? []) as ViajeToneladaHorometro[],
+        d.maquinas,
+        { desde: from, hasta: to, cos: cos ?? undefined, tipoMaterial: horoTipoMaterial },
+      );
+      const body = `<style>${CSS_COMPARATIVO}</style>` + cuerpoComparativo({
+        desde: from,
+        hasta: to,
+        filas,
+        toneladasPorFila,
+        toneladasPorEmpresa,
+        totalToneladas,
+      }, opHoro) + fotos;
       const rng = dateRangeLabel(from, to);
       const filtrado = hayFiltroJornada(filtroEqActual) || repCompanies.length ? ' · FILTRADO' : '';
       const sub = `${subtituloComparativo(opHoro)} · ${rng}${filtrado}`;
@@ -4481,6 +4500,22 @@ export default function ReportsScreen({ route }: any) {
                 ? 'Al final del PDF va la galería ORGANIZADA POR MAQUINARIA: cada máquina con sus fotos en orden (Inicial → Final → adicionales), y cada foto con su fecha, turno, el número leído, la hora en que se subió y quién la subió. Las adicionales son las que el inspector sube aparte, de cámara o de galería, las que haga falta.'
                 : 'Apagado (así arranca siempre): el papel sale como hoy, sin fotos.'}
             </Text>
+            <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700', marginTop: spacing.sm, marginBottom: 4 }}>🪨 Material para Toneladas</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+              {([
+                { key: 'ambos', label: 'Ambos' },
+                { key: 'escombros', label: 'Escombros' },
+                { key: 'triturado', label: 'Triturado' },
+              ] as { key: TipoMaterialHorometro; label: string }[]).map((opt) => {
+                const active = horoTipoMaterial === opt.key;
+                return (
+                  <TouchableOpacity key={opt.key} onPress={() => setHoroTipoMaterial(opt.key)}
+                    style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: active ? colors.brand : colors.border, backgroundColor: active ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
+                    <Text style={{ color: active ? colors.brandContrast : colors.text, fontSize: 13, fontWeight: '700' }}>{opt.label}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
           </View>
         ) : null}
         {/* ⛏️ Frentes, 🛠️ Personalizado y 💰 Consolidado traen sus propios botones: el genérico no aplica. */}
