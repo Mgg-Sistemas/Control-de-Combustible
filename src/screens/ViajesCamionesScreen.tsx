@@ -1427,15 +1427,33 @@ export default function ViajesCamionesScreen() {
   //    tenía forma de buscar. Busca por código, placa/serial congelados, empresa,
   //    ticket, chofer y la seña del camión de fuera de catálogo.
   const [misQ, setMisQ] = useState('');
+  const [misFrenteOpen, setMisFrenteOpen] = useState(false);
+  const [misFrenteSel, setMisFrenteSel] = useState<string>('TODOS');
+
+  const misFrentesResumen = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of misViajesDisplay) {
+      const f = claveFrenteViaje(r) || 'Sin frente';
+      counts.set(f, (counts.get(f) || 0) + 1);
+    }
+    return [...counts.entries()]
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'es', { sensitivity: 'base' }));
+  }, [misViajesDisplay]);
+
   const misViajesFiltrados = useMemo(() => {
     const q = norm(misQ.trim());
-    if (!q) return misViajesDisplay;
     return misViajesDisplay.filter((r) => {
+      if (misFrenteSel !== 'TODOS') {
+        const f = claveFrenteViaje(r) || 'Sin frente';
+        if (f !== misFrenteSel) return false;
+      }
+      if (!q) return true;
       const t = r.machineryId ? truckById.get(r.machineryId) : undefined;
       return [r.machineCode, r.placa, r.empresa, r.camionRef, r.choferName, r.folio, t?.plate, t?.serial, t?.companyName]
         .some((f) => f != null && norm(String(f)).includes(q));
     });
-  }, [misViajesDisplay, misQ, truckById]);
+  }, [misViajesDisplay, misQ, misFrenteSel, truckById]);
   // El conteo y las toneladas del título son de LO QUE SE ESTÁ VIENDO: buscar una
   // máquina y que el título siga diciendo el total del día no respondería
   // «cuánto lleva ESA máquina», que es justo para lo que se pidió el buscador.
@@ -5797,6 +5815,100 @@ export default function ViajesCamionesScreen() {
             viajes: con la lista vacía sería un campo que no puede encontrar nada. */}
         {misViajesDisplay.length > 0 ? (
           <>
+            <View style={{ marginBottom: 6 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <TouchableOpacity
+                  onPress={() => setMisFrenteOpen((v) => !v)}
+                  activeOpacity={0.85}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    paddingHorizontal: spacing.sm,
+                    paddingVertical: 6,
+                    borderRadius: radius.md,
+                    borderWidth: 1,
+                    borderColor: misFrenteOpen || misFrenteSel !== 'TODOS' ? colors.brand : colors.border,
+                    backgroundColor: misFrenteOpen || misFrenteSel !== 'TODOS' ? colors.surfaceAlt : colors.surface,
+                  }}
+                >
+                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12.5 }}>
+                    📊 Viajes por frente (Total: {misViajesDisplay.length}) {misFrenteOpen ? '▴' : '▾'}
+                  </Text>
+                </TouchableOpacity>
+                {misFrenteSel !== 'TODOS' ? (
+                  <TouchableOpacity
+                    onPress={() => setMisFrenteSel('TODOS')}
+                    style={{
+                      paddingHorizontal: 8,
+                      paddingVertical: 5,
+                      borderRadius: radius.pill,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                      backgroundColor: colors.surfaceAlt,
+                    }}
+                  >
+                    <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>
+                      ✕ Limpiar ({misFrenteSel})
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+              {misFrenteOpen ? (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                  <TouchableOpacity
+                    onPress={() => setMisFrenteSel('TODOS')}
+                    style={{
+                      borderRadius: radius.pill,
+                      borderWidth: 1,
+                      borderColor: misFrenteSel === 'TODOS' ? colors.brand : colors.border,
+                      backgroundColor: misFrenteSel === 'TODOS' ? colors.brand : colors.surfaceAlt,
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                    }}
+                  >
+                    <Text style={{ color: misFrenteSel === 'TODOS' ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
+                      Todos ({misViajesDisplay.length})
+                    </Text>
+                  </TouchableOpacity>
+                  {misFrentesResumen.map((f) => {
+                    const active = misFrenteSel === f.label;
+                    return (
+                      <TouchableOpacity
+                        key={f.label}
+                        onPress={() => setMisFrenteSel(active ? 'TODOS' : f.label)}
+                        style={{
+                          borderRadius: radius.pill,
+                          borderWidth: 1,
+                          borderColor: active ? colors.brand : colors.border,
+                          backgroundColor: active ? colors.brand : colors.surfaceAlt,
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                        }}
+                      >
+                        <Text style={{ color: active ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>
+                          {f.label} ({f.count})
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                  {misFrenteSel !== 'TODOS' ? (
+                    <TouchableOpacity
+                      onPress={() => setMisFrenteSel('TODOS')}
+                      style={{
+                        borderRadius: radius.pill,
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        backgroundColor: colors.surface,
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                      }}
+                    >
+                      <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>✕ Limpiar</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
             <TextInput
               value={misQ}
               onChangeText={setMisQ}
