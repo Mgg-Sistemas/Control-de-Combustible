@@ -502,3 +502,59 @@ export function agruparDetalle<T>(
   return Array.from(map.values())
     .sort((a, b) => Number(esCubetaSin(a.key)) - Number(esCubetaSin(b.key)) || cmp(a.name, b.name));
 }
+
+export type ResumenFrenteListero = {
+  /** Clave interna estable de agrupación/filtro (`frenteId`, `nombre:...` o `SIN_FRENTE`). */
+  key: string;
+  /** Nombre legible para mostrar en chips y etiquetas (nunca un UUID crudo). */
+  label: string;
+  count: number;
+};
+
+/**
+ * Resume la cantidad de viajes por frente para la vista del listero («📊 Viajes por frente»),
+ * separando la clave interna (`key`) de la etiqueta visible (`label`).
+ * Prioridad del nombre: 1) `frenteNombre` congelado en el viaje, 2) catálogo de frentes por `frenteId`,
+ * 3) `'Sin frente'` cuando no tiene frente, o `'Frente sin nombre'` si el ID ya no existe.
+ */
+export function resumirFrentesListero(
+  viajes: readonly { frenteId?: string | null; frenteNombre?: string | null }[] | null | undefined,
+  frentesCatalogo?: readonly { id: string; nombre?: string | null }[] | null,
+): ResumenFrenteListero[] {
+  const nombrePorId = new Map<string, string>();
+  for (const f of frentesCatalogo ?? []) {
+    const id = String(f?.id ?? '').trim();
+    const nom = limpio(f?.nombre);
+    if (id && nom) nombrePorId.set(id, nom);
+  }
+
+  const map = new Map<string, ResumenFrenteListero>();
+  for (const r of viajes ?? []) {
+    const key = claveFrenteViaje(r);
+    const id = String(r?.frenteId ?? '').trim();
+    const nombreResuelto =
+      limpio(r?.frenteNombre) ||
+      (id ? nombrePorId.get(id) || '' : '');
+
+    const cur = map.get(key);
+    if (!cur) {
+      const label =
+        key === SIN_FRENTE
+          ? SIN_NOMBRE.frente
+          : nombreResuelto || 'Frente sin nombre';
+      map.set(key, { key, label, count: 1 });
+    } else {
+      cur.count += 1;
+      if (nombreResuelto && cur.label === 'Frente sin nombre') {
+        cur.label = nombreResuelto;
+      }
+    }
+  }
+
+  return [...map.values()].sort(
+    (a, b) =>
+      Number(a.key === SIN_FRENTE) - Number(b.key === SIN_FRENTE) ||
+      b.count - a.count ||
+      cmp(a.label, b.label),
+  );
+}

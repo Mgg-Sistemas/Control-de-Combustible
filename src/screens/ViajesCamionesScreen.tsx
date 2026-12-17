@@ -48,7 +48,7 @@ import {
   volumenConGuardado, LOGOS_POR_DEFECTO, type LogosReporte,
   RESUMEN_POR_DEFECTO, tarjetasResumen, htmlResumenEjecutivo, CSS_RESUMEN_EJECUTIVO, type OpcionesResumen,
 } from '../lib/cubicaje';
-import { resumirViajes, camionesQueSalieron, agruparDetalle, SIN_EMPRESA, SIN_LISTERO, claveCamion, claveUbicacionViaje, claveFrenteViaje, claveResponsableViaje, placaDeCamion, type EjeResumen } from '../lib/viajesResumen';
+import { resumirViajes, camionesQueSalieron, agruparDetalle, resumirFrentesListero, SIN_EMPRESA, SIN_LISTERO, claveCamion, claveUbicacionViaje, claveFrenteViaje, claveResponsableViaje, placaDeCamion, type EjeResumen } from '../lib/viajesResumen';
 import {
   SIN_UBICACION_LABEL, nombreLimpio, obraParaGrabar, ordenarUbicaciones, validarNombre, type UbicacionObra,
   avisoCambioCdt, cdtsParaElegir, etiquetaZonaPago, zonaPagoValida,
@@ -1430,23 +1430,21 @@ export default function ViajesCamionesScreen() {
   const [misFrenteOpen, setMisFrenteOpen] = useState(false);
   const [misFrenteSel, setMisFrenteSel] = useState<string>('TODOS');
 
-  const misFrentesResumen = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const r of misViajesDisplay) {
-      const f = claveFrenteViaje(r) || 'Sin frente';
-      counts.set(f, (counts.get(f) || 0) + 1);
-    }
-    return [...counts.entries()]
-      .map(([label, count]) => ({ label, count }))
-      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'es', { sensitivity: 'base' }));
-  }, [misViajesDisplay]);
+  const misFrentesResumen = useMemo(
+    () => resumirFrentesListero(misViajesDisplay, frentes),
+    [misViajesDisplay, frentes],
+  );
+
+  const misFrenteSelLabel = useMemo(() => {
+    if (misFrenteSel === 'TODOS') return '';
+    return misFrentesResumen.find((f) => f.key === misFrenteSel)?.label || 'Frente';
+  }, [misFrenteSel, misFrentesResumen]);
 
   const misViajesFiltrados = useMemo(() => {
     const q = norm(misQ.trim());
     return misViajesDisplay.filter((r) => {
       if (misFrenteSel !== 'TODOS') {
-        const f = claveFrenteViaje(r) || 'Sin frente';
-        if (f !== misFrenteSel) return false;
+        if (claveFrenteViaje(r) !== misFrenteSel) return false;
       }
       if (!q) return true;
       const t = r.machineryId ? truckById.get(r.machineryId) : undefined;
@@ -5848,7 +5846,7 @@ export default function ViajesCamionesScreen() {
                     }}
                   >
                     <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>
-                      ✕ Limpiar ({misFrenteSel})
+                      ✕ Limpiar ({misFrenteSelLabel})
                     </Text>
                   </TouchableOpacity>
                 ) : null}
@@ -5871,11 +5869,11 @@ export default function ViajesCamionesScreen() {
                     </Text>
                   </TouchableOpacity>
                   {misFrentesResumen.map((f) => {
-                    const active = misFrenteSel === f.label;
+                    const active = misFrenteSel === f.key;
                     return (
                       <TouchableOpacity
-                        key={f.label}
-                        onPress={() => setMisFrenteSel(active ? 'TODOS' : f.label)}
+                        key={f.key}
+                        onPress={() => setMisFrenteSel(active ? 'TODOS' : f.key)}
                         style={{
                           borderRadius: radius.pill,
                           borderWidth: 1,
