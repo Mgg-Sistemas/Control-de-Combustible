@@ -353,14 +353,32 @@ export function resolverFormatoParaListero(
   return defecto;
 }
 
+function operacionDeTexto(v: unknown): 'miyamoto' | 'tfi' | '' {
+  const s = String(v ?? '').trim().toLowerCase();
+  if (!s) return '';
+  if (s === 'miyamoto' || s.includes('miyamoto')) return 'miyamoto';
+  if (s === 'tfi' || /\btfi\b/.test(s)) return 'tfi';
+  return '';
+}
+
 /**
  * Resuelve el formato de ticket para un viaje:
  * 1. Si el viaje/folio ya tiene un formato registrado (sellado al emitir), usa ese.
- * 2. Si no, resuelve con el formato del listero que registró el viaje.
+ * 2. Si no, resuelve con el formato del listero que registró el viaje, PERO respetando
+ *    la operación congelada del viaje (`proyectoOperacion` / `responsableNombre`) para
+ *    que reasignar un listero entre TFI y Miyamoto NUNCA reclasifique retroactivamente
+ *    viajes históricos de la operación contraria.
  * 3. Si no, usa el formato por defecto.
  */
 export function resolverFormatoDeViaje(
-  viaje: { folio?: string | null; listeroId?: string | null },
+  viaje: {
+    folio?: string | null;
+    listeroId?: string | null;
+    proyectoOperacion?: string | null;
+    proyecto_operacion?: string | null;
+    responsableNombre?: string | null;
+    responsable_nombre?: string | null;
+  },
   formatos: FormatoTique[],
   asignaciones: Record<string, string>,
   foliosFormatos?: Record<string, string>,
@@ -376,6 +394,22 @@ export function resolverFormatoDeViaje(
   }
 
   const fmtListero = resolverFormatoParaListero(formatos, asignaciones, viaje?.listeroId);
+  const opViaje =
+    operacionDeTexto(viaje?.proyectoOperacion ?? viaje?.proyecto_operacion) ||
+    operacionDeTexto(viaje?.responsableNombre ?? viaje?.responsable_nombre);
+
+  if (opViaje) {
+    const opFmtListero = operacionDeTexto(fmtListero?.nombre);
+    if (opFmtListero && opFmtListero !== opViaje) {
+      const fmtOp = (formatos || []).find((f) => operacionDeTexto(f.nombre) === opViaje);
+      if (fmtOp) return fmtOp;
+      const opDefecto = operacionDeTexto(defecto?.nombre);
+      if (!opDefecto || opDefecto === opViaje) return defecto;
+      const neutro = (formatos || []).find((f) => !operacionDeTexto(f.nombre));
+      return neutro || defecto;
+    }
+  }
+
   return fmtListero;
 }
 

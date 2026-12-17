@@ -124,9 +124,12 @@ export async function guardarConfigTique(
     updated_by: uid,
     updated_at: new Date().toISOString(),
   };
+  const prevFolios = (extraCampos.foliosFormatos && typeof extraCampos.foliosFormatos === 'object')
+    ? extraCampos.foliosFormatos
+    : {};
   fila.campos.formatos = fmtsLimpios;
   fila.campos.asignaciones = opciones?.asignaciones ?? {};
-  fila.campos.foliosFormatos = opciones?.foliosFormatos ?? {};
+  fila.campos.foliosFormatos = { ...prevFolios, ...(opciones?.foliosFormatos ?? {}) };
 
   const { error } = await supabase.from(TABLA).upsert(fila, { onConflict: 'id' });
   if (error) return { error: error.message, sinTabla: faltaLaTabla(error) };

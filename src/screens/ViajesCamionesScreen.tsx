@@ -2961,7 +2961,14 @@ export default function ViajesCamionesScreen() {
     (r: any) => {
       const folio = (r && (folioDeTique(r) || r.folio)) || null;
       const listeroId = (r && (r.listeroId || r.listero_id || r.usuarioId || r.usuario_id)) || null;
-      return resolverFormatoDeViaje({ folio, listeroId }, formatosTique, asignacionesFormatos, foliosFormatos);
+      const proyectoOperacion = (r && (r.proyectoOperacion ?? r.proyecto_operacion)) || null;
+      const responsableNombre = (r && (r.responsableNombre ?? r.responsable_nombre)) || null;
+      return resolverFormatoDeViaje(
+        { folio, listeroId, proyectoOperacion, responsableNombre },
+        formatosTique,
+        asignacionesFormatos,
+        foliosFormatos,
+      );
     },
     [formatosTique, asignacionesFormatos, foliosFormatos]
   );

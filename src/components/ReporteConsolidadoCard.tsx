@@ -366,7 +366,12 @@ export function ReporteConsolidadoCard() {
       const enriquecerViajesConFormato = <T extends Record<string, any>>(lista: T[] | null | undefined): T[] =>
         (lista ?? []).map((r) => {
           const fmt = resolverFormatoDeViaje(
-            { folio: r.folio != null ? String(r.folio) : null, listeroId: r.listero_id ?? null },
+            {
+              folio: r.folio != null ? String(r.folio) : null,
+              listeroId: r.listero_id ?? null,
+              proyectoOperacion: r.proyecto_operacion ?? r.proyectoOperacion ?? null,
+              responsableNombre: r.responsable_nombre ?? r.responsableNombre ?? null,
+            },
             tiqueCfg.formatos ?? [],
             tiqueCfg.asignaciones ?? {},
             tiqueCfg.foliosFormatos ?? {},

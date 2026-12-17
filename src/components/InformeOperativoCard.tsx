@@ -142,7 +142,12 @@ export function InformeOperativoCard({ canVer, responsablesSel, nombresResponsab
       // Asignar formato de ticket resuelto a cada viaje para el filtro de formatos
       const filasResueltas = (filas as any[]).map((r) => {
         const fmt = resolverFormatoDeViaje(
-          { folio: r.folio, listeroId: r.listero_id },
+          {
+            folio: r.folio,
+            listeroId: r.listero_id,
+            proyectoOperacion: r.proyecto_operacion ?? null,
+            responsableNombre: r.responsable_nombre ?? null,
+          },
           tiqueCfg.formatos ?? [],
           tiqueCfg.asignaciones ?? {},
           tiqueCfg.foliosFormatos ?? {},
