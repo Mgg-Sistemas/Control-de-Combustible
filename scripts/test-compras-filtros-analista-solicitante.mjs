@@ -83,5 +83,25 @@ assert(filtrados.length === 1 && filtrados[0]?.id === '1', 'Filtro combinado deb
 const todos = filtrarPorAnalistaYSolicitante(registros, 'TODOS', 'TODOS');
 assert(todos.length === 4, 'TODOS/TODOS debe devolver los 4 registros');
 
+// Casos reales de Por Pagar y Compras de Contado:
+const cxpReal = {
+  id: 'cxp-1',
+  analista: null,
+  nota: '[COMPRAS_RESPONSABLE: Eleniska]',
+  traza: { solicitadoPor: 'Departamento de Compras' },
+};
+assert(extraerAnalistaResponsable(cxpReal) === 'ELENISKA', 'Debe extraer [COMPRAS_RESPONSABLE: ...] en Por Pagar');
+assert(extraerSolicitanteDestinatario(cxpReal) === 'DEPARTAMENTO DE COMPRAS', 'Debe extraer traza.solicitadoPor en Por Pagar');
+
+const cdConReqOrigen = {
+  id: 'cd-1',
+  note: '[CONTADO_META: PagadoPor: Osmar Zambrano | Frente: TALLER]',
+  reqOrigen: {
+    observaciones: '[COMPRAS_RESPONSABLE: Doriannis]',
+  },
+};
+assert(extraerAnalistaResponsable(cdConReqOrigen) === 'DORIANNIS', 'Debe heredar [COMPRAS_RESPONSABLE: ...] desde reqOrigen');
+assert(extraerSolicitanteDestinatario(cdConReqOrigen) === 'OSMAR ZAMBRANO', 'Debe extraer PagadoPor de CONTADO_META');
+
 console.log(`test-compras-filtros-analista-solicitante: ${ok} ok · ${fail} fallos`);
 if (fail > 0) process.exit(1);

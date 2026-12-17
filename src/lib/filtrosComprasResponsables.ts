@@ -19,40 +19,49 @@ export function normalizarPersonaFiltro(v: unknown): string {
 export function extraerAnalistaResponsable(r: any): string {
   if (!r || typeof r !== 'object') return SIN_ASIGNAR_LABEL;
   const directo = normalizarPersonaFiltro(
+    r.analista ??
     r.assigned_analyst_name ??
     r.analista_nombre ??
     r.analyst_name ??
-    r.analista ??
     r.assigned_to_name ??
     r.responsable_compra_nombre ??
+    r.traza?.enviadoPorPagarPor ??
+    r.enviado_por_pagar_por ??
     '',
   );
   if (directo) return directo;
 
-  const texto = `${r.observaciones ?? ''}\n${r.note ?? ''}`;
-  const m = texto.match(/\[(?:ANALISTA_RESPONSABLE|ASIGNADO_A):\s*([^|\]]+)\]/i);
-  const deMarca = normalizarPersonaFiltro(m?.[1]);
+  const texto = `${r.observaciones ?? ''}\n${r.note ?? ''}\n${r.nota ?? ''}\n${r.reqOrigen?.observaciones ?? ''}`;
+  const re = /\[(?:COMPRAS_RESPONSABLE|ANALISTA_RESPONSABLE|ASIGNADO_A):\s*([^|\]]+)\]/gi;
+  let last: string | null = null;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(texto)) !== null) {
+    if (m[1]?.trim()) last = m[1];
+  }
+  const deMarca = normalizarPersonaFiltro(last);
   return deMarca || SIN_ASIGNAR_LABEL;
 }
 
 /**
  * Extrae el Solicitante / Destinatario desde marcas `[DESTINO_DETALLE: ... PARA: ...]`
- * en observaciones/notas o desde los campos propios del registro, sin exponer
- * etiquetas internas crudas.
+ * en observaciones/notas o desde los campos propios del registro (incluyendo `traza.solicitadoPor`),
+ * sin exponer etiquetas internas crudas.
  */
 export function extraerSolicitanteDestinatario(r: any): string {
   if (!r || typeof r !== 'object') return SIN_SOLICITANTE_LABEL;
 
-  const texto = `${r.observaciones ?? ''}\n${r.note ?? ''}\n${r.concepto ?? ''}`;
+  const texto = `${r.observaciones ?? ''}\n${r.note ?? ''}\n${r.nota ?? ''}\n${r.concepto ?? ''}\n${r.reqOrigen?.observaciones ?? ''}\n${r.reqOrigen?.note ?? ''}`;
   const mDest = texto.match(/\[DESTINO_DETALLE:[^\]]*?\bPARA:\s*([^|\]]+)/i);
   const deDest = normalizarPersonaFiltro(mDest?.[1]);
   if (deDest) return deDest;
 
   const directo = normalizarPersonaFiltro(
+    r.traza?.solicitadoPor ??
     r.solicitante_nombre ??
     r.requester_name ??
     r.solicitante ??
     r.pagado_por ??
+    r.traza?.registradoPor ??
     r.created_by_name ??
     '',
   );

@@ -3250,14 +3250,6 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         ) : null}
       </View>
 
-      <FiltrosAnalistaSolicitanteBar
-        listaBase={cdEmpresaSel.length === 0 ? compras : compras.filter((c) => cdEmpresaSel.includes(c.company_id || '__sin_empresa__'))}
-        analistaSel={cdAnalistaSel}
-        onChangeAnalista={setCdAnalistaSel}
-        solicitanteSel={cdSolicitanteSel}
-        onChangeSolicitante={setCdSolicitanteSel}
-      />
-
       {(() => {
         const nq = norm(qDirectas);
         const etiquetaEquipoCd = (c: DirectPurchase): string | null => {
@@ -3271,13 +3263,9 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           }
           return null;
         };
-        const comprasPorEmpresa = filtrarPorAnalistaYSolicitante(
-          cdEmpresaSel.length === 0
-            ? compras
-            : compras.filter((c) => cdEmpresaSel.includes(c.company_id || '__sin_empresa__')),
-          cdAnalistaSel,
-          cdSolicitanteSel,
-        );
+        const comprasPorEmpresa = cdEmpresaSel.length === 0
+          ? compras
+          : compras.filter((c) => cdEmpresaSel.includes(c.company_id || '__sin_empresa__'));
         const comprasPorFecha = cdModoFecha === 'todas'
           ? comprasPorEmpresa
           : comprasPorEmpresa.filter((c) =>
@@ -3347,9 +3335,18 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         });
 
         const conteoFacturasCd = contarFacturasComprasDirectas(comprasPorEstado, (c) => buscarCuentaEspejoDirecta(c.id));
-        const comprasFiltradas = cdFiltroFactura === 'todas'
+        const comprasBasePreResp = cdFiltroFactura === 'todas'
           ? comprasPorEstado
           : comprasPorEstado.filter((c) => clasificarFacturaCompraDirecta(c, buscarCuentaEspejoDirecta(c.id)) === cdFiltroFactura);
+        const comprasBasePreRespEnriquecidas = comprasBasePreResp.map((c) => ({
+          ...c,
+          reqOrigen: buscarReqOrigenDe(c),
+        }));
+        const comprasFiltradas = filtrarPorAnalistaYSolicitante(
+          comprasBasePreRespEnriquecidas,
+          cdAnalistaSel,
+          cdSolicitanteSel,
+        );
 
         const chipsEstadoCd: { id: typeof cdFiltroEstado; label: string; count: number }[] = [
           { id: 'activas', label: '⚡ Activas', count: conteosEstadoCd.activas },
@@ -3418,6 +3415,13 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                 );
               })}
             </View>
+            <FiltrosAnalistaSolicitanteBar
+              listaBase={comprasBasePreRespEnriquecidas}
+              analistaSel={cdAnalistaSel}
+              onChangeAnalista={setCdAnalistaSel}
+              solicitanteSel={cdSolicitanteSel}
+              onChangeSolicitante={setCdSolicitanteSel}
+            />
           </View>
         );
 

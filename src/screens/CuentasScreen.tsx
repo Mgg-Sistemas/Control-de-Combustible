@@ -3933,7 +3933,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   };
 
   // ── Lista + totales con filtro por empresa (una o varias), fechas, factura y estados de Por Pagar ──
-  const { lista, listaConPagadas, porEmpresasLista, tot, empresaCounts, contraparteCountsCxc, ordenadas, universo, porEmpresasCounts, tarjetasFiltroCxp, facturaCounts, origenCxcCounts } = useMemo(() => {
+  const { lista, listaBaseFiltrosResp, listaConPagadas, porEmpresasLista, tot, empresaCounts, contraparteCountsCxc, ordenadas, universo, porEmpresasCounts, tarjetasFiltroCxp, facturaCounts, origenCxcCounts } = useMemo(() => {
     const porCuenta = new Map<string, CuentaAbono[]>();
     abonos.forEach((a) => {
       const arr = porCuenta.get(a.cuenta_id) ?? [];
@@ -4137,7 +4137,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       if (campoFechaCxp === 'solicitud') return cumpleFecha(dSol);
       return cumpleFecha(dAprob) || cumpleFecha(dEnvio) || cumpleFecha(dSol);
     };
-    const basePreEstado = filtrarPorAnalistaYSolicitante(porEmpresas, cxpAnalistaSel, cxpSolicitanteSel)
+    const basePreEstado = porEmpresas
       .filter((c) => tipo !== 'por_pagar' || monedaFiltroCxp === 'todas' || c.pagoResuelto?.monedaReal === monedaFiltroCxp)
       .filter(pasaFiltroFechaCxp)
       .filter((c) =>
@@ -4208,6 +4208,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           ? visTrasContraparte.filter((c) => Boolean(extraerDescuentoDeNota(c.nota)))
           : visTrasContraparte;
 
+    const visFinal = filtrarPorAnalistaYSolicitante(vis, cxpAnalistaSel, cxpSolicitanteSel);
+
     const visConPagadas = filtrarCuentasPorFactura(
       basePreEstado
         .filter((c) => c.situacion !== 'anulada')
@@ -4216,7 +4218,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     );
 
     // Los totales KPI reflejan el estado filtrado en Por Pagar (o la posición por empresa si está en "Todas").
-    const t = calcularTotalesKpiCxp(porEmpresas, vis, tipo, filtroEstadoCxp);
+    const t = calcularTotalesKpiCxp(porEmpresas, visFinal, tipo, filtroEstadoCxp);
 
     // 📄 Para el reporte: TODAS las de la pestaña (las marcadas salen de aquí,
     // aunque el filtro de ahora las esconda) y el «universo» = la lista sin
@@ -4224,8 +4226,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     const ord = calc.slice().sort(ordenUrgencia);
     const uni = ord.filter(pasaVerPagadas);
 
-    return { lista: vis, listaConPagadas: visConPagadas, porEmpresasLista: porEmpresas, tot: t, empresaCounts: arrEmpresas, contraparteCountsCxc, ordenadas: ord, universo: uni, porEmpresasCounts: countsCxp, tarjetasFiltroCxp: tarjetasCxp, facturaCounts, origenCxcCounts };
-  }, [todas, abonos, tipo, q, verPagadas, hoy, nombreDe, suppliers, tasaBcv, companies, requirements, orders, machinery, vehicles, servicios, indiceFacturasSrv, empresaSel, contraparteSelCxc, configAprobacion, filtroEstadoCxp, modoFechaCxp, campoFechaCxp, fechaDesdeCxp, fechaHastaCxp, monedaFiltroCxp, filtroFactura, filtroOrigenCxc, usarTasaEseDiaGlobal, usarTasaEseDiaCuentasIds, tasasPorFecha]);
+    return { lista: visFinal, listaBaseFiltrosResp: vis, listaConPagadas: visConPagadas, porEmpresasLista: porEmpresas, tot: t, empresaCounts: arrEmpresas, contraparteCountsCxc, ordenadas: ord, universo: uni, porEmpresasCounts: countsCxp, tarjetasFiltroCxp: tarjetasCxp, facturaCounts, origenCxcCounts };
+  }, [todas, abonos, tipo, q, verPagadas, hoy, nombreDe, suppliers, tasaBcv, companies, requirements, orders, machinery, vehicles, servicios, indiceFacturasSrv, empresaSel, contraparteSelCxc, configAprobacion, filtroEstadoCxp, modoFechaCxp, campoFechaCxp, fechaDesdeCxp, fechaHastaCxp, monedaFiltroCxp, filtroFactura, filtroOrigenCxc, usarTasaEseDiaGlobal, usarTasaEseDiaCuentasIds, tasasPorFecha, cxpAnalistaSel, cxpSolicitanteSel]);
 
   const itemsVistaCuentas = useMemo<OrdenVistaItem<(typeof lista)[number]>[]>(() => {
     return lista.map((c) => {
@@ -6088,7 +6090,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       {/* Selector de vista (Actual / Kanban / Lista) */}
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: spacing.sm }}>
         <FiltrosAnalistaSolicitanteBar
-        listaBase={porEmpresasLista}
+        listaBase={listaBaseFiltrosResp}
         analistaSel={cxpAnalistaSel}
         onChangeAnalista={setCxpAnalistaSel}
         solicitanteSel={cxpSolicitanteSel}
