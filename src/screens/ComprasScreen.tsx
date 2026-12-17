@@ -2499,7 +2499,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         supabase
           .from('inventory_movements')
           .select('id, item_id, kind, qty')
-          .ilike('reason', `%[SALIDA_CONTADO_ID:${savedCd.id}]%`),
+          .or(`direct_purchase_id.eq.${savedCd.id},reason.ilike.%[SALIDA_CONTADO_ID:${savedCd.id}]%`),
       ]);
       const idPorNombre = new Map<string, string>();
       for (const row of (invItems || []) as { id: string; name: string }[]) {
@@ -2542,6 +2542,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
             kind: d.kind,
             qty: d.qty,
             unit_cost: d.unit_cost,
+            direct_purchase_id: savedCd.id,
             reason,
             company_id: company || null,
             machinery_id: d.esReverso || d.kind === 'entrada' ? null : payload.machinery_id,
@@ -3698,7 +3699,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                               supabase
                                 .from('inventory_movements')
                                 .select('id, item_id, kind, qty')
-                                .ilike('reason', `%[SALIDA_CONTADO_ID:${c.id}]%`),
+                                .or(`direct_purchase_id.eq.${c.id},reason.ilike.%[SALIDA_CONTADO_ID:${c.id}]%`),
                             ]);
                             const idPorNombre = new Map<string, string>();
                             for (const row of (invItems || []) as { id: string; name: string }[]) {
@@ -3736,6 +3737,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                                   kind: d.kind,
                                   qty: d.qty,
                                   unit_cost: d.unit_cost,
+                                  direct_purchase_id: c.id,
                                   reason,
                                   company_id: c.company_id || null,
                                   machinery_id: d.esReverso || d.kind === 'entrada' ? null : (c.machinery_id ?? null),
@@ -3751,6 +3753,8 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                               }
                               if (resMov.error) {
                                 toast.error('Modo actualizado, pero falló el movimiento en inventario: ' + resMov.error.message);
+                              } else if (!resMov.data || resMov.data.length === 0) {
+                                toast.error('Modo actualizado, pero tu usuario no tiene permiso en Inventario para registrar el movimiento.');
                               }
                             }
                             invalidateTableCache('direct_purchases');

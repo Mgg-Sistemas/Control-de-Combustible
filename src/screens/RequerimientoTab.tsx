@@ -30,6 +30,7 @@ import { norm, onlyDecimal } from '../lib/text';
 import { leerNumero } from '../lib/numeros';
 import { limpiarBoilerplateNotaSolicitud } from '../lib/solicitudJustificacion';
 import { construirPayloadContadoDesdeRequerimiento, construirMotivoSalidaContado, inyectarContadoMetaEnNota, reconciliarMovimientosContado, ModoInventarioContado } from '../lib/comprasDirectas';
+import { PASOS_SIN_MIGRACION, quitarColumnas } from '../lib/salidaVehiculo';
 import { invalidateTableCache } from '../lib/tableCache';
 import { rawCaseField } from '../lib/fonts';
 import { InventoryRequirement, RequirementLine, InventoryLevel, Company, Supplier, RequirementStatus, Machinery, Vehicle, Employee, Cuenta, AuditLog } from '../types/database';
@@ -4690,9 +4691,17 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       const savedCd = filasCd[0] as { id: string; code?: string | null; created_at?: string | null };
 
       // Registrar movimientos en inventory_movements según el modo elegido
+      // Incluye en prevMovs las entradas que el trigger de BD ya creó con direct_purchase_id
+      // para evitar duplicar entradas y asegurar que Consumo Directo cierre en saldo neto 0.
       try {
         const itemsReq = Array.isArray(r.items) ? r.items : [];
-        const { data: invItems } = await supabase.from('inventory_items').select('id, name');
+        const [{ data: invItems }, { data: prevMovs }] = await Promise.all([
+          supabase.from('inventory_items').select('id, name'),
+          supabase
+            .from('inventory_movements')
+            .select('id, item_id, kind, qty')
+            .or(`direct_purchase_id.eq.${savedCd.id},reason.ilike.%[SALIDA_CONTADO_ID:${savedCd.id}]%`),
+        ]);
         const idPorNombre = new Map<string, string>();
         for (const row of (invItems || []) as { id: string; name: string }[]) {
           if (row?.id && row?.name) idPorNombre.set(norm(row.name), row.id);
@@ -4704,9 +4713,13 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
             unit_cost: Number(it.price) || null,
           }))
           .filter((x) => Boolean(x.item_id) && x.qty > 0);
-        const deltas = reconciliarMovimientosContado(deseados, modoInvContado, []);
+        const deltas = reconciliarMovimientosContado(
+          deseados,
+          modoInvContado,
+          (prevMovs || []) as { item_id: string; kind: string; qty: number }[],
+        );
         if (deltas.length > 0) {
-          const filasMov = deltas.map((d) => {
+          let filasMov: Record<string, unknown>[] = deltas.map((d) => {
             const baseReason = construirMotivoSalidaContado({
               cdId: savedCd.id,
               code: savedCd.code,
@@ -4723,6 +4736,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
               kind: d.kind,
               qty: d.qty,
               unit_cost: d.unit_cost,
+              direct_purchase_id: savedCd.id,
               reason,
               company_id: r.company_id || null,
               machinery_id: d.kind === 'entrada' ? null : (r.machinery_id ?? null),
@@ -4730,12 +4744,22 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
               created_by: uid ?? null,
             };
           });
-          await supabase.from('inventory_movements').insert(filasMov).select('id');
+          let resMov = await supabase.from('inventory_movements').insert(filasMov).select('id');
+          for (const paso of PASOS_SIN_MIGRACION) {
+            if (!resMov.error || !paso.detecta.test(resMov.error.message)) break;
+            filasMov = quitarColumnas(filasMov, paso.columnas);
+            resMov = await supabase.from('inventory_movements').insert(filasMov).select('id');
+          }
+          if (resMov.error) {
+            toast.error(`Compra ${savedCd.code || ''} creada, pero falló la salida automática en Inventario: ${resMov.error.message}`);
+          } else if (!resMov.data || resMov.data.length === 0) {
+            toast.error(`Compra ${savedCd.code || ''} creada, pero tu usuario no tiene permiso en Inventario para registrar la salida automática.`);
+          }
           invalidateTableCache('inventory_levels');
           invalidateTableCache('inventory_movements');
         }
-      } catch {
-        // No bloquear la conversión si falla la traza secundaria
+      } catch (invErr: any) {
+        toast.error(`Compra creada, pero no se pudo conciliar el inventario: ${invErr?.message || invErr}`);
       }
 
       // ⚡ Archivar el requerimiento con estado propio (NUNCA 'rechazado').

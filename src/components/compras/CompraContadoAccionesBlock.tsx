@@ -1088,7 +1088,7 @@ export function CompraContadoAccionesBlock({
           supabase
             .from('inventory_movements')
             .select('id, item_id, kind, qty')
-            .ilike('reason', `%[SALIDA_CONTADO_ID:${c.id}]%`),
+            .or(`direct_purchase_id.eq.${c.id},reason.ilike.%[SALIDA_CONTADO_ID:${c.id}]%`),
         ]);
         const idPorNombre = new Map<string, string>();
         for (const row of (invItems || []) as { id: string; name: string }[]) {
@@ -1125,6 +1125,7 @@ export function CompraContadoAccionesBlock({
               kind: d.kind,
               qty: d.qty,
               unit_cost: d.unit_cost,
+              direct_purchase_id: c.id,
               reason,
               company_id: c.company_id || null,
               machinery_id: d.esReverso || d.kind === 'entrada' ? null : (c.machinery_id ?? null),
@@ -1137,6 +1138,11 @@ export function CompraContadoAccionesBlock({
             if (!resMov.error || !paso.detecta.test(resMov.error.message)) break;
             filasMov = quitarCols(filasMov, paso.columnas);
             resMov = await supabase.from('inventory_movements').insert(filasMov).select('id');
+          }
+          if (resMov.error) {
+            toast.error('Ítems actualizados, pero falló el movimiento en inventario: ' + resMov.error.message);
+          } else if (!resMov.data || resMov.data.length === 0) {
+            toast.error('Ítems actualizados, pero tu usuario no tiene permiso en Inventario para registrar el movimiento.');
           }
         }
       }
@@ -2018,11 +2024,11 @@ export function CompraContadoAccionesBlock({
       const montoOrig = Number(c.total) || Number(ctaProp?.monto) || 0;
       const itemsOrig = Array.isArray(c.items) ? c.items : [];
 
-      // 1. Si tenía movimientos de salida inmediata, revertirlos aditivamente antes de vaciar la entrada
+      // 1. Si tenía movimientos de entrada/salida, revertirlos aditivamente antes de vaciar la compra
       const { data: prevMovs } = await supabase
         .from('inventory_movements')
         .select('id, item_id, kind, qty')
-        .ilike('reason', `%[SALIDA_CONTADO_ID:${c.id}]%`);
+        .or(`direct_purchase_id.eq.${c.id},reason.ilike.%[SALIDA_CONTADO_ID:${c.id}]%`);
       const deltasRev = reconciliarMovimientosContado(
         [],
         'inventario',
@@ -2035,6 +2041,7 @@ export function CompraContadoAccionesBlock({
           kind: d.kind,
           qty: d.qty,
           unit_cost: null,
+          direct_purchase_id: c.id,
           reason: construirMotivoSalidaContado({
             cdId: c.id,
             code: c.code,
