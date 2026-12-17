@@ -6,7 +6,14 @@ import { ConfigBanner } from '../components/ConfigBanner';
 import { DateField } from '../components/DateField';
 import { RecordForm, Field } from '../components/RecordForm';
 import { useTable } from '../hooks/useTable';
-import { supabase } from '../lib/supabase';
+import { supabase, selectAllRows } from '../lib/supabase';
+import {
+  construirIndiceAsistenciaEfectiva,
+  diasTrabajadosEmpleado,
+  etiquetaFiltroAsistenciaEfectiva,
+  filtrarEmpleadosAsistenciaEfectiva,
+  type IndiceAsistenciaEfectiva,
+} from '../lib/empleadosAsistenciaFiltro';
 import { norm, cmpText, onlyDecimal } from '../lib/text';
 import { coincideEmpleado } from '../lib/empleadosBuscar';
 import { validarCuentaBancaria20Digitos } from '../lib/empleadoFormularioValidacion';
@@ -336,6 +343,54 @@ export default function EmpleadosScreen({ navigation, route }: any) {
   const [empresaSel, setEmpresaSel] = useState<Set<string>>(new Set()); // vacío = todas
   const [empresasOpen, setEmpresasOpen] = useState(false);
   const [empresaQ, setEmpresaQ] = useState(''); // buscador dentro de la lista de empresas
+  // ✅ Filtro de asistencia efectiva (17-dic-2026 — RRHH Agatha):
+  // muestra y exporta únicamente empleados que registraron asistencia o jornada en el período.
+  const hoyAsistIso = useMemo(() => {
+    const ve = new Date(Date.now() - 4 * 60 * 60 * 1000);
+    return `${ve.getUTCFullYear()}-${String(ve.getUTCMonth() + 1).padStart(2, '0')}-${String(ve.getUTCDate()).padStart(2, '0')}`;
+  }, []);
+  const [soloAsistenciaEfectiva, setSoloAsistenciaEfectiva] = useState(false);
+  const [asistDesde, setAsistDesde] = useState(() => {
+    const ve = new Date(Date.now() - 4 * 60 * 60 * 1000);
+    return `${ve.getUTCFullYear()}-${String(ve.getUTCMonth() + 1).padStart(2, '0')}-01`;
+  });
+  const [asistHasta, setAsistHasta] = useState(() => {
+    const ve = new Date(Date.now() - 4 * 60 * 60 * 1000);
+    return `${ve.getUTCFullYear()}-${String(ve.getUTCMonth() + 1).padStart(2, '0')}-${String(ve.getUTCDate()).padStart(2, '0')}`;
+  });
+  const [cargandoAsist, setCargandoAsist] = useState(false);
+  const [indiceAsist, setIndiceAsist] = useState<IndiceAsistenciaEfectiva | null>(null);
+
+  useEffect(() => {
+    if (!soloAsistenciaEfectiva) {
+      setCargandoAsist(false);
+      return;
+    }
+    let d1 = (asistDesde || '').slice(0, 10);
+    let d2 = (asistHasta || '').slice(0, 10);
+    if (!d1 && !d2) { d1 = `${hoyAsistIso.slice(0, 7)}-01`; d2 = hoyAsistIso; }
+    if (!d1) d1 = d2;
+    if (!d2) d2 = d1;
+    if (d1 > d2) { const tmp = d1; d1 = d2; d2 = tmp; }
+
+    let cancelado = false;
+    setCargandoAsist(true);
+    Promise.all([
+      selectAllRows('attendance', 'employee_id, work_date', (q) => q.gte('work_date', d1).lte('work_date', d2)).catch(() => []),
+      selectAllRows('operator_assignments', 'cedula, work_date', (q) => q.gte('work_date', d1).lte('work_date', d2)).catch(() => []),
+    ])
+      .then(([attRows, asgRows]) => {
+        if (cancelado) return;
+        setIndiceAsist(construirIndiceAsistenciaEfectiva({
+          attendanceRows: attRows as any[],
+          assignmentRows: asgRows as any[],
+        }));
+      })
+      .finally(() => {
+        if (!cancelado) setCargandoAsist(false);
+      });
+    return () => { cancelado = true; };
+  }, [soloAsistenciaEfectiva, asistDesde, asistHasta, hoyAsistIso]);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Employee | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -486,11 +541,14 @@ export default function EmpleadosScreen({ navigation, route }: any) {
     setEdadHijoMaxTxt('');
   };
 
-  // Base final para el listado y el reporte por cargo: ya con empresa, departamento y carga familiar/hijos aplicados.
-  const baseFiltered = useMemo(
-    () => deptoFiltered.filter((e) => cumpleFiltroCargaFamiliarEHijos(cargaFamiliarDe(e), criterioFamilia)),
-    [deptoFiltered, criterioFamilia, mapaCargaFamiliar]
-  );
+  // Base final para el listado y el reporte por cargo: ya con empresa, departamento, carga familiar/hijos y asistencia efectiva aplicados.
+  const baseFiltered = useMemo(() => {
+    const fam = deptoFiltered.filter((e) => cumpleFiltroCargaFamiliarEHijos(cargaFamiliarDe(e), criterioFamilia));
+    if (soloAsistenciaEfectiva && indiceAsist) {
+      return filtrarEmpleadosAsistenciaEfectiva(fam, indiceAsist);
+    }
+    return fam;
+  }, [deptoFiltered, criterioFamilia, mapaCargaFamiliar, soloAsistenciaEfectiva, indiceAsist]);
 
   // Totales salariales por departamento (monto mensual) para mostrar en los chips y selector
   const deptoSalariosStats = useMemo(() => {
@@ -982,6 +1040,7 @@ export default function EmpleadosScreen({ navigation, route }: any) {
     const fechaIngresoTxt = (hireDesde || hireHasta)
       ? `${hireDesde ? `Desde ${fmtFechaCortaDMY(hireDesde)}` : ''}${hireDesde && hireHasta ? ' · ' : ''}${hireHasta ? `Hasta ${fmtFechaCortaDMY(hireHasta)}` : ''}`
       : null;
+    const asistenciaEfectivaTxt = etiquetaFiltroAsistenciaEfectiva(soloAsistenciaEfectiva, asistDesde, asistHasta);
     const cargaFamiliarTxt = etiquetaFiltroCargaFamiliar(criterioFamilia) || null;
     const opcionesEfectivas: OpcionesReporteEmpleados =
       tieneFiltroFamilia || agrupar === 'hijos' || agrupar === 'carga'
@@ -1008,6 +1067,7 @@ export default function EmpleadosScreen({ navigation, route }: any) {
       departamentoTxt,
       cargoTxt,
       fechaIngresoTxt,
+      asistenciaEfectivaTxt,
       cargaFamiliarTxt,
       busquedaTxt: query.trim() || null,
       opciones: opcionesEfectivas,
@@ -1016,7 +1076,7 @@ export default function EmpleadosScreen({ navigation, route }: any) {
 
     const html = pdfDocument({
       title: 'Reporte de empleados',
-      subtitle: `${list.length} empleado(s)${deptoSel.size ? ` · Dpto: ${departamentoTxt}` : ''}${cargoSel.size ? ` · ${cargoSel.size} cargo(s) seleccionado(s)` : ` · ${totalCargos} cargo(s)`}${cargaFamiliarTxt ? ` · ${cargaFamiliarTxt}` : ''}`,
+      subtitle: `${list.length} empleado(s)${asistenciaEfectivaTxt ? ` · ${asistenciaEfectivaTxt}` : ''}${deptoSel.size ? ` · Dpto: ${departamentoTxt}` : ''}${cargoSel.size ? ` · ${cargoSel.size} cargo(s) seleccionado(s)` : ` · ${totalCargos} cargo(s)`}${cargaFamiliarTxt ? ` · ${cargaFamiliarTxt}` : ''}`,
       body,
       extraCss,
       logos: logosReporte,
@@ -1837,6 +1897,68 @@ export default function EmpleadosScreen({ navigation, route }: any) {
         </View>
       </Card>
 
+      {/* ✅ Filtro de Asistencia Efectiva (solo personal que trabajó en el período) */}
+      <Card style={{ marginBottom: spacing.sm }}>
+        <TouchableOpacity
+          onPress={() => setSoloAsistenciaEfectiva((v) => !v)}
+          style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.xs }}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 200 }}>
+            <Text style={{ fontSize: 16 }}>{soloAsistenciaEfectiva ? '☑️' : '⬜'}</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: soloAsistenciaEfectiva ? colors.brandText : colors.text, fontWeight: '800', fontSize: 13 }}>
+                Solo empleados con asistencia efectiva (trabajaron en el período)
+              </Text>
+              <Text style={{ color: colors.muted, fontSize: 11 }}>
+                {soloAsistenciaEfectiva
+                  ? (cargandoAsist ? '⏳ Consultando asistencias y jornadas del período…' : `Excluye activos sin asistencias ni jornadas en el rango · ${shown.length} empleado(s)`)
+                  : 'Actívalo para depurar el listado y el 📊 Reporte PDF dejando solo a quienes trabajaron.'}
+              </Text>
+            </View>
+          </View>
+        </TouchableOpacity>
+
+        {soloAsistenciaEfectiva ? (
+          <View style={{ marginTop: spacing.xs, paddingTop: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border, gap: spacing.xs }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              <TouchableOpacity
+                onPress={() => { setAsistDesde(hoyAsistIso); setAsistHasta(hoyAsistIso); }}
+                style={{ paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: asistDesde === hoyAsistIso && asistHasta === hoyAsistIso ? colors.brand : colors.border, backgroundColor: colors.surface }}
+              >
+                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 11 }}>Hoy</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => {
+                  const dt = new Date(hoyAsistIso + 'T12:00:00Z');
+                  dt.setUTCDate(dt.getUTCDate() - 6);
+                  setAsistDesde(dt.toISOString().slice(0, 10));
+                  setAsistHasta(hoyAsistIso);
+                }}
+                style={{ paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}
+              >
+                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 11 }}>Últimos 7 días</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => { setAsistDesde(`${hoyAsistIso.slice(0, 7)}-01`); setAsistHasta(hoyAsistIso); }}
+                style={{ paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.pill, borderWidth: 1, borderColor: asistDesde === `${hoyAsistIso.slice(0, 7)}-01` && asistHasta === hoyAsistIso ? colors.brand : colors.border, backgroundColor: colors.surface }}
+              >
+                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 11 }}>Este mes</Text>
+              </TouchableOpacity>
+            </View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+              <View style={{ flex: 1, minWidth: 150 }}>
+                <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800', marginBottom: 2 }}>PERÍODO DESDE</Text>
+                <DateField value={asistDesde} onChange={setAsistDesde} maxISO={hoyAsistIso} />
+              </View>
+              <View style={{ flex: 1, minWidth: 150 }}>
+                <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800', marginBottom: 2 }}>PERÍODO HASTA</Text>
+                <DateField value={asistHasta} onChange={setAsistHasta} maxISO={hoyAsistIso} />
+              </View>
+            </View>
+          </View>
+        ) : null}
+      </Card>
+
       {/* Filtro por CARGO (tipo) + reporte por cargo modificable */}
       <Card>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.xs, flexWrap: 'wrap' }}>
@@ -2529,6 +2651,11 @@ export default function EmpleadosScreen({ navigation, route }: any) {
                         <Text style={{ color: colors.muted, fontSize: 11, marginTop: 1 }} numberOfLines={1}>
                           🏢 {nominaName((e as any).payroll_company_id)}{grupoDe(e) ? ` · 📌 ${grupoLabelDe(grupoDe(e))}` : ''}
                         </Text>
+                        {soloAsistenciaEfectiva && indiceAsist ? (
+                          <Text style={{ color: colors.success, fontSize: 11, fontWeight: '800', marginTop: 2 }}>
+                            ✅ {diasTrabajadosEmpleado(e, indiceAsist)} día(s) trabajado(s) en el período
+                          </Text>
+                        ) : null}
                         {(() => {
                           const estBco = estadoCartaBancoTercero(e, mapaCartasTercero);
                           if (!estBco.esTercero) return null;

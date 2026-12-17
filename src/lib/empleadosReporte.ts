@@ -168,6 +168,7 @@ export type EntradaReporteEmpleados = {
   departamentoTxt?: string | null;
   cargoTxt: string;
   fechaIngresoTxt?: string | null;
+  asistenciaEfectivaTxt?: string | null;
   cargaFamiliarTxt?: string | null;
   busquedaTxt?: string | null;
   opciones?: Partial<OpcionesReporteEmpleados>;
@@ -796,6 +797,9 @@ export function cuerpoReporteEmpleados(input: EntradaReporteEmpleados): {
     }
     if (input.fechaIngresoTxt && input.fechaIngresoTxt.trim()) {
       partesMeta.push(`<b>Fecha de ingreso:</b> ${esc(input.fechaIngresoTxt.trim())}`);
+    }
+    if (input.asistenciaEfectivaTxt && input.asistenciaEfectivaTxt.trim()) {
+      partesMeta.push(`<b>Asistencia efectiva:</b> ${esc(input.asistenciaEfectivaTxt.trim())}`);
     }
     if (input.cargaFamiliarTxt && input.cargaFamiliarTxt.trim()) {
       partesMeta.push(`<b>Carga familiar / hijos:</b> ${esc(input.cargaFamiliarTxt.trim())}`);
