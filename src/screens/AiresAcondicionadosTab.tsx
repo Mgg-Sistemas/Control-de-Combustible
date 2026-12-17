@@ -31,6 +31,13 @@ import {
   extraerAprobacionCxp,
 } from '../lib/cuentasPago';
 import { inyectarEmpresaEnNota } from '../lib/cuentasEmpresa';
+import { IslrRetencionField } from '../components/IslrRetencionField';
+import {
+  CONCEPTO_ISLR_SERVICIO_DEFAULT,
+  ISLR_PCT_SERVICIO_DEFAULT,
+  aplicarIslrEnNota,
+  leerIslrDeNota,
+} from '../lib/islrRetencion';
 import {
   FormatoAdjunto,
   empaquetarFormatosEnObservaciones as inyectarFormatosEnNota,
@@ -633,6 +640,9 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
   const [maintMoneda, setMaintMoneda] = useState<'USD' | 'VES'>('USD');
   const [modoPrecio, setModoPrecio] = useState<'unitario' | 'total'>('unitario');
   const [maintIvaModo, setMaintIvaModo] = useState<AcModoIva>('incluye_iva');
+  const [maintIslrActivo, setMaintIslrActivo] = useState(false);
+  const [maintIslrCodigo, setMaintIslrCodigo] = useState(CONCEPTO_ISLR_SERVICIO_DEFAULT);
+  const [maintIslrPct, setMaintIslrPct] = useState(String(ISLR_PCT_SERVICIO_DEFAULT));
   const [precioTexto, setPrecioTexto] = useState('');
   const [usaInv, setUsaInv] = useState(false);
   const [invItemId, setInvItemId] = useState<string | null>(null);
@@ -810,6 +820,8 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
     let notaCxp = inyectarEmpresaEnNota(baseNota, srv.company_id, companyName(srv.company_id)) || baseNota;
     notaCxp = inyectarCondicionesPagoEnNota(notaCxp, condSrv || null) || notaCxp;
     notaCxp = inyectarIvaEnCuentaNota(notaCxp, ivaSrv) || notaCxp;
+    const islrSrv = leerIslrDeNota(srv.note);
+    notaCxp = aplicarIslrEnNota(notaCxp, islrSrv && islrSrv.activo ? { activo: true, codigo: islrSrv.codigo, pct: islrSrv.pct } : null) || notaCxp;
     notaCxp = inyectarFormatosEnNota(notaCxp, presupuestosSrv) || notaCxp;
 
     const facturaPrincipalUrl = presupuestosSrv[0]?.url || srv.factura_url || cuentaExistente?.factura_url || null;
@@ -978,6 +990,9 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
     setMaintMoneda('USD');
     setModoPrecio('unitario');
     setMaintIvaModo('incluye_iva');
+    setMaintIslrActivo(false);
+    setMaintIslrCodigo(CONCEPTO_ISLR_SERVICIO_DEFAULT);
+    setMaintIslrPct(String(ISLR_PCT_SERVICIO_DEFAULT));
     setPrecioTexto('');
     setUsaInv(false);
     setInvItemId(null);
@@ -1064,6 +1079,10 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
     setMaintMoneda('USD');
     setModoPrecio(modoPrecioGuardado);
     setMaintIvaModo(ivaModoGuardado);
+    const islrPrev = leerIslrDeNota(srv?.note) || leerIslrDeNota(cuentaVinc?.nota);
+    setMaintIslrActivo(Boolean(islrPrev?.activo));
+    setMaintIslrCodigo(islrPrev?.codigo || CONCEPTO_ISLR_SERVICIO_DEFAULT);
+    setMaintIslrPct(String(islrPrev?.pct || ISLR_PCT_SERVICIO_DEFAULT));
     setPrecioTexto(montoMostrar > 0 ? String(montoMostrar) : '');
     setUsaInv(Boolean(primerIt?.usa_inventario));
     setInvItemId(primerIt?.item_id || null);
@@ -1315,6 +1334,16 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
       maintCondicionesPago.trim().toUpperCase() || null,
     );
     notaFinalSrv = inyectarIvaEnCuentaNota(notaFinalSrv, alicuotaIvaMaint);
+    notaFinalSrv = aplicarIslrEnNota(
+      notaFinalSrv,
+      maintIslrActivo
+        ? {
+            activo: true,
+            codigo: maintIslrCodigo || CONCEPTO_ISLR_SERVICIO_DEFAULT,
+            pct: leerNumero(maintIslrPct) || ISLR_PCT_SERVICIO_DEFAULT,
+          }
+        : null,
+    );
     notaFinalSrv = inyectarFormatosEnNota(notaFinalSrv, maintPresupuestos);
 
     const primeraFactura = maintPresupuestos[0] || null;
@@ -2654,6 +2683,24 @@ export function AiresAcondicionadosTab({ canWrite }: { canWrite: boolean }) {
                   {chip('➕ Más IVA (+16%)', maintIvaModo === 'mas_iva', () => setMaintIvaModo('mas_iva'))}
                   {chip('⚪ Exento / Sin IVA (0%)', maintIvaModo === 'exento', () => setMaintIvaModo('exento'))}
                 </View>
+
+                <IslrRetencionField
+                  activo={maintIslrActivo}
+                  codigo={maintIslrCodigo}
+                  pct={maintIslrPct}
+                  onChange={(next) => {
+                    setMaintIslrActivo(next.activo);
+                    setMaintIslrCodigo(next.codigo);
+                    setMaintIslrPct(next.pct);
+                  }}
+                  empresaNombre={companies.find((c) => c.id === maintCompany)?.name}
+                  alertaServicios
+                  totalFacturaUsd={totalMaintCalc}
+                  baseImponibleUsd={subtotalMaintUsd}
+                  alicuotaIva={alicuotaIvaMaint}
+                  tasaBs={tasaBcvActiva}
+                  totalFacturaBs={equivalenteMaintVes}
+                />
 
                 <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700', marginTop: 2 }}>
                   Monto ({maintMoneda === 'VES' ? 'Bs' : '$ USD'}) — {modoPrecio === 'unitario' ? 'por cada aire' : 'total global'}:

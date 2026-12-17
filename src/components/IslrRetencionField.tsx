@@ -143,7 +143,7 @@ export function IslrRetencionField({
           }}
         >
           <Text style={{ color: activo ? '#FFFFFF' : colors.text, fontWeight: '800', fontSize: 12 }}>
-            {activo ? `☑️ Es servicio (Retener ISLR ${pctNum || 2}%)` : '☐ Es servicio (Retener ISLR 2%)'}
+            {activo ? `☑️ Retener ISLR (${pctNum || 2}%)` : '☐ Retener ISLR (1%, 2%, etc.)'}
           </Text>
         </TouchableOpacity>
       </View>
@@ -235,6 +235,42 @@ export function IslrRetencionField({
                 }}
               />
             </View>
+          </View>
+
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+            <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '700' }}>Tasas rápidas:</Text>
+            {[
+              { val: '1', label: '1% (Firma personal)' },
+              { val: '2', label: '2% (Estándar)' },
+              { val: '3', label: '3%' },
+              { val: '5', label: '5%' },
+            ].map((t) => {
+              const sel = pctNum === Number(t.val);
+              return (
+                <TouchableOpacity
+                  key={t.val}
+                  onPress={() =>
+                    onChange({
+                      activo: true,
+                      codigo: conceptoActual.codigo,
+                      pct: t.val,
+                    })
+                  }
+                  style={{
+                    paddingHorizontal: 9,
+                    paddingVertical: 4,
+                    borderRadius: radius.pill,
+                    borderWidth: 1,
+                    borderColor: sel ? '#D97706' : colors.border,
+                    backgroundColor: sel ? '#D97706' : colors.surface,
+                  }}
+                >
+                  <Text style={{ color: sel ? '#FFFFFF' : colors.text, fontSize: 11, fontWeight: '800' }}>
+                    {t.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
           </View>
 
           {desglose ? (
