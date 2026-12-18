@@ -125,8 +125,33 @@ const htmlSinTon = cuerpoComparativo({
   desde: '2026-12-15',
   hasta: '2026-12-15',
   filas,
+  incluirToneladas: false,
+  toneladasPorFila: resAmbos.toneladasPorFila,
+  toneladasPorEmpresa: resAmbos.toneladasPorEmpresa,
+  totalToneladas: resAmbos.totalToneladas,
 }, OPCIONES_COMPARATIVO_COMPLETO);
-assert(!htmlSinTon.includes('total toneladas'), 'HTML sin toneladas no debe renderizar tarjetas de toneladas');
+assert(!htmlSinTon.includes('total toneladas'), 'Con incluirToneladas=false no debe renderizar tarjetas de toneladas');
+assert(!htmlSinTon.includes('<th class="r">Toneladas</th>'), 'Con incluirToneladas=false no debe renderizar columna Toneladas');
+
+// Viaje real sin round_date (solo registered_at en jornada Caracas 7am-7am) y match por placa_snap
+const maquinasConPlaca = new Map([
+  ['m1', { empresa: 'GOLDEN TOUCH 1127 CA', placa: 'A12BC' }],
+]);
+const viajesReal = [
+  { machinery_id: null, placa_snap: 'A12BC', peso_neto_kg: 15000, material_nombre: 'Escombros', registered_at: '2026-12-15T14:00:00Z' },
+];
+const resReal = resumenToneladasHorometro(viajesReal, maquinasConPlaca, { desde: '2026-12-15', hasta: '2026-12-15', tipoMaterial: 'ambos' });
+assert(resReal.totalToneladas === 15, `Debe resolver por registered_at y placa_snap (15t), obtenido ${resReal.totalToneladas}`);
+
+const htmlVacio = cuerpoComparativo({
+  desde: '2026-12-15',
+  hasta: '2026-12-15',
+  filas,
+  incluirToneladas: true,
+  totalToneladas: 0,
+  toneladasPorEmpresa: [],
+}, OPCIONES_COMPARATIVO_COMPLETO);
+assert(htmlVacio.includes('Sin viajes pesados registrados'), 'Con incluirToneladas=true y 0t debe mostrar aviso claro');
 
 console.log(`test-horometro-toneladas: ${ok} ok · ${fail} fallos`);
 if (fail > 0) process.exit(1);

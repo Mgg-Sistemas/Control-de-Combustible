@@ -993,6 +993,8 @@ export type ViajeToneladaHorometro = {
   tipo_viaje_nombre?: string | null;
   round_date?: string | null;
   registered_at?: string | null;
+  placa_snap?: string | null;
+  empresa_snap?: string | null;
 };
 
 export function pasaFiltroMaterialHorometro(
@@ -1019,7 +1021,7 @@ const fechaJornadaViaje = (v: Pick<ViajeToneladaHorometro, 'round_date' | 'regis
 
 export function resumenToneladasHorometro(
   viajes: ViajeToneladaHorometro[],
-  maquinasPorId: Map<string, { empresa?: string | null }>,
+  maquinasPorId: Map<string, { empresa?: string | null; placa?: string | null }>,
   op: { desde: string; hasta: string; cos?: string[]; tipoMaterial?: TipoMaterialHorometro },
 ): {
   toneladasPorFila: Map<string, number>;
@@ -1032,19 +1034,27 @@ export function resumenToneladasHorometro(
   const tipo = op.tipoMaterial ?? 'ambos';
   const filtroCos = op.cos && op.cos.length > 0 ? new Set(op.cos) : null;
 
+  const idPorPlaca = new Map<string, string>();
+  for (const [id, m] of maquinasPorId.entries()) {
+    const p = limpio(m?.placa).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (p) idPorPlaca.set(p, id);
+  }
+
   for (const v of viajes) {
-    if (!v.machinery_id) continue;
+    const placaNorm = limpio(v.placa_snap).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const machId = v.machinery_id || (placaNorm ? idPorPlaca.get(placaNorm) || null : null);
+    if (!machId) continue;
     const kg = Number(v.peso_neto_kg);
     if (!Number.isFinite(kg) || kg <= 0) continue;
     const fecha = fechaJornadaViaje(v);
     if (!fecha || fecha < op.desde || fecha > op.hasta) continue;
     if (!pasaFiltroMaterialHorometro(v, tipo)) continue;
 
-    const emp = limpio(maquinasPorId.get(v.machinery_id)?.empresa) || 'Sin empresa';
+    const emp = limpio(maquinasPorId.get(machId)?.empresa) || limpio(v.empresa_snap) || 'Sin empresa';
     if (filtroCos && !filtroCos.has(emp)) continue;
 
     const ton = kg / 1000;
-    const key = `${v.machinery_id}|${fecha}`;
+    const key = `${machId}|${fecha}`;
     toneladasPorFila.set(key, (toneladasPorFila.get(key) ?? 0) + ton);
     porEmpresa.set(emp, (porEmpresa.get(emp) ?? 0) + ton);
     totalToneladas += ton;
@@ -1071,6 +1081,7 @@ export function cuerpoComparativo(
     hasta: string;
     filas: FilaComparativa[];
     extrasPorFila?: Map<string, ExtraFilaComparativo>;
+    incluirToneladas?: boolean;
     toneladasPorFila?: Map<string, number>;
     toneladasPorEmpresa?: { empresa: string; toneladas: number }[];
     totalToneladas?: number;
@@ -1078,6 +1089,7 @@ export function cuerpoComparativo(
   o: OpcionesComparativo = OPCIONES_COMPARATIVO_COMPLETO,
 ): string {
   const filas = d.filas ?? [];
+  const showTon = d.incluirToneladas === true || (d.incluirToneladas == null && (d.totalToneladas != null || (d.toneladasPorEmpresa && d.toneladasPorEmpresa.length > 0)));
   const r = resumenComparativo(filas);
   const caja = (t: string, v: string | number) => `<div><b>${esc(v)}</b>${esc(t)}</div>`;
   let html = `<div class="hc">`;
@@ -1132,13 +1144,17 @@ export function cuerpoComparativo(
     if (cajasHtml.length > 0) {
       html += `<div class="hc-res">${cajasHtml.join('')}</div>`;
     }
-    if (d.totalToneladas != null || (d.toneladasPorEmpresa && d.toneladasPorEmpresa.length > 0)) {
-      const cajasTon: string[] = [];
-      cajasTon.push(caja('total toneladas', `${fmtT(d.totalToneladas ?? 0)} t`));
-      for (const e of d.toneladasPorEmpresa ?? []) {
-        cajasTon.push(caja(`${esc(e.empresa)} (t)`, `${fmtT(e.toneladas)} t`));
+    if (showTon) {
+      if ((d.totalToneladas ?? 0) > 0 || (d.toneladasPorEmpresa && d.toneladasPorEmpresa.length > 0)) {
+        const cajasTon: string[] = [];
+        cajasTon.push(caja('total toneladas', `${fmtT(d.totalToneladas ?? 0)} t`));
+        for (const e of d.toneladasPorEmpresa ?? []) {
+          cajasTon.push(caja(`${esc(e.empresa)} (t)`, `${fmtT(e.toneladas)} t`));
+        }
+        html += `<div class="hc-res">${cajasTon.join('')}</div>`;
+      } else {
+        html += `<p class="nota">Sin viajes pesados registrados en este rango para el filtro de material seleccionado.</p>`;
       }
-      html += `<div class="hc-res">${cajasTon.join('')}</div>`;
     }
   }
 
@@ -1185,7 +1201,7 @@ export function cuerpoComparativo(
     if (showFin) ths.push('<th class="r">Fin</th>');
     if (showHoroH) ths.push('<th class="r">Horómetro h</th>');
     if (showDif) ths.push('<th class="r">Diferencia</th>');
-    ths.push('<th class="r">Toneladas</th>');
+    if (showTon) ths.push('<th class="r">Toneladas</th>');
     if (showEst) ths.push('<th>Estado</th>');
     if (showInsp) ths.push('<th>Inspector</th>');
     if (showObsCol) ths.push('<th>Observación</th>');
@@ -1193,10 +1209,12 @@ export function cuerpoComparativo(
     for (const fecha of fechas) {
       const del = [...(porDia.get(fecha) ?? [])].sort((a, b) => cmp(a.code, b.code));
       let tonDia = 0;
-      for (const f of del) {
-        tonDia += d.toneladasPorFila?.get(`${f.machineryId}|${f.fecha}`) ?? 0;
+      if (showTon) {
+        for (const f of del) {
+          tonDia += d.toneladasPorFila?.get(`${f.machineryId}|${f.fecha}`) ?? 0;
+        }
       }
-      html += `<h3 class="sect">${dmy(fecha)} <span>${del.length} máquina(s)${tonDia > 0 ? ` · ${fmtT(tonDia)} t` : ''}</span></h3>`;
+      html += `<h3 class="sect">${dmy(fecha)} <span>${del.length} máquina(s)${showTon && tonDia > 0 ? ` · ${fmtT(tonDia)} t` : ''}</span></h3>`;
       if (ths.length === 0) {
         html += `<p class="nota">Todas las columnas de la tabla están ocultas.</p>`;
         continue;
@@ -1236,8 +1254,10 @@ export function cuerpoComparativo(
           const dif = f.diferencia == null ? '—' : (f.diferencia > 0 ? '+' : '') + fmtH(f.diferencia);
           tds.push(`<td class="r">${dif}</td>`);
         }
-        const tonFila = d.toneladasPorFila?.get(`${f.machineryId}|${f.fecha}`);
-        tds.push(`<td class="r">${tonFila != null && tonFila > 0 ? `${fmtT(tonFila)} t` : '—'}</td>`);
+        if (showTon) {
+          const tonFila = d.toneladasPorFila?.get(`${f.machineryId}|${f.fecha}`);
+          tds.push(`<td class="r">${tonFila != null && tonFila > 0 ? `${fmtT(tonFila)} t` : '—'}</td>`);
+        }
         if (showEst) tds.push(`<td class="est">${esc(etiquetaDeEstado(f))}</td>`);
         if (showInsp) tds.push(`<td>${esc(ex?.inspector ?? '')}</td>`);
         if (showObsCol) tds.push(`<td>${esc(textoObs)}</td>`);

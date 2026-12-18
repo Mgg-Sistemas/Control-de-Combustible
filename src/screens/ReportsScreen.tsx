@@ -105,7 +105,7 @@ import { leerApartadas } from '../lib/cubicajeApartadas';
 import { sectorOf, SUBSECTORS, sectorLabel, sectorMacro } from '../lib/mapZones';
 import { latestInspectorByMachine } from '../lib/supervisorVisits';
 import { generateInspectorReport, listInspectorNames, InspectorShift } from '../lib/inspectorReport';
-import { caracasBusinessToday } from '../lib/caracasDay';
+import { caracasBusinessToday, jornadaWindowISO } from '../lib/caracasDay';
 import { listInspectorAssignments, inspectorSiempreActivo } from '../lib/machineInspectors';
 // 🔴🟡 El estado REAL de cada máquina para el conteo (20-oct-2026): la MISMA
 //      regla de los cubos del Catálogo, no una copia nueva.
@@ -705,6 +705,7 @@ export default function ReportsScreen({ route }: any) {
   // 📷 Fotos de los tableros (26-sep-2026): NUNCA predefinido — arranca apagado
   // siempre, y solo si el usuario lo prende el PDF trae la galería.
   const [horoFotos, setHoroFotos] = useState(false);
+  const [horoToneladas, setHoroToneladas] = useState(false);
   const [horoTipoMaterial, setHoroTipoMaterial] = useState<TipoMaterialHorometro>('ambos');
   // 🛠️ INFORME POR JORNADA: logos del membrete y personalizaciones modificables
   const [roundsLogos, setRoundsLogos] = useState<ReporteLogos>({ sos: true, golden: false, renace: false, bcv: true, sinMarcaTexto: false });
@@ -2004,29 +2005,43 @@ export default function ReportsScreen({ route }: any) {
         (quien) => d.nombres.get(quien),
         extras.map((f) => ({ machineryId: f.machineryId, roundDate: f.roundDate, shift: f.shift, url: f.url, subidaAt: f.subidaAt, subidaPorNombre: f.subidaPorNombre })),
       );
-      const { data: viajesData } = await supabase
-        .from('camion_viajes')
-        .select('machinery_id, peso_neto_kg, material_nombre, tipo_viaje_nombre, round_date, registered_at')
-        .gte('round_date', from)
-        .lte('round_date', to);
-      const { toneladasPorFila, toneladasPorEmpresa, totalToneladas } = resumenToneladasHorometro(
-        (viajesData ?? []) as ViajeToneladaHorometro[],
-        d.maquinas,
-        { desde: from, hasta: to, cos: cos ?? undefined, tipoMaterial: horoTipoMaterial },
-      );
+      let tonRes: {
+        toneladasPorFila?: Map<string, number>;
+        toneladasPorEmpresa?: { empresa: string; toneladas: number }[];
+        totalToneladas?: number;
+      } = {};
+      if (horoToneladas) {
+        const { desdeISO } = jornadaWindowISO(from);
+        const { hastaExclusivoISO } = jornadaWindowISO(to);
+        const { data: viajesData, error: viajesErr } = await supabase
+          .from('camion_viajes')
+          .select('machinery_id, peso_neto_kg, material_nombre, tipo_viaje_nombre, registered_at, placa_snap, empresa_snap')
+          .gte('registered_at', desdeISO)
+          .lt('registered_at', hastaExclusivoISO);
+        if (viajesErr) {
+          setRoundsTramosAlerts([viajesErr.message]);
+        }
+        tonRes = resumenToneladasHorometro(
+          (viajesData ?? []) as ViajeToneladaHorometro[],
+          d.maquinas,
+          { desde: from, hasta: to, cos: cos ?? undefined, tipoMaterial: horoTipoMaterial },
+        );
+      }
       const body = `<style>${CSS_COMPARATIVO}</style>` + cuerpoComparativo({
         desde: from,
         hasta: to,
         filas,
-        toneladasPorFila,
-        toneladasPorEmpresa,
-        totalToneladas,
+        incluirToneladas: horoToneladas,
+        toneladasPorFila: tonRes.toneladasPorFila,
+        toneladasPorEmpresa: tonRes.toneladasPorEmpresa,
+        totalToneladas: tonRes.totalToneladas,
       }, opHoro) + fotos;
       const rng = dateRangeLabel(from, to);
       const filtrado = hayFiltroJornada(filtroEqActual) || repCompanies.length ? ' · FILTRADO' : '';
-      const sub = `${subtituloComparativo(opHoro)} · ${rng}${filtrado}`;
+      const matTxt = horoToneladas ? ` · TONELADAS (${horoTipoMaterial.toUpperCase()})` : '';
+      const sub = `${subtituloComparativo(opHoro)} · ${rng}${filtrado}${matTxt}`;
       await exportPdf(pdfShell(tituloComparativo(opHoro), sub, body, horoLogos),
-        `Horometro vs jornada ${rng}${sufijoArchivoFiltroJornada(filtroEqActual)}${sufijoArchivoComparativo(opHoro)}${horoFotos ? ' - con fotos' : ''}`.replace(/\//g, '-'));
+        `Horometro vs jornada ${rng}${sufijoArchivoFiltroJornada(filtroEqActual)}${sufijoArchivoComparativo(opHoro)}${horoFotos ? ' - con fotos' : ''}${horoToneladas ? ` - con toneladas (${horoTipoMaterial})` : ''}`.replace(/\//g, '-'));
     } finally {
       setLoading(false);
     }
@@ -4502,20 +4517,41 @@ export default function ReportsScreen({ route }: any) {
             </Text>
             <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700', marginTop: spacing.sm, marginBottom: 4 }}>🪨 Material para Toneladas</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
-              {([
-                { key: 'ambos', label: 'Ambos' },
-                { key: 'escombros', label: 'Escombros' },
-                { key: 'triturado', label: 'Triturado' },
-              ] as { key: TipoMaterialHorometro; label: string }[]).map((opt) => {
-                const active = horoTipoMaterial === opt.key;
-                return (
-                  <TouchableOpacity key={opt.key} onPress={() => setHoroTipoMaterial(opt.key)}
-                    style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: active ? colors.brand : colors.border, backgroundColor: active ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
-                    <Text style={{ color: active ? colors.brandContrast : colors.text, fontSize: 13, fontWeight: '700' }}>{opt.label}</Text>
-                  </TouchableOpacity>
-                );
-              })}
+              <TouchableOpacity
+                onPress={() => setHoroToneladas((v) => {
+                  const next = !v;
+                  if (next) setHoroTipoMaterial('ambos');
+                  return next;
+                })}
+                style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: horoToneladas ? colors.brand : colors.border, backgroundColor: horoToneladas ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}
+              >
+                <Text style={{ color: horoToneladas ? colors.brandContrast : colors.text, fontSize: 13, fontWeight: '700' }}>
+                  {horoToneladas ? '☑' : '☐'} Incluir toneladas en el reporte
+                </Text>
+              </TouchableOpacity>
             </View>
+            <Text style={{ color: colors.muted, fontSize: 11, marginTop: 4 }}>
+              {horoToneladas
+                ? 'Encendido: el PDF incluye las tarjetas de Total Toneladas por Empresa, el total diario y la columna Toneladas por equipo según el material elegido.'
+                : 'Apagado (así arranca siempre): el PDF sale sin bloque ni columna de toneladas.'}
+            </Text>
+            {horoToneladas ? (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: 6 }}>
+                {([
+                  { key: 'ambos', label: 'Ambos' },
+                  { key: 'escombros', label: 'Escombros' },
+                  { key: 'triturado', label: 'Triturado' },
+                ] as { key: TipoMaterialHorometro; label: string }[]).map((opt) => {
+                  const active = horoTipoMaterial === opt.key;
+                  return (
+                    <TouchableOpacity key={opt.key} onPress={() => setHoroTipoMaterial(opt.key)}
+                      style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: active ? colors.brand : colors.border, backgroundColor: active ? colors.brand : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
+                      <Text style={{ color: active ? colors.brandContrast : colors.text, fontSize: 13, fontWeight: '700' }}>{opt.label}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            ) : null}
           </View>
         ) : null}
         {/* ⛏️ Frentes, 🛠️ Personalizado y 💰 Consolidado traen sus propios botones: el genérico no aplica. */}
