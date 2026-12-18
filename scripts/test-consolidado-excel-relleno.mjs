@@ -1,4 +1,4 @@
-﻿import test from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -44,20 +44,29 @@ test('relleno automático: sin horómetro usa jornada día y noche', () => {
   assert.deepEqual(r, { dia: 8, noche: 4 });
 });
 
-test('relleno automático: horómetro cubre día y falta noche -> conserva noche de jornada', () => {
+test('relleno automático por defecto (día completo): horómetro cubre día -> NO mezcla noche de jornada', () => {
   const { resolverHorasConsolidadoDia } = cargarTs('src/lib/reporteConsolidado.ts');
   const r = resolverHorasConsolidadoDia({
     horoDiaCubierto: true, horoNocheCubierto: false, horoHorasTotal: 6,
     jornadaSoloDiaHoras: 7, jornadaSoloNocheHoras: 5, rellenoAutomaticoDia: true,
   });
+  assert.deepEqual(r, { dia: 6, noche: 0 });
+});
+
+test('relleno automático (por turno suelto): horómetro cubre día y falta noche -> conserva noche de jornada', () => {
+  const { resolverHorasConsolidadoDia } = cargarTs('src/lib/reporteConsolidado.ts');
+  const r = resolverHorasConsolidadoDia({
+    horoDiaCubierto: true, horoNocheCubierto: false, horoHorasTotal: 6,
+    jornadaSoloDiaHoras: 7, jornadaSoloNocheHoras: 5, rellenoAutomaticoDia: true, rellenoPorTurnoSuelto: true,
+  });
   assert.deepEqual(r, { dia: 6, noche: 5 });
 });
 
-test('relleno automático: horómetro cubre noche y falta día -> conserva día de jornada', () => {
+test('relleno automático (por turno suelto): horómetro cubre noche y falta día -> conserva día de jornada', () => {
   const { resolverHorasConsolidadoDia } = cargarTs('src/lib/reporteConsolidado.ts');
   const r = resolverHorasConsolidadoDia({
     horoDiaCubierto: false, horoNocheCubierto: true, horoHorasTotal: 3,
-    jornadaSoloDiaHoras: 7, jornadaSoloNocheHoras: 5, rellenoAutomaticoDia: true,
+    jornadaSoloDiaHoras: 7, jornadaSoloNocheHoras: 5, rellenoAutomaticoDia: true, rellenoPorTurnoSuelto: true,
   });
   assert.deepEqual(r, { dia: 7, noche: 3 });
 });

@@ -1089,6 +1089,7 @@ export function ReporteConsolidadoCard() {
             jornadaSoloDiaHoras: jd,
             jornadaSoloNocheHoras: jn,
             rellenoAutomaticoDia: !!op.rellenoAutomaticoDia,
+            rellenoPorTurnoSuelto: !!op.rellenoPorTurnoSuelto,
           });
           return { fecha, dia: r.dia, noche: r.noche };
         });
@@ -2569,10 +2570,28 @@ export function ReporteConsolidadoCard() {
           apagado — la corrección de la casa sigue siendo 🔁 Cambio de
           horómetro, a mano y con motivo). */}
       {op.seleccionAutomatica ? (
-        <>
-          <Toggle on={op.avisoHuecosHorometro} label="⚠️ Avisar días sin horómetro que la jornada sí cubriría" ayuda="También detecta turnos sueltos (☀️ Día con horómetro y 🌙 Noche solo con jornada, o al revés)." onPress={() => setOp((p) => ({ ...p, avisoHuecosHorometro: !p.avisoHuecosHorometro }))} />
-          <Toggle on={op.rellenoAutomaticoDia} label="🔁 Rellenar esos días automáticamente con su jornada" ayuda="Completa tanto días enteros sin horómetro como el turno específico (☀️ Día o 🌙 Noche) que solo haya tenido jornada, sin duplicar nunca el turno que sí tuvo horómetro." onPress={() => setOp((p) => ({ ...p, rellenoAutomaticoDia: !p.rellenoAutomaticoDia }))} />
-        </>
+        <View style={{ backgroundColor: colors.surfaceAlt, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, padding: spacing.xs, gap: 4 }}>
+          <Toggle
+            on={op.avisoHuecosHorometro}
+            label="⚠️ Avisar días sin horómetro que la jornada sí cubriría"
+            ayuda="Detecta los días completos sin horómetro en los que sí hubo jornada."
+            onPress={() => setOp((p) => ({ ...p, avisoHuecosHorometro: !p.avisoHuecosHorometro }))}
+          />
+          <Toggle
+            on={op.rellenoAutomaticoDia}
+            label="🔁 Rellenar esos días automáticamente con su jornada"
+            ayuda="Rellena únicamente los días completos que NO tuvieron horómetro. Si el día ya tuvo horómetro, manda el horómetro y no se mezcla con jornada."
+            onPress={() => setOp((p) => ({ ...p, rellenoAutomaticoDia: !p.rellenoAutomaticoDia }))}
+          />
+          {op.rellenoAutomaticoDia ? (
+            <Toggle
+              on={!!op.rellenoPorTurnoSuelto}
+              label="☀️🌙 También rellenar turnos sueltos (Día/Noche) dentro del mismo día"
+              ayuda="Apagado por defecto: solo si lo enciendes rellena un turno sin horómetro cuando el otro turno del mismo día sí tuvo horómetro."
+              onPress={() => setOp((p) => ({ ...p, rellenoPorTurnoSuelto: !p.rellenoPorTurnoSuelto }))}
+            />
+          ) : null}
+        </View>
       ) : null}
       <Toggle on={!op.sinCantidades} label="📏 Lo que respalda cada monto (horas, viajes, toneladas)" onPress={() => setOp((p) => ({ ...p, sinCantidades: !p.sinCantidades }))} />
       <Toggle

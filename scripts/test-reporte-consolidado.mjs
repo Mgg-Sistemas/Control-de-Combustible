@@ -1044,12 +1044,19 @@ const DG = { filas: FG, desde: '2026-10-12', hasta: '2026-10-18' };
     cant: { horometros: 10, jornadas: 16 },
     desgloseTurnos: { horoDia: 10, horoNoche: 0, horoDiasActivos: 1, jornadaDia: 8, jornadaNoche: 8, jornadaDiasActivos: 1 },
   }];
-  const opRelTurnos = { ...opTurnos, rellenoAutomaticoDia: true };
+  const opRelTurnos = { ...opTurnos, rellenoAutomaticoDia: true, rellenoPorTurnoSuelto: true };
   const elegMix = C.filasElegidas(rangoMixto, opRelTurnos, diasMixto);
   const mtMix = C.metricasTurnosFila(elegMix[0], opRelTurnos, { diasPeriodo: 1 });
   eq('☀️🌙🔁 con relleno por turno: 10 h Día (horómetro) + 8 h Noche (jornada rellenada) = 18 h sin duplicar el Día',
     [mtMix.horasDia, mtMix.horasNoche, mtMix.horasTotal],
     [10, 8, 18]);
+
+  const opRelDiaCompleto = { ...opTurnos, rellenoAutomaticoDia: true };
+  const elegDiaComp = C.filasElegidas(rangoMixto, opRelDiaCompleto, diasMixto);
+  const mtDiaComp = C.metricasTurnosFila(elegDiaComp[0], opRelDiaCompleto, { diasPeriodo: 1 });
+  eq('🔁 por defecto (día completo): si el día ya tuvo horómetro, NO mezcla jornada del otro turno (10 h + 0 h = 10 h)',
+    [mtDiaComp.horasDia, mtDiaComp.horasNoche, mtDiaComp.horasTotal],
+    [10, 0, 10]);
 }
 
 // ═══ ⚖️📊 14-dic-2026: Costo Operativo Toneladas, Participación Porcentual (%) y TOTAL por empresa ═══

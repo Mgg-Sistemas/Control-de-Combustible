@@ -201,8 +201,8 @@ const PRECIO_HORO_100 = [
     hasta: '2026-10-20',
   });
 
-  const AUTO = C.OPCIONES_CONSOLIDADO_POR_DEFECTO; // rellenoAutomaticoDia: false
-  const REL = { ...AUTO, rellenoAutomaticoDia: true };
+  const AUTO = { ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO, rellenoPorTurnoSuelto: true }; // prueba específica de turno suelto
+  const REL = { ...AUTO, rellenoAutomaticoDia: true, rellenoPorTurnoSuelto: true };
 
   // Sin relleno: solo cobra el horómetro de Día ($1.000), PERO avisa el hueco de Noche ($1.200, 12 h)!
   const tSin = C.totalesConsolidado(filasRango, AUTO, dias);
@@ -267,7 +267,7 @@ const PRECIO_HORO_100 = [
     hasta: '2026-10-21',
   });
 
-  const AUTO = C.OPCIONES_CONSOLIDADO_POR_DEFECTO;
+  const AUTO = { ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO, rellenoPorTurnoSuelto: true };
   const REL = { ...AUTO, rellenoAutomaticoDia: true };
 
   const huecos = C.huecosHorometro(C.filasElegidas(filasRango, AUTO, dias), AUTO, dias);
@@ -313,7 +313,7 @@ const PRECIO_HORO_100 = [
     hasta: '2026-10-22',
   });
 
-  const AUTO = C.OPCIONES_CONSOLIDADO_POR_DEFECTO;
+  const AUTO = { ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO, rellenoPorTurnoSuelto: true };
   const REL = { ...AUTO, rellenoAutomaticoDia: true };
 
   const huecos = C.huecosHorometro(C.filasElegidas(filasRango, AUTO, dias), AUTO, dias);
@@ -372,7 +372,7 @@ const PRECIO_HORO_100 = [
     hasta: '2026-10-24',
   });
 
-  const AUTO = C.OPCIONES_CONSOLIDADO_POR_DEFECTO;
+  const AUTO = { ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO, rellenoPorTurnoSuelto: true };
   const huecos = C.huecosHorometro(C.filasElegidas(filasRango, AUTO, dias), AUTO, dias);
   eq('Caso 4 (cierres): el 23/10 detecta noche faltante, y el 24/10 (cierre sin lecturas sueltas) NO se toca',
     huecos.map((h) => [h.jornada, h.turno, h.monto]),

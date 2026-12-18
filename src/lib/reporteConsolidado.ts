@@ -490,6 +490,8 @@ export type OpcionesConsolidado = {
    *  sin lectura no siempre significa que la jornada de ese día sea la cifra
    *  correcta — por eso esto se ofrece aparte, no como lo único). */
   rellenoAutomaticoDia: boolean;
+  /** Sub-opción (apagada por defecto): si está activa, rellena también turnos sueltos (Día/Noche) dentro de un día que ya tuvo horómetro. */
+  rellenoPorTurnoSuelto?: boolean;
   /** ⏱️ Sin columna de pagos / montos en dinero (solo muestra horas y cantidades). Nace apagada. */
   sinPagos: boolean;
   /** ✏️ Título personalizado para el documento (si está vacío, usa el título por defecto). */
@@ -593,6 +595,7 @@ export const OPCIONES_CONSOLIDADO_POR_DEFECTO: OpcionesConsolidado = {
   //      relleno automático nace apagado (cambia la plata, es una elección).
   avisoHuecosHorometro: true,
   rellenoAutomaticoDia: false,
+  rellenoPorTurnoSuelto: false,
   incluirCamionesAcarreo: false,
   sinPagos: false,
   sinTitulo: false,
@@ -796,6 +799,7 @@ type ItemHuecoMaquina = {
 function huecosDeMaquina(
   id: string,
   dias: readonly DiaCrudoConsolidado[] | null | undefined,
+  porTurno = false,
 ): { horas: number; monto: number; horasDia: number; horasNoche: number; diasActivos: number; porDia: ItemHuecoMaquina[] } {
   const porDia: ItemHuecoMaquina[] = [];
   let horas = 0, monto = 0, horasDia = 0, horasNoche = 0;
@@ -822,10 +826,10 @@ function huecosDeMaquina(
     if (!f) continue;
     const fechaIso = String(d.jornada ?? '').slice(0, 10);
 
-    // ☀️🌙 Si el día trae desglose por turno, evaluamos Día y Noche por separado:
-    // así un día que tuvo horómetro de día y jornada de noche (o viceversa) detecta
-    // y rellena exactamente el turno faltante sin perderlo ni duplicar el otro.
-    if (f.turnos) {
+    // Por defecto evalúa POR DÍA COMPLETO: si ese día tuvo horómetro (monto != 0 o horas > 0),
+    // manda el horómetro y NO se mezcla ni rellena con jornada.
+    // Solo cuando `porTurno === true` (sub-opción explícita) evalúa Día y Noche por separado.
+    if (porTurno && f.turnos) {
       const t = f.turnos;
       if (t.horoDiaCubierto && t.horoNocheCubierto) continue; // ambos turnos cubiertos por horómetro
 
@@ -884,7 +888,7 @@ function huecosDeMaquina(
       }
     }
 
-    if ((f.montos.horometros ?? 0) !== 0) continue; // ese día SÍ tiene horómetro: no es hueco
+    if ((f.montos.horometros ?? 0) !== 0 || (f.cant?.horometros ?? 0) > 0) continue; // ese día SÍ tiene horómetro: no es hueco
     const mJ = f.montos.jornadas ?? 0;
     const hJ = f.cant?.jornadas ?? 0;
     if (mJ === 0 && hJ === 0) continue; // tampoco hay jornada ese día: no hay nada que rellenar
@@ -922,7 +926,7 @@ export function huecosHorometro(
   const out: HuecoHorometro[] = [];
   for (const f of filas ?? []) {
     if ((f.montos.horometros ?? 0) === 0) continue; // no factura por horómetro: nada que avisar
-    for (const d of huecosDeMaquina(f.id, dias).porDia) {
+    for (const d of huecosDeMaquina(f.id, dias, Boolean(op.rellenoPorTurnoSuelto)).porDia) {
       out.push({
         id: f.id,
         code: f.code,
@@ -1018,7 +1022,7 @@ function conSeleccionAutomatica(
     const tieneHoro = (f.montos.horometros ?? 0) !== 0;
     if (!tieneHoro || (mJor === 0 && (f.cant?.jornadas ?? 0) === 0)) return f;
     if (op.rellenoAutomaticoDia && dias?.length) {
-      const hueco = huecosDeMaquina(f.id, dias);
+      const hueco = huecosDeMaquina(f.id, dias, Boolean(op.rellenoPorTurnoSuelto));
       const descartado = r2(Math.max(0, mJor - hueco.monto));
       const horasDesc = r2(Math.max(0, (f.cant?.jornadas ?? 0) - hueco.horas));
       const dtRel = f.desgloseTurnos
@@ -1755,7 +1759,7 @@ export function diasConsolidados(
       //  · Si no trae `f.turnos`, conserva la jornada solo cuando el día entero
       //    tuvo horómetro en $0.
       if (op.rellenoAutomaticoDia && ks.length === 1 && ks[0] === 'jornadas') {
-        if (f.turnos) {
+        if (op.rellenoPorTurnoSuelto && f.turnos) {
           const t = f.turnos;
           if (!t.horoDiaCubierto && !t.horoNocheCubierto) {
             return { ...f, rellenadoSinSolape: true };
@@ -1780,7 +1784,7 @@ export function diasConsolidados(
               rellenadoSinSolape: mD > 0 || hD > 0,
             };
           }
-        } else if ((f.montos.horometros ?? 0) === 0) {
+        } else if ((f.montos.horometros ?? 0) === 0 && (f.cant?.horometros ?? 0) <= 0) {
           return { ...f, rellenadoSinSolape: true };
         }
       }
@@ -3492,6 +3496,7 @@ export function resolverHorasConsolidadoDia(input: {
   jornadaSoloDiaHoras: number;
   jornadaSoloNocheHoras: number;
   rellenoAutomaticoDia: boolean;
+  rellenoPorTurnoSuelto?: boolean;
 }): { dia: number; noche: number } {
   const totalH = Math.max(0, Number(input.horoHorasTotal) || 0);
   let horoDia = 0;
@@ -3509,9 +3514,15 @@ export function resolverHorasConsolidadoDia(input: {
   const jNoche = Math.max(0, Number(input.jornadaSoloNocheHoras) || 0);
 
   if (input.rellenoAutomaticoDia) {
-    if (input.horoDiaCubierto && !input.horoNocheCubierto) return { dia: r2(horoDia), noche: r2(jNoche) };
-    if (!input.horoDiaCubierto && input.horoNocheCubierto) return { dia: r2(jDia), noche: r2(horoNoche) };
-    if (!input.horoDiaCubierto && !input.horoNocheCubierto) return { dia: r2(jDia), noche: r2(jNoche) };
+    if (input.rellenoPorTurnoSuelto) {
+      if (input.horoDiaCubierto && !input.horoNocheCubierto) return { dia: r2(horoDia), noche: r2(jNoche) };
+      if (!input.horoDiaCubierto && input.horoNocheCubierto) return { dia: r2(jDia), noche: r2(horoNoche) };
+      if (!input.horoDiaCubierto && !input.horoNocheCubierto) return { dia: r2(jDia), noche: r2(jNoche) };
+      return { dia: r2(horoDia), noche: r2(horoNoche) };
+    }
+    if (!input.horoDiaCubierto && !input.horoNocheCubierto && totalH <= 0) {
+      return { dia: r2(jDia), noche: r2(jNoche) };
+    }
     return { dia: r2(horoDia), noche: r2(horoNoche) };
   }
 
