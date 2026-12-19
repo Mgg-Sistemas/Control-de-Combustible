@@ -55,6 +55,13 @@ import {
   pasaFiltroFechaIngreso,
   fmtFechaCortaDMY,
 } from '../lib/empleadosReporte';
+import {
+  toggleSeleccionEmpleado,
+  marcarVisiblesEnSeleccion,
+  desmarcarVisiblesDeSeleccion,
+  resolverEmpleadosParaReporte,
+  etiquetaSeleccionManualReporte,
+} from '../lib/empleadosSeleccionReporte';
 import { LOGOS_POR_DEFECTO, type LogosReporte } from '../lib/cubicaje';
 import { agruparPorCargo } from '../lib/empleadosAgrupar';
 import { captureAndUploadEmployeePhoto, removePhoto } from '../lib/photo';
@@ -199,6 +206,7 @@ export default function EmpleadosScreen({ navigation, route }: any) {
     [payrollCompanies]
   );
   const [query, setQuery] = useState('');
+  const [personasSelIds, setPersonasSelIds] = useState<Set<string>>(() => new Set());
   const [sortDir, setSortDir] = useState<'az' | 'za'>('az'); // orden alfabético por nombre
   const [statusFilter, setStatusFilter] = useState<Set<string>>(() =>
     route?.params?.initialFilter === 'inactivo' ? new Set(['inactivo']) : new Set(['todos'])
@@ -1024,9 +1032,22 @@ export default function EmpleadosScreen({ navigation, route }: any) {
       toast.error('Activa al menos una sección (Cuadros superiores, Resumen por cargo, Resumen por departamento o Listado de personas) en "🖨️ Qué sale".');
       return;
     }
+    const { lista: list, esSeleccionManual } = resolverEmpleadosParaReporte(
+      employees,
+      shown,
+      personasSelIds,
+      (a, b) => {
+        const cmp = fullName(a).localeCompare(fullName(b), 'es', { sensitivity: 'base' });
+        return sortDir === 'az' ? cmp : -cmp;
+      },
+    );
+    if (list.length === 0) {
+      toast.error('No hay empleados seleccionados para generar el reporte.');
+      return;
+    }
     setBusy('reporte-cargo');
-    const list = shown; // ya respeta estado(s) + empresa(s) + departamento(s) + cargo(s) + búsqueda, y viene ordenado
-    const estadoTxt = etiquetaFiltrosEstado(statusFilter, gruposConfig);
+    const seleccionManualTxt = esSeleccionManual ? etiquetaSeleccionManualReporte(list.length) : null;
+    const estadoTxt = esSeleccionManual ? seleccionManualTxt! : etiquetaFiltrosEstado(statusFilter, gruposConfig);
     const empresaTxt =
       empresaSel.size === 0
         ? 'Todas'
@@ -1076,16 +1097,17 @@ export default function EmpleadosScreen({ navigation, route }: any) {
 
     const html = pdfDocument({
       title: 'Reporte de empleados',
-      subtitle: `${list.length} empleado(s)${asistenciaEfectivaTxt ? ` · ${asistenciaEfectivaTxt}` : ''}${deptoSel.size ? ` · Dpto: ${departamentoTxt}` : ''}${cargoSel.size ? ` · ${cargoSel.size} cargo(s) seleccionado(s)` : ` · ${totalCargos} cargo(s)`}${cargaFamiliarTxt ? ` · ${cargaFamiliarTxt}` : ''}`,
+      subtitle: `${list.length} empleado(s)${seleccionManualTxt ? ` · ${seleccionManualTxt}` : ''}${asistenciaEfectivaTxt ? ` · ${asistenciaEfectivaTxt}` : ''}${!esSeleccionManual && deptoSel.size ? ` · Dpto: ${departamentoTxt}` : ''}${!esSeleccionManual && cargoSel.size ? ` · ${cargoSel.size} cargo(s) seleccionado(s)` : ` · ${totalCargos} cargo(s)`}${!esSeleccionManual && cargaFamiliarTxt ? ` · ${cargaFamiliarTxt}` : ''}`,
       body,
       extraCss,
       logos: logosReporte,
       marcaTexto: opReporte.marcaTexto,
     });
-    const sufijoDpto = deptoSel.size ? ` - ${departamentoTxt}` : '';
-    const sufijoCargo = cargoSel.size ? ` - ${cargoTxt}` : '';
-    const sufijoFamilia = cargaFamiliarTxt ? ` - ${cargaFamiliarTxt}` : '';
-    await exportPdf(html, `Reporte de empleados${sufijoDpto}${sufijoCargo}${sufijoFamilia}`);
+    const sufijoSel = esSeleccionManual ? ` - ${list.length} seleccionados` : '';
+    const sufijoDpto = !esSeleccionManual && deptoSel.size ? ` - ${departamentoTxt}` : '';
+    const sufijoCargo = !esSeleccionManual && cargoSel.size ? ` - ${cargoTxt}` : '';
+    const sufijoFamilia = !esSeleccionManual && cargaFamiliarTxt ? ` - ${cargaFamiliarTxt}` : '';
+    await exportPdf(html, `Reporte de empleados${sufijoSel}${sufijoDpto}${sufijoCargo}${sufijoFamilia}`);
     setBusy(null);
   };
 
@@ -1986,7 +2008,9 @@ export default function EmpleadosScreen({ navigation, route }: any) {
               </Text>
             </TouchableOpacity>
             <TouchableOpacity onPress={reporteSeleccion} disabled={busy === 'reporte-cargo'} style={{ backgroundColor: colors.accent, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderRadius: radius.pill, opacity: busy === 'reporte-cargo' ? 0.6 : 1 }}>
-              <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 12 }}>{busy === 'reporte-cargo' ? 'Generando…' : '📊 Reporte'}</Text>
+              <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 12 }}>
+                {busy === 'reporte-cargo' ? 'Generando…' : personasSelIds.size > 0 ? `📊 Reporte (${personasSelIds.size})` : '📊 Reporte'}
+              </Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -2570,6 +2594,52 @@ export default function EmpleadosScreen({ navigation, route }: any) {
         </Card>
       ) : null}
 
+      {personasSelIds.size > 0 ? (
+        <Card style={{ marginBottom: spacing.sm, borderWidth: 1.5, borderColor: colors.brand, backgroundColor: colors.surfaceAlt }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.xs }}>
+            <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 13 }}>
+              ☑️ {personasSelIds.size} persona{personasSelIds.size === 1 ? '' : 's'} seleccionada{personasSelIds.size === 1 ? '' : 's'} para el 📊 Reporte
+            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+              {shown.length > 0 ? (
+                <TouchableOpacity
+                  onPress={() => setPersonasSelIds((prev) => marcarVisiblesEnSeleccion(prev, shown))}
+                  style={{ paddingHorizontal: spacing.sm, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.brand, backgroundColor: colors.surface }}
+                >
+                  <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>☑️ Marcar visibles ({shown.length})</Text>
+                </TouchableOpacity>
+              ) : null}
+              {shown.some((e) => personasSelIds.has(e.id)) ? (
+                <TouchableOpacity
+                  onPress={() => setPersonasSelIds((prev) => desmarcarVisiblesDeSeleccion(prev, shown))}
+                  style={{ paddingHorizontal: spacing.sm, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}
+                >
+                  <Text style={{ color: colors.muted, fontWeight: '800', fontSize: 11.5 }}>⬜ Quitar visibles</Text>
+                </TouchableOpacity>
+              ) : null}
+              <TouchableOpacity
+                onPress={() => setPersonasSelIds(new Set())}
+                style={{ paddingHorizontal: spacing.sm, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.danger, backgroundColor: colors.surface }}
+              >
+                <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 11.5 }}>✕ Limpiar</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={reporteSeleccion}
+                disabled={busy === 'reporte-cargo'}
+                style={{ paddingHorizontal: spacing.md, paddingVertical: 5, borderRadius: radius.pill, backgroundColor: colors.accent, opacity: busy === 'reporte-cargo' ? 0.6 : 1 }}
+              >
+                <Text style={{ color: colors.accentContrast, fontWeight: '900', fontSize: 12 }}>
+                  {busy === 'reporte-cargo' ? 'Generando…' : `📊 Reporte (${personasSelIds.size})`}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+          <Text style={{ color: colors.muted, fontSize: 11, marginTop: 4 }}>
+            Puedes usar el buscador o cambiar de filtro para seguir marcando personas; tu selección se conserva hasta que toques «✕ Limpiar».
+          </Text>
+        </Card>
+      ) : null}
+
       {loading && employees.length === 0 ? (
         <Loading />
       ) : shown.length === 0 ? (
@@ -2593,6 +2663,28 @@ export default function EmpleadosScreen({ navigation, route }: any) {
                   key={e.id}
                   summary={
                     <View style={{ flexDirection: 'row', gap: spacing.sm, alignItems: 'center' }}>
+                      <TouchableOpacity
+                        activeOpacity={0.75}
+                        onPress={(ev: any) => {
+                          ev?.stopPropagation?.();
+                          setPersonasSelIds((prev) => toggleSeleccionEmpleado(prev, e.id));
+                        }}
+                        accessibilityLabel={`Seleccionar a ${fullName(e)} para reporte`}
+                        style={{
+                          width: 24,
+                          height: 24,
+                          borderRadius: 6,
+                          borderWidth: 2,
+                          borderColor: personasSelIds.has(e.id) ? colors.brand : colors.border,
+                          backgroundColor: personasSelIds.has(e.id) ? colors.brand : colors.surface,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        {personasSelIds.has(e.id) ? (
+                          <Text style={{ color: colors.brandContrast, fontWeight: '900', fontSize: 13 }}>✓</Text>
+                        ) : null}
+                      </TouchableOpacity>
                       <TouchableOpacity
                         activeOpacity={0.75}
                         disabled={busy === e.id + '-photo'}
