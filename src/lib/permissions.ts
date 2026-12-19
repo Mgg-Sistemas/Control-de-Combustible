@@ -53,6 +53,7 @@ export const MODULES: { key: string; label: string }[] = [
   { key: 'uniformes', label: 'Distribución de uniformes' },
   { key: 'asistencia', label: 'Control de asistencia' },
   { key: 'compras', label: 'Compras' },
+  { key: 'compras_devolver_requerimiento', label: 'Compras · Devolver de Por Pagar a Requerimiento' },
   { key: 'inventario', label: 'Inventario / Almacén' },
   { key: 'autorizaciones', label: 'Autorizaciones' },
   { key: 'traslados', label: 'Traslados' },
@@ -95,7 +96,7 @@ export const MODULES: { key: string; label: string }[] = [
 // la app y en la base (module_level / can_write_module):
 //   persona (module_permissions) > rol personalizado > ficha del rol > fábrica.
 // Los módulos de abajo NUNCA salen de la ficha: un clic los abriría a todo un rol.
-export const MODULOS_SOLO_POR_PERSONA = ['control_pagos', 'margen_ganancia', 'usuarios', 'nomina'];
+export const MODULOS_SOLO_POR_PERSONA = ['control_pagos', 'margen_ganancia', 'usuarios', 'nomina', 'compras_devolver_requerimiento'];
 /** Roles del sistema que tienen ficha (admin no: siempre tiene todo). */
 export const ROLES_CON_FICHA = ['supervisor', 'coordinador_inspectores', 'analista', 'operador', 'conductor', 'cocina', 'coordinador_patio'] as const;
 export type VistaTelefono = 'auto' | 'completa' | 'propia_sistema';
@@ -122,7 +123,7 @@ export function nivelDeFicha(ficha: FichaRol | null | undefined, moduleKey: stri
  *  Control de Pagos y Usuarios quedan restringidos; el resto abierto (compat.). */
 export function defaultLevel(moduleKey: string): PermLevel {
   if (moduleKey === 'control_pagos' || moduleKey === 'margen_ganancia' || moduleKey === 'usuarios' || moduleKey === 'empleados' || moduleKey === 'aliados' || moduleKey === 'nomina' || moduleKey === 'uniformes' || moduleKey === 'compras' || moduleKey === 'inventario' || moduleKey === 'supervision' || moduleKey === 'comida' || moduleKey === 'asistencia' || moduleKey === 'asistencia_camiones' || moduleKey === 'viajes_camiones' || moduleKey === 'coordinador_inspectores' || moduleKey === 'coordinacion_operadores' || moduleKey === 'mangueras' || moduleKey === 'fabricacion_planta' || moduleKey === 'acarreo' || moduleKey === 'geodesta' || moduleKey === 'lavado_maquinaria' || moduleKey === 'cuentas' || moduleKey === 'ventas' || moduleKey === 'contactos' || moduleKey === 'caja' || moduleKey === 'cobro_viajes' || moduleKey === 'horometros' || moduleKey === 'frentes_maquinaria' || moduleKey === 'actas_recepcion' || moduleKey === 'traslados_maquinaria' || moduleKey === 'centro_operaciones' || moduleKey === 'gps') return 'none';
-  if (moduleKey === 'informes_archivos') return 'none';
+  if (moduleKey === 'informes_archivos' || moduleKey === 'compras_devolver_requerimiento') return 'none';
   // ⭐ 'cobro_viajes' y 'horometros' (14-sep-2026) todavía no existen como módulos: están
   //    acá ANTES de crearlos para que nazcan CERRADOS. Un módulo nuevo sin fila en
   //    module_permissions cae en el 'escritura' de abajo, abierto para cualquier usuario.
