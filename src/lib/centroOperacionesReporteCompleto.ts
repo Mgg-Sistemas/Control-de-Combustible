@@ -53,7 +53,8 @@ import { inventarioBloques, sumarDias } from './centroOperacionesMateriales';
 import { entradaInventario, esDeBloques, materialDeBloques, modeloMaquinariaPapel, vinculadasParaInspeccion } from './centroOperacionesMaquinariaBloques';
 import type { ModeloMaquinariaPapel, VinculadaParaLeer } from './centroOperacionesMaquinariaBloques';
 import { NOSOTROS, esNosotros, salidasDeClase, vehiculoDe } from '../components/centroOperaciones/salidasParteDiario';
-import { esRenglonDePatio, patiosGuardados, sumaPatios, textoPatiosVsReporte } from '../components/centroOperaciones/parteDiario';
+import { esRenglonDePatio, patiosGuardados, sumaPatios, textoPatiosVsReporte, textoPatiosTonVsReporte } from '../components/centroOperaciones/parteDiario';
+import { resumenEntradaSalidaReporte } from './centroOperacionesReporteGeneral';
 import { cmpText, norm } from './text';
 import { NOTA_CERNIDOR, etiquetaModo, producidoVsSalido, totalesProduccion } from './centroOperacionesProduccion';
 import type { FilaProducidoSalido, Produccion } from './centroOperacionesProduccion';
@@ -126,6 +127,9 @@ export type ModeloReporteCompleto = {
     /** La suma de los totales que dice cada reporte (null si ninguno los trae). */
     viajesTotal: number | null;
     toneladasTotal: number | null;
+    /** Desglose explícito de Entradas (Escombros) y Salidas (Procesado) cuando los reportes traen productos. */
+    entradas: { viajes: number; toneladas: number } | null;
+    salidas: { viajes: number; toneladas: number } | null;
     empresas: FilaRgCompleto[];
     frentes: FilaRgCompleto[];
     sumaEmpresas: { viajes: number; toneladas: number };
@@ -150,14 +154,17 @@ export type ModeloReporteCompleto = {
   };
   patios: {
     vacio: boolean;
-    /** Viajes del período por patio (A→Z), solo los que tienen algo anotado. */
-    filas: { patio: string; viajes: number }[];
+    /** Viajes y toneladas opcionales del período por patio (A→Z), solo los que tienen algo anotado. */
+    filas: { patio: string; viajes: number; toneladas: number | null }[];
     /** Entradas sueltas cuyo destino no es un patio de la lista: se muestran, no suman. */
     otros: { destino: string; viajes: number }[];
     suma: number;
+    sumaToneladas: number;
     /** «Patios 21 · Reporte 20 · diferencia +1» (las palabras de `textoPatiosVsReporte`);
      *  null si ninguna jornada con patios tiene el total del Reporte General. */
     comparacion: string | null;
+    /** Comparación de toneladas de entrada por patio contra el Reporte General. */
+    comparacionTon: string | null;
     /** Jornadas con patios y sin Reporte General (no entran en la comparación). */
     jornadasSinReporte: string[];
     /** Jornadas con patios cuyo Reporte General no trae el total de viajes. */
@@ -337,6 +344,20 @@ function seccionReporteGeneral(reportes: ReporteGeneralGuardado[], dias: string[
   const viajesTotal = conViajes.length ? conViajes.reduce((s, r) => s + (r.viajesTotal as number), 0) : null;
   const toneladasTotal = conToneladas.length ? r2(conToneladas.reduce((s, r) => s + (r.toneladasTotal as number), 0)) : null;
 
+  let entViajes = 0, entTon = 0, salViajes = 0, salTon = 0, hayProd = false;
+  for (const r of lista) {
+    const res = resumenEntradaSalidaReporte(r);
+    if (res?.tieneProductos) {
+      hayProd = true;
+      entViajes += esNum(res.escombros.viajes) ? res.escombros.viajes : 0;
+      entTon += esNum(res.escombros.toneladas) ? res.escombros.toneladas : 0;
+      salViajes += esNum(res.procesado.viajes) ? res.procesado.viajes : 0;
+      salTon += esNum(res.procesado.toneladas) ? res.procesado.toneladas : 0;
+    }
+  }
+  const entradas = hayProd ? { viajes: entViajes, toneladas: r2(entTon) } : null;
+  const salidas = hayProd ? { viajes: salViajes, toneladas: r2(salTon) } : null;
+
   // Si TODOS los reportes traen sus totales y las filas no los suman, se dice (sin juzgar).
   const notas: string[] = [];
   const conTodo = lista.length > 0 && conViajes.length === lista.length && conToneladas.length === lista.length;
@@ -358,6 +379,8 @@ function seccionReporteGeneral(reportes: ReporteGeneralGuardado[], dias: string[
     jornadasSinReporte: dias.filter((d) => !porFecha.has(d)),
     viajesTotal,
     toneladasTotal,
+    entradas,
+    salidas,
     empresas,
     frentes,
     sumaEmpresas,
@@ -382,16 +405,23 @@ function seccionPatios(
   const deLaLista = (lista: Movimiento[]) => patiosGuardados(lista, patios);
 
   const delPeriodo = deLaLista(movs);
-  const porNombre = new Map<string, { patio: string; viajes: number }>();
+  const porNombre = new Map<string, { patio: string; viajes: number; toneladas: number | null }>();
   for (const p of patios) {
     const v = delPeriodo.porPatio[p.id];
-    if (v == null) continue;
+    const t = delPeriodo.toneladasPorPatio[p.id];
+    if (v == null && t == null) continue;
     const k = llave(p.nombre);
     const x = porNombre.get(k);
-    if (x) x.viajes += v; else porNombre.set(k, { patio: limpia(p.nombre), viajes: v });
+    if (x) {
+      x.viajes += v ?? 0;
+      if (t != null) x.toneladas = r2((x.toneladas ?? 0) + t);
+    } else {
+      porNombre.set(k, { patio: limpia(p.nombre), viajes: v ?? 0, toneladas: t != null ? r2(t) : null });
+    }
   }
   const filas = [...porNombre.values()].sort((a, b) => cmpText(a.patio, b.patio));
   const suma = sumaPatios(filas.map((f) => f.viajes));
+  const sumaToneladas = r2(filas.reduce((s, f) => s + (f.toneladas ?? 0), 0));
 
   // Por jornada: la suma de los patios de ese día (la misma regla que la pantalla).
   const porDia = new Map<string, Movimiento[]>();
@@ -409,12 +439,24 @@ function seccionPatios(
   const conPatios = dias.filter((d) => sumaDelDia.has(d));
 
   let comparacion: string | null = null;
+  let comparacionTon: string | null = null;
   let jornadasSinReporte: string[] = [];
   let jornadasSinTotal: string[] = [];
+  const tonEntradaDeRg = (r: ReporteGeneralGuardado | undefined): number | null => {
+    if (!r) return null;
+    const res = resumenEntradaSalidaReporte(r);
+    if (res?.tieneProductos) return esNum(res.escombros.toneladas) ? res.escombros.toneladas : null;
+    return esNum(r.toneladasTotal) ? r.toneladasTotal : null;
+  };
   if (conPatios.length && dias.length === 1) {
     // Un día: la línea de la pantalla, tal cual.
     const r = reportes.get(dias[0]);
-    comparacion = textoPatiosVsReporte(suma, r?.viajesTotal ?? null, !!r);
+    const res = r ? resumenEntradaSalidaReporte(r) : null;
+    comparacion = textoPatiosVsReporte(suma, res?.tieneProductos ? res.escombros.viajes : (r?.viajesTotal ?? null), !!r);
+    const tRg = tonEntradaDeRg(r);
+    if (sumaToneladas > 0 || (tRg != null && tRg > 0)) {
+      comparacionTon = textoPatiosTonVsReporte(sumaToneladas, tRg, !!r);
+    }
   } else if (conPatios.length) {
     // ⭐ Un rango: contra el Reporte General de ESAS jornadas. Las que no lo tienen (o no
     //    traen el total) se nombran aparte: compararlas diría una diferencia que no es.
@@ -427,6 +469,11 @@ function seccionPatios(
       const n = comparables.length;
       comparacion = `${n.toLocaleString('es-VE')} ${plural(n, 'jornada con los dos datos', 'jornadas con los dos datos')}: ${textoPatiosVsReporte(deEllas, delReporte, true)}`;
     }
+    const compTon = conPatios.filter((d) => tonEntradaDeRg(reportes.get(d)) !== null);
+    if (compTon.length && (sumaToneladas > 0 || compTon.some((d) => (tonEntradaDeRg(reportes.get(d)) ?? 0) > 0))) {
+      const delReporteTon = r2(compTon.reduce((s, d) => s + (tonEntradaDeRg(reportes.get(d)) ?? 0), 0));
+      comparacionTon = textoPatiosTonVsReporte(sumaToneladas, delReporteTon, true);
+    }
   }
 
   return {
@@ -434,7 +481,9 @@ function seccionPatios(
     filas,
     otros: delPeriodo.otros,
     suma,
+    sumaToneladas,
     comparacion,
+    comparacionTon,
     jornadasSinReporte,
     jornadasSinTotal,
   };
@@ -749,6 +798,12 @@ function htmlReporteGeneral(m: ModeloReporteCompleto): string {
     ['Viajes totales', r.viajesTotal === null ? SIN_DATO : fmtViajes(r.viajesTotal)],
     ['Total neto', r.toneladasTotal === null ? SIN_DATO : `${fmt2(r.toneladasTotal)} t`],
   ];
+  if (r.entradas) {
+    cards.push(['📥 Total Entradas (Escombros)', `${fmt2(r.entradas.toneladas)} t · ${fmtViajes(r.entradas.viajes)} v`]);
+  }
+  if (r.salidas) {
+    cards.push(['📤 Total Salidas (Procesado)', `${fmt2(r.salidas.toneladas)} t · ${fmtViajes(r.salidas.viajes)} v`]);
+  }
   if (m.jornadas > 1) cards.push(['Jornadas con Reporte General', `${fmtEntero(r.jornadasConReporte)} de ${fmtEntero(m.jornadas)}`]);
   partes.push(tarjetas(cards));
   const tablaRg = (titulo: string, filas: FilaRgCompleto[], s: { viajes: number; toneladas: number }): string => tablaSiHay<FilaRgCompleto>([
@@ -813,12 +868,14 @@ function htmlPatios(m: ModeloReporteCompleto): string {
   partes.push(tablaSiHay<Fila>([
     { titulo: 'Patio', celda: (f) => esc(f.patio) },
     { titulo: 'Viajes', num: true, celda: (f) => fmtViajes(f.viajes), total: fmtViajes(p.suma) },
+    { titulo: 'Toneladas (t)', num: true, celda: (f) => (f.toneladas != null && f.toneladas > 0 ? `${fmt2(f.toneladas)} t` : SIN_DATO), total: p.sumaToneladas > 0 ? `${fmt2(p.sumaToneladas)} t` : SIN_DATO },
   ], p.filas, 'Suma de los patios'));
   if (p.otros.length) {
     const lista = p.otros.map((o) => `${o.destino} (${fmtViajes(o.viajes)} ${plural(o.viajes, 'viaje', 'viajes')})`).join(', ');
     partes.push(nota(`Entradas sueltas que no son de un patio de la lista (no suman): ${lista}.`));
   }
   if (p.comparacion) partes.push(`<p class="fr-tot">${esc(p.comparacion)}</p>`);
+  if (p.comparacionTon) partes.push(`<p class="fr-tot">${esc(p.comparacionTon)}</p>`);
   if (p.jornadasSinReporte.length) partes.push(nota(`Jornadas con patios y sin Reporte General (no entran en la comparación): ${textoFechas(p.jornadasSinReporte)}.`));
   if (p.jornadasSinTotal.length) partes.push(nota(`Jornadas con patios cuyo Reporte General no trae el total de viajes (no entran en la comparación): ${textoFechas(p.jornadasSinTotal)}.`));
   return partes.join('');

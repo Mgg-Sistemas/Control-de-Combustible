@@ -120,6 +120,8 @@ export type CargaLibrePatio = { viajes: number; renglones: number };
 export type PatiosGuardados = {
   /** Por id del patio: los viajes guardados ese día (null = ese patio no tiene renglón). */
   porPatio: Record<string, number | null>;
+  /** Por id del patio: las toneladas opcionales guardadas ese día (null = sin toneladas). */
+  toneladasPorPatio: Record<string, number | null>;
   /** Renglones sueltos de entrada (sin transportista ni unidad) cuyo destino no es un
    *  patio de la lista (uno desactivado, o anotado a mano en ✍️ Carga libre). No se
    *  suman: se muestran para que no se pierdan de vista. */
@@ -149,12 +151,17 @@ function patioDe(m: Movimiento, patios: ItemLista[]): ItemLista | undefined {
  */
 export function patiosGuardados(movs: Movimiento[], patios: ItemLista[]): PatiosGuardados {
   const porPatio: Record<string, number | null> = {};
-  for (const p of patios) porPatio[p.id] = null;
+  const toneladasPorPatio: Record<string, number | null> = {};
+  for (const p of patios) {
+    porPatio[p.id] = null;
+    toneladasPorPatio[p.id] = null;
+  }
   const otros = new Map<string, { destino: string; viajes: number }>();
   const cargaLibre: Record<string, CargaLibrePatio> = {};
   for (const m of movs ?? []) {
     if (!m) continue;
     const viajes = typeof m.viajes === 'number' && Number.isFinite(m.viajes) ? m.viajes : 0;
+    const ton = typeof m.toneladas === 'number' && Number.isFinite(m.toneladas) ? m.toneladas : null;
     if (!esRenglonDePatio(m)) {
       // Una entrada con detalle hacia un patio de la lista: es de ✍️ Carga libre.
       const patio = m.tipo === 'entrada' ? patioDe(m, patios) : undefined;
@@ -169,13 +176,16 @@ export function patiosGuardados(movs: Movimiento[], patios: ItemLista[]): Patios
     const patio = patioDe(m, patios);
     if (patio) {
       porPatio[patio.id] = (porPatio[patio.id] ?? 0) + viajes;
+      if (ton != null) {
+        toneladasPorPatio[patio.id] = Math.round(((toneladasPorPatio[patio.id] ?? 0) + ton) * 100) / 100;
+      }
     } else if (destino) {
       const k = norm(destino);
       const ya = otros.get(k);
       if (ya) ya.viajes += viajes; else otros.set(k, { destino, viajes });
     }
   }
-  return { porPatio, otros: [...otros.values()].sort((a, b) => cmpText(a.destino, b.destino)), cargaLibre };
+  return { porPatio, toneladasPorPatio, otros: [...otros.values()].sort((a, b) => cmpText(a.destino, b.destino)), cargaLibre };
 }
 
 /**
@@ -213,6 +223,19 @@ export function textoPatiosVsReporte(suma: number, totalReporte: number | null |
   const d = suma - totalReporte;
   const dif = d === 0 ? 'sin diferencia' : `diferencia ${d > 0 ? '+' : '−'}${fmtEntero(Math.abs(d))}`;
   return `${patios} · Reporte ${fmtEntero(totalReporte)} · ${dif}`;
+}
+
+/**
+ * Compara las toneladas de entrada anotadas por patio contra las toneladas de
+ * escombros / entrada del Reporte General de ese período.
+ */
+export function textoPatiosTonVsReporte(sumaTon: number, totalTonReporte: number | null | undefined, hayReporte: boolean): string {
+  const patios = `Patios ${fmtTon(sumaTon)} t`;
+  if (!hayReporte) return `${patios} · sin Reporte General`;
+  if (totalTonReporte == null || !Number.isFinite(totalTonReporte)) return `${patios} · el Reporte General no trae toneladas de entrada`;
+  const d = Math.round((sumaTon - totalTonReporte) * 100) / 100;
+  const dif = Math.abs(d) < 0.01 ? 'sin diferencia' : `diferencia ${d > 0 ? '+' : '−'}${fmtTon(Math.abs(d))} t`;
+  return `${patios} · Reporte ${fmtTon(totalTonReporte)} t · ${dif}`;
 }
 
 // ═══════════════════════════ El sello ═══════════════════════════

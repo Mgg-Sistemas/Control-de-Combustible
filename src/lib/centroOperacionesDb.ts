@@ -1180,13 +1180,24 @@ export async function guardarPatiosDelDia(sitioId: string, fecha: string, patios
   if (!sitio) throw new Error(`${prefijo}: elige el sitio.`);
   if (!fechaValida(fecha)) throw new Error(`${prefijo}: la fecha de la jornada no es válida.`);
 
-  const pedidos: { patio: string; listaId: string | null; viajes: number }[] = [];
+  const pedidos: { patio: string; listaId: string | null; viajes: number; toneladas?: number | null }[] = [];
   for (const p of patios ?? []) {
     const patio = limpio(p?.patio);
     if (!patio) throw new Error(`${prefijo}: hay un patio sin nombre.`);
     const viajes = p?.viajes;
     if (typeof viajes !== 'number' || !Number.isInteger(viajes) || viajes < 0) {
       throw new Error(`${prefijo}: los viajes de «${patio}» tienen que ser un número entero (0 o más).`);
+    }
+    let toneladas: number | null | undefined = undefined;
+    if (p && 'toneladas' in p && p.toneladas !== undefined) {
+      if (p.toneladas === null) {
+        toneladas = null;
+      } else {
+        if (typeof p.toneladas !== 'number' || !Number.isFinite(p.toneladas) || p.toneladas < 0) {
+          throw new Error(`${prefijo}: las toneladas de «${patio}» tienen que ser un número válido (0 o más).`);
+        }
+        toneladas = p.toneladas > 0 ? Math.round(p.toneladas * 100) / 100 : null;
+      }
     }
     const listaId = opcional(p?.patioListaId)?.trim() || null;
     // Repetido = el MISMO ítem de la lista, o el mismo nombre si a alguno le falta el id.
@@ -1197,7 +1208,7 @@ export async function guardarPatiosDelDia(sitioId: string, fecha: string, patios
     if (pedidos.some(repetido)) {
       throw new Error(`${prefijo}: «${patio}» está repetido.`);
     }
-    pedidos.push({ patio, listaId, viajes });
+    pedidos.push(toneladas === undefined ? { patio, listaId, viajes } : { patio, listaId, viajes, toneladas });
   }
   if (pedidos.length === 0) return;
 
@@ -1212,7 +1223,8 @@ export async function guardarPatiosDelDia(sitioId: string, fecha: string, patios
   const existentes = (Array.isArray(data) ? data : []).map(filaAMovimiento).filter(esRenglonDePatio).map((m) => ({
     id: String(m.id), destino: limpio(m.destino), listaId: opcional(m.destinoId),
     /** Un repetido que ya quedó en 0 (y confirmado) no se vuelve a escribir. */
-    enCero: m.viajes === 0 && m.estado === 'confirmado',
+    enCero: m.viajes === 0 && m.toneladas == null && m.estado === 'confirmado',
+    tieneTon: m.toneladas != null,
   }));
 
   // ── Lote 5 A5: un patio que falla después de otros que sí entraron se dice así ──
@@ -1249,15 +1261,39 @@ export async function guardarPatiosDelDia(sitioId: string, fecha: string, patios
     const suyas = [...porId, ...porNombre];
     for (const r of suyas) usadas.add(r.id);
     try {
+      const conTon = p.toneladas !== undefined;
+      const tonVal = conTon && p.toneladas != null && p.toneladas > 0 ? p.toneladas : null;
+      const marcaTon = tonVal != null ? 'PATIO_PARTE' : null;
       if (suyas.length > 0) {
+        const patch: Record<string, unknown> = {
+          destino: p.patio,
+          destino_lista_id: p.listaId,
+          viajes: p.viajes,
+          estado: 'confirmado',
+        };
+        if (conTon) {
+          patch.toneladas = tonVal;
+          patch.unidad_ingresada = marcaTon;
+        }
         await escribir(supabase.from('cop_movimientos')
-          .update({ destino: p.patio, destino_lista_id: p.listaId, viajes: p.viajes, estado: 'confirmado' })
+          .update(patch)
           .eq('id', suyas[0].id).select('id'), prefijo);
-      } else if (p.viajes > 0) {
-        await escribir(supabase.from('cop_movimientos').insert({
-          sitio_id: sitio, fecha, tipo: 'entrada', unidad_texto: '',
-          destino: p.patio, destino_lista_id: p.listaId, viajes: p.viajes, estado: 'confirmado',
-        }).select('id'), prefijo);
+      } else if (p.viajes > 0 || tonVal != null) {
+        const row: Record<string, unknown> = {
+          sitio_id: sitio,
+          fecha,
+          tipo: 'entrada',
+          unidad_texto: '',
+          destino: p.patio,
+          destino_lista_id: p.listaId,
+          viajes: p.viajes,
+          estado: 'confirmado',
+        };
+        if (conTon) {
+          row.toneladas = tonVal;
+          row.unidad_ingresada = marcaTon;
+        }
+        await escribir(supabase.from('cop_movimientos').insert(row).select('id'), prefijo);
       }
     } catch (e) {
       throw aMedias(e, i, null);
@@ -1266,8 +1302,14 @@ export async function guardarPatiosDelDia(sitioId: string, fecha: string, patios
     const ids = suyas.slice(1).filter((r) => !r.enCero).map((r) => r.id);
     if (ids.length > 0) {
       try {
+        const tieneAlgunaTon = suyas.slice(1).some((r) => r.tieneTon);
+        const patchRep: Record<string, unknown> = { viajes: 0, estado: 'confirmado' };
+        if (tieneAlgunaTon) {
+          patchRep.toneladas = null;
+          patchRep.unidad_ingresada = null;
+        }
         const puestas = await escribir(supabase.from('cop_movimientos')
-          .update({ viajes: 0, estado: 'confirmado' })
+          .update(patchRep)
           .in('id', ids).select('id'), prefijo);
         if (puestas.length < ids.length) throw new Error('puede que otro equipo lo haya cambiado: vuelve a guardar.');
       } catch (e) {

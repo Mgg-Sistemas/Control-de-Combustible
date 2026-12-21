@@ -221,8 +221,11 @@ export type ReporteGeneralGuardado = {
   editadoAt: string | null;
 };
 
+/** Marca interna en `unidad_ingresada` para distinguir un renglón de Entrada por patio con toneladas de uno de Carga libre. */
+export const MARCA_PATIO_PARTE = 'PATIO_PARTE';
+
 /** Lo que ella anota por patio en un día (el `patioListaId` es el de su lista «terraza», si salió de ahí). */
-export type PatioDelDia = { patio: string; patioListaId: string | null; viajes: number };
+export type PatioDelDia = { patio: string; patioListaId: string | null; viajes: number; toneladas?: number | null };
 
 /**
  * Desde–hasta por fecha de jornada. Con `corteHora` el último día se corta a esa hora.
@@ -857,8 +860,9 @@ export function m3De(m: Movimiento): number | null {
 export function esRenglonDePatio(m: Movimiento | null | undefined): boolean {
   if (!m || m.tipo !== 'entrada') return false;
   const vacio = (v: unknown): boolean => v === null || v === undefined || (typeof v === 'string' && v.trim() === '');
+  const esMarcaPatio = String(m.unidadIngresada ?? '') === MARCA_PATIO_PARTE;
   return vacio(m.transportista) && vacio(m.origen) && vacio(m.unidadId) && vacio(m.unidadTexto) && vacio(m.placa)
-    && vacio(m.material) && m.toneladas == null && m.m3 == null && vacio(m.hora) && m.capacidadM3 == null
+    && vacio(m.material) && (esMarcaPatio || m.toneladas == null) && m.m3 == null && vacio(m.hora) && m.capacidadM3 == null
     && vacio(m.observacion);
 }
 

@@ -40,9 +40,10 @@ import { spacing, radius } from '../../theme';
 import { levelMeets, PermLevel } from '../../lib/permissions';
 import type { ItemLista, Movimiento, PatioDelDia, ReporteGeneralGuardado, Sitio } from '../../lib/centroOperaciones';
 import { dmy, secuenciaDePedidos, viajesDeCampo } from '../../lib/centroOperacionesCarga';
+import { leerNumero } from '../../lib/numeros';
 import { resumenEntradaSalidaReporte } from '../../lib/centroOperacionesReporteGeneral';
 import { NO_SE_GUARDO, cargarListas, cargarMovimientos, guardarPatiosDelDia } from '../../lib/centroOperacionesDb';
-import { patiosDeLista, patiosGuardados, sumaPatios, textoCargaLibrePatio, textoPatiosVsReporte } from './parteDiario';
+import { patiosDeLista, patiosGuardados, sumaPatios, textoCargaLibrePatio, textoPatiosVsReporte, textoPatiosTonVsReporte } from './parteDiario';
 import { jornadasConPatiosEscritos, pideloAQuienAdministra } from './pantallaParteDiario';
 
 type Props = {
@@ -62,6 +63,15 @@ type Props = {
 };
 
 const fmtEntero = (n: number): string => n.toLocaleString('es-VE', { maximumFractionDigits: 0 });
+const fmtTon = (n: number): string => n.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+function leerTonOpcional(raw: string): { valor: number | null; error: string | null } {
+  const s = String(raw ?? '').trim();
+  if (!s) return { valor: null, error: null };
+  const n = leerNumero(s);
+  if (!Number.isFinite(n) || n < 0) return { valor: null, error: 'Escribe un número válido (0 o más).' };
+  return { valor: n === 0 ? null : Math.round(n * 100) / 100, error: null };
+}
 
 export function BloquePatios({ sitio, nivel, fecha, reporte, cargandoReporte, errorReporte, alReintentarReporte, alSinGuardar }: Props) {
   const { colors } = useTheme();
@@ -75,6 +85,7 @@ export function BloquePatios({ sitio, nivel, fecha, reporte, cargandoReporte, er
   const [errorCarga, setErrorCarga] = useState<string | null>(null);
   /** Lo tecleado y sin guardar, por jornada y por id del patio. */
   const [editados, setEditados] = useState<Record<string, Record<string, string>>>({});
+  const [editadosTon, setEditadosTon] = useState<Record<string, Record<string, string>>>({});
   const [guardando, setGuardando] = useState(false);
   const [errorGuardar, setErrorGuardar] = useState<string | null>(null);
 
@@ -107,12 +118,18 @@ export function BloquePatios({ sitio, nivel, fecha, reporte, cargandoReporte, er
   const listo = !!delDia && delDia.fecha === fecha && !errorCarga;
   const guardados = useMemo(() => patiosGuardados(listo ? delDia!.movs : [], patios), [listo, delDia, patios]);
   const misEditados = editados[fecha] ?? {};
+  const misEditadosTon = editadosTon[fecha] ?? {};
 
   /** Lo que se ve en el campo: lo tecleado o, si no lo tocó, lo guardado. */
   const textoDe = (id: string): string => {
     if (id in misEditados) return misEditados[id];
     const g = guardados.porPatio[id];
     return g == null ? '' : String(g);
+  };
+  const textoTonDe = (id: string): string => {
+    if (id in misEditadosTon) return misEditadosTon[id];
+    const g = guardados.toneladasPorPatio[id];
+    return g == null ? '' : String(g).replace('.', ',');
   };
   const cambiar = (id: string, txt: string) => {
     // B-M7: escribir lo mismo que está guardado no deja un «sin guardar» fantasma.
@@ -125,22 +142,50 @@ export function BloquePatios({ sitio, nivel, fecha, reporte, cargandoReporte, er
       return { ...e, [fecha]: delDia };
     });
   };
+  const cambiarTon = (id: string, txt: string) => {
+    const g = guardados.toneladasPorPatio[id];
+    const comoGuardado = g == null ? '' : String(g).replace('.', ',');
+    setEditadosTon((e) => {
+      const delDia = { ...(e[fecha] ?? {}) };
+      if (txt === comoGuardado) delete delDia[id];
+      else delDia[id] = txt;
+      return { ...e, [fecha]: delDia };
+    });
+  };
 
   // ── Lecturas en vivo: cada campo, la suma y los cambios por guardar ──
-  const lecturas = patios.map((p) => ({ patio: p, lectura: viajesDeCampo(textoDe(p.id)) }));
+  const lecturas = patios.map((p) => ({
+    patio: p,
+    lectura: viajesDeCampo(textoDe(p.id)),
+    ton: leerTonOpcional(textoTonDe(p.id)),
+  }));
   const suma = sumaPatios(lecturas.map((x) => x.lectura.valor));
-  const conError = lecturas.filter((x) => x.lectura.error);
+  const sumaTon = Math.round(lecturas.reduce((s, x) => s + (x.ton.valor ?? 0), 0) * 100) / 100;
+  const conError = lecturas.filter((x) => x.lectura.error || x.ton.error);
   const cambios: PatioDelDia[] = lecturas
-    .filter((x) => x.patio.id in misEditados && !x.lectura.error)
+    .filter((x) => x.patio.id in misEditados || x.patio.id in misEditadosTon)
+    .filter((x) => !x.lectura.error && !x.ton.error)
     .filter((x) => {
-      const nuevo = x.lectura.valor ?? 0;
-      const antes = guardados.porPatio[x.patio.id];
-      return antes == null ? nuevo !== 0 : nuevo !== antes;
+      const nuevoV = x.lectura.valor ?? 0;
+      const antesV = guardados.porPatio[x.patio.id];
+      const cambioV = antesV == null ? nuevoV !== 0 : nuevoV !== antesV;
+      const nuevoT = x.ton.valor;
+      const antesT = guardados.toneladasPorPatio[x.patio.id];
+      const cambioT = (nuevoT ?? null) !== (antesT ?? null);
+      return cambioV || cambioT;
     })
-    .map((x) => ({ patio: x.patio.nombre, patioListaId: x.patio.id, viajes: x.lectura.valor ?? 0 }));
+    .map((x) => ({
+      patio: x.patio.nombre,
+      patioListaId: x.patio.id,
+      viajes: x.lectura.valor ?? 0,
+      toneladas: x.ton.valor,
+    }));
   const hayCambios = cambios.length > 0;
   // ¿Quedó algo escrito sin guardar? (B-M7: el encabezado plegado lo dice y salir del Parte diario pregunta)
-  const otrasJornadas = jornadasConPatiosEscritos(editados, fecha);
+  const otrasJornadas = Array.from(new Set([
+    ...jornadasConPatiosEscritos(editados, fecha),
+    ...jornadasConPatiosEscritos(editadosTon, fecha),
+  ]));
   const sinGuardar = hayCambios || conError.length > 0 || otrasJornadas.length > 0;
   useEffect(() => { alSinGuardar?.(sinGuardar); }, [sinGuardar, alSinGuardar]);
 
@@ -148,7 +193,7 @@ export function BloquePatios({ sitio, nivel, fecha, reporte, cargandoReporte, er
     if (guardando || !puedeEscribir) return;
     if (!listo) { toast.error('Espera a que carguen los patios de este día.'); return; }
     if (conError.length) {
-      const msg = `Revisa ${conError.map((x) => `«${x.patio.nombre}»`).join(', ')}: ${conError[0].lectura.error}`;
+      const msg = `Revisa ${conError.map((x) => `«${x.patio.nombre}»`).join(', ')}: ${conError[0].lectura.error || conError[0].ton.error}`;
       setErrorGuardar(msg);
       toast.error(msg);
       return;
@@ -157,6 +202,7 @@ export function BloquePatios({ sitio, nivel, fecha, reporte, cargandoReporte, er
     const delaFecha = fecha;
     /** Lo tecleado que se mandó: al terminar se quita SOLO eso (si siguió escribiendo, queda). */
     const enviados = { ...misEditados };
+    const enviadosTon = { ...misEditadosTon };
     setGuardando(true);
     setErrorGuardar(null);
     try {
@@ -183,6 +229,12 @@ export function BloquePatios({ sitio, nivel, fecha, reporte, cargandoReporte, er
       const { [delaFecha]: _quitado, ...resto } = e;
       return Object.keys(actuales).length ? { ...resto, [delaFecha]: actuales } : resto;
     });
+    setEditadosTon((e) => {
+      const actuales = { ...(e[delaFecha] ?? {}) };
+      for (const [id, txt] of Object.entries(enviadosTon)) if (actuales[id] === txt) delete actuales[id];
+      const { [delaFecha]: _quitado, ...resto } = e;
+      return Object.keys(actuales).length ? { ...resto, [delaFecha]: actuales } : resto;
+    });
   };
 
   // ── Estilos ──
@@ -201,6 +253,10 @@ export function BloquePatios({ sitio, nivel, fecha, reporte, cargandoReporte, er
       : resRg?.tieneProductos
         ? textoPatiosVsReporte(suma, resRg.escombros.viajes, !!reporte)
         : textoPatiosVsReporte(suma, reporte?.viajesTotal ?? null, !!reporte);
+  const tonReporteEntrada = resRg?.tieneProductos ? resRg.escombros.toneladas : (reporte?.toneladasTotal ?? null);
+  const comparacionTon = (sumaTon > 0 || (tonReporteEntrada != null && tonReporteEntrada > 0))
+    ? textoPatiosTonVsReporte(sumaTon, tonReporteEntrada, !!reporte)
+    : null;
   const botonReintentar = {
     alignSelf: 'flex-start' as const, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm,
     paddingHorizontal: spacing.sm, paddingVertical: 4, backgroundColor: colors.surface,
@@ -208,7 +264,7 @@ export function BloquePatios({ sitio, nivel, fecha, reporte, cargandoReporte, er
 
   return (
     <View style={{ gap: spacing.xs }}>
-      <Text style={{ color: colors.muted, fontSize: 12 }}>Viajes que entraron por cada patio el {dmy(fecha)}, de 7am a 7pm.</Text>
+      <Text style={{ color: colors.muted, fontSize: 12 }}>Viajes y toneladas (opcional) que entraron por cada patio el {dmy(fecha)}, de 7am a 7pm.</Text>
       {otrasJornadas.length ? (
         <Text style={{ color: colors.warning, fontSize: 12, fontWeight: '700' }}>
           ✏️ Hay patios escritos sin guardar en {otrasJornadas.length === 1 ? 'la jornada del' : 'las jornadas del'} {otrasJornadas.map(dmy).join(', ')}: vuelve a ese día para guardarlos.
@@ -235,14 +291,17 @@ export function BloquePatios({ sitio, nivel, fecha, reporte, cargandoReporte, er
         </View>
       ) : listo ? (
         <View>
-          {lecturas.map(({ patio, lectura }) => (
-            <View key={patio.id} style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: 4, borderTopWidth: 1, borderTopColor: colors.border }}>
-              <View style={{ flex: 1 }}>
+          {lecturas.map(({ patio, lectura, ton }) => (
+            <View key={patio.id} style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.sm, paddingVertical: 6, borderTopWidth: 1, borderTopColor: colors.border }}>
+              <View style={{ flex: 1, minWidth: 140 }}>
                 <Text style={{ color: colors.text, fontWeight: '800', fontSize: 14 }}>🚪 {patio.nombre}</Text>
-                {lectura.error ? <Text style={{ color: colors.danger, fontSize: 11, fontWeight: '700' }}>⚠️ {lectura.error}</Text> : null}
-                {patio.id in misEditados && !lectura.error ? (
+                {lectura.error ? <Text style={{ color: colors.danger, fontSize: 11, fontWeight: '700' }}>⚠️ Viajes: {lectura.error}</Text> : null}
+                {ton.error ? <Text style={{ color: colors.danger, fontSize: 11, fontWeight: '700' }}>⚠️ Toneladas: {ton.error}</Text> : null}
+                {(patio.id in misEditados || patio.id in misEditadosTon) && !lectura.error && !ton.error ? (
                   <Text style={{ color: colors.muted, fontSize: 11 }}>
-                    {guardados.porPatio[patio.id] == null ? 'sin guardar' : `guardado: ${fmtEntero(guardados.porPatio[patio.id] as number)}`}
+                    {guardados.porPatio[patio.id] == null && guardados.toneladasPorPatio[patio.id] == null
+                      ? 'sin guardar'
+                      : `guardado: ${fmtEntero(guardados.porPatio[patio.id] ?? 0)} viajes${guardados.toneladasPorPatio[patio.id] != null ? ` · ${fmtTon(guardados.toneladasPorPatio[patio.id] as number)} t` : ''}`}
                   </Text>
                 ) : null}
                 {textoCargaLibrePatio(guardados.cargaLibre[patio.id]) ? (
@@ -250,18 +309,39 @@ export function BloquePatios({ sitio, nivel, fecha, reporte, cargandoReporte, er
                 ) : null}
               </View>
               {puedeEscribir ? (
-                <TextInput
-                  value={textoDe(patio.id)}
-                  onChangeText={(t) => cambiar(patio.id, t)}
-                  keyboardType="number-pad"
-                  placeholder="0"
-                  placeholderTextColor={colors.muted}
-                  style={{ ...input, borderColor: lectura.error ? colors.danger : colors.border }}
-                />
+                <View style={{ flexDirection: 'row', gap: 6, alignItems: 'flex-end' }}>
+                  <View>
+                    <Text style={{ color: colors.muted, fontSize: 10, fontWeight: '700', textAlign: 'right', marginBottom: 2 }}>Viajes</Text>
+                    <TextInput
+                      value={textoDe(patio.id)}
+                      onChangeText={(t) => cambiar(patio.id, t)}
+                      keyboardType="number-pad"
+                      placeholder="0"
+                      placeholderTextColor={colors.muted}
+                      style={{ ...input, width: 82, borderColor: lectura.error ? colors.danger : colors.border }}
+                    />
+                  </View>
+                  <View>
+                    <Text style={{ color: colors.muted, fontSize: 10, fontWeight: '700', textAlign: 'right', marginBottom: 2 }}>Toneladas (t)</Text>
+                    <TextInput
+                      value={textoTonDe(patio.id)}
+                      onChangeText={(t) => cambiarTon(patio.id, t)}
+                      keyboardType="decimal-pad"
+                      placeholder="0,00"
+                      placeholderTextColor={colors.muted}
+                      style={{ ...input, width: 96, borderColor: ton.error ? colors.danger : colors.border }}
+                    />
+                  </View>
+                </View>
               ) : (
-                <Text style={{ color: colors.text, fontWeight: '900', fontSize: 15, minWidth: 60, textAlign: 'right' }}>
-                  {lectura.valor == null ? '—' : fmtEntero(lectura.valor)}
-                </Text>
+                <View style={{ alignItems: 'flex-end', minWidth: 80 }}>
+                  <Text style={{ color: colors.text, fontWeight: '900', fontSize: 15 }}>
+                    {lectura.valor == null ? '—' : `${fmtEntero(lectura.valor)} v`}
+                  </Text>
+                  <Text style={{ color: colors.muted, fontWeight: '700', fontSize: 12 }}>
+                    {ton.valor == null ? '— t' : `${fmtTon(ton.valor)} t`}
+                  </Text>
+                </View>
               )}
             </View>
           ))}
@@ -269,6 +349,9 @@ export function BloquePatios({ sitio, nivel, fecha, reporte, cargandoReporte, er
           {/* La comparación: neutra (es información, no un error). */}
           <View style={{ backgroundColor: colors.infoSoftBg, borderColor: colors.infoSoftBorder, borderWidth: 1, borderRadius: radius.sm, padding: spacing.sm, marginTop: spacing.xs }}>
             <Text style={{ color: colors.infoSoftText, fontSize: 13, fontWeight: '900' }}>{comparacion}</Text>
+            {comparacionTon ? (
+              <Text style={{ color: colors.infoSoftText, fontSize: 12.5, fontWeight: '800', marginTop: 2 }}>{comparacionTon}</Text>
+            ) : null}
             <Text style={{ color: colors.infoSoftText, fontSize: 11, marginTop: 2 }}>
               {hayCambios ? 'Con lo escrito sin guardar. ' : ''}El conteo por patio es tuyo: una diferencia con el reporte es información, no un error.
             </Text>
