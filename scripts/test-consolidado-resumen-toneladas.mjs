@@ -143,5 +143,16 @@ const htmlVacio = C.cuerpoConsolidado({
 }, { ...opOn, resumenToneladasMaterial: 'triturado' });
 assert(htmlVacio.includes('Sin viajes pesados registrados'), 'Con 0t debe mostrar aviso claro');
 
+// (e) Agrupado por frente con check activo: no muestra fila de camión, pero SÍ refleja el total acarreado del frente en SUBTOTAL
+const htmlFrente = C.cuerpoConsolidado({
+  filas: filasMaq,
+  desde: '2026-12-20',
+  hasta: '2026-12-20',
+  resumenToneladas: objResAmbos,
+}, { ...opOn, agruparPor: 'frente' });
+assert(!htmlFrente.includes('CAMION VOLTEO TORONTO') && !htmlFrente.includes('98WGBI'), 'Agrupado por frente con check activo NO debe mostrar filas ni placas de camiones');
+assert(htmlFrente.includes('SUBTOTAL LOS PICAPIEDRA') || htmlFrente.includes('Subtotal LOS PICAPIEDRA'), 'Debe renderizar Subtotal LOS PICAPIEDRA');
+assert(htmlFrente.includes('71,64') && htmlFrente.includes('35,82'), 'Subtotal del frente debe incluir el total acarreado ($71,64 y 35,82 t) aunque no salgan los camiones');
+
 console.log(`test-consolidado-resumen-toneladas: ${ok} ok · ${fail} fallos`);
 if (fail > 0) process.exit(1);

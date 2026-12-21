@@ -2481,7 +2481,7 @@ export function cuerpoConsolidado(d: {
   };
   const kgAcarreoPorEmpresa = new Map<string, number>();
   if (op.fuentes.peso !== 'oculta') {
-    for (const f of elegidas) {
+    for (const f of elegidasConCamiones) {
       const kEmp = norm(f.empresa);
       const kgFila = (f.cant?.peso ?? 0) > 0
         ? r2(Number(f.cant!.peso!))
@@ -2943,7 +2943,7 @@ export function cuerpoConsolidado(d: {
         b.lista.push(item);
       }
     };
-    for (const f of elegidas) {
+    for (const f of elegidasConCamiones) {
       if (op.agruparPor === 'frente' && f.acarreoPorFrente && Object.keys(f.acarreoPorFrente).length > 0) {
         const tieneMaq = (f.montos.jornadas ?? 0) !== 0 || (f.montos.horometros ?? 0) !== 0
           || (f.cant?.jornadas ?? 0) !== 0 || (f.cant?.horometros ?? 0) !== 0;
@@ -3035,8 +3035,12 @@ export function cuerpoConsolidado(d: {
             }
           }
           if (faltantes.size > 0 || (tFis > 0 && Math.abs(tFis - tPag) > 0.05)) {
-            const listaFalt = Array.from(faltantes.values()).slice(0, 5).join(', ');
-            notaFrente = `<div class="nota" style="margin:3px 0 8px">⚠️ Acarreo físico en ${esc(b.nombre)}: <b>${tons(tFis)}</b> (${vFrente.length} viaje${vFrente.length === 1 ? '' : 's'}).${faltantes.size > 0 ? ` ${faltantes.size} camión(es) sin tarifa activa en este frente no suman $: ${esc(listaFalt)}${faltantes.size > 5 ? '…' : ''}.` : ''}</div>`;
+            if (op.incluirResumenToneladas) {
+              notaFrente = `<div class="nota" style="margin:3px 0 8px">🪨 Acarreo total en ${esc(b.nombre)}: <b>${tons(tFis)}</b> (${vFrente.length} viaje${vFrente.length === 1 ? '' : 's'}).</div>`;
+            } else {
+              const listaFalt = Array.from(faltantes.values()).slice(0, 5).join(', ');
+              notaFrente = `<div class="nota" style="margin:3px 0 8px">⚠️ Acarreo físico en ${esc(b.nombre)}: <b>${tons(tFis)}</b> (${vFrente.length} viaje${vFrente.length === 1 ? '' : 's'}).${faltantes.size > 0 ? ` ${faltantes.size} camión(es) sin tarifa activa en este frente no suman $: ${esc(listaFalt)}${faltantes.size > 5 ? '…' : ''}.` : ''}</div>`;
+            }
           }
         }
       }
@@ -3055,7 +3059,9 @@ export function cuerpoConsolidado(d: {
           + `<tr class="sub"><td colspan="4">${esDesc ? '➖ Subtotal Cuentas por Cobrar descontadas' : '➕ Subtotal Cuentas por Cobrar sumadas'} — ${esc(b.nombre)} (${cxcBloqueEmp.cuentas.length})</td><td class="r">${sig}${usd(cxcBloqueEmp.totalCxc)}</td></tr>`
           + `<tr class="cxc-neto"><td colspan="4">${esDesc ? '💰 TOTAL NETO A PAGAR' : '💰 TOTAL CONSOLIDADO + CXC'} — ${esc(b.nombre)} (Operación ${usd(subOpEmp)} ${sig} CxC ${usd(cxcBloqueEmp.totalCxc)})</td><td class="r">${usd(netoEmp)}</td></tr></tbody></table>`;
       }
-      html += `<h3>${porBloques.icon} ${esc(b.nombre)}${resCab ? ` — ${esc(resCab)}` : ''}</h3><table><thead>${cab}</thead><tbody>${b.lista.map((f) => filaTd(f, tonRefBloque, denomDetalleGen)).join('')}${filaTotales(b.lista, `Subtotal ${b.nombre}`, 'sub', tonRefBloque, denomDetalleGen, false)}</tbody></table>${notaFrente}${htmlCxcEmp}`;
+      const filasPintar = op.incluirResumenToneladas ? b.lista.filter((f) => !esFilaCamionAcarreo(f)) : b.lista;
+      if (op.incluirResumenToneladas && filasPintar.length === 0 && b.lista.length === 0) continue;
+      html += `<h3>${porBloques.icon} ${esc(b.nombre)}${resCab ? ` — ${esc(resCab)}` : ''}</h3><table><thead>${cab}</thead><tbody>${filasPintar.map((f) => filaTd(f, tonRefBloque, denomDetalleGen)).join('')}${filaTotales(b.lista, `Subtotal ${b.nombre}`, 'sub', tonRefBloque, denomDetalleGen, false)}</tbody></table>${notaFrente}${htmlCxcEmp}`;
     }
     if (hayCxc && op.agruparPor === 'empresa' && !op.sinEmpresas) {
       const clavesImpresas = new Set(listaBloques.map((b) => norm(b.nombre)));
@@ -3070,14 +3076,14 @@ export function cuerpoConsolidado(d: {
           + `<tr class="cxc-neto"><td colspan="4">${esDesc ? '💰 TOTAL NETO' : '💰 TOTAL CXC'} — ${esc(g.empresa)}</td><td class="r">${usd(netoEmp)}</td></tr></tbody></table>`;
       }
     }
-    if (elegidas.length > 0) {
+    if (elegidas.length > 0 || (op.incluirResumenToneladas && elegidasConCamiones.length > 0)) {
       html += `<table><tbody>${filaTotales(listaParaTotal, hayCxc ? 'TOTAL OPERACIÓN (MAQUINARIA + ACARREO)' : 'TOTAL GENERAL', 'tot', tonGeneralDetalle, denomDetalleGen, true)}</tbody></table>`;
     }
-  } else if (elegidas.length > 0) {
+  } else if (elegidas.length > 0 || (op.incluirResumenToneladas && elegidasConCamiones.length > 0)) {
     const denomDetalleGlobal = sinPagos
-      ? r2(elegidas.reduce((s, f) => s + horasDeFila(f), 0))
-      : r2(elegidas.reduce((s, f) => s + totalFila(f, op), 0));
-    const resCabGlobal = conTurnos ? etiquetaResumenTurnosBloque(elegidas, op, ctxTurnos) : '';
+      ? r2(elegidasConCamiones.reduce((s, f) => s + horasDeFila(f), 0))
+      : r2(elegidasConCamiones.reduce((s, f) => s + totalFila(f, op), 0));
+    const resCabGlobal = conTurnos ? etiquetaResumenTurnosBloque(elegidasConCamiones, op, ctxTurnos) : '';
     html += `<h3>${op.agruparPor === 'maquina' ? '🚜 Por máquina' : '📋 Todas las máquinas'}${resCabGlobal ? ` — ${esc(resCabGlobal)}` : ''}</h3><table><thead>${cab}</thead><tbody>${elegidas.map((f) => filaTd(f, tonGeneralDetalle, denomDetalleGlobal)).join('')}${filaTotales(elegidas, hayCxc ? 'TOTAL OPERACIÓN (MAQUINARIA + ACARREO)' : 'TOTAL GENERAL', 'tot', tonGeneralDetalle, denomDetalleGlobal, true)}</tbody></table>`;
   }
 
