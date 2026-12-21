@@ -51,6 +51,15 @@ export type FilaControlExcel = {
   dias: DiaJornadaExcel[];
 };
 
+export type ResumenToneladasExcel = {
+  material: 'ambos' | 'escombros' | 'triturado';
+  totalToneladas: number;
+  porEmpresa: { empresa: string; toneladas: number }[];
+  porMaterial: { material: string; toneladas: number }[];
+  viajesPesados: number;
+  error?: string | null;
+};
+
 export type ExportControlMaquinariaExcelInput = {
   titulo: string;
   subtitulo?: string;
@@ -60,6 +69,7 @@ export type ExportControlMaquinariaExcelInput = {
   fechas: string[]; // ISO yyyy-mm-dd en orden
   nombreArchivo: string;
   detalleHorometros?: Record<string, DetalleHorometroTurno> | null;
+  resumenToneladas?: ResumenToneladasExcel | null;
 };
 
 const borderThin = {
@@ -486,6 +496,41 @@ function buildHorometrosHorarios(input: ExportControlMaquinariaExcelInput): XLSX
   return ws;
 }
 
+function buildResumenToneladas(res: ResumenToneladasExcel, rangoLabel: string): XLSX.WorkSheet {
+  const matLabel = res.material === 'escombros' ? 'ESCOMBROS' : res.material === 'triturado' ? 'TRITURADO' : 'AMBOS (ESCOMBROS Y TRITURADO)';
+  const aoa: (string | number)[][] = [
+    [`RESUMEN DE TONELADAS (SIN CAMIONES) — ${rangoLabel}`],
+    [`Material: ${matLabel}`, '', `Viajes pesados: ${res.viajesPesados}`],
+    [],
+  ];
+  if (res.error) {
+    aoa.push([`Error al cargar toneladas: ${res.error}`]);
+  } else if (res.totalToneladas <= 0 || res.porEmpresa.length === 0) {
+    aoa.push(['Sin viajes pesados registrados en este rango para el filtro de material seleccionado.']);
+  } else {
+    aoa.push(['TOTAL TONELADAS (t)', res.totalToneladas]);
+    aoa.push([]);
+    aoa.push(['EMPRESA', 'TONELADAS (t)', 'PARTICIPACIÓN (%)']);
+    for (const e of res.porEmpresa) {
+      const pct = res.totalToneladas > 0 ? Math.round((e.toneladas / res.totalToneladas) * 10000) / 100 : 0;
+      aoa.push([e.empresa, e.toneladas, `${pct.toFixed(2).replace('.', ',')}%`]);
+    }
+    aoa.push(['TOTAL', res.totalToneladas, '100,00%']);
+    if (res.porMaterial.length > 0) {
+      aoa.push([]);
+      aoa.push(['MATERIAL', 'TONELADAS (t)', 'PARTICIPACIÓN (%)']);
+      for (const m of res.porMaterial) {
+        const pct = res.totalToneladas > 0 ? Math.round((m.toneladas / res.totalToneladas) * 10000) / 100 : 0;
+        aoa.push([m.material, m.toneladas, `${pct.toFixed(2).replace('.', ',')}%`]);
+      }
+      aoa.push(['TOTAL', res.totalToneladas, '100,00%']);
+    }
+  }
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [{ wch: 36 }, { wch: 18 }, { wch: 18 }];
+  return ws;
+}
+
 export function buildControlMaquinariaWorkbook(input: ExportControlMaquinariaExcelInput): XLSX.WorkBook {
   const wb = XLSX.utils.book_new();
   const wsDetalle = buildDetalle(input);
@@ -495,6 +540,10 @@ export function buildControlMaquinariaWorkbook(input: ExportControlMaquinariaExc
   if (input.detalleHorometros != null) {
     const wsHorometros = buildHorometrosHorarios(input);
     XLSX.utils.book_append_sheet(wb, wsHorometros, 'Horómetros y Horarios');
+  }
+  if (input.resumenToneladas != null) {
+    const wsTon = buildResumenToneladas(input.resumenToneladas, input.rangoLabel);
+    XLSX.utils.book_append_sheet(wb, wsTon, 'Resumen Toneladas');
   }
   return wb;
 }

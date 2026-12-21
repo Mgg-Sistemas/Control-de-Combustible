@@ -492,6 +492,10 @@ export type OpcionesConsolidado = {
   rellenoAutomaticoDia: boolean;
   /** Sub-opción (apagada por defecto): si está activa, rellena también turnos sueltos (Día/Noche) dentro de un día que ya tuvo horómetro. */
   rellenoPorTurnoSuelto?: boolean;
+  /** 🪨 Check opcional (apagado por defecto): incluye resumen consolidado de toneladas (Total, por empresa y por material) SIN mostrar filas ni placas de camiones. */
+  incluirResumenToneladas?: boolean;
+  /** Material del resumen opcional de toneladas (arranca en 'ambos' al encender el check). */
+  resumenToneladasMaterial?: TipoMaterialConsolidado;
   /** ⏱️ Sin columna de pagos / montos en dinero (solo muestra horas y cantidades). Nace apagada. */
   sinPagos: boolean;
   /** ✏️ Título personalizado para el documento (si está vacío, usa el título por defecto). */
@@ -596,6 +600,8 @@ export const OPCIONES_CONSOLIDADO_POR_DEFECTO: OpcionesConsolidado = {
   avisoHuecosHorometro: true,
   rellenoAutomaticoDia: false,
   rellenoPorTurnoSuelto: false,
+  incluirResumenToneladas: false,
+  resumenToneladasMaterial: 'ambos',
   incluirCamionesAcarreo: false,
   sinPagos: false,
   sinTitulo: false,
@@ -2363,6 +2369,15 @@ export function calcularAjusteCxcConsolidado(
 }
 
 /** El cuerpo del PDF (sin membrete). */
+export type ResumenToneladasSinCamiones = {
+  material: TipoMaterialConsolidado;
+  totalToneladas: number;
+  porEmpresa: { empresa: string; toneladas: number }[];
+  porMaterial: { material: string; toneladas: number }[];
+  viajesPesados: number;
+  error?: string | null;
+};
+
 export function cuerpoConsolidado(d: {
   filas: readonly FilaConsolidada[];
   filasAnterior?: readonly FilaConsolidada[] | null;
@@ -2376,6 +2391,8 @@ export function cuerpoConsolidado(d: {
   dias?: readonly DiaCrudoConsolidado[] | null;
   /** 🧰 Cuentas por cobrar de servicios tildadas para incluir en el Consolidado (14-dic-2026). */
   cxcSeleccionadas?: readonly CuentaPorCobrarConsolidado[] | null;
+  /** 🪨 Resumen opcional de toneladas sin listar camiones (21-dic-2026). */
+  resumenToneladas?: ResumenToneladasSinCamiones | null;
 }, op: OpcionesConsolidado, edicion?: EdicionResumen): string {
   const elegidas = filasElegidas(d.filas, op, d.dias);
   const cxcAj = calcularAjusteCxcConsolidado(d.filas, op, d.cxcSeleccionadas, d.dias);
@@ -2391,7 +2408,43 @@ export function cuerpoConsolidado(d: {
   // «(ref)» ya se marca en la cabecera de su columna, y la regla del horómetro
   // no se anuncia (regla de la casa: las opciones no se anuncian en el papel) —
   // su desglose, si se quiere, está en el cuadro 🤖 del resumen.
-  if (elegidas.length === 0 && !hayCxc) return `${html}<p class="nota">Sin montos en el rango con las fuentes elegidas.</p></div>`;
+  const fmtTonRes = (n: number) => `${r2(Number(n) || 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} t`;
+  const renderResumenToneladasSinCamiones = (): string => {
+    if (!op.incluirResumenToneladas) return '';
+    const matSel = d.resumenToneladas?.material ?? op.resumenToneladasMaterial ?? 'ambos';
+    const matLabel = matSel === 'escombros' ? 'ESCOMBROS' : matSel === 'triturado' ? 'TRITURADO' : 'AMBOS (ESCOMBROS Y TRITURADO)';
+    let s = `<h2>🪨 Resumen de toneladas (sin camiones) · ${esc(matLabel)}</h2>`;
+    if (d.resumenToneladas?.error) {
+      return `${s}<p class="nota" style="color:#B91C1C">⚠️ No se pudieron cargar las toneladas: ${esc(d.resumenToneladas.error)}</p>`;
+    }
+    const totTon = r2(d.resumenToneladas?.totalToneladas ?? 0);
+    const porEmp = d.resumenToneladas?.porEmpresa ?? [];
+    const porMat = d.resumenToneladas?.porMaterial ?? [];
+    const nViajes = d.resumenToneladas?.viajesPesados ?? 0;
+    if (totTon <= 0 || porEmp.length === 0) {
+      return `${s}<p class="nota">Sin viajes pesados registrados en este rango para el filtro de material seleccionado.</p>`;
+    }
+    s += `<div class="tjs"><div class="tj"><div class="v">${esc(fmtTonRes(totTon))}</div><div class="t">🪨 Total toneladas</div><div class="n">${nViajes} viaje(s) pesado(s) · sin listar camiones</div></div></div>`;
+    s += `<table><thead><tr><th>Empresa</th><th class="r">Toneladas</th><th class="r">Participación (%)</th></tr></thead><tbody>`;
+    for (const e of porEmp) {
+      const pct = totTon > 0 ? ((e.toneladas / totTon) * 100).toFixed(2).replace('.', ',') + '%' : '0,00%';
+      s += `<tr><td>${esc(e.empresa)}</td><td class="r">${esc(fmtTonRes(e.toneladas))}</td><td class="r">${pct}</td></tr>`;
+    }
+    s += `<tr class="tot"><td>TOTAL</td><td class="r">${esc(fmtTonRes(totTon))}</td><td class="r">100,00%</td></tr></tbody></table>`;
+    if (porMat.length > 0) {
+      s += `<table style="margin-top:8px"><thead><tr><th>Material</th><th class="r">Toneladas</th><th class="r">Participación (%)</th></tr></thead><tbody>`;
+      for (const m of porMat) {
+        const pct = totTon > 0 ? ((m.toneladas / totTon) * 100).toFixed(2).replace('.', ',') + '%' : '0,00%';
+        s += `<tr><td>${esc(m.material)}</td><td class="r">${esc(fmtTonRes(m.toneladas))}</td><td class="r">${pct}</td></tr>`;
+      }
+      s += `<tr class="tot"><td>TOTAL</td><td class="r">${esc(fmtTonRes(totTon))}</td><td class="r">100,00%</td></tr></tbody></table>`;
+    }
+    return s;
+  };
+  if (elegidas.length === 0 && !hayCxc) {
+    const blkTon = renderResumenToneladasSinCamiones();
+    return `${html}<p class="nota">Sin montos en el rango con las fuentes elegidas.</p>${blkTon}</div>`;
+  }
 
   const conCant = !op.sinCantidades;
   const clsCol = (c: ColumnaPapel) => `r${c.ref ? ' ref' : ''}`;
@@ -2437,6 +2490,9 @@ export function cuerpoConsolidado(d: {
   };
 
   // ── 📊 Resumen ejecutivo (editable) ──
+  if (op.incluirResumenToneladas) {
+    html += renderResumenToneladasSinCamiones();
+  }
   if (op.resumen || op.soloResumenEjecutivo) {
     const r = aplicarEdicionResumen(resumenConsolidado(d, op), edicion ?? {});
     html += `<h2>📊 Resumen ejecutivo</h2>`;
@@ -3086,6 +3142,7 @@ export function sufijoArchivoConsolidado(op: OpcionesConsolidado): string {
   if (op.seleccionAutomatica && op.rellenoAutomaticoDia) partes.push('con relleno automático por día');
   if (!op.avisoHuecosHorometro) partes.push('sin aviso de huecos');
   if (op.cuadroResumenFrentes) partes.push('con resumen por frente');
+  if (op.incluirResumenToneladas) partes.push(`resumen toneladas (${op.resumenToneladasMaterial ?? 'ambos'})`);
   if (op.soloResumenEjecutivo) partes.push('solo resumen ejecutivo');
   if (!op.resumen && !op.soloResumenEjecutivo) partes.push('sin resumen');
   // 📅 El día por día y sus columnas: lo apagado va al NOMBRE, no al papel.

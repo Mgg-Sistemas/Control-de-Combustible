@@ -68,10 +68,12 @@ import {
   SIN_SENTIDO_CONSOLIDADO, type TipoMaterialConsolidado, type FiltroAcarreoConsolidado,
   calcularAjusteCxcConsolidado, type CuentaPorCobrarConsolidado, type ModoCxcConsolidado,
   columnasPapel, montoColumna, cantColumna,
+  type ResumenToneladasSinCamiones,
 } from '../lib/reporteConsolidado';
 import { norm } from '../lib/text';
 import { EDICION_RESUMEN_VACIA, edicionAlCambiarDeDia, type EdicionResumen, type TarjetaPropia } from '../lib/frentesReporte';
-import { caracasBusinessToday } from '../lib/caracasDay';
+import { caracasBusinessToday, jornadaWindowISO } from '../lib/caracasDay';
+import { resumenToneladasHorometro, type ViajeToneladaHorometro } from '../lib/horometroTrabajo';
 
 const LOGOS: [keyof LogosReporte, string][] = [
   ['bcv', 'BCV'], ['sos', 'SOS La Guaira'], ['golden', 'Golden Touch'],
@@ -126,6 +128,8 @@ export function ReporteConsolidadoCard() {
   const [cargando, setCargando] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
   const [excelBusy, setExcelBusy] = useState(false);
+  const [resumenTonSinCamiones, setResumenTonSinCamiones] = useState<ResumenToneladasSinCamiones | null>(null);
+  const [resumenTonBusy, setResumenTonBusy] = useState(false);
   const coberturaHoroRef = useRef<Map<string, any>>(new Map());
   const desgloseJornadaRef = useRef<Map<string, any>>(new Map());
   const rearmarAcarreoRef = useRef<((filtro: FiltroAcarreoConsolidado) => void) | null>(null);
@@ -1016,6 +1020,90 @@ export function ReporteConsolidadoCard() {
     }
   };
 
+  const cargarResumenTonSinCamiones = async (
+    d1: string,
+    d2: string,
+    mat: TipoMaterialConsolidado,
+  ): Promise<ResumenToneladasSinCamiones> => {
+    const { desdeISO } = jornadaWindowISO(d1);
+    const { hastaExclusivoISO } = jornadaWindowISO(d2);
+    const [{ data: viajesData, error: viajesErr }, { data: maqData }] = await Promise.all([
+      supabase
+        .from('camion_viajes')
+        .select('machinery_id, peso_neto_kg, material_nombre, tipo_viaje_nombre, registered_at, placa_snap, empresa_snap')
+        .gte('registered_at', desdeISO)
+        .lt('registered_at', hastaExclusivoISO),
+      supabase
+        .from('machinery')
+        .select('id, plate, companies(name)'),
+    ]);
+    if (viajesErr) {
+      return {
+        material: mat,
+        totalToneladas: 0,
+        porEmpresa: [],
+        porMaterial: [],
+        viajesPesados: 0,
+        error: viajesErr.message,
+      };
+    }
+    const maqMap = new Map<string, { empresa?: string | null; placa?: string | null }>();
+    for (const m of (maqData ?? []) as any[]) {
+      const compName = Array.isArray(m.companies) ? m.companies[0]?.name : m.companies?.name;
+      maqMap.set(m.id, { empresa: compName ?? null, placa: m.plate ?? null });
+    }
+    for (const f of filas ?? []) {
+      if (!maqMap.has(f.id)) maqMap.set(f.id, { empresa: f.empresa ?? null, placa: f.placa ?? null });
+    }
+    const res = resumenToneladasHorometro(
+      (viajesData ?? []) as ViajeToneladaHorometro[],
+      maqMap,
+      {
+        desde: d1,
+        hasta: d2,
+        cos: op.soloEmpresas?.length ? op.soloEmpresas : undefined,
+        tipoMaterial: mat,
+      },
+    );
+    return {
+      material: mat,
+      totalToneladas: res.totalToneladas,
+      porEmpresa: res.toneladasPorEmpresa,
+      porMaterial: res.toneladasPorMaterial,
+      viajesPesados: res.viajesPesados,
+      error: null,
+    };
+  };
+
+  React.useEffect(() => {
+    let cancelado = false;
+    if (!op.incluirResumenToneladas || !rangoCalculado) {
+      setResumenTonSinCamiones(null);
+      setResumenTonBusy(false);
+      return;
+    }
+    const d1 = rangoCalculado.desde <= rangoCalculado.hasta ? rangoCalculado.desde : rangoCalculado.hasta;
+    const d2 = rangoCalculado.desde <= rangoCalculado.hasta ? rangoCalculado.hasta : rangoCalculado.desde;
+    const mat: TipoMaterialConsolidado = op.resumenToneladasMaterial ?? 'ambos';
+    setResumenTonBusy(true);
+    cargarResumenTonSinCamiones(d1, d2, mat)
+      .then((res) => { if (!cancelado) setResumenTonSinCamiones(res); })
+      .catch((err: any) => {
+        if (!cancelado) {
+          setResumenTonSinCamiones({
+            material: mat,
+            totalToneladas: 0,
+            porEmpresa: [],
+            porMaterial: [],
+            viajesPesados: 0,
+            error: String(err?.message ?? err),
+          });
+        }
+      })
+      .finally(() => { if (!cancelado) setResumenTonBusy(false); });
+    return () => { cancelado = true; };
+  }, [op.incluirResumenToneladas, op.resumenToneladasMaterial, rangoCalculado?.desde, rangoCalculado?.hasta, (op.soloEmpresas ?? []).join('|')]);
+
   const exportarExcel = async () => {
     if (!filas || !rangoCalculado || excelBusy) return;
     if (!porDia.length) {
@@ -1125,14 +1213,22 @@ export function ReporteConsolidadoCard() {
         : op.tipoMaterial === 'ambos'
           ? ' (escombros y triturado)'
           : '';
+      const matResTon: TipoMaterialConsolidado = op.resumenToneladasMaterial ?? 'ambos';
+      const resTonExcel = op.incluirResumenToneladas
+        ? (resumenTonSinCamiones && resumenTonSinCamiones.material === matResTon
+            ? resumenTonSinCamiones
+            : await cargarResumenTonSinCamiones(d1, d2, matResTon))
+        : null;
+      const sufTonExcel = op.incluirResumenToneladas ? ` resumen toneladas (${matResTon})` : '';
       const ok = await exportControlMaquinariaExcel({
         titulo: 'Consolidado de maquinaria (horómetro + jornada)',
         rangoLabel: rng,
-        corteLabel: `CONSOLIDADO ${rng}${op.rellenoAutomaticoDia ? ' (con relleno jornada)' : ''}${sufMatExcel}`,
+        corteLabel: `CONSOLIDADO ${rng}${op.rellenoAutomaticoDia ? ' (con relleno jornada)' : ''}${sufMatExcel}${sufTonExcel}`,
         filas: rows,
         fechas,
-        nombreArchivo: `Consolidado Maquinaria ${rng}${op.rellenoAutomaticoDia ? ' con relleno jornada' : ''}${sufMatExcel}`,
+        nombreArchivo: `Consolidado Maquinaria ${rng}${op.rellenoAutomaticoDia ? ' con relleno jornada' : ''}${sufMatExcel}${sufTonExcel}`,
         detalleHorometros,
+        resumenToneladas: resTonExcel,
       });
       if (!ok) toast.error('La exportación a Excel está disponible en la versión web.');
     } catch (e: any) {
@@ -1154,11 +1250,19 @@ export function ReporteConsolidadoCard() {
       const tituloFinal = op.sinTitulo
         ? ''
         : (op.tituloDoc?.trim() || (op.sinPagos ? 'Reporte de horas trabajadas de maquinaria' : 'Reporte consolidado de pagos'));
+      const d1Pdf = rangoCalculado.desde <= rangoCalculado.hasta ? rangoCalculado.desde : rangoCalculado.hasta;
+      const d2Pdf = rangoCalculado.desde <= rangoCalculado.hasta ? rangoCalculado.hasta : rangoCalculado.desde;
+      const matResTonPdf: TipoMaterialConsolidado = op.resumenToneladasMaterial ?? 'ambos';
+      const resTonPdf = op.incluirResumenToneladas
+        ? (resumenTonSinCamiones && resumenTonSinCamiones.material === matResTonPdf
+            ? resumenTonSinCamiones
+            : await cargarResumenTonSinCamiones(d1Pdf, d2Pdf, matResTonPdf))
+        : null;
       const html = pdfDocument({
         title: tituloFinal,
         subtitle: subtituloConsolidado(rangoCalculado, opFull, filtrado),
         extraCss: CSS_CONSOLIDADO,
-        body: cuerpoConsolidado({ filas, filasAnterior: filasAnt, desde: rangoCalculado.desde, hasta: rangoCalculado.hasta, viajesTon, dias: porDia, cxcSeleccionadas: cxcSeleccionadasParaConsolidado }, opFull, edicion),
+        body: cuerpoConsolidado({ filas, filasAnterior: filasAnt, desde: rangoCalculado.desde, hasta: rangoCalculado.hasta, viajesTon, dias: porDia, cxcSeleccionadas: cxcSeleccionadasParaConsolidado, resumenToneladas: resTonPdf }, opFull, edicion),
         logos,
         marcaTexto: false,
       });
@@ -2594,6 +2698,82 @@ export function ReporteConsolidadoCard() {
         </View>
       ) : null}
       <Toggle on={!op.sinCantidades} label="📏 Lo que respalda cada monto (horas, viajes, toneladas)" onPress={() => setOp((p) => ({ ...p, sinCantidades: !p.sinCantidades }))} />
+      <View style={{ backgroundColor: colors.surfaceAlt, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, padding: spacing.xs, gap: 4 }}>
+        <Toggle
+          on={!!op.incluirResumenToneladas}
+          label="🪨 Incluir resumen de toneladas (sin mostrar camiones)"
+          ayuda={op.incluirResumenToneladas
+            ? 'Encendido: muestra Total Toneladas y desglose por Empresa/Material en pantalla, PDF y Excel sin listar camiones ni placas.'
+            : 'Apagado (así arranca siempre): no consulta ni incluye toneladas en pantalla, PDF ni Excel.'}
+          onPress={() => setOp((p) => {
+            const next = !p.incluirResumenToneladas;
+            return {
+              ...p,
+              incluirResumenToneladas: next,
+              ...(next ? { resumenToneladasMaterial: 'ambos' as TipoMaterialConsolidado } : {}),
+            };
+          })}
+        />
+        {op.incluirResumenToneladas ? (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingHorizontal: spacing.xs, paddingBottom: 4 }}>
+            {([
+              { key: 'ambos', label: 'AMBOS' },
+              { key: 'escombros', label: 'ESCOMBROS' },
+              { key: 'triturado', label: 'TRITURADO' },
+            ] as { key: TipoMaterialConsolidado; label: string }[]).map((opt) => {
+              const active = (op.resumenToneladasMaterial ?? 'ambos') === opt.key;
+              return (
+                <TouchableOpacity
+                  key={opt.key}
+                  onPress={() => setOp((p) => ({ ...p, resumenToneladasMaterial: opt.key }))}
+                  style={{
+                    borderRadius: radius.pill,
+                    borderWidth: 1,
+                    borderColor: active ? colors.brand : colors.border,
+                    backgroundColor: active ? colors.brand : colors.surface,
+                    paddingHorizontal: spacing.md,
+                    paddingVertical: 5,
+                  }}
+                >
+                  <Text style={{ color: active ? colors.brandContrast : colors.text, fontSize: 12, fontWeight: '800' }}>{opt.label}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        ) : null}
+        {op.incluirResumenToneladas && resumenTonBusy ? (
+          <Text style={{ color: colors.muted, fontSize: 11, paddingHorizontal: spacing.xs }}>Cargando resumen de toneladas…</Text>
+        ) : null}
+        {op.incluirResumenToneladas && !resumenTonBusy && resumenTonSinCamiones ? (
+          <View style={{ paddingHorizontal: spacing.xs, paddingBottom: 4, gap: 3 }}>
+            {resumenTonSinCamiones.error ? (
+              <Text style={{ color: '#B91C1C', fontSize: 11.5, fontWeight: '700' }}>
+                ⚠️ No se pudieron cargar las toneladas: {resumenTonSinCamiones.error}
+              </Text>
+            ) : resumenTonSinCamiones.totalToneladas <= 0 ? (
+              <Text style={{ color: colors.muted, fontSize: 11.5 }}>
+                Sin viajes pesados registrados en este rango para el filtro de material seleccionado.
+              </Text>
+            ) : (
+              <>
+                <Text style={{ color: colors.text, fontSize: 12, fontWeight: '800' }}>
+                  🪨 Total: {resumenTonSinCamiones.totalToneladas.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} t ({resumenTonSinCamiones.viajesPesados} viaje(s) pesado(s) · sin listar camiones)
+                </Text>
+                {resumenTonSinCamiones.porEmpresa.map((e) => (
+                  <Text key={e.empresa} style={{ color: colors.muted, fontSize: 11.5 }}>
+                    • {e.empresa}: {e.toneladas.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} t
+                  </Text>
+                ))}
+                {resumenTonSinCamiones.porMaterial.map((m) => (
+                  <Text key={m.material} style={{ color: colors.muted, fontSize: 11.5 }}>
+                    ▪ {m.material}: {m.toneladas.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} t
+                  </Text>
+                ))}
+              </>
+            )}
+          </View>
+        ) : null}
+      </View>
       <Toggle
         on={!!op.unificarHorasSinIconos}
         label="⏱️ Quitar logos de horómetro y jornada (⚙️ / 🕐) y mostrar solo la sumatoria de horas"

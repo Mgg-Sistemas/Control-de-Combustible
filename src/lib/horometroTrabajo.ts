@@ -1026,11 +1026,15 @@ export function resumenToneladasHorometro(
 ): {
   toneladasPorFila: Map<string, number>;
   toneladasPorEmpresa: { empresa: string; toneladas: number }[];
+  toneladasPorMaterial: { material: string; toneladas: number }[];
   totalToneladas: number;
+  viajesPesados: number;
 } {
   const toneladasPorFila = new Map<string, number>();
   const porEmpresa = new Map<string, number>();
+  const porMaterial = new Map<string, number>();
   let totalToneladas = 0;
+  let viajesPesados = 0;
   const tipo = op.tipoMaterial ?? 'ambos';
   const filtroCos = op.cos && op.cos.length > 0 ? new Set(op.cos) : null;
 
@@ -1055,9 +1059,13 @@ export function resumenToneladasHorometro(
 
     const ton = kg / 1000;
     const key = `${machId}|${fecha}`;
+    const matTxt = `${v.material_nombre ?? ''} ${v.tipo_viaje_nombre ?? ''}`.toLowerCase();
+    const matLabel = matTxt.includes('tritur') ? 'Material Triturado' : 'Escombros';
     toneladasPorFila.set(key, (toneladasPorFila.get(key) ?? 0) + ton);
     porEmpresa.set(emp, (porEmpresa.get(emp) ?? 0) + ton);
+    porMaterial.set(matLabel, (porMaterial.get(matLabel) ?? 0) + ton);
     totalToneladas += ton;
+    viajesPesados += 1;
   }
 
   for (const [k, val] of toneladasPorFila.entries()) {
@@ -1068,10 +1076,16 @@ export function resumenToneladasHorometro(
     .map(([empresa, toneladas]) => ({ empresa, toneladas: redondear(toneladas) }))
     .sort((a, b) => b.toneladas - a.toneladas || cmp(a.empresa, b.empresa));
 
+  const toneladasPorMaterial = [...porMaterial.entries()]
+    .map(([material, toneladas]) => ({ material, toneladas: redondear(toneladas) }))
+    .sort((a, b) => b.toneladas - a.toneladas || cmp(a.material, b.material));
+
   return {
     toneladasPorFila,
     toneladasPorEmpresa,
+    toneladasPorMaterial,
     totalToneladas: redondear(totalToneladas),
+    viajesPesados,
   };
 }
 
