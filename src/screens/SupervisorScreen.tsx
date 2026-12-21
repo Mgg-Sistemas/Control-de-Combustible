@@ -9,6 +9,16 @@ import { supabase, selectAllRows } from '../lib/supabase';
 import { personalAsignable, ROLES_ASIGNABLES_MAQUINAS } from '../lib/personalAsignable';
 import { norm, cmpText } from '../lib/text';
 import { machinePlacaSerial } from '../lib/machineLabel';
+import {
+  agruparResumenPorInspector,
+  estadoCheckMaquina,
+  filtrarMaquinasCheck,
+  necesitaInspectorCheck,
+  resumenInspectorLista,
+  textoDesgloseEstados,
+  type EstadoCheckFiltro,
+} from '../lib/checkMaquinaResumen';
+import { EstadoMaquinaBadge } from '../components/EstadoMaquinaBadge';
 import { horasVivasTurno } from '../lib/hours';
 import { motivoParada } from '../lib/paradaMotivo';
 import EdificioPicker from '../components/EdificioPicker';
@@ -353,6 +363,7 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
   const [reassignBusy, setReassignBusy] = useState(false);
   type CheckFilterMode = 'mine' | 'pending' | 'all';
   const [checkFilter, setCheckFilter] = useState<CheckFilterMode>('mine');
+  const [estadoFilter, setEstadoFilter] = useState<EstadoCheckFiltro>('todas');
   // Acordeón del Resumen: inspectores/pendientes expandidos (por id o 'pend').
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   // CHECK · modo "🕓 Pendientes por asignar": máquinas que quedaron sin inspector en
@@ -1079,7 +1090,7 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
   // (en_espera) NO debe pedir inspector — no está trabajando ahora mismo. (Nota: hubo
   // un cambio de otra sesión que revirtió esto a "TODA máquina sin inspector"; el
   // cliente confirmó de nuevo que se queda así, excluyendo averiadas/en espera.)
-  const necesitaInspector = (m: Mach) => m.active !== false && m.operational !== false && !m.en_espera;
+  const necesitaInspector = (m: Mach) => necesitaInspectorCheck(m);
   const esVirtual = (id?: string | null) => id === PLACEHOLDER_INSPECTOR_ID;
   // 🕓 PENDIENTES POR ASIGNAR: máquinas EN SERVICIO a las que les falta inspector en
   // DÍA y/o NOCHE (quedaron sin dueño, p. ej. al borrar un inspector). Las inactivas,
@@ -1121,24 +1132,12 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
     () => machines.reduce((n, m) => { const f = faltaEncargadoReal(m); return n + (f.day || f.night ? 1 : 0); }, 0),
     [machines, assignMap, pendMode]
   );
-  // 📋 RESUMEN: máquinas agrupadas por inspector (día/noche), para la vista colapsada.
-  // Un inspector puede tener la misma máquina en día y en noche (aparece en ambas).
-  const resumenInspectores = useMemo(() => {
-    const byId: Record<string, { id: string; name: string; day: Mach[]; night: Mach[] }> = {};
-    const ensure = (id: string, name: string) => (byId[id] ||= { id, name, day: [], night: [] });
-    // Antes no filtraba nada: una máquina dada de baja o averiada (sin jornada
-    // abierta) seguía saliendo en el resumen de un inspector, aunque ya no
-    // apareciera en NINGUNA otra lista de esta misma pantalla (mine/searchList/
-    // grupos, todas usan `visibleParaInspector`) — inconsistencia dentro del
-    // propio teléfono.
-    machines.filter(visibleParaInspector).forEach((m) => {
-      const s = assignMap[m.id] || {};
-      if (s.day?.id) ensure(s.day.id, s.day.name).day.push(m);
-      if (s.night?.id) ensure(s.night.id, s.night.name).night.push(m);
-    });
-    Object.values(byId).forEach((g) => { g.day.sort((a, b) => cmpText(a.code, b.code)); g.night.sort((a, b) => cmpText(a.code, b.code)); });
-    return Object.values(byId).sort((a, b) => cmpText(a.name, b.name));
-  }, [machines, assignMap, roundsById]);
+  // 📋 RESUMEN (21-dic-2026): incluye TODAS las máquinas realmente asignadas (activas,
+  // averiadas, inactivas y en espera de instrucciones) para coincidir con el total real.
+  const resumenInspectores = useMemo(
+    () => agruparResumenPorInspector(machines, assignMap),
+    [machines, assignMap],
+  );
   const toggleExp = (k: string) => setExpanded((s) => { const n = new Set(s); n.has(k) ? n.delete(k) : n.add(k); return n; });
 
   // Turno ACTUAL según la hora del sistema (Caracas): 7am–7pm = ☀️ día · 7pm–7am = 🌙
@@ -1875,8 +1874,8 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
     if (slots.night?.id && slots.night.id !== uid) return slots.night.name;
     return 'OTRO inspector';
   };
-  // Nº de máquinas asignadas a un inspector (cualquier turno) — para el CHECK.
-  const inspCount = (id: string) => Object.values(assignMap).filter((s) => s.day?.id === id || s.night?.id === id).length;
+  // Nº de máquinas asignadas a un inspector (cualquier turno, incluyendo inactivas/en espera/averiadas).
+  const inspCount = (id: string) => resumenInspectorLista(machines, assignMap, id).total;
   // Buscador de inspectores por TODAS sus características (no solo el nombre): nombre,
   // rol (supervisor/coordinador…) y nº de máquinas asignadas. Query vacía = todos.
   // Índice de BÚSQUEDA por inspector: concatena TODAS las características de sus máquinas
@@ -3687,13 +3686,16 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
               <ScrollView style={{ marginTop: spacing.xs }} keyboardShouldPersistTaps="handled">
                 {resumenInspectores.map((g) => {
                   const open = expanded.has(g.id);
+                  const desglose = textoDesgloseEstados(g.estados);
                   return (
                     <View key={g.id} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface, marginBottom: spacing.xs, overflow: 'hidden' }}>
                       <TouchableOpacity onPress={() => toggleExp(g.id)} style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, padding: spacing.md }}>
                         <Text style={{ fontSize: 18 }}>👮</Text>
                         <View style={{ flex: 1, minWidth: 0 }}>
                           <Text numberOfLines={1} style={{ color: colors.text, fontWeight: '800' }}>{g.name}</Text>
-                          <Text style={{ color: colors.muted, fontSize: 11 }}>☀️ {g.day.length} día · 🌙 {g.night.length} noche</Text>
+                          <Text style={{ color: colors.muted, fontSize: 11 }}>
+                            ☀️ {g.day.length} día · 🌙 {g.night.length} noche{desglose ? ` · ${desglose}` : ''}
+                          </Text>
                         </View>
                         <Text style={{ color: colors.primary, fontWeight: '900' }}>{open ? '▲' : '▼'}</Text>
                       </TouchableOpacity>
@@ -3702,13 +3704,16 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
                           {(['day', 'night'] as const).map((sh) => (
                             g[sh].length > 0 ? (
                               <View key={sh} style={{ marginTop: spacing.xs }}>
-                                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>{sh === 'day' ? '☀️ Día' : '🌙 Noche'} ({g[sh].length})</Text>
+                                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12, marginBottom: 2 }}>{sh === 'day' ? '☀️ Día' : '🌙 Noche'} ({g[sh].length})</Text>
                                 {g[sh].map((m) => {
                                   const idTxt = machinePlacaSerial(m);
                                   return (
-                                    <Text key={m.id} numberOfLines={2} style={{ color: colors.muted, fontSize: 12, paddingLeft: spacing.sm, paddingVertical: 1 }}>
-                                      • {m.code}{m.tipo ? ` (${m.tipo})` : ''}{idTxt ? ` · ${idTxt}` : ''} · {m.companyName}
-                                    </Text>
+                                    <View key={m.id} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, paddingLeft: spacing.sm, paddingVertical: 2 }}>
+                                      <Text numberOfLines={2} style={{ color: colors.muted, fontSize: 12, flexShrink: 1 }}>
+                                        • {m.code}{m.tipo ? ` (${m.tipo})` : ''}{idTxt ? ` · ${idTxt}` : ''} · {m.companyName}
+                                      </Text>
+                                      <EstadoMaquinaBadge maquina={m} compact />
+                                    </View>
                                   );
                                 })}
                               </View>
@@ -3736,9 +3741,12 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
                         const f = faltaEncargadoReal(m);
                         const idTxt = machinePlacaSerial(m);
                         return (
-                          <Text key={m.id} numberOfLines={2} style={{ color: colors.muted, fontSize: 12, paddingVertical: 1 }}>
-                            • {m.code}{m.tipo ? ` (${m.tipo})` : ''}{idTxt ? ` · ${idTxt}` : ''} · {m.companyName} — {f.day && f.night ? 'falta día+noche' : f.day ? 'falta día' : 'falta noche'}
-                          </Text>
+                          <View key={m.id} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, paddingVertical: 2 }}>
+                            <Text numberOfLines={2} style={{ color: colors.muted, fontSize: 12, flexShrink: 1 }}>
+                              • {m.code}{m.tipo ? ` (${m.tipo})` : ''}{idTxt ? ` · ${idTxt}` : ''} · {m.companyName} — {f.day && f.night ? 'falta día+noche' : f.day ? 'falta día' : 'falta noche'}
+                            </Text>
+                            <EstadoMaquinaBadge maquina={m} compact />
+                          </View>
                         );
                       })}
                       {pendientesList.length === 0 ? <Text style={{ color: colors.success, fontSize: 12 }}>Todo asignado 🎉</Text> : null}
@@ -3878,15 +3886,14 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
               <TextInput value={inspQuery} onChangeText={setInspQuery} placeholder="🔎 Buscar inspector (nombre, rol, o cualquier dato de sus máquinas)…" placeholderTextColor={colors.muted} style={input} />
               <ScrollView style={{ marginTop: spacing.xs }} keyboardShouldPersistTaps="handled">
                 {inspectors.filter((p) => matchInsp(p, inspQuery)).map((p) => {
-                  const count = Object.values(assignMap).filter((s) => s.day?.id === p.id || s.night?.id === p.id).length;
-                  // 07-nov-2026: cuántas de sus asignadas están inactivas o «en espera» (la eficiencia no las cuenta).
-                  const inactivas = count > 0 ? machines.filter((m) => { const s = assignMap[m.id]; return !!s && (s.day?.id === p.id || s.night?.id === p.id) && !necesitaInspector(m); }).length : 0;
+                  const resP = resumenInspectorLista(machines, assignMap, p.id);
+                  const desglose = textoDesgloseEstados(resP);
                   return (
-                    <TouchableOpacity key={p.id} onPress={() => { setCheckInspector({ id: p.id, name: p.name }); setCheckQuery(''); setCheckFilter('mine'); }} style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, padding: spacing.md, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, marginBottom: spacing.xs }}>
+                    <TouchableOpacity key={p.id} onPress={() => { setCheckInspector({ id: p.id, name: p.name }); setCheckQuery(''); setCheckFilter('mine'); setEstadoFilter('todas'); }} style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, padding: spacing.md, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, marginBottom: spacing.xs }}>
                       <Text style={{ fontSize: 20 }}>👮</Text>
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text numberOfLines={1} style={{ color: colors.text, fontWeight: '800' }}>{p.name}</Text>
-                        <Text style={{ color: colors.muted, fontSize: 11 }}>{p.role || 'inspector'}{count > 0 ? ` · ${count} máquina(s)` : ''}{inactivas > 0 ? ` (${inactivas} inactiva(s) o en espera)` : ''}</Text>
+                        <Text style={{ color: colors.muted, fontSize: 11 }}>{p.role || 'inspector'}{resP.total > 0 ? ` · ${resP.total} máquina(s)` : ''}{desglose ? ` (${desglose})` : ''}</Text>
                       </View>
                       <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 18 }}>›</Text>
                     </TouchableOpacity>
@@ -3899,16 +3906,29 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
           ) : (
             // ── PASO 2: asignar máquinas al inspector — con SELECCIÓN MÚLTIPLE (lote) ──
             (() => {
-              const filtered = checkList.filter((m) => {
-                if (checkFilter === 'pending') { const f = faltaTurno(m); return f.day || f.night; }
-                if (checkFilter === 'mine') { const s = assignMap[m.id] || {}; return s.day?.id === checkInspector.id || s.night?.id === checkInspector.id; }
-                return true; // 'all'
+              const qNorm = norm(checkQuery.trim());
+              const resMine = resumenInspectorLista(machines, assignMap, checkInspector.id);
+              const filtered = filtrarMaquinasCheck({
+                machines,
+                assignMap,
+                checkFilter,
+                inspectorId: checkInspector.id,
+                estadoFilter,
+                matchSearch: (m) => matchQuery(m, qNorm),
+                faltaTurno,
               });
               const shown = filtered.slice(0, 300);
               const allSel = shown.length > 0 && shown.every((m) => selIds.has(m.id));
+              const chipsEstado = ([
+                { key: 'todas', label: `Todas (${resMine.total})`, count: resMine.total },
+                { key: 'activa', label: `🟢 Activas (${resMine.activas})`, count: resMine.activas },
+                { key: 'averiada', label: `🔴 Averiadas (${resMine.averiadas})`, count: resMine.averiadas },
+                { key: 'inactiva', label: `⛔ Inactivas (${resMine.inactivas})`, count: resMine.inactivas },
+                { key: 'en_espera', label: `⏸️ En espera (${resMine.enEspera})`, count: resMine.enEspera },
+              ] as { key: EstadoCheckFiltro; label: string; count: number }[]).filter((c) => c.key === 'todas' || c.count > 0);
               return (
                 <>
-                  <TouchableOpacity onPress={() => { setCheckInspector(null); setInspQuery(''); setSelIds(new Set()); setCheckFilter('mine'); }} style={{ alignSelf: 'flex-start', marginBottom: spacing.xs, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 4 }}>
+                  <TouchableOpacity onPress={() => { setCheckInspector(null); setInspQuery(''); setSelIds(new Set()); setCheckFilter('mine'); setEstadoFilter('todas'); }} style={{ alignSelf: 'flex-start', marginBottom: spacing.xs, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 4 }}>
                     <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 12 }}>‹ Cambiar inspector</Text>
                   </TouchableOpacity>
                   <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.xs }}>
@@ -3916,15 +3936,27 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
                   </Text>
                   {/* Filtro Suyas / Todas / Solo pendientes */}
                   <View style={{ flexDirection: 'row', gap: spacing.xs, marginBottom: spacing.xs }}>
-                    {([['👤 Suyas', 'mine'], ['Todas', 'all'], ['Pendientes', 'pending']] as const).map(([lbl, v]) => {
+                    {([[`👤 Suyas (${resMine.total})`, 'mine'], ['Todas', 'all'], ['Pendientes', 'pending']] as const).map(([lbl, v]) => {
                       const on = checkFilter === v;
                       return (
-                        <TouchableOpacity key={lbl} onPress={() => setCheckFilter(v)} style={{ flex: 1, alignItems: 'center', paddingHorizontal: spacing.sm, paddingVertical: 6, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.primary : colors.border, backgroundColor: on ? colors.primary : colors.surface }}>
+                        <TouchableOpacity key={v} onPress={() => { setCheckFilter(v); if (v !== 'mine') setEstadoFilter('todas'); }} style={{ flex: 1, alignItems: 'center', paddingHorizontal: spacing.sm, paddingVertical: 6, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.primary : colors.border, backgroundColor: on ? colors.primary : colors.surface }}>
                           <Text numberOfLines={1} style={{ color: on ? colors.primaryContrast : colors.text, fontWeight: '700', fontSize: 12 }}>{lbl}</Text>
                         </TouchableOpacity>
                       );
                     })}
                   </View>
+                  {checkFilter === 'mine' && resMine.noOperativas > 0 ? (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.xs }}>
+                      {chipsEstado.map((c) => {
+                        const on = estadoFilter === c.key;
+                        return (
+                          <TouchableOpacity key={c.key} onPress={() => setEstadoFilter(c.key)} style={{ paddingHorizontal: spacing.sm, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.primary : colors.border, backgroundColor: on ? colors.primary : colors.surface }}>
+                            <Text style={{ color: on ? colors.primaryContrast : colors.text, fontWeight: '700', fontSize: 11 }}>{c.label}</Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  ) : null}
                   <TextInput value={checkQuery} onChangeText={setCheckQuery} placeholder="🔎 Buscar: nombre, serial, placa, empresa, encargado, inspector…" placeholderTextColor={colors.muted} style={input} />
                   {/* Seleccionar todas (las filtradas) + contador */}
                   <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.xs }}>
@@ -3959,23 +3991,26 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
                       const on = slots.day?.id === checkInspector.id || slots.night?.id === checkInspector.id;
                       const sel = selIds.has(m.id);
                       const edif = edificioDe(m);
+                      const est = estadoCheckMaquina(m);
+                      const idTxt = machinePlacaSerial(m);
                       const shiftBtn = (shift: Shift) => {
                         const slot = slots[shift];
                         const mineHere = slot?.id === checkInspector.id;
                         const taken = !!slot && !mineHere;
                         const busy = assignBusy === m.id + shift;
+                        const bloqueado = !mineHere && !est.asignable;
                         return (
                           <TouchableOpacity
                             key={shift}
                             onPress={() => assignShift(m, shift)}
-                            disabled={busy}
-                            style={{ flex: 1, borderRadius: radius.md, borderWidth: 1.5, borderStyle: slot ? 'solid' : 'dashed', borderColor: mineHere ? colors.success : taken ? colors.warning : colors.border, backgroundColor: mineHere ? colors.successSoftBg : colors.surface, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center', opacity: busy ? 0.6 : 1 }}
+                            disabled={busy || bloqueado}
+                            style={{ flex: 1, borderRadius: radius.md, borderWidth: 1.5, borderStyle: slot ? 'solid' : 'dashed', borderColor: mineHere ? colors.success : taken ? colors.warning : colors.border, backgroundColor: mineHere ? colors.successSoftBg : colors.surface, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center', opacity: busy || bloqueado ? 0.55 : 1 }}
                           >
                             <Text style={{ fontSize: 13, fontWeight: '800', color: mineHere ? colors.successSoftText : colors.text }}>
                               {busy ? '⏳ ' : ''}{shiftIcon(shift)} {shiftLabel(shift)}
                             </Text>
-                            <Text numberOfLines={1} style={{ fontSize: 11, color: mineHere ? colors.success : taken ? colors.primary : colors.muted, fontWeight: '700' }}>
-                              {mineHere ? '✓ Asignada (quitar)' : taken ? `↪ Reasignar (ahora: ${slot!.name})` : '＋ Asignar'}
+                            <Text numberOfLines={1} style={{ fontSize: 11, color: mineHere ? colors.success : bloqueado ? colors.muted : taken ? colors.primary : colors.muted, fontWeight: '700' }}>
+                              {mineHere ? '✓ Asignada (quitar)' : bloqueado ? 'No asignable' : taken ? `↪ Reasignar (ahora: ${slot!.name})` : '＋ Asignar'}
                             </Text>
                           </TouchableOpacity>
                         );
@@ -3986,9 +4021,12 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
                             <View style={{ width: 22, height: 22, borderRadius: 6, borderWidth: 2, borderColor: sel ? colors.primary : colors.border, backgroundColor: sel ? colors.primary : 'transparent', alignItems: 'center', justifyContent: 'center', marginTop: 1 }}>
                               {sel ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 13 }}>✓</Text> : null}
                             </View>
-                            <View style={{ flex: 1, minWidth: 0 }}>
-                              <Text numberOfLines={1} style={{ color: colors.text, fontWeight: '800' }}>{on ? '✅ ' : ''}{m.code}</Text>
-                              <Text numberOfLines={1} style={{ color: colors.muted, fontSize: 12 }}>{(m.tipo || 'Sin tipo')} · {m.companyName} · {((m as any).plate || (m as any).serial || '—')}</Text>
+                            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                              <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                                <Text numberOfLines={2} style={{ color: colors.text, fontWeight: '800', flexShrink: 1 }}>{on ? '✅ ' : ''}{m.code}</Text>
+                                <EstadoMaquinaBadge maquina={m} compact />
+                              </View>
+                              <Text numberOfLines={2} style={{ color: colors.muted, fontSize: 12 }}>{(m.tipo || 'Sin tipo')} · {m.companyName}{idTxt ? ` · ${idTxt}` : ''}</Text>
                               <Text numberOfLines={1} style={{ color: colors.muted, fontSize: 11 }}>📍 {edif || 'Sin edificio/referencia'}</Text>
                               {m.encargado ? <Text numberOfLines={1} style={{ color: colors.muted, fontSize: 11 }}>👤 Encargado: {m.encargado}</Text> : null}
                             </View>
