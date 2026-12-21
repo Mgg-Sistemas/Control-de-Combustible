@@ -1141,7 +1141,10 @@ export function ReporteConsolidadoCard() {
         }
       }
 
-      const base = filasElegidas(filas, opFull, porDia);
+      const baseRaw = filasElegidas(filas, opFull, porDia);
+      const base = op.incluirResumenToneladas
+        ? baseRaw.filter((f) => !esFilaCamionAcarreo(f))
+        : baseRaw;
       const rows = base.map((f, idx) => {
         const diasRow = fechas.map((fecha) => {
           const key = `${f.id}|${fecha}`;

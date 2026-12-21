@@ -65,8 +65,18 @@ const filasMaq = [
     code: 'EXC-01',
     placa: 'EX001',
     empresa: 'GOLDEN TOUCH 1127 CA',
+    frente: 'LOS PICAPIEDRA',
     montos: { horometros: 1000 },
     cant: { horometros: 10 },
+  },
+  {
+    id: 'cam-1',
+    code: 'CAMION VOLTEO TORONTO',
+    placa: '98WGBI',
+    empresa: 'FERRECONSTRUCCIONES 3-G, C.A',
+    frente: 'LOS PICAPIEDRA',
+    montos: { peso: 71.64 },
+    cant: { peso: 35820 },
   },
 ];
 
@@ -105,8 +115,12 @@ assert(htmlOn.includes('GOLDEN TOUCH 1127 CA') && htmlOn.includes('FERRECONSTRUC
 assert(htmlOn.includes('Escombros') && htmlOn.includes('Material Triturado'), 'PDF debe desglosar por material');
 assert(C.sufijoArchivoConsolidado(opOn).includes('resumen toneladas (ambos)'), 'Nombre de archivo debe reflejar resumen toneladas (ambos)');
 
-// (c) En ningún caso aparecen placas de camiones en el PDF ni en la hoja Resumen Toneladas del Excel
+// (c) En ningún caso aparecen placas ni filas de camiones en el PDF ni en la hoja Resumen Toneladas del Excel,
+// pero SÍ se refleja el total acarreado en el TOTAL GENERAL ($1.071,64).
 assert(!htmlOn.includes('A12BC3D') && !htmlOn.includes('Z99YX8W'), 'PDF no debe listar placas de camiones');
+assert(!htmlOn.includes('CAMION VOLTEO TORONTO') && !htmlOn.includes('98WGBI'), 'PDF con check activo NO debe mostrar filas de camiones en las tablas de detalle');
+assert(htmlOn.includes('1.071,64') && htmlOn.includes('71,64'), 'TOTAL GENERAL debe seguir reflejando el total acarreado ($71,64)');
+assert(htmlOff.includes('CAMION VOLTEO TORONTO') && htmlOff.includes('98WGBI'), 'Con check apagado las filas de camiones siguen saliendo normal');
 
 const wb = E.buildControlMaquinariaWorkbook({
   titulo: 'Consolidado',

@@ -2150,6 +2150,7 @@ export function resumenConsolidado(d: {
   if (op.top5) {
     if (op.sinPagos) {
       const topH = filasElegidas(d.filas, op, d.dias)
+    .filter((f) => !op.incluirResumenToneladas || !esFilaCamionAcarreo(f))
         .map((f) => ({ fila: f, horas: r2((f.cant?.jornadas ?? 0) + (f.cant?.horometros ?? 0)) }))
         .filter((x) => x.horas > 0)
         .sort((a, b) => b.horas - a.horas)
@@ -2166,7 +2167,12 @@ export function resumenConsolidado(d: {
       cuadros.push({
         k: 'top5',
         titulo: '🏆 Las 5 máquinas más costosas',
-        filas: topMaquinas(d.filas, op, 5, d.dias).map((x) => ({
+        filas: topMaquinas(
+          op.incluirResumenToneladas ? d.filas.filter((f) => !esFilaCamionAcarreo(f)) : d.filas,
+          op,
+          5,
+          d.dias,
+        ).map((x) => ({
           clave: `${x.fila.code}${x.fila.placa ? ` · ${x.fila.placa}` : ''}${x.principal ? ` (${etiquetaPrincipal(x.principal)})` : ''} — ${pct(x.total, t.total)} del total`,
           n: x.total,
         })),
@@ -2178,7 +2184,7 @@ export function resumenConsolidado(d: {
   // así que tiene que decir exactamente dónde y cuánto — no inventa ni esconde.
   if (op.seleccionAutomatica && op.desgloseAutomatico) {
     // ⚖️ Los camiones donde mandó el peso: qué se facturó y qué quedó fuera.
-    const porPeso = filasElegidas(d.filas, op, d.dias).filter((f) => f.descartadoPorPeso && Object.values(f.descartadoPorPeso).some((v) => (v ?? 0) !== 0));
+    const porPeso = filasElegidas(d.filas, op, d.dias).filter((f) => (!op.incluirResumenToneladas || !esFilaCamionAcarreo(f)) && f.descartadoPorPeso && Object.values(f.descartadoPorPeso).some((v) => (v ?? 0) !== 0));
     if (porPeso.length > 0) {
       cuadros.push({
         k: 'auto_peso',
@@ -2195,7 +2201,7 @@ export function resumenConsolidado(d: {
       });
     }
     // 🕐 Los camiones con peso que se eligieron POR JORNADA (22-oct-2026).
-    const porJornada = filasElegidas(d.filas, op, d.dias).filter((f) => f.descartadoPorJornada && Object.values(f.descartadoPorJornada).some((v) => (v ?? 0) !== 0));
+    const porJornada = filasElegidas(d.filas, op, d.dias).filter((f) => (!op.incluirResumenToneladas || !esFilaCamionAcarreo(f)) && f.descartadoPorJornada && Object.values(f.descartadoPorJornada).some((v) => (v ?? 0) !== 0));
     if (porJornada.length > 0) {
       cuadros.push({
         k: 'auto_jornada_camion',
@@ -2394,7 +2400,10 @@ export function cuerpoConsolidado(d: {
   /** 🪨 Resumen opcional de toneladas sin listar camiones (21-dic-2026). */
   resumenToneladas?: ResumenToneladasSinCamiones | null;
 }, op: OpcionesConsolidado, edicion?: EdicionResumen): string {
-  const elegidas = filasElegidas(d.filas, op, d.dias);
+  const elegidasConCamiones = filasElegidas(d.filas, op, d.dias);
+  const elegidas = op.incluirResumenToneladas
+    ? elegidasConCamiones.filter((f) => !esFilaCamionAcarreo(f))
+    : elegidasConCamiones;
   const cxcAj = calcularAjusteCxcConsolidado(d.filas, op, d.cxcSeleccionadas, d.dias);
   const hayCxc = cxcAj.activas.length > 0 && !op.sinPagos;
   // 🏗️🚛 Las columnas de plata (Maquinaria/Acarreo, o una por fuente): UNA lista
@@ -2441,7 +2450,7 @@ export function cuerpoConsolidado(d: {
     }
     return s;
   };
-  if (elegidas.length === 0 && !hayCxc) {
+  if (elegidas.length === 0 && !hayCxc && !(op.incluirResumenToneladas && elegidasConCamiones.length > 0)) {
     const blkTon = renderResumenToneladasSinCamiones();
     return `${html}<p class="nota">Sin montos en el rango con las fuentes elegidas.</p>${blkTon}</div>`;
   }
