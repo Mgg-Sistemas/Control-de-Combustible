@@ -118,5 +118,43 @@ assert(html.includes('Total Entradas (Escombros)') && html.includes('160,00 t'),
 assert(html.includes('Total Salidas (Procesado)') && html.includes('140,00 t'), 'HTML debe mostrar tarjeta Total Salidas (Procesado)');
 assert(html.includes('Toneladas (t)') && html.includes('150,50 t'), 'HTML debe mostrar columna Toneladas (t) en Patios');
 
+// 4. Rango de varios días: la comparación de Patios usa Escombros (entradas), no el total combinado
+const modeloRango = RC.modeloReporteCompleto({
+  sitio: 'CDT',
+  desde: '2026-12-20',
+  hasta: '2026-12-21',
+  movimientos: [
+    { ...movBase, id: 'r1', fecha: '2026-12-20', viajes: 5, toneladas: 150, unidadIngresada: CO.MARCA_PATIO_PARTE },
+    { ...movBase, id: 'r2', fecha: '2026-12-21', viajes: 4, toneladas: 100, unidadIngresada: CO.MARCA_PATIO_PARTE },
+  ],
+  listas: patios,
+  unidades: [],
+  reportes: [
+    {
+      fecha: '2026-12-20',
+      viajesTotal: 10,
+      toneladasTotal: 300,
+      empresas: [{ nombre: 'EMP 1', viajes: 10, toneladas: 300, productos: { escombros: { viajes: 5, toneladas: 160 }, procesado: { viajes: 5, toneladas: 140 } } }],
+      frentes: [],
+    },
+    {
+      fecha: '2026-12-21',
+      viajesTotal: 8,
+      toneladasTotal: 220,
+      empresas: [{ nombre: 'EMP 1', viajes: 8, toneladas: 220, productos: { escombros: { viajes: 4, toneladas: 100 }, procesado: { viajes: 4, toneladas: 120 } } }],
+      frentes: [],
+    },
+  ],
+  produccion: [],
+});
+assert(
+  modeloRango.patios.comparacion && modeloRango.patios.comparacion.includes('Patios 9 · Reporte 9 · sin diferencia'),
+  `rango debe comparar viajes contra Escombros (9 vs 9), obtenido: ${modeloRango.patios.comparacion}`,
+);
+assert(
+  modeloRango.patios.comparacionTon && modeloRango.patios.comparacionTon.includes('250,00 t') && modeloRango.patios.comparacionTon.includes('260,00 t'),
+  `rango debe comparar toneladas contra Escombros (250 vs 260), obtenido: ${modeloRango.patios.comparacionTon}`,
+);
+
 console.log(`test-cdt-toneladas-entrada: ${ok} ok · ${fail} fallos`);
 if (fail > 0) process.exit(1);

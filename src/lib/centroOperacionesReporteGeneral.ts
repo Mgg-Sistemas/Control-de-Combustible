@@ -531,6 +531,14 @@ function leerSinRed(texto: unknown): ReporteGeneral {
     if (c.length > MAX_LARGO_LINEA) { noLeida(cruda); continue; }
     const n = norm(c);
 
+    // 0. Bloque «CONSOLIDADO GENERAL (AMBOS CDT)» pegado al final del mensaje: se omite para
+    //    no mezclar ni duplicar totales, empresas o productos de ambos CDT.
+    const yaHayDatos = vio.empresas || vio.frentes || vio.productos || totalesLeidos.viajes || totalesLeidos.toneladas;
+    if (yaHayDatos && /^consolidado\s+general(?:\s|$|\()/i.test(n) && !leerTotal(n) && !leerFila(c, miles)) {
+      avisosSueltos.push(`Se omitió el bloque «${c}» (y lo que sigue debajo) para no mezclar ni duplicar datos de ambos CDT.`);
+      break;
+    }
+
     // 1. Encabezado de sección conocido.
     const enc = encabezadoConocido(n);
     if (enc) { seccion = enc; vio[enc] = true; continue; }

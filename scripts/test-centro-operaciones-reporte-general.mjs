@@ -393,6 +393,58 @@ if (L) {
     ok('11.15 más de 2.000 líneas: se leen las primeras y se avisa', kilometrico.avisos.includes(
       'El texto es muy largo: solo se leyeron las primeras 2.000 líneas (quedaron 1.000 sin revisar).'), JSON.stringify(kilometrico.avisos.slice(-3)));
   }
+
+  // ——— 12. Bloque «CONSOLIDADO GENERAL (AMBOS CDT)» al final del mensaje ———
+  {
+    const CON_GLOBAL = [
+      'REPORTE DE VIAJES Y TONELAJE - CDT EJEMPLO UNO - ZONA',
+      'Fecha de corte: 14/12/2026 (7:00 PM)',
+      'Viajes Totales: 12',
+      'Total Neto: 280.50 TNS',
+      '',
+      'Por Producto:',
+      'ESCOMBROS: 7 viajes | 160.25 TNS',
+      'PROCESADO: 4 viajes | 100.25 TNS',
+      'FERROSO: 1 viaje | 20.00 TNS',
+      '',
+      'Por Empresa:',
+      'EMP UNO: 7 viajes | 160.25 TNS (Escombros: 6 viajes / 140.25 TNS | Procesado: 0 viajes / 0.00 TNS | Ferroso: 1 viaje / 20.00 TNS)',
+      'EMP DOS: 5 viajes | 120.25 TNS (Escombros: 1 viaje / 20.00 TNS | Procesado: 4 viajes / 100.25 TNS | Ferroso: 0 viajes / 0.00 TNS)',
+      '',
+      'Por Frente:',
+      'OBRA NORTE: 7 viajes | 160.25 TNS (Escombros: 140.25 TNS | Ferroso: 20.00 TNS)',
+      'OBRA SUR: 5 viajes | 120.25 TNS (Escombros: 20.00 TNS | Procesado: 100.25 TNS)',
+      '',
+      '---',
+      '',
+      'CONSOLIDADO GENERAL (AMBOS CDT)',
+      'Fecha de corte: 14/12/2026 (7:00 PM)',
+      'Viajes Totales: 40',
+      'Total Neto: 900.00 TNS',
+      '',
+      'Por Producto:',
+      'ESCOMBROS: 25 viajes | 500.00 TNS',
+      'PROCESADO: 14 viajes | 380.00 TNS',
+      'FERROSO: 1 viaje | 20.00 TNS',
+      '',
+      'Por Empresa:',
+      'OTRA EMP: 28 viajes | 619.50 TNS',
+      'EMP UNO: 7 viajes | 160.25 TNS',
+      'EMP DOS: 5 viajes | 120.25 TNS',
+    ].join('\n');
+    const rg = leer(CON_GLOBAL);
+    eq('12.1 ignora CONSOLIDADO GENERAL: mantiene total del sitio', [rg.viajesTotal, rg.toneladasTotal], [12, 280.5]);
+    eq('12.2 ignora CONSOLIDADO GENERAL: no duplica ni mezcla empresas', rg.empresas.map((e) => [e.nombre, e.viajes, e.toneladas]),
+      [['EMP UNO', 7, 160.25], ['EMP DOS', 5, 120.25]]);
+    eq('12.3 ignora CONSOLIDADO GENERAL: no suma productos globales', rg.productos, {
+      escombros: { viajes: 7, toneladas: 160.25 },
+      procesado: { viajes: 4, toneladas: 100.25 },
+      ferroso: { viajes: 1, toneladas: 20 },
+    });
+    eq('12.4 ignora CONSOLIDADO GENERAL: el reporte del sitio sigue cuadrando', cuadra(rg), true);
+    ok('12.5 avisa que se omitió el bloque consolidado', rg.avisos.some((a) => /consolidado general/i.test(a)), JSON.stringify(rg.avisos));
+    eq('12.6 no ensucia lineasNoLeidas con el bloque omitido', rg.lineasNoLeidas, []);
+  }
 }
 
 console.log(`${fail === 0 ? '✅' : '❌'} test-centro-operaciones-reporte-general · ${pass} ok · ${fail} fallando`);

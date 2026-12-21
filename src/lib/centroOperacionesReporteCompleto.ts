@@ -448,24 +448,29 @@ function seccionPatios(
     if (res?.tieneProductos) return esNum(res.escombros.toneladas) ? res.escombros.toneladas : null;
     return esNum(r.toneladasTotal) ? r.toneladasTotal : null;
   };
+  const viajesEntradaDeRg = (r: ReporteGeneralGuardado | undefined): number | null => {
+    if (!r) return null;
+    const res = resumenEntradaSalidaReporte(r);
+    if (res?.tieneProductos) return esNum(res.escombros.viajes) ? res.escombros.viajes : null;
+    return esNum(r.viajesTotal) ? r.viajesTotal : null;
+  };
   if (conPatios.length && dias.length === 1) {
     // Un día: la línea de la pantalla, tal cual.
     const r = reportes.get(dias[0]);
-    const res = r ? resumenEntradaSalidaReporte(r) : null;
-    comparacion = textoPatiosVsReporte(suma, res?.tieneProductos ? res.escombros.viajes : (r?.viajesTotal ?? null), !!r);
+    comparacion = textoPatiosVsReporte(suma, viajesEntradaDeRg(r), !!r);
     const tRg = tonEntradaDeRg(r);
     if (sumaToneladas > 0 || (tRg != null && tRg > 0)) {
       comparacionTon = textoPatiosTonVsReporte(sumaToneladas, tRg, !!r);
     }
   } else if (conPatios.length) {
-    // ⭐ Un rango: contra el Reporte General de ESAS jornadas. Las que no lo tienen (o no
-    //    traen el total) se nombran aparte: compararlas diría una diferencia que no es.
-    const comparables = conPatios.filter((d) => esNum(reportes.get(d)?.viajesTotal));
+    // ⭐ Un rango: contra el Reporte General de ESAS jornadas (si trae desglose, solo Escombros/Entradas).
+    //    Las jornadas sin Reporte General (o sin total) se nombran aparte: compararlas diría una diferencia que no es.
+    const comparables = conPatios.filter((d) => viajesEntradaDeRg(reportes.get(d)) !== null);
     jornadasSinReporte = conPatios.filter((d) => !reportes.has(d));
-    jornadasSinTotal = conPatios.filter((d) => reportes.has(d) && !esNum(reportes.get(d)?.viajesTotal));
+    jornadasSinTotal = conPatios.filter((d) => reportes.has(d) && viajesEntradaDeRg(reportes.get(d)) === null);
     if (comparables.length) {
       const deEllas = comparables.reduce((s, d) => s + (sumaDelDia.get(d) ?? 0), 0);
-      const delReporte = comparables.reduce((s, d) => s + (reportes.get(d)?.viajesTotal as number), 0);
+      const delReporte = comparables.reduce((s, d) => s + (viajesEntradaDeRg(reportes.get(d)) as number), 0);
       const n = comparables.length;
       comparacion = `${n.toLocaleString('es-VE')} ${plural(n, 'jornada con los dos datos', 'jornadas con los dos datos')}: ${textoPatiosVsReporte(deEllas, delReporte, true)}`;
     }
