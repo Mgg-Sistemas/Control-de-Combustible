@@ -5,7 +5,7 @@ import { useConfirm } from './ConfirmProvider';
 import { caracasParts } from '../lib/jornada';
 import { supabase, selectAllRows } from '../lib/supabase';
 import { personalAsignable, ROLES_ASIGNABLES_MAQUINAS } from '../lib/personalAsignable';
-import { machineLabel as etiquetaMaquina } from '../lib/machineLabel';
+import { machineLabel as etiquetaMaquina, machinePlacaSerial } from '../lib/machineLabel';
 import { norm, cmpText } from '../lib/text';
 import { ordenarMaquinas, agruparMaquinas, OrdenMaquinas } from '../lib/ordenMaquinas';
 import { Machinery } from '../types/database';
@@ -419,9 +419,14 @@ export default function CheckMaquinaModal({ visible, onClose, isAdmin }: { visib
                               g[sh].length > 0 ? (
                                 <View key={sh} style={{ marginTop: spacing.xs }}>
                                   <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>{sh === 'day' ? '☀️ Día' : '🌙 Noche'} ({g[sh].length})</Text>
-                                  {g[sh].map((m) => (
-                                    <Text key={m.id} numberOfLines={1} style={{ color: colors.muted, fontSize: 12, paddingLeft: spacing.sm }}>• {etiquetaMaquina(m) || m.code}{m.tipo ? ` · 🏷️ ${m.tipo}` : ''} · {m.companyName}</Text>
-                                  ))}
+                                  {g[sh].map((m) => {
+                                    const idTxt = machinePlacaSerial(m);
+                                    return (
+                                      <Text key={m.id} numberOfLines={2} style={{ color: colors.muted, fontSize: 12, paddingLeft: spacing.sm, paddingVertical: 1 }}>
+                                        • {m.code}{m.tipo ? ` (${m.tipo})` : ''}{idTxt ? ` · ${idTxt}` : ''} · {m.companyName}
+                                      </Text>
+                                    );
+                                  })}
                                 </View>
                               ) : null
                             ))}
@@ -444,9 +449,10 @@ export default function CheckMaquinaModal({ visible, onClose, isAdmin }: { visib
                       <View style={{ paddingHorizontal: spacing.md, paddingBottom: spacing.md }}>
                         {pendientesList.map((m) => {
                           const f = faltaEncargadoReal(m);
+                          const idTxt = machinePlacaSerial(m);
                           return (
-                            <Text key={m.id} numberOfLines={1} style={{ color: colors.muted, fontSize: 12, paddingVertical: 1 }}>
-                              • {etiquetaMaquina(m) || m.code}{m.tipo ? ` · 🏷️ ${m.tipo}` : ''} · {m.companyName} — {f.day && f.night ? 'falta día+noche' : f.day ? 'falta día' : 'falta noche'}
+                            <Text key={m.id} numberOfLines={2} style={{ color: colors.muted, fontSize: 12, paddingVertical: 1 }}>
+                              • {m.code}{m.tipo ? ` (${m.tipo})` : ''}{idTxt ? ` · ${idTxt}` : ''} · {m.companyName} — {f.day && f.night ? 'falta día+noche' : f.day ? 'falta día' : 'falta noche'}
                             </Text>
                           );
                         })}

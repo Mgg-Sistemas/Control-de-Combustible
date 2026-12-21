@@ -8,6 +8,7 @@ import { useAuth } from '../context/AuthContext';
 import { supabase, selectAllRows } from '../lib/supabase';
 import { personalAsignable, ROLES_ASIGNABLES_MAQUINAS } from '../lib/personalAsignable';
 import { norm, cmpText } from '../lib/text';
+import { machinePlacaSerial } from '../lib/machineLabel';
 import { horasVivasTurno } from '../lib/hours';
 import { motivoParada } from '../lib/paradaMotivo';
 import EdificioPicker from '../components/EdificioPicker';
@@ -3702,9 +3703,14 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
                             g[sh].length > 0 ? (
                               <View key={sh} style={{ marginTop: spacing.xs }}>
                                 <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>{sh === 'day' ? '☀️ Día' : '🌙 Noche'} ({g[sh].length})</Text>
-                                {g[sh].map((m) => (
-                                  <Text key={m.id} numberOfLines={1} style={{ color: colors.muted, fontSize: 12, paddingLeft: spacing.sm }}>• {m.code}{m.tipo ? ` (🏷️ ${m.tipo})` : ''} · {m.companyName}</Text>
-                                ))}
+                                {g[sh].map((m) => {
+                                  const idTxt = machinePlacaSerial(m);
+                                  return (
+                                    <Text key={m.id} numberOfLines={2} style={{ color: colors.muted, fontSize: 12, paddingLeft: spacing.sm, paddingVertical: 1 }}>
+                                      • {m.code}{m.tipo ? ` (${m.tipo})` : ''}{idTxt ? ` · ${idTxt}` : ''} · {m.companyName}
+                                    </Text>
+                                  );
+                                })}
                               </View>
                             ) : null
                           ))}
@@ -3728,9 +3734,10 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
                     <View style={{ paddingHorizontal: spacing.md, paddingBottom: spacing.md }}>
                       {pendientesList.map((m) => {
                         const f = faltaEncargadoReal(m);
+                        const idTxt = machinePlacaSerial(m);
                         return (
-                          <Text key={m.id} numberOfLines={1} style={{ color: colors.muted, fontSize: 12, paddingVertical: 1 }}>
-                            • {m.code}{m.tipo ? ` (🏷️ ${m.tipo})` : ''} · {m.companyName} — {f.day && f.night ? 'falta día+noche' : f.day ? 'falta día' : 'falta noche'}
+                          <Text key={m.id} numberOfLines={2} style={{ color: colors.muted, fontSize: 12, paddingVertical: 1 }}>
+                            • {m.code}{m.tipo ? ` (${m.tipo})` : ''}{idTxt ? ` · ${idTxt}` : ''} · {m.companyName} — {f.day && f.night ? 'falta día+noche' : f.day ? 'falta día' : 'falta noche'}
                           </Text>
                         );
                       })}

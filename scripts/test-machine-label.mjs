@@ -28,7 +28,7 @@ const js = ts.transpileModule(src, {
 }).outputText;
 const mod = { exports: {} };
 new Function('exports', 'module', js)(mod.exports, mod);
-const { machineLabel, machineDiscriminante, machineFileLabel, machineMatches } = mod.exports;
+const { machineLabel, machineDiscriminante, machineFileLabel, machineMatches, machinePlacaSerial } = mod.exports;
 
 let pass = 0, fail = 0; const failures = [];
 const ok = (name, cond, extra = '') => {
@@ -97,6 +97,20 @@ console.log('IDENTIDAD DE MÁQUINA — las tres RETROEXCAVADORAS\n');
 // ── 6) El separador se puede cambiar sin romper nada ──────────────────────
 {
   ok('separador personalizado', machineLabel(R053, ' — ') === 'RETROEXCAVADORA — SLP214TSWE0471955');
+}
+
+// ── 7) Placa y serial juntos en resúmenes (Check Máquina → Resumen) ───────
+{
+  ok('con placa y serial distintos → muestra ambos con etiqueta',
+    machinePlacaSerial(R053) === 'Placa: SLP214TSWE0471955 / Serial: 5YN02894', machinePlacaSerial(R053));
+  ok('solo serial → muestra Serial: ...',
+    machinePlacaSerial(R008) === 'Serial: 92543.0', machinePlacaSerial(R008));
+  ok('solo placa → muestra Placa: ...',
+    machinePlacaSerial({ code: 'CAMION', plate: 'ABC123', serial: null }) === 'Placa: ABC123');
+  ok('placa y serial iguales → no repite',
+    machinePlacaSerial({ code: 'CAMION', plate: 'ABC123', serial: 'abc123' }) === 'Placa: ABC123');
+  ok('sin placa ni serial → vacío (sin undefined/null)',
+    machinePlacaSerial({ code: 'CAMION', plate: '  ', serial: null }) === '' && machinePlacaSerial(null) === '');
 }
 
 if (fail) {

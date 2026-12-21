@@ -57,6 +57,28 @@ export function machineLabel(m: MaquinaIdentificable | null | undefined, sep = '
 }
 
 /**
+ * Texto compacto de placa y serial para resúmenes y listas (ej. Check Máquina → Resumen):
+ * - Ambos distintos: `Placa: XXX / Serial: YYY`
+ * - Solo placa: `Placa: XXX`
+ * - Solo serial: `Serial: YYY`
+ * - Iguales (sin importar mayúsculas): `Placa: XXX`
+ * - Ninguno: `''` (nunca muestra "undefined" ni "null")
+ */
+export function machinePlacaSerial(m: MaquinaIdentificable | null | undefined): string {
+  if (!m) return '';
+  const placa = limpio(m.plate);
+  const serial = limpio(m.serial);
+  if (placa && serial) {
+    return placa.toUpperCase() === serial.toUpperCase()
+      ? `Placa: ${placa}`
+      : `Placa: ${placa} / Serial: ${serial}`;
+  }
+  if (placa) return `Placa: ${placa}`;
+  if (serial) return `Serial: ${serial}`;
+  return '';
+}
+
+/**
  * Igual que `machineLabel` pero apto para NOMBRE DE ARCHIVO: sin separadores raros
  * ni caracteres que Windows rechaza. Hace falta porque tres máquinas del mismo
  * nombre generaban tres PDF llamados igual, y el último pisaba a los anteriores.
