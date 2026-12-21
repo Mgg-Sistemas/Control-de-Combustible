@@ -32,11 +32,10 @@ import { limpiarBoilerplateNotaSolicitud } from '../lib/solicitudJustificacion';
 import { construirPayloadContadoDesdeRequerimiento, construirMotivoSalidaContado, inyectarContadoMetaEnNota, reconciliarMovimientosContado, ModoInventarioContado } from '../lib/comprasDirectas';
 import {
   MODULO_DEVOLVER_REQ,
-  validarDevolucionPorPagarARequerimiento,
   validarMotivoDevolucionReq,
-  prepararObservacionesDevolucionReq,
-  limpiarItemsAlDevolverReq,
 } from '../lib/requerimientoDevolucion';
+import { ejecutarDevolucionPorPagarARequerimiento } from '../lib/ejecutarDevolucionReq';
+import { DevolverARequerimientoModal } from '../components/DevolverARequerimientoModal';
 import { PASOS_SIN_MIGRACION, quitarColumnas } from '../lib/salidaVehiculo';
 import { invalidateTableCache } from '../lib/tableCache';
 import { rawCaseField } from '../lib/fonts';
@@ -4234,124 +4233,31 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     }
     setDevolverBusy(true);
     try {
-      const [{ data: ctasActivas }, { data: ordenes }] = await Promise.all([
-        supabase
-          .from('cuentas')
-          .select('id, estado, nota, recibo_url')
-          .eq('inventory_requirement_id', r.id)
-          .eq('tipo', 'por_pagar')
-          .neq('estado', 'anulada'),
-        supabase
-          .from('purchase_orders')
-          .select('id, status')
-          .eq('inventory_requirement_id', r.id),
-      ]);
-
-      const ctas = (ctasActivas || []) as { id: string; estado?: string | null; nota?: string | null; recibo_url?: string | null }[];
-      let abonosCount = 0;
-      if (ctas.length > 0) {
-        const { data: abonos } = await supabase
-          .from('cuenta_abonos')
-          .select('id')
-          .in('cuenta_id', ctas.map((c) => c.id));
-        abonosCount = (abonos || []).length;
-      }
-
-      const ctaPagada = ctas.find((c) => c.estado === 'pagada');
-      const ctaParcial = ctas.find((c) => c.estado === 'parcial');
-      const tieneComprobante = ctas.some((c) => Boolean(c.recibo_url) || Boolean(extraerReciboPagoCuenta(c as any)));
-      const ordenRecibida = (ordenes || []).some((o: any) => o.status === 'recibida');
-
-      const val = validarDevolucionPorPagarARequerimiento({
-        tienePermiso: canDevolverDePorPagar,
-        reqStatus: r.status,
-        cuentaEstado: ctaPagada?.estado || ctaParcial?.estado || ctas[0]?.estado || null,
-        abonosCount,
-        tieneComprobantePago: tieneComprobante,
-        ordenRecibida,
-      });
-      if (!val.ok) {
-        toast.error(val.motivoBloqueo || 'No se puede devolver este requerimiento.');
-        return;
-      }
-
       const ahoraIso = nowISO();
       const actorNombre = (await perfilNombre()) || fullName || 'Administrador';
-
-      // 1) Anular cuentas pendientes vinculadas en Por Pagar (sin DELETE para mantener trazabilidad)
-      for (const cta of ctas) {
-        const notaCta = anexarEventoHistorial(cta.nota || '', {
-          at: ahoraIso,
-          by: actorNombre,
-          byId: uid,
-          modulo: 'Por Pagar',
-          tipo: 'reabierto_pendiente',
-          titulo: `Cuenta anulada: ${r.code || 'REQ'} devuelto a Requerimiento`,
-          detalle: `Devuelto por ${actorNombre}. Motivo: ${valMotivo.limpio}`,
-          reqId: r.id,
-          reqCode: r.code,
-          cuentaId: cta.id,
-        });
-        const { error: errCta } = await supabase
-          .from('cuentas')
-          .update({
-            estado: 'anulada',
-            nota: notaCta || null,
-            updated_at: ahoraIso,
-          })
-          .eq('id', cta.id)
-          .neq('estado', 'pagada');
-        if (errCta) {
-          toast.error('No se pudo anular la cuenta en Por Pagar: ' + errCta.message);
-          return;
-        }
-      }
-
-      // 2) Anular órdenes de compra no recibidas asociadas
-      await supabase
-        .from('purchase_orders')
-        .update({ status: 'anulada' })
-        .eq('inventory_requirement_id', r.id)
-        .neq('status', 'recibida');
-
-      // 3) Devolver el requerimiento a estado 'pendiente' con historial y limpieza opcional
-      const nuevaObs = prepararObservacionesDevolucionReq(r.observaciones, {
+      const res = await ejecutarDevolucionPorPagarARequerimiento({
+        req: r,
+        tienePermiso: canDevolverDePorPagar,
         motivo: valMotivo.limpio,
-        actorNombre,
-        actorId: uid,
-        reqId: r.id,
-        reqCode: r.code,
-        fechaIso: ahoraIso,
         desmarcarCotizacionElegida: devolverDesmarcarCot,
         limpiarPreciosYProveedor: devolverLimpiarPrecios,
+        actorNombre,
+        actorId: uid,
+        fechaIso: ahoraIso,
       });
-
-      const patchReq: Record<string, any> = {
-        status: 'pendiente',
-        decided_by: null,
-        decided_at: null,
-        observaciones: nuevaObs,
-      };
-      if (devolverLimpiarPrecios) {
-        patchReq.supplier_id = null;
-        patchReq.items = limpiarItemsAlDevolverReq(r.items, true);
-      }
-
-      const { error: errReq } = await supabase
-        .from('inventory_requirements')
-        .update(patchReq)
-        .eq('id', r.id);
-      if (errReq) {
-        toast.error('No se pudo devolver el requerimiento: ' + errReq.message);
+      if (!res.ok) {
+        toast.error(res.error || 'No se pudo devolver el requerimiento.');
         return;
       }
-
-      invalidateTableCache('inventory_requirements');
-      invalidateTableCache('cuentas');
-      invalidateTableCache('purchase_orders');
       setDevolverReqTarget(null);
       refetch();
-      toast.success(`↩️ ${r.code || 'Requerimiento'} devuelto a Requerimiento. La cuenta pendiente en Por Pagar fue anulada.`);
+      refetchCuentas();
+      const nCtas = res.cuentasAnuladas ?? 0;
+      toast.success(
+        nCtas > 0
+          ? `↩️ ${r.code || 'Requerimiento'} devuelto a Requerimiento. Se anuló ${nCtas} cuenta(s) en Por Pagar.`
+          : `↩️ ${r.code || 'Requerimiento'} devuelto a Requerimiento.`,
+      );
     } catch (e: any) {
       toast.error('Error al devolver el requerimiento: ' + (e?.message || e));
     } finally {
@@ -7165,7 +7071,13 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                                   </TouchableOpacity>
                                 ) : null}
                                 {/* ↩️ Devolver de Por Pagar a Requerimiento (solo admins o usuarios con permiso explícito). */}
-                                {canDevolverDePorPagar && r.status === 'aprobado' && estDinamico.codigo !== 'esperando_recepcion' && (r.status as string) !== 'esperando_recepcion' ? (
+                                {canDevolverDePorPagar &&
+                                  (r.status === 'aprobado' ||
+                                    (r.status === 'pendiente' &&
+                                      Boolean(syncCxpPorReqId.get(r.id)?.tieneCuentaActiva) &&
+                                      !syncCxpPorReqId.get(r.id)?.estaPagadaEnCxp)) &&
+                                  estDinamico.codigo !== 'esperando_recepcion' &&
+                                  (r.status as string) !== 'esperando_recepcion' ? (
                                   <TouchableOpacity
                                     onPress={() => abrirDevolverDePorPagar(r)}
                                     style={{ backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#D97706', borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}
@@ -10279,77 +10191,19 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       ) : null}
 
       {/* Modal: ↩️ Devolver requerimiento de Por Pagar a Requerimiento */}
-      {devolverReqTarget ? (
-        <Modal visible transparent animationType="fade" onRequestClose={() => !devolverBusy && setDevolverReqTarget(null)}>
-          <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'center', alignItems: 'center', padding: spacing.md }}>
-            <View style={{ width: '100%', maxWidth: 520, backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, overflow: 'hidden' }}>
-              <View style={{ padding: spacing.md, borderBottomWidth: 1, borderBottomColor: colors.border, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Text style={{ color: colors.text, fontWeight: '900', fontSize: 15 }}>
-                  ↩️ Devolver {devolverReqTarget.code || 'Requerimiento'} a Requerimiento
-                </Text>
-                <TouchableOpacity disabled={devolverBusy} onPress={() => setDevolverReqTarget(null)}>
-                  <Text style={{ color: colors.muted, fontWeight: '800', fontSize: 16 }}>✕</Text>
-                </TouchableOpacity>
-              </View>
-              <ScrollView style={{ padding: spacing.md, maxHeight: 460 }} contentContainerStyle={{ gap: spacing.sm }}>
-                <Text style={{ color: colors.muted, fontSize: 12.5, lineHeight: 18 }}>
-                  Esta acción regresará el requerimiento a estado <Text style={{ fontWeight: '800', color: colors.text }}>Pendiente</Text> en Requerimientos, anulará su cuenta pendiente en <Text style={{ fontWeight: '800', color: colors.text }}>Por Pagar</Text> (sacándola de la bandeja de aprobación) y anulará la orden de compra no recibida.
-                </Text>
-                <View style={{ gap: 4 }}>
-                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>Motivo de devolución (obligatorio) *</Text>
-                  <TextInput
-                    value={devolverMotivo}
-                    onChangeText={setDevolverMotivo}
-                    placeholder="Ej. Gerencia solicitó recotizar todo en marca Caterpillar…"
-                    placeholderTextColor={colors.muted}
-                    multiline
-                    numberOfLines={3}
-                    style={[inp, { minHeight: 74, textAlignVertical: 'top' }]}
-                  />
-                </View>
-                <TouchableOpacity
-                  onPress={() => setDevolverDesmarcarCot((v) => !v)}
-                  activeOpacity={0.8}
-                  style={{ flexDirection: 'row', alignItems: 'center', gap: 10, padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: devolverDesmarcarCot ? colors.brand : colors.border, backgroundColor: colors.surfaceAlt }}
-                >
-                  <Text style={{ fontSize: 16 }}>{devolverDesmarcarCot ? '☑️' : '⬜'}</Text>
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12.5 }}>Quitar marca de «ELEGIDA» en cotizaciones evaluadas</Text>
-                    <Text style={{ color: colors.muted, fontSize: 11 }}>Conserva los PDFs adjuntos como respaldo, pero permite elegir una nueva cotización.</Text>
-                  </View>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => setDevolverLimpiarPrecios((v) => !v)}
-                  activeOpacity={0.8}
-                  style={{ flexDirection: 'row', alignItems: 'center', gap: 10, padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: devolverLimpiarPrecios ? colors.brand : colors.border, backgroundColor: colors.surfaceAlt }}
-                >
-                  <Text style={{ fontSize: 16 }}>{devolverLimpiarPrecios ? '☑️' : '⬜'}</Text>
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12.5 }}>Limpiar proveedor y precios actuales</Text>
-                    <Text style={{ color: colors.muted, fontSize: 11 }}>Deja el requerimiento sin proveedor asignado y con precios en $0 para recotizar desde cero.</Text>
-                  </View>
-                </TouchableOpacity>
-              </ScrollView>
-              <View style={{ padding: spacing.md, borderTopWidth: 1, borderTopColor: colors.border, flexDirection: 'row', gap: spacing.sm }}>
-                <TouchableOpacity
-                  disabled={devolverBusy}
-                  onPress={() => setDevolverReqTarget(null)}
-                  style={{ flex: 1, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}
-                >
-                  <Text style={{ color: colors.text, fontWeight: '700' }}>Cancelar</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  disabled={devolverBusy}
-                  onPress={confirmarDevolverDePorPagar}
-                  style={{ flex: 1.5, backgroundColor: '#D97706', borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center', opacity: devolverBusy ? 0.6 : 1 }}
-                >
-                  <Text style={{ color: '#fff', fontWeight: '800' }}>{devolverBusy ? 'Devolviendo…' : '↩️ Confirmar devolución'}</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          </View>
-        </Modal>
-      ) : null}
+      <DevolverARequerimientoModal
+        visible={Boolean(devolverReqTarget)}
+        reqCode={devolverReqTarget?.code}
+        motivo={devolverMotivo}
+        onChangeMotivo={setDevolverMotivo}
+        desmarcarCot={devolverDesmarcarCot}
+        onToggleDesmarcarCot={() => setDevolverDesmarcarCot((v) => !v)}
+        limpiarPrecios={devolverLimpiarPrecios}
+        onToggleLimpiarPrecios={() => setDevolverLimpiarPrecios((v) => !v)}
+        busy={devolverBusy}
+        onCancel={() => setDevolverReqTarget(null)}
+        onConfirm={confirmarDevolverDePorPagar}
+      />
     </Screen>
   );
 }

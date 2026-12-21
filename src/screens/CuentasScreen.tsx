@@ -40,6 +40,9 @@ import { OrderLinkPicker, SupplierListPicker } from '../components/SelectoresCom
 import { NotaEspera, TABLA_NOTAS_ESPERA, notasPorCuenta, ultimaNotaActiva } from '../lib/cuentaNotasEspera';
 import { ConfigBanner } from '../components/ConfigBanner';
 import { VisorDocumentoModal, type VisorDocumentoState } from '../components/VisorDocumentoModal';
+import { DevolverARequerimientoModal } from '../components/DevolverARequerimientoModal';
+import { MODULO_DEVOLVER_REQ, validarMotivoDevolucionReq } from '../lib/requerimientoDevolucion';
+import { ejecutarDevolucionPorPagarARequerimiento } from '../lib/ejecutarDevolucionReq';
 import { IslrDesgloseCard, IslrRetencionField } from '../components/IslrRetencionField';
 import {
   CONCEPTO_ISLR_SERVICIO_DEFAULT,
@@ -521,7 +524,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const { colors } = useTheme();
   // 💱 Tasa BCV de hoy: para mostrar al lado de cada monto en US$ su equivalente en Bs (28-oct-2026).
   const { rate: tasaBcv } = useBcvRate();
-  const { session, role, fullName, appRole } = useAuth();
+  const { session, role, fullName, appRole, moduleLevel } = useAuth();
+  const canDevolverReqCxp = role === 'admin' || levelMeets(moduleLevel(MODULO_DEVOLVER_REQ), 'escritura');
   const confirm = useConfirm();
   const toast = useToast();
   const cfg = TIPO_CFG[tipo];
@@ -1451,6 +1455,11 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
 
   // ── Abono (pago parcial) ──────────────────────────────────────────────────
   const [abonoDe, setAbonoDe] = useState<CuentaCalc | null>(null);
+  const [devolverCxpTarget, setDevolverCxpTarget] = useState<{ req: InventoryRequirement; cuentaId: string } | null>(null);
+  const [devolverCxpMotivo, setDevolverCxpMotivo] = useState('');
+  const [devolverCxpDesmarcarCot, setDevolverCxpDesmarcarCot] = useState(true);
+  const [devolverCxpLimpiarPrecios, setDevolverCxpLimpiarPrecios] = useState(false);
+  const [devolverCxpBusy, setDevolverCxpBusy] = useState(false);
   const [abMonto, setAbMonto] = useState('');
   const [abFecha, setAbFecha] = useState(hoy);
   const [abMetodo, setAbMetodo] = useState('');
@@ -3115,6 +3124,56 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     refetchRequirements();
     refetch();
     toast.success('Cuenta marcada como pagada (reflejado en Requerimientos).');
+  };
+
+  const abrirDevolverReqDesdeCxp = (c: CuentaCalc, req: InventoryRequirement) => {
+    setDevolverCxpTarget({ req, cuentaId: c.id });
+    setDevolverCxpMotivo('');
+    setDevolverCxpDesmarcarCot(true);
+    setDevolverCxpLimpiarPrecios(false);
+  };
+
+  const confirmarDevolverReqDesdeCxp = async () => {
+    if (!devolverCxpTarget || devolverCxpBusy) return;
+    const valMotivo = validarMotivoDevolucionReq(devolverCxpMotivo);
+    if (!valMotivo.ok) {
+      toast.error(valMotivo.error || 'Indica el motivo de devolución.');
+      return;
+    }
+    setDevolverCxpBusy(true);
+    try {
+      const autorDev = miPerfil?.full_name || fullName || session?.user?.email || 'Administrador';
+      const res = await ejecutarDevolucionPorPagarARequerimiento({
+        req: devolverCxpTarget.req,
+        cuentaIdHint: devolverCxpTarget.cuentaId,
+        tienePermiso: canDevolverReqCxp,
+        motivo: valMotivo.limpio,
+        desmarcarCotizacionElegida: devolverCxpDesmarcarCot,
+        limpiarPreciosYProveedor: devolverCxpLimpiarPrecios,
+        actorNombre: autorDev,
+        actorId: uid,
+        fechaIso: nowISO(),
+      });
+      if (!res.ok) {
+        toast.error(res.error || 'No se pudo devolver el requerimiento.');
+        return;
+      }
+      const code = devolverCxpTarget.req.code || 'Requerimiento';
+      setDevolverCxpTarget(null);
+      setDetalleModalId(null);
+      invalidarCachesSyncCompras();
+      refetchRequirements();
+      refetch();
+      toast.success(
+        (res.cuentasAnuladas ?? 0) > 0
+          ? `↩️ ${code} devuelto a Requerimiento. Se sacó de Por Pagar (${res.cuentasAnuladas} cuenta(s) anulada(s)).`
+          : `↩️ ${code} devuelto a Requerimiento.`,
+      );
+    } catch (e: any) {
+      toast.error('Error al devolver a Requerimiento: ' + (e?.message || e));
+    } finally {
+      setDevolverCxpBusy(false);
+    }
   };
 
   const anular = async (c: CuentaCalc) => {
@@ -7608,6 +7667,20 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                           <TouchableOpacity onPress={() => abrirEdicion(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
                             <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>✎ Editar</Text>
                           </TouchableOpacity>
+                          {tipo === 'por_pagar' && canDevolverReqCxp && c.abonado <= 0 ? (() => {
+                            const reqVincBtn = (c.inventory_requirement_id ? reqPorIdBs.get(c.inventory_requirement_id) : null)
+                              || c.traza.reqVinculado
+                              || resolverRequerimientoVinculadoACuenta(c, requirements, orders);
+                            if (!reqVincBtn || reqVincBtn.status === 'recibido' || reqVincBtn.status === 'rechazado' || reqVincBtn.status === 'enviado_contado') return null;
+                            return (
+                              <TouchableOpacity
+                                onPress={() => abrirDevolverReqDesdeCxp(c, reqVincBtn as InventoryRequirement)}
+                                style={{ flexGrow: 1, backgroundColor: colors.warningSoftBg, borderWidth: 1, borderColor: colors.warningSoftBorder, borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, alignItems: 'center' }}
+                              >
+                                <Text style={{ color: colors.warningSoftText, fontWeight: '800', fontSize: 13 }}>↩️ Devolver a Requerimiento</Text>
+                              </TouchableOpacity>
+                            );
+                          })() : null}
                           <TouchableOpacity onPress={() => anular(c)} style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.danger, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
                             <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 13 }}>⛔ Anular</Text>
                           </TouchableOpacity>
@@ -9921,89 +9994,6 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                           value={pmAccountIdDoc}
                           onChangeText={(t) => setPmAccountIdDoc(t.toUpperCase())}
                           placeholder="J-00000000-0 / V-00000000"
-                          placeholderTextColor={colors.muted}
-                          style={inputStyle}
-                        />
-                      </View>
-                    </View>
-                  </View>
-
-                  {/* Sub-bloque: Pago Móvil */}
-                  <View
-                    style={{
-                      marginTop: spacing.sm,
-                      padding: spacing.sm,
-                      borderRadius: radius.md,
-                      backgroundColor: colors.surfaceAlt,
-                      borderWidth: 1,
-                      borderColor: colors.border,
-                      gap: 6,
-                    }}
-                  >
-                    <Text style={{ color: colors.successSoftText, fontSize: 12, fontWeight: '900' }}>
-                      📲 Pago Móvil
-                    </Text>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
-                      <View style={{ flex: 1, minWidth: 130 }}>
-                        <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>Banco Pago Móvil</Text>
-                        <TextInput
-                          value={pmPagoMovilBank}
-                          onChangeText={setPmPagoMovilBank}
-                          placeholder="Ej. 0134 Banesco"
-                          placeholderTextColor={colors.muted}
-                          style={inputStyle}
-                        />
-                      </View>
-                      <View style={{ flex: 1, minWidth: 130 }}>
-                        <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>Teléfono Pago Móvil</Text>
-                        <TextInput
-                          value={pmPagoMovilPhone}
-                          onChangeText={setPmPagoMovilPhone}
-                          keyboardType="phone-pad"
-                          placeholder="0412-0000000"
-                          placeholderTextColor={colors.muted}
-                          style={inputStyle}
-                        />
-                      </View>
-                      <View style={{ flex: 1, minWidth: 130 }}>
-                        <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>C.I. / RIF Pago Móvil</Text>
-                        <TextInput
-                          value={pmPagoMovilId}
-                          onChangeText={(t) => setPmPagoMovilId(t.toUpperCase())}
-                          placeholder="V-12345678 / J-50000000"
-                          placeholderTextColor={colors.muted}
-                          style={inputStyle}
-                        />
-                      </View>
-                    </View>
-                  </View>
-
-                  {/* Sub-bloque: Binance / Zelle / Divisas / Captura QR */}
-                  <View
-                    style={{
-                      marginTop: spacing.sm,
-                      padding: spacing.sm,
-                      borderRadius: radius.md,
-                      backgroundColor: colors.surfaceAlt,
-                      borderWidth: 1,
-                      borderColor: colors.border,
-                      gap: 6,
-                    }}
-                  >
-                    <Text style={{ color: colors.warningSoftText, fontSize: 12, fontWeight: '900' }}>
-                      🪙 Binance / 💸 Zelle / 💵 Divisas y Captura QR
-                    </Text>
-                    <View>
-                      <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>
-                        Binance Pay ID / Correo Zelle / Billetera USDT
-                      </Text>
-                      <TextInput
-                        value={pmBinanceId}
-                        onChangeText={setPmBinanceId}
-                        autoCapitalize="none"
-                        placeholder="Correo, Pay ID o dirección USDT…"
-                        placeholderTextColor={colors.muted}
-                        style={inputStyle}
                       />
                     </View>
                     <View>
@@ -11242,6 +11232,19 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         />
       ) : null}
       <VisorDocumentoModal doc={visorDoc} onClose={() => setVisorDoc(null)} />
+      <DevolverARequerimientoModal
+        visible={Boolean(devolverCxpTarget)}
+        reqCode={devolverCxpTarget?.req.code}
+        motivo={devolverCxpMotivo}
+        onChangeMotivo={setDevolverCxpMotivo}
+        desmarcarCot={devolverCxpDesmarcarCot}
+        onToggleDesmarcarCot={() => setDevolverCxpDesmarcarCot((v) => !v)}
+        limpiarPrecios={devolverCxpLimpiarPrecios}
+        onToggleLimpiarPrecios={() => setDevolverCxpLimpiarPrecios((v) => !v)}
+        busy={devolverCxpBusy}
+        onCancel={() => setDevolverCxpTarget(null)}
+        onConfirm={confirmarDevolverReqDesdeCxp}
+      />
     </Screen>
   );
 }

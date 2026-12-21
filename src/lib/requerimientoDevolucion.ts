@@ -38,19 +38,26 @@ export function validarDevolucionPorPagarARequerimiento(
     };
   }
   const st = String(ctx.reqStatus ?? '').trim().toLowerCase();
+  const ctaSt = String(ctx.cuentaEstado ?? '').trim().toLowerCase();
   if (st === 'recibido' || ctx.ordenRecibida) {
     return {
       ok: false,
       motivoBloqueo: 'No se puede devolver: este requerimiento ya fue recibido en Inventario.',
     };
   }
-  if (st !== 'aprobado') {
+  if (st === 'rechazado' || st === 'enviado_contado') {
+    return {
+      ok: false,
+      motivoBloqueo: 'No se puede devolver un requerimiento rechazado o ya convertido a Compra de Contado.',
+    };
+  }
+  const cuentaViva = ctaSt === 'pendiente' || ctaSt === 'vencida';
+  if (st !== 'aprobado' && !(st === 'pendiente' && cuentaViva)) {
     return {
       ok: false,
       motivoBloqueo: 'Solo se pueden devolver requerimientos que estén actualmente en «Por Pagar».',
     };
   }
-  const ctaSt = String(ctx.cuentaEstado ?? '').trim().toLowerCase();
   if (ctaSt === 'pagada') {
     return {
       ok: false,
@@ -70,6 +77,55 @@ export function validarDevolucionPorPagarARequerimiento(
     };
   }
   return { ok: true };
+}
+
+/** Normaliza un código `REQ-0574` → `REQ-574` para cruzar sin importar ceros a la izquierda. */
+export function codigoReqCanonico(code: string | null | undefined): string {
+  const s = String(code ?? '').trim();
+  if (!s) return '';
+  const m = s.match(/^REQ-0*(\d+)$/i);
+  return m ? `REQ-${parseInt(m[1], 10)}` : s.toUpperCase();
+}
+
+/** Número entero de un código `REQ-0574` → `'574'` (o `''` si no aplica). */
+export function numeroReqDeCodigo(code: string | null | undefined): string {
+  const m = String(code ?? '').trim().match(/^REQ-0*(\d+)$/i);
+  return m ? String(parseInt(m[1], 10)) : '';
+}
+
+/**
+ * ¿Esta cuenta pertenece al requerimiento indicado?
+ * Revisa en orden: `inventory_requirement_id`, `order_id` (igual al req o a alguna orden del req)
+ * y mención exacta al código canónico `REQ-####` en `documento`/`concepto`/`nota`.
+ */
+export function coincideCuentaConRequerimiento(
+  cta: {
+    id?: string | null;
+    tipo?: string | null;
+    inventory_requirement_id?: string | null;
+    order_id?: string | null;
+    documento?: string | null;
+    concepto?: string | null;
+    nota?: string | null;
+  },
+  req: { id: string; code?: string | null },
+  ordenesIds: readonly string[] = [],
+  cuentaIdHint?: string | null,
+): boolean {
+  if (!cta) return false;
+  if (cta.tipo && cta.tipo !== 'por_pagar') return false;
+  if (cuentaIdHint && cta.id === cuentaIdHint) return true;
+  if (cta.inventory_requirement_id && cta.inventory_requirement_id === req.id) return true;
+  if (cta.order_id && (cta.order_id === req.id || ordenesIds.includes(cta.order_id))) return true;
+  const numCanon = codigoReqCanonico(req.code);
+  if (!numCanon || !/^REQ-\d+$/.test(numCanon)) return false;
+  const hay = `${cta.documento || ''} ${cta.concepto || ''} ${cta.nota || ''}`;
+  const regex = /\bREQ-0*(\d+)\b/gi;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(hay)) !== null) {
+    if (`REQ-${parseInt(m[1], 10)}` === numCanon) return true;
+  }
+  return false;
 }
 
 /** Valida que el motivo obligatorio tenga contenido real. */

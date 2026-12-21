@@ -138,5 +138,49 @@ check('Acepta motivo válido', DEV.validarMotivoDevolucionReq('Chely solicitó c
   check('Si limpiarPreciosYProveedor=true limpia precio y proveedor', limpiados[0].est_price === 0 && limpiados[0].supplier_id === null && limpiados[0].supplier_name === null);
 }
 
+// 6) Rescate si el requerimiento ya estaba en 'pendiente' pero la cuenta en Por Pagar siguió viva
+check(
+  'Permite devolver si reqStatus=pendiente pero la cuenta vinculada sigue pendiente en Por Pagar',
+  DEV.validarDevolucionPorPagarARequerimiento({ tienePermiso: true, reqStatus: 'pendiente', cuentaEstado: 'pendiente', abonosCount: 0 }).ok,
+);
+check(
+  'Sigue bloqueando reqStatus=pendiente si no hay cuenta viva en Por Pagar',
+  !DEV.validarDevolucionPorPagarARequerimiento({ tienePermiso: true, reqStatus: 'pendiente', cuentaEstado: null }).ok,
+);
+check(
+  'Sigue bloqueando si está rechazado o enviado_contado',
+  !DEV.validarDevolucionPorPagarARequerimiento({ tienePermiso: true, reqStatus: 'rechazado', cuentaEstado: 'pendiente' }).ok &&
+    !DEV.validarDevolucionPorPagarARequerimiento({ tienePermiso: true, reqStatus: 'enviado_contado', cuentaEstado: 'pendiente' }).ok,
+);
+
+// 7) Cruce robusto de cuentas vinculadas (evita dejar cuentas vivas en Por Pagar)
+{
+  const req = { id: 'req-574', code: 'REQ-0574' };
+  const ordenesIds = ['po-1'];
+  check(
+    'Coincide por inventory_requirement_id',
+    DEV.coincideCuentaConRequerimiento({ id: 'c1', tipo: 'por_pagar', inventory_requirement_id: 'req-574' }, req, ordenesIds),
+  );
+  check(
+    'Coincide por order_id de orden asociada',
+    DEV.coincideCuentaConRequerimiento({ id: 'c2', tipo: 'por_pagar', order_id: 'po-1' }, req, ordenesIds),
+  );
+  check(
+    'Coincide por código canónico REQ-574 en concepto/nota aunque falte inventory_requirement_id',
+    DEV.coincideCuentaConRequerimiento({ id: 'c3', tipo: 'por_pagar', concepto: 'REQUERIMIENTO REQ-0574 - TINTAS' }, req, ordenesIds) &&
+      DEV.coincideCuentaConRequerimiento({ id: 'c4', tipo: 'por_pagar', nota: 'Origen REQ-574 aprobado' }, req, ordenesIds),
+  );
+  check(
+    'Coincide por cuentaIdHint cuando viene desde tarjeta de Por Pagar',
+    DEV.coincideCuentaConRequerimiento({ id: 'c5', tipo: 'por_pagar' }, req, ordenesIds, 'c5'),
+  );
+  check(
+    'No confunde REQ-057 con REQ-0574 ni cuentas por_cobrar',
+    !DEV.coincideCuentaConRequerimiento({ id: 'c6', tipo: 'por_pagar', concepto: 'REQ-057 otro pedido' }, req, ordenesIds) &&
+      !DEV.coincideCuentaConRequerimiento({ id: 'c7', tipo: 'por_cobrar', inventory_requirement_id: 'req-574' }, req, ordenesIds),
+  );
+  check('numeroReqDeCodigo extrae entero sin ceros', DEV.numeroReqDeCodigo('REQ-0574') === '574');
+}
+
 console.log(`test-requerimiento-devolucion: ${ok} ok, ${fail} fail`);
 if (fail > 0) process.exit(1);
