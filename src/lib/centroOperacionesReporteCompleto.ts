@@ -130,6 +130,9 @@ export type ModeloReporteCompleto = {
     /** Desglose explícito de Entradas (Escombros) y Salidas (Procesado) cuando los reportes traen productos. */
     entradas: { viajes: number; toneladas: number } | null;
     salidas: { viajes: number; toneladas: number } | null;
+    /** Ferroso (si existió en el período) y diferencia sin clasificar para que las tarjetas cuadren al 100 % con Total Neto. */
+    ferroso: { viajes: number; toneladas: number } | null;
+    otrosSinClasificar: { viajes: number; toneladas: number } | null;
     empresas: FilaRgCompleto[];
     frentes: FilaRgCompleto[];
     sumaEmpresas: { viajes: number; toneladas: number };
@@ -344,7 +347,7 @@ function seccionReporteGeneral(reportes: ReporteGeneralGuardado[], dias: string[
   const viajesTotal = conViajes.length ? conViajes.reduce((s, r) => s + (r.viajesTotal as number), 0) : null;
   const toneladasTotal = conToneladas.length ? r2(conToneladas.reduce((s, r) => s + (r.toneladasTotal as number), 0)) : null;
 
-  let entViajes = 0, entTon = 0, salViajes = 0, salTon = 0, hayProd = false;
+  let entViajes = 0, entTon = 0, salViajes = 0, salTon = 0, ferViajes = 0, ferTon = 0, hayProd = false;
   for (const r of lista) {
     const res = resumenEntradaSalidaReporte(r);
     if (res?.tieneProductos) {
@@ -353,10 +356,21 @@ function seccionReporteGeneral(reportes: ReporteGeneralGuardado[], dias: string[
       entTon += esNum(res.escombros.toneladas) ? res.escombros.toneladas : 0;
       salViajes += esNum(res.procesado.viajes) ? res.procesado.viajes : 0;
       salTon += esNum(res.procesado.toneladas) ? res.procesado.toneladas : 0;
+      const fer = (res as any).ferroso;
+      if (fer) {
+        ferViajes += esNum(fer.viajes) ? fer.viajes : 0;
+        ferTon += esNum(fer.toneladas) ? fer.toneladas : 0;
+      }
     }
   }
   const entradas = hayProd ? { viajes: entViajes, toneladas: r2(entTon) } : null;
   const salidas = hayProd ? { viajes: salViajes, toneladas: r2(salTon) } : null;
+  const ferroso = hayProd && (ferViajes > 0 || ferTon > 0.005) ? { viajes: ferViajes, toneladas: r2(ferTon) } : null;
+  const difOtrosViajes = hayProd && viajesTotal !== null ? Math.max(0, viajesTotal - entViajes - salViajes - ferViajes) : 0;
+  const difOtrosTon = hayProd && toneladasTotal !== null ? r2(Math.max(0, toneladasTotal - entTon - salTon - ferTon)) : 0;
+  const otrosSinClasificar = hayProd && (difOtrosViajes > 0 || difOtrosTon > 0.01)
+    ? { viajes: difOtrosViajes, toneladas: difOtrosTon }
+    : null;
 
   // Si TODOS los reportes traen sus totales y las filas no los suman, se dice (sin juzgar).
   const notas: string[] = [];
@@ -381,6 +395,8 @@ function seccionReporteGeneral(reportes: ReporteGeneralGuardado[], dias: string[
     toneladasTotal,
     entradas,
     salidas,
+    ferroso,
+    otrosSinClasificar,
     empresas,
     frentes,
     sumaEmpresas,
@@ -809,8 +825,17 @@ function htmlReporteGeneral(m: ModeloReporteCompleto): string {
   if (r.salidas) {
     cards.push(['📤 Total Salidas (Procesado)', `${fmt2(r.salidas.toneladas)} t · ${fmtViajes(r.salidas.viajes)} v`]);
   }
+  if (r.ferroso) {
+    cards.push(['🧲 Ferroso', `${fmt2(r.ferroso.toneladas)} t · ${fmtViajes(r.ferroso.viajes)} v`]);
+  }
+  if (r.otrosSinClasificar) {
+    cards.push(['📦 Otros / Sin clasificar', `${fmt2(r.otrosSinClasificar.toneladas)} t · ${fmtViajes(r.otrosSinClasificar.viajes)} v`]);
+  }
   if (m.jornadas > 1) cards.push(['Jornadas con Reporte General', `${fmtEntero(r.jornadasConReporte)} de ${fmtEntero(m.jornadas)}`]);
   partes.push(tarjetas(cards));
+  if (r.otrosSinClasificar) {
+    partes.push(nota(`Cuadre de Total Neto: ${fmt2(r.otrosSinClasificar.toneladas)} t (${fmtViajes(r.otrosSinClasificar.viajes)} ${plural(r.otrosSinClasificar.viajes, 'viaje', 'viajes')}) corresponden a registros sin etiqueta de producto (Escombros/Procesado) y se muestran aparte para completar el 100 % del Total Neto.`));
+  }
   const tablaRg = (titulo: string, filas: FilaRgCompleto[], s: { viajes: number; toneladas: number }): string => tablaSiHay<FilaRgCompleto>([
     { titulo, celda: (f) => esc(f.nombre) },
     { titulo: 'Viajes', num: true, celda: (f) => fmtViajes(f.viajes), total: fmtViajes(s.viajes) },
@@ -829,11 +854,14 @@ function htmlProduccion(m: ModeloReporteCompleto): string {
   type PorEquipo = ModeloReporteCompleto['produccion']['porEquipo'][number];
   type PorProducto = ModeloReporteCompleto['produccion']['porProducto'][number];
   type PorJornada = ModeloReporteCompleto['produccion']['porJornada'][number];
-  const partes: string[] = [tarjetas([
-    ['Horas trituradas', fmtHoras(p.horas)],
-    ['Toneladas producidas', `${fmt2(p.toneladas)} t`],
-    ['Metros cúbicos (aprox.)', `${fmt2(p.m3)} m³`],
-  ])];
+  const partes: string[] = [
+    tarjetas([
+      ['Horas trituradas', fmtHoras(p.horas)],
+      ['Toneladas producidas', `${fmt2(p.toneladas)} t`],
+      ['Metros cúbicos (aprox.)', `${fmt2(p.m3)} m³`],
+    ]),
+    nota('Producción estimada en planta (horas trabajadas × t/h) — corresponde al material procesado por la trituradora y no equivale a los despachos físicos en camiones (Total Salidas de la Sección 1).'),
+  ];
   partes.push(tablaSiHay<PorEquipo>([
     { titulo: 'Equipo', celda: (f) => esc(f.equipo) },
     { titulo: 'Modo', celda: (f) => esc(f.modo) },
