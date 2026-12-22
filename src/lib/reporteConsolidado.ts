@@ -395,7 +395,7 @@ function nombresDeFrente(
 export function indiceFrentesConsolidado(
   filas: readonly FilaConsolidada[] | null | undefined,
   viajes: readonly ViajeToneladas[] | null | undefined,
-  op: Pick<OpcionesConsolidado, 'soloFrentes' | 'catalogoFrentes' | 'tipoMaterial' | 'soloFormatosTicket' | 'soloSentidosViaje'>,
+  op: Pick<OpcionesConsolidado, 'soloFrentes' | 'catalogoFrentes' | 'tipoMaterial' | 'soloFormatosTicket' | 'soloSentidosViaje' | 'soloOperacionesViaje'>,
 ): IndiceFrentes {
   // Lo MARCADO en el filtro también entra: así marcar «RESIDENCIAS CORAL»
   // alcanza a los viajes que decían «RES. CORAL», aunque esa fila ya no esté.
@@ -2417,6 +2417,128 @@ export type ResumenToneladasSinCamiones = {
   viajesPesados: number;
   error?: string | null;
 };
+
+export type ViajeResumenTonSinCamiones = {
+  machinery_id?: string | null;
+  peso_neto_kg?: number | null;
+  material_nombre?: string | null;
+  tipo_viaje_nombre?: string | null;
+  proyecto_operacion?: string | null;
+  formato_id?: string | null;
+  formato_nombre?: string | null;
+  sentido?: string | null;
+  frente_nombre?: string | null;
+  round_date?: string | null;
+  registered_at?: string | null;
+  placa_snap?: string | null;
+  empresa_snap?: string | null;
+};
+
+/**
+ * Calcula el bloque «Resumen de toneladas (sin camiones)» del Reporte Consolidado
+ * respetando TODOS los filtros activos: rango de jornada (7am–7am Caracas),
+ * material (Escombros / Triturado / Ambos con respaldo en `proyecto_operacion`
+ * para que Miyamoto nunca se cuele en Escombros), operación, formato de ticket,
+ * sentido, frente de trabajo (`soloFrentes` vía `idxFrentes`) y empresa (`soloEmpresas`).
+ */
+export function resumenToneladasSinCamionesConsolidado(
+  viajes: readonly ViajeResumenTonSinCamiones[] | null | undefined,
+  maquinasPorId: Map<string, { empresa?: string | null; placa?: string | null }> | null | undefined,
+  op: {
+    desde: string;
+    hasta: string;
+    tipoMaterial?: TipoMaterialConsolidado;
+    soloEmpresas?: readonly string[];
+    soloFrentes?: readonly string[];
+    soloOperacionesViaje?: readonly string[];
+    soloFormatosTicket?: readonly string[];
+    soloSentidosViaje?: readonly string[];
+    idxFrentes?: IndiceFrentes | null;
+  },
+): ResumenToneladasSinCamiones {
+  const mat: TipoMaterialConsolidado = op.tipoMaterial ?? 'ambos';
+  const claveF = (nombre: unknown) => {
+    const clean = String(nombre ?? '').trim() || SIN_FRENTE;
+    return op.idxFrentes ? op.idxFrentes.clave(clean) : norm(clean);
+  };
+  const soloFrentesClaves = new Set(
+    (op.soloFrentes ?? []).map((f) => claveF(f)).filter(Boolean),
+  );
+  const soloEmpresasClaves = new Set(
+    (op.soloEmpresas ?? []).map((e) => norm(String(e ?? ''))).filter(Boolean),
+  );
+  const idPorPlaca = new Map<string, string>();
+  if (maquinasPorId) {
+    for (const [id, m] of maquinasPorId.entries()) {
+      const p = String(m?.placa ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (p) idPorPlaca.set(p, id);
+    }
+  }
+  const fechaJornada = (v: ViajeResumenTonSinCamiones): string => {
+    if (v.round_date) return String(v.round_date).slice(0, 10);
+    if (v.registered_at) {
+      const ms = Date.parse(v.registered_at);
+      if (Number.isFinite(ms)) return new Date(ms - 11 * 3600000).toISOString().slice(0, 10);
+    }
+    return '';
+  };
+
+  const porEmpresaMap = new Map<string, { label: string; ton: number }>();
+  const porMaterialMap = new Map<string, number>();
+  let totalToneladas = 0;
+  let viajesPesados = 0;
+
+  for (const v of viajes ?? []) {
+    const kg = Number(v.peso_neto_kg);
+    if (!Number.isFinite(kg) || kg <= 0) continue;
+    const fecha = fechaJornada(v);
+    if (!fecha || fecha < op.desde || fecha > op.hasta) continue;
+    if (!pasaFiltroAcarreoViaje(v, {
+      tipoMaterial: mat,
+      soloOperacionesViaje: op.soloOperacionesViaje,
+      soloFormatosTicket: op.soloFormatosTicket,
+      soloSentidosViaje: op.soloSentidosViaje,
+    })) continue;
+
+    if (soloFrentesClaves.size > 0) {
+      const fk = claveF(v.frente_nombre);
+      if (!soloFrentesClaves.has(fk)) continue;
+    }
+
+    const placaNorm = String(v.placa_snap ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const machId = v.machinery_id || (placaNorm ? idPorPlaca.get(placaNorm) || null : null);
+    const empLabel = String((machId ? maquinasPorId?.get(machId)?.empresa : null) ?? v.empresa_snap ?? '').trim() || 'Sin empresa';
+    const empKey = norm(empLabel);
+    if (soloEmpresasClaves.size > 0 && !soloEmpresasClaves.has(empKey)) continue;
+
+    const ton = kg / 1000;
+    const prevEmp = porEmpresaMap.get(empKey);
+    porEmpresaMap.set(empKey, {
+      label: prevEmp?.label ?? empLabel,
+      ton: (prevEmp?.ton ?? 0) + ton,
+    });
+    const matLabel = clasificarMaterialViaje(v) === 'triturado' ? 'Material Triturado' : 'Escombros';
+    porMaterialMap.set(matLabel, (porMaterialMap.get(matLabel) ?? 0) + ton);
+    totalToneladas += ton;
+    viajesPesados += 1;
+  }
+
+  const porEmpresa = Array.from(porEmpresaMap.values())
+    .map((x) => ({ empresa: x.label, toneladas: r2(x.ton) }))
+    .sort((a, b) => b.toneladas - a.toneladas || cmpTx(a.empresa, b.empresa));
+  const porMaterial = Array.from(porMaterialMap.entries())
+    .map(([material, ton]) => ({ material, toneladas: r2(ton) }))
+    .sort((a, b) => b.toneladas - a.toneladas || cmpTx(a.material, b.material));
+
+  return {
+    material: mat,
+    totalToneladas: r2(totalToneladas),
+    porEmpresa,
+    porMaterial,
+    viajesPesados,
+    error: null,
+  };
+}
 
 export function cuerpoConsolidado(d: {
   filas: readonly FilaConsolidada[];

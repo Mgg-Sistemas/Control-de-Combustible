@@ -45,6 +45,7 @@ function loadTs(relOrAbsPath) {
 const PR = loadTs('src/lib/pagoViajesReporte.ts');
 const PP = loadTs('src/lib/pagoPeso.ts');
 const RC = loadTs('src/lib/reporteConsolidado.ts');
+const HT = loadTs('src/lib/horometroTrabajo.ts');
 const TC = loadTs('src/lib/tiqueConfig.ts');
 const UO = loadTs('src/lib/ubicacionesObra.ts');
 
@@ -289,6 +290,81 @@ function check(name, cond, detail = '') {
     'PagoViajes PDF (solo TFI) omite Desglose por Operación y sub-encabezados',
     !htmlViajesSolo.includes('Desglose por Operación (Escombro vs Procesado)') &&
       !htmlViajesSolo.includes('▸ TFI (Escombro)'),
+  );
+}
+
+// 6) Resumen de toneladas (sin camiones) en Consolidado + Horómetro:
+// Caso real Ferreconstrucciones (A74 + 98WGBI en quinta RABICOM = 470,60 T)
+// NO debe arrastrar viajes de Miyamoto ni viajes de otros frentes.
+{
+  const maqMap = new Map([
+    ['cam-a74', { empresa: 'FERRECONSTRUCCIONES 3-G, C.A', placa: 'A74AB3P' }],
+    ['cam-98w', { empresa: 'FERRECONSTRUCCIONES 3-G, C.A', placa: '98WGBI' }],
+    ['cam-otra', { empresa: 'OTRA EMPRESA C.A', placa: 'ZZZ999' }],
+  ]);
+  const viajes = [
+    // Escombros reales en quinta RABICOM (259,9 + 210,7 = 470,6 T)
+    { machinery_id: 'cam-a74', peso_neto_kg: 259900, material_nombre: 'Escombro', proyecto_operacion: 'tfi', frente_nombre: 'quinta RABICOM', registered_at: '2026-12-18T15:00:00Z' },
+    { machinery_id: 'cam-98w', peso_neto_kg: 210700, material_nombre: 'Escombro', proyecto_operacion: 'tfi', frente_nombre: 'quinta RABICOM', registered_at: '2026-12-19T15:00:00Z' },
+    // 3 viajes de Miyamoto del mismo A74 (sin material o con "Procesado") — NO deben entrar en Escombros ni en quinta RABICOM
+    { machinery_id: 'cam-a74', peso_neto_kg: 32000, material_nombre: null, proyecto_operacion: 'miyamoto', frente_nombre: 'quinta RABICOM', registered_at: '2026-12-18T17:00:00Z' },
+    { machinery_id: 'cam-a74', peso_neto_kg: 32000, material_nombre: 'Procesado', proyecto_operacion: 'miyamoto', frente_nombre: 'Coral Beach', registered_at: '2026-12-18T18:00:00Z' },
+    { machinery_id: 'cam-a74', peso_neto_kg: 32000, material_nombre: 'Piedra', proyecto_operacion: 'miyamoto', frente_nombre: 'quinta RABICOM', registered_at: '2026-12-19T16:00:00Z' },
+    // 1 viaje de Escombro de A74 en OTRO frente (Coral Beach) — NO debe entrar si se filtró a quinta RABICOM
+    { machinery_id: 'cam-a74', peso_neto_kg: 32640, material_nombre: 'Escombro', proyecto_operacion: 'tfi', frente_nombre: 'Coral Beach', registered_at: '2026-12-19T17:00:00Z' },
+    // 1 viaje de otra empresa en quinta RABICOM — NO debe entrar si se filtró a Ferreconstrucciones
+    { machinery_id: 'cam-otra', peso_neto_kg: 25000, material_nombre: 'Escombro', proyecto_operacion: 'tfi', frente_nombre: 'quinta RABICOM', registered_at: '2026-12-18T16:00:00Z' },
+  ];
+
+  const res = RC.resumenToneladasSinCamionesConsolidado(viajes, maqMap, {
+    desde: '2026-12-18',
+    hasta: '2026-12-19',
+    tipoMaterial: 'escombros',
+    soloEmpresas: ['FERRECONSTRUCCIONES 3-G, C.A'],
+    soloFrentes: ['quinta RABICOM'],
+  });
+  check(
+    'resumenToneladasSinCamionesConsolidado filtra frente + empresa + escombros y excluye Miyamoto y otros frentes (470,60 T)',
+    res.totalToneladas === 470.6 && res.viajesPesados === 2 && res.porEmpresa.length === 1 && res.porMaterial.length === 1 && res.porMaterial[0].material === 'Escombros',
+    JSON.stringify(res),
+  );
+
+  const resSoloOp = RC.resumenToneladasSinCamionesConsolidado(viajes, maqMap, {
+    desde: '2026-12-18',
+    hasta: '2026-12-19',
+    tipoMaterial: 'ambos',
+    soloEmpresas: ['FERRECONSTRUCCIONES 3-G, C.A'],
+    soloFrentes: ['quinta RABICOM'],
+    soloOperacionesViaje: ['TFI (Escombro)'],
+  });
+  check(
+    'resumenToneladasSinCamionesConsolidado respeta soloOperacionesViaje incluso con material=ambos',
+    resSoloOp.totalToneladas === 470.6 && resSoloOp.viajesPesados === 2,
+    JSON.stringify(resSoloOp),
+  );
+
+  const resHoroEsc = HT.resumenToneladasHorometro(viajes, maqMap, {
+    desde: '2026-12-18',
+    hasta: '2026-12-19',
+    cos: ['FERRECONSTRUCCIONES 3-G, C.A'],
+    tipoMaterial: 'escombros',
+  });
+  check(
+    'resumenToneladasHorometro excluye Miyamoto (null / Procesado / Piedra) cuando tipoMaterial=escombros',
+    resHoroEsc.totalToneladas === 503.24 && resHoroEsc.viajesPesados === 3,
+    JSON.stringify(resHoroEsc),
+  );
+
+  const resHoroTri = HT.resumenToneladasHorometro(viajes, maqMap, {
+    desde: '2026-12-18',
+    hasta: '2026-12-19',
+    cos: ['FERRECONSTRUCCIONES 3-G, C.A'],
+    tipoMaterial: 'triturado',
+  });
+  check(
+    'resumenToneladasHorometro agrupa Miyamoto (null / Procesado / Piedra) en Material Triturado',
+    resHoroTri.totalToneladas === 96 && resHoroTri.viajesPesados === 3 && resHoroTri.toneladasPorMaterial[0]?.material === 'Material Triturado',
+    JSON.stringify(resHoroTri),
   );
 }
 

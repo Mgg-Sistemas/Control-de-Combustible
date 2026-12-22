@@ -69,12 +69,11 @@ import {
   SIN_SENTIDO_CONSOLIDADO, type TipoMaterialConsolidado, type FiltroAcarreoConsolidado,
   calcularAjusteCxcConsolidado, type CuentaPorCobrarConsolidado, type ModoCxcConsolidado,
   columnasPapel, montoColumna, cantColumna,
-  type ResumenToneladasSinCamiones,
+  resumenToneladasSinCamionesConsolidado, type ResumenToneladasSinCamiones, type ViajeResumenTonSinCamiones,
 } from '../lib/reporteConsolidado';
 import { norm } from '../lib/text';
 import { EDICION_RESUMEN_VACIA, edicionAlCambiarDeDia, type EdicionResumen, type TarjetaPropia } from '../lib/frentesReporte';
 import { caracasBusinessToday, jornadaWindowISO } from '../lib/caracasDay';
-import { resumenToneladasHorometro, type ViajeToneladaHorometro } from '../lib/horometroTrabajo';
 
 const LOGOS: [keyof LogosReporte, string][] = [
   ['bcv', 'BCV'], ['sos', 'SOS La Guaira'], ['golden', 'Golden Touch'],
@@ -130,6 +129,7 @@ export function ReporteConsolidadoCard() {
   const [pdfBusy, setPdfBusy] = useState(false);
   const [excelBusy, setExcelBusy] = useState(false);
   const [resumenTonSinCamiones, setResumenTonSinCamiones] = useState<ResumenToneladasSinCamiones | null>(null);
+  const [resumenTonClave, setResumenTonClave] = useState('');
   const [resumenTonBusy, setResumenTonBusy] = useState(false);
   const coberturaHoroRef = useRef<Map<string, any>>(new Map());
   const desgloseJornadaRef = useRef<Map<string, any>>(new Map());
@@ -1044,6 +1044,17 @@ export function ReporteConsolidadoCard() {
     }
   };
 
+  const claveFiltroResumenTon = (d1: string, d2: string, mat: TipoMaterialConsolidado) => [
+    d1,
+    d2,
+    mat,
+    (op.soloEmpresas ?? []).join('|'),
+    (op.soloFrentes ?? []).join('|'),
+    (op.soloOperacionesViaje ?? []).join('|'),
+    (op.soloFormatosTicket ?? []).join('|'),
+    (op.soloSentidosViaje ?? []).join('|'),
+  ].join('::');
+
   const cargarResumenTonSinCamiones = async (
     d1: string,
     d2: string,
@@ -1051,67 +1062,73 @@ export function ReporteConsolidadoCard() {
   ): Promise<ResumenToneladasSinCamiones> => {
     const { desdeISO } = jornadaWindowISO(d1);
     const { hastaExclusivoISO } = jornadaWindowISO(d2);
-    const [{ data: viajesData, error: viajesErr }, { data: maqData }] = await Promise.all([
-      supabase
-        .from('camion_viajes')
-        .select('machinery_id, peso_neto_kg, material_nombre, tipo_viaje_nombre, registered_at, placa_snap, empresa_snap')
-        .gte('registered_at', desdeISO)
-        .lt('registered_at', hastaExclusivoISO),
-      supabase
-        .from('machinery')
-        .select('id, plate, companies(name)'),
-    ]);
-    if (viajesErr) {
+    let viajesData: any[] = [];
+    let maqData: any[] = [];
+    try {
+      [viajesData, maqData] = await Promise.all([
+        selectAllRows(
+          'camion_viajes',
+          'id, machinery_id, peso_neto_kg, material_nombre, tipo_viaje_nombre, proyecto_operacion, formato_id, formato_nombre, sentido, frente_nombre, registered_at, placa_snap, empresa_snap',
+          (q: any) => q.gte('registered_at', desdeISO).lt('registered_at', hastaExclusivoISO),
+        ),
+        selectAllRows('machinery', 'id, plate, companies(name)'),
+      ]);
+    } catch (viajesErr: any) {
       return {
         material: mat,
         totalToneladas: 0,
         porEmpresa: [],
         porMaterial: [],
         viajesPesados: 0,
-        error: viajesErr.message,
+        error: String(viajesErr?.message ?? viajesErr),
       };
     }
     const maqMap = new Map<string, { empresa?: string | null; placa?: string | null }>();
-    for (const m of (maqData ?? []) as any[]) {
+    for (const m of maqData) {
       const compName = Array.isArray(m.companies) ? m.companies[0]?.name : m.companies?.name;
       maqMap.set(m.id, { empresa: compName ?? null, placa: m.plate ?? null });
     }
     for (const f of filas ?? []) {
       if (!maqMap.has(f.id)) maqMap.set(f.id, { empresa: f.empresa ?? null, placa: f.placa ?? null });
     }
-    const res = resumenToneladasHorometro(
-      (viajesData ?? []) as ViajeToneladaHorometro[],
+    const idxF = indiceFrentesConsolidado(filas ?? [], viajesTon, opFull);
+    return resumenToneladasSinCamionesConsolidado(
+      viajesData as ViajeResumenTonSinCamiones[],
       maqMap,
       {
         desde: d1,
         hasta: d2,
-        cos: op.soloEmpresas?.length ? op.soloEmpresas : undefined,
         tipoMaterial: mat,
+        soloEmpresas: op.soloEmpresas,
+        soloFrentes: op.soloFrentes,
+        soloOperacionesViaje: op.soloOperacionesViaje,
+        soloFormatosTicket: op.soloFormatosTicket,
+        soloSentidosViaje: op.soloSentidosViaje,
+        idxFrentes: idxF,
       },
     );
-    return {
-      material: mat,
-      totalToneladas: res.totalToneladas,
-      porEmpresa: res.toneladasPorEmpresa,
-      porMaterial: res.toneladasPorMaterial,
-      viajesPesados: res.viajesPesados,
-      error: null,
-    };
   };
 
   React.useEffect(() => {
     let cancelado = false;
     if (!op.incluirResumenToneladas || !rangoCalculado) {
       setResumenTonSinCamiones(null);
+      setResumenTonClave('');
       setResumenTonBusy(false);
       return;
     }
     const d1 = rangoCalculado.desde <= rangoCalculado.hasta ? rangoCalculado.desde : rangoCalculado.hasta;
     const d2 = rangoCalculado.desde <= rangoCalculado.hasta ? rangoCalculado.hasta : rangoCalculado.desde;
     const mat: TipoMaterialConsolidado = op.resumenToneladasMaterial ?? 'ambos';
+    const clave = claveFiltroResumenTon(d1, d2, mat);
     setResumenTonBusy(true);
     cargarResumenTonSinCamiones(d1, d2, mat)
-      .then((res) => { if (!cancelado) setResumenTonSinCamiones(res); })
+      .then((res) => {
+        if (!cancelado) {
+          setResumenTonSinCamiones(res);
+          setResumenTonClave(clave);
+        }
+      })
       .catch((err: any) => {
         if (!cancelado) {
           setResumenTonSinCamiones({
@@ -1122,11 +1139,22 @@ export function ReporteConsolidadoCard() {
             viajesPesados: 0,
             error: String(err?.message ?? err),
           });
+          setResumenTonClave('');
         }
       })
       .finally(() => { if (!cancelado) setResumenTonBusy(false); });
     return () => { cancelado = true; };
-  }, [op.incluirResumenToneladas, op.resumenToneladasMaterial, rangoCalculado?.desde, rangoCalculado?.hasta, (op.soloEmpresas ?? []).join('|')]);
+  }, [
+    op.incluirResumenToneladas,
+    op.resumenToneladasMaterial,
+    rangoCalculado?.desde,
+    rangoCalculado?.hasta,
+    (op.soloEmpresas ?? []).join('|'),
+    (op.soloFrentes ?? []).join('|'),
+    (op.soloOperacionesViaje ?? []).join('|'),
+    (op.soloFormatosTicket ?? []).join('|'),
+    (op.soloSentidosViaje ?? []).join('|'),
+  ]);
 
   const exportarExcel = async () => {
     if (!filas || !rangoCalculado || excelBusy) return;
@@ -1241,8 +1269,9 @@ export function ReporteConsolidadoCard() {
           ? ' (escombros y triturado)'
           : '';
       const matResTon: TipoMaterialConsolidado = op.resumenToneladasMaterial ?? 'ambos';
+      const claveExcel = claveFiltroResumenTon(d1, d2, matResTon);
       const resTonExcel = op.incluirResumenToneladas
-        ? (resumenTonSinCamiones && resumenTonSinCamiones.material === matResTon
+        ? (resumenTonSinCamiones && resumenTonClave === claveExcel
             ? resumenTonSinCamiones
             : await cargarResumenTonSinCamiones(d1, d2, matResTon))
         : null;
@@ -1281,8 +1310,9 @@ export function ReporteConsolidadoCard() {
       const d1Pdf = rangoCalculado.desde <= rangoCalculado.hasta ? rangoCalculado.desde : rangoCalculado.hasta;
       const d2Pdf = rangoCalculado.desde <= rangoCalculado.hasta ? rangoCalculado.hasta : rangoCalculado.desde;
       const matResTonPdf: TipoMaterialConsolidado = op.resumenToneladasMaterial ?? 'ambos';
+      const clavePdf = claveFiltroResumenTon(d1Pdf, d2Pdf, matResTonPdf);
       const resTonPdf = op.incluirResumenToneladas
-        ? (resumenTonSinCamiones && resumenTonSinCamiones.material === matResTonPdf
+        ? (resumenTonSinCamiones && resumenTonClave === clavePdf
             ? resumenTonSinCamiones
             : await cargarResumenTonSinCamiones(d1Pdf, d2Pdf, matResTonPdf))
         : null;
@@ -2794,7 +2824,7 @@ export function ReporteConsolidadoCard() {
             return {
               ...p,
               incluirResumenToneladas: next,
-              ...(next ? { resumenToneladasMaterial: 'ambos' as TipoMaterialConsolidado } : {}),
+              ...(next ? { resumenToneladasMaterial: (p.tipoMaterial ?? 'escombros') as TipoMaterialConsolidado } : {}),
             };
           })}
         />

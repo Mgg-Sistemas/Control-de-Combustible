@@ -2015,7 +2015,7 @@ export default function ReportsScreen({ route }: any) {
         const { hastaExclusivoISO } = jornadaWindowISO(to);
         const { data: viajesData, error: viajesErr } = await supabase
           .from('camion_viajes')
-          .select('machinery_id, peso_neto_kg, material_nombre, tipo_viaje_nombre, registered_at, placa_snap, empresa_snap')
+          .select('machinery_id, peso_neto_kg, material_nombre, tipo_viaje_nombre, proyecto_operacion, registered_at, placa_snap, empresa_snap')
           .gte('registered_at', desdeISO)
           .lt('registered_at', hastaExclusivoISO);
         if (viajesErr) {

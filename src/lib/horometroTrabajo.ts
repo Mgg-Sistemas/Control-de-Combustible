@@ -991,19 +991,38 @@ export type ViajeToneladaHorometro = {
   peso_neto_kg: number | null;
   material_nombre?: string | null;
   tipo_viaje_nombre?: string | null;
+  proyecto_operacion?: string | null;
   round_date?: string | null;
   registered_at?: string | null;
   placa_snap?: string | null;
   empresa_snap?: string | null;
 };
 
+const RE_MAT_TRITURADO_HORO = /\b(triturad\w*|procesad\w*|piedra\w*|granzon\w*|arrocill\w*|polvill\w*|agregad\w*|cribad\w*|cernid\w*|arena|granular\w*|subbase|sub-base)\b/;
+const RE_MAT_ESCOMBRO_HORO = /\bescombr\w*/;
+const normHoro = (v: unknown) =>
+  String(v ?? '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+export function esViajeTrituradoHorometro(
+  v: Pick<ViajeToneladaHorometro, 'material_nombre' | 'tipo_viaje_nombre' | 'proyecto_operacion'>,
+): boolean {
+  const mat = normHoro(v.material_nombre);
+  if (mat) {
+    if (RE_MAT_TRITURADO_HORO.test(mat)) return true;
+    if (RE_MAT_ESCOMBRO_HORO.test(mat)) return false;
+  }
+  const tipo = normHoro(v.tipo_viaje_nombre);
+  if (tipo && RE_MAT_TRITURADO_HORO.test(tipo)) return true;
+  if (normHoro(v.proyecto_operacion) === 'miyamoto') return true;
+  return false;
+}
+
 export function pasaFiltroMaterialHorometro(
-  v: Pick<ViajeToneladaHorometro, 'material_nombre' | 'tipo_viaje_nombre'>,
+  v: Pick<ViajeToneladaHorometro, 'material_nombre' | 'tipo_viaje_nombre' | 'proyecto_operacion'>,
   tipoMaterial: TipoMaterialHorometro = 'ambos',
 ): boolean {
   if (tipoMaterial === 'ambos') return true;
-  const txt = `${v.material_nombre ?? ''} ${v.tipo_viaje_nombre ?? ''}`.toLowerCase();
-  const esTriturado = txt.includes('tritur');
+  const esTriturado = esViajeTrituradoHorometro(v);
   return tipoMaterial === 'triturado' ? esTriturado : !esTriturado;
 }
 
@@ -1059,8 +1078,7 @@ export function resumenToneladasHorometro(
 
     const ton = kg / 1000;
     const key = `${machId}|${fecha}`;
-    const matTxt = `${v.material_nombre ?? ''} ${v.tipo_viaje_nombre ?? ''}`.toLowerCase();
-    const matLabel = matTxt.includes('tritur') ? 'Material Triturado' : 'Escombros';
+    const matLabel = esViajeTrituradoHorometro(v) ? 'Material Triturado' : 'Escombros';
     toneladasPorFila.set(key, (toneladasPorFila.get(key) ?? 0) + ton);
     porEmpresa.set(emp, (porEmpresa.get(emp) ?? 0) + ton);
     porMaterial.set(matLabel, (porMaterial.get(matLabel) ?? 0) + ton);
