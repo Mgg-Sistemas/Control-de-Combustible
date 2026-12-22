@@ -34,7 +34,7 @@ import {
   acotarFiltroPago, alternarPago, cuerpoPagoViajes, empresasDisponibles, filtrarLineasPago, lineasDeGrupos,
   claveResponsableLinea, SIN_RESPONSABLE_PAGO,
   maquinasDisponiblesPago, obrasDisponibles, ocultosPagoEnPalabras, sufijoArchivoPago, totalDeLineas,
-  zonasDisponiblesPago,
+  zonasDisponiblesPago, operacionesDisponiblesPago, materialesDisponiblesPago,
 } from '../lib/pagoViajesReporte';
 import { etiquetaFiltroResponsables } from '../lib/camionResponsables';
 // 🔒 Cierres del pago (06-oct-2026): el cliente preguntó «¿cómo defino que ya
@@ -105,6 +105,10 @@ export function PagoViajesResumen({ canEdit, usuarioId, m3PorViaje, responsables
   const [maquinasSel, setMaquinasSel] = useState<Set<string>>(new Set());
   // 🧭 ZONAS (08-oct-2026, a pedido: «que me englobe todos los viajes para el este…»).
   const [zonasSel, setZonasSel] = useState<Set<string>>(new Set());
+  // 🏗️🪨 OPERACIÓN (TFI / Miyamoto) y MATERIAL (Escombro / Procesado) (22-dic-2026):
+  // separan partidas viaje por viaje aunque un mismo camión o frente trabaje ambas.
+  const [operacionesSel, setOperacionesSel] = useState<Set<string>>(new Set());
+  const [materialesSel, setMaterialesSel] = useState<Set<string>>(new Set());
   const [buscaMaq, setBuscaMaq] = useState('');
   const [ejePdf, setEjePdf] = useState<EjePago>('empresa');
   const [opcionesPdf, setOpcionesPdf] = useState<OpcionesPagoViajes>(OPCIONES_PAGO_COMO_ANTES);
@@ -207,6 +211,8 @@ export function PagoViajesResumen({ canEdit, usuarioId, m3PorViaje, responsables
   const empresasPdf = useMemo(() => empresasDisponibles(lineasTodas, datos?.empresas), [lineasTodas, datos]);
   const obrasPdf = useMemo(() => obrasDisponibles(lineasTodas), [lineasTodas]);
   const zonasPdf = useMemo(() => zonasDisponiblesPago(lineasTodas), [lineasTodas]);
+  const operacionesPdf = useMemo(() => operacionesDisponiblesPago(lineasTodas), [lineasTodas]);
+  const materialesPdf = useMemo(() => materialesDisponiblesPago(lineasTodas), [lineasTodas]);
   const maquinasPdf = useMemo(() => maquinasDisponiblesPago(lineasTodas, datos?.fichas, datos?.empresas), [lineasTodas, datos]);
   // 🧑‍🔧 Responsables presentes en el rango del pago, contados sobre las MISMAS
   // líneas de la tarjeta para que el chip no mienta sobre lo que mueve.
@@ -227,14 +233,30 @@ export function PagoViajesResumen({ canEdit, usuarioId, m3PorViaje, responsables
   // puede seguir filtrando sin verse.
   const filtroPdf = useMemo(
     () => acotarFiltroPago(
-      { empresas: Array.from(empresasSel), obras: Array.from(obrasSel), maquinas: Array.from(maquinasSel), zonas: Array.from(zonasSel), responsables: responsablesSel },
-      { empresas: empresasPdf.map((e) => e.id), obras: obrasPdf.map((x) => x.id), maquinas: maquinasPdf.map((x) => x.id), zonas: zonasPdf.map((x) => x.id), responsables: responsablesPdf.map((x) => x.id) },
+      {
+        empresas: Array.from(empresasSel),
+        obras: Array.from(obrasSel),
+        maquinas: Array.from(maquinasSel),
+        zonas: Array.from(zonasSel),
+        responsables: responsablesSel,
+        operaciones: Array.from(operacionesSel),
+        materiales: Array.from(materialesSel),
+      },
+      {
+        empresas: empresasPdf.map((e) => e.id),
+        obras: obrasPdf.map((x) => x.id),
+        maquinas: maquinasPdf.map((x) => x.id),
+        zonas: zonasPdf.map((x) => x.id),
+        responsables: responsablesPdf.map((x) => x.id),
+        operaciones: operacionesPdf.map((x) => x.id),
+        materiales: materialesPdf.map((x) => x.id),
+      },
     ),
-    [empresasSel, obrasSel, maquinasSel, zonasSel, responsablesSel, empresasPdf, obrasPdf, maquinasPdf, zonasPdf, responsablesPdf],
+    [empresasSel, obrasSel, maquinasSel, zonasSel, responsablesSel, operacionesSel, materialesSel, empresasPdf, obrasPdf, maquinasPdf, zonasPdf, responsablesPdf, operacionesPdf, materialesPdf],
   );
   const lineasPdf = useMemo(() => filtrarLineasPago(lineasTodas, filtroPdf), [lineasTodas, filtroPdf]);
   const totPdf = useMemo(() => totalDeLineas(lineasPdf), [lineasPdf]);
-  const pdfFiltrado = filtroPdf.empresas.length > 0 || filtroPdf.obras.length > 0 || filtroPdf.maquinas.length > 0 || (filtroPdf.zonas ?? []).length > 0 || (filtroPdf.responsables?.length ?? 0) > 0;
+  const pdfFiltrado = filtroPdf.empresas.length > 0 || filtroPdf.obras.length > 0 || filtroPdf.maquinas.length > 0 || (filtroPdf.zonas ?? []).length > 0 || (filtroPdf.responsables?.length ?? 0) > 0 || (filtroPdf.operaciones?.length ?? 0) > 0 || (filtroPdf.materiales?.length ?? 0) > 0;
 
   const rangoInvalido = hasta < desde;
   const rangoAntesDelInicio = hasta < INICIO_PAGO_VIAJES;
@@ -434,6 +456,18 @@ export function PagoViajesResumen({ canEdit, usuarioId, m3PorViaje, responsables
                 </View>
               </View>
             ) : null}
+
+            {rotuloPdf(`🏗️ OPERACIÓN · TFI / MIYAMOTO (vacío = todas · ${operacionesPdf.length})`)}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+              {pastilla('op-todas', '✅ Todas', (filtroPdf.operaciones ?? []).length === 0, () => setOperacionesSel(new Set()))}
+              {operacionesPdf.map((x) => pastilla('op' + x.id, `🏗️ ${x.name} (${x.viajes})`, (filtroPdf.operaciones ?? []).includes(x.id), () => alternarSel(operacionesSel, setOperacionesSel, x.id)))}
+            </View>
+
+            {rotuloPdf(`🪨 MATERIAL · ESCOMBRO / PROCESADO (vacío = todos · ${materialesPdf.length})`)}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+              {pastilla('mat-todos', '✅ Todos', (filtroPdf.materiales ?? []).length === 0, () => setMaterialesSel(new Set()))}
+              {materialesPdf.map((x) => pastilla('mat' + x.id, `🪨 ${x.name} (${x.viajes})`, (filtroPdf.materiales ?? []).includes(x.id), () => alternarSel(materialesSel, setMaterialesSel, x.id)))}
+            </View>
 
             {rotuloPdf(`📍 OBRAS (vacío = todas · ${obrasPdf.length})`)}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>

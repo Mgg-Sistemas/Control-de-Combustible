@@ -65,6 +65,7 @@ import {
   costoPorTonelada, totalFila, pctParticipacion,
   MATERIALES_CONSOLIDADO_META, MATERIALES_CONSOLIDADO_ORDEN, clasificarMaterialViaje,
   pasaFiltroMaterialViaje, pasaFiltroAcarreoViaje, formatoTicketDeViajeConsolidado, sentidoDeViajeConsolidado,
+  operacionDeViajeConsolidado, etiquetaVisualFormatoConsolidado, SIN_OPERACION_CONSOLIDADO,
   SIN_SENTIDO_CONSOLIDADO, type TipoMaterialConsolidado, type FiltroAcarreoConsolidado,
   calcularAjusteCxcConsolidado, type CuentaPorCobrarConsolidado, type ModoCxcConsolidado,
   columnasPapel, montoColumna, cantColumna,
@@ -290,14 +291,25 @@ export function ReporteConsolidadoCard() {
       tipoMaterial: parcial.tipoMaterial !== undefined ? (parcial.tipoMaterial ?? 'escombros') : (op.tipoMaterial ?? 'escombros'),
       soloFormatosTicket: parcial.soloFormatosTicket !== undefined ? [...(parcial.soloFormatosTicket ?? [])] : [...(op.soloFormatosTicket ?? [])],
       soloSentidosViaje: parcial.soloSentidosViaje !== undefined ? [...(parcial.soloSentidosViaje ?? [])] : [...(op.soloSentidosViaje ?? [])],
+      soloOperacionesViaje: parcial.soloOperacionesViaje !== undefined ? [...(parcial.soloOperacionesViaje ?? [])] : [...(op.soloOperacionesViaje ?? [])],
     };
     setOp((p) => ({
       ...p,
       tipoMaterial: siguiente.tipoMaterial ?? 'escombros',
       soloFormatosTicket: [...(siguiente.soloFormatosTicket ?? [])],
       soloSentidosViaje: [...(siguiente.soloSentidosViaje ?? [])],
+      soloOperacionesViaje: [...(siguiente.soloOperacionesViaje ?? [])],
     }));
     rearmarAcarreoRef.current?.(siguiente);
+  };
+
+  const toggleOperacionViaje = (nombre: string) => {
+    const actual = op.soloOperacionesViaje ?? [];
+    const existe = actual.some((x) => x.toLowerCase() === nombre.toLowerCase());
+    const siguiente = existe
+      ? actual.filter((x) => x.toLowerCase() !== nombre.toLowerCase())
+      : [...actual, nombre];
+    aplicarFiltroAcarreoEnVivo({ soloOperacionesViaje: siguiente });
   };
 
   const cambiarTipoMaterial = (modo: TipoMaterialConsolidado) => {
@@ -486,6 +498,7 @@ export function ReporteConsolidadoCard() {
         formato_id: v.formato_id ?? null,
         formato_nombre: v.formato_nombre ?? null,
         sentido: v.sentido ?? null,
+        proyecto_operacion: v.proyecto_operacion ?? null,
       }));
       setViajesRangoCrudos(viajesCrudosRango);
       const formatosDisponiblesClaves = new Set(
@@ -493,6 +506,9 @@ export function ReporteConsolidadoCard() {
       );
       const sentidosDisponiblesClaves = new Set(
         viajesCrudosRango.map((v) => sentidoDeViajeConsolidado(v).toLowerCase()),
+      );
+      const operacionesDisponiblesClaves = new Set(
+        viajesCrudosRango.map((v) => operacionDeViajeConsolidado(v).toLowerCase()),
       );
 
       const aplicarFiltrosAcarreo = (filtroRaw: FiltroAcarreoConsolidado) => {
@@ -503,10 +519,14 @@ export function ReporteConsolidadoCard() {
         const soloSents = (filtroRaw.soloSentidosViaje ?? []).filter((s) =>
           sentidosDisponiblesClaves.has(String(s ?? '').trim().toLowerCase()),
         );
+        const soloOps = (filtroRaw.soloOperacionesViaje ?? []).filter((o) =>
+          operacionesDisponiblesClaves.has(String(o ?? '').trim().toLowerCase()),
+        );
         const filtroEfectivo: FiltroAcarreoConsolidado = {
           tipoMaterial: modoMat,
           soloFormatosTicket: soloFmts,
           soloSentidosViaje: soloSents,
+          soloOperacionesViaje: soloOps,
         };
         const nuevosAvisos = [...avisosBase];
         const infoActual = detectarFrentesMaterial(desde, hasta);
@@ -897,6 +917,7 @@ export function ReporteConsolidadoCard() {
         formato_id: v.formato_id ?? null,
         formato_nombre: v.formato_nombre ?? null,
         sentido: v.sentido ?? null,
+        proyecto_operacion: v.proyecto_operacion ?? null,
       });
       const viajesTonFiltrados: ViajeToneladas[] = viajesEnRango((vDatos as any).viajes, desde, hasta)
         .filter((v: any) => pasaFiltroAcarreoViaje(v, filtroEfectivo))
@@ -925,6 +946,7 @@ export function ReporteConsolidadoCard() {
         tipoMaterial: modoMat,
         soloFormatosTicket: soloFmts,
         soloSentidosViaje: soloSents,
+        soloOperacionesViaje: soloOps,
         camionesPorJornada: (p.camionesPorJornada ?? []).filter((id) => conPesoIds.has(id)),
         soloFrentes: (p.soloFrentes ?? []).filter((fr) => frentesDisponiblesClaves.has(idxPodar.clave(fr))),
       }));
@@ -984,6 +1006,7 @@ export function ReporteConsolidadoCard() {
                 formato_id: v.formato_id ?? null,
                 formato_nombre: v.formato_nombre ?? null,
                 sentido: v.sentido ?? null,
+                proyecto_operacion: v.proyecto_operacion ?? null,
               })),
           });
         }
@@ -1006,6 +1029,7 @@ export function ReporteConsolidadoCard() {
         tipoMaterial: op.tipoMaterial ?? 'escombros',
         soloFormatosTicket: op.soloFormatosTicket ?? [],
         soloSentidosViaje: op.soloSentidosViaje ?? [],
+        soloOperacionesViaje: op.soloOperacionesViaje ?? [],
       });
       setRangoCalculado({ desde, hasta });
       setEdicion((e) => edicionAlCambiarDeDia(e)); // los valores a mano no viajan a otro rango
@@ -1249,6 +1273,7 @@ export function ReporteConsolidadoCard() {
         || (op.soloCategorias ?? []).length > 0 || (op.soloFrentes ?? []).length > 0
         || (op.soloEncargados ?? []).length > 0 || (op.soloEstados ?? []).length > 0
         || (op.soloFormatosTicket ?? []).length > 0 || (op.soloSentidosViaje ?? []).length > 0
+        || (op.soloOperacionesViaje ?? []).length > 0
         || (op.tipoMaterial ?? 'escombros') === 'triturado';
       const tituloFinal = op.sinTitulo
         ? ''
@@ -1374,6 +1399,35 @@ export function ReporteConsolidadoCard() {
   const porJornadaSel = new Set(op.camionesPorJornada ?? []);
 
   // 🎟️↕️ Opciones en vivo de Formato de Ticket y Sentido del Viaje sobre el rango calculado
+  const operacionesViajeOpciones = useMemo(() => {
+    const porClave = new Map<string, { nombre: string; viajes: number; kg: number }>();
+    const modoMat = op.tipoMaterial ?? 'escombros';
+    const soloFmts = op.soloFormatosTicket ?? [];
+    const soloSents = op.soloSentidosViaje ?? [];
+    for (const v of viajesRangoCrudos) {
+      if (!pasaFiltroAcarreoViaje(v, { tipoMaterial: modoMat, soloFormatosTicket: soloFmts, soloSentidosViaje: soloSents })) continue;
+      const nom = operacionDeViajeConsolidado(v);
+      const k = nom.toLowerCase();
+      const cur = porClave.get(k) ?? { nombre: nom, viajes: 0, kg: 0 };
+      const kg = Number(v.peso_neto_kg);
+      const kgVal = Number.isFinite(kg) && kg > 0 ? kg : 0;
+      cur.viajes += 1;
+      cur.kg = Math.round((cur.kg + kgVal) * 100) / 100;
+      porClave.set(k, cur);
+    }
+    for (const sel of op.soloOperacionesViaje ?? []) {
+      const k = sel.trim().toLowerCase();
+      if (k && !porClave.has(k)) porClave.set(k, { nombre: sel.trim(), viajes: 0, kg: 0 });
+    }
+    return Array.from(porClave.values())
+      .map((x) => ({
+        nombre: x.nombre,
+        viajes: x.viajes,
+        ton: Math.round((x.kg / 1000) * 100) / 100,
+      }))
+      .sort((a, b) => Number(a.nombre === SIN_OPERACION_CONSOLIDADO) - Number(b.nombre === SIN_OPERACION_CONSOLIDADO) || a.nombre.localeCompare(b.nombre, 'es'));
+  }, [viajesRangoCrudos, op.tipoMaterial, op.soloFormatosTicket, op.soloSentidosViaje, op.soloOperacionesViaje]);
+
   const formatosTicketOpciones = useMemo(() => {
     const porClave = new Map<string, {
       nombre: string;
@@ -1730,7 +1784,34 @@ export function ReporteConsolidadoCard() {
         </Text>
       </View>
 
-      {/* 🎟️ 14-dic-2026, a pedido: Formato de Ticket (Formato Principal, Miyamoto, etc.) para cuadrar
+      {/* 🏗️ 22-dic-2026: Operación (TFI · Escombro / Miyamoto · Procesado) solo sobre camiones de acarreo */}
+      {operacionesViajeOpciones.length > 0 || (op.soloOperacionesViaje ?? []).length > 0 ? (
+        <View>
+          <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>
+            🏗️ ACARREO DE CAMIONES: OPERACIÓN · TFI / MIYAMOTO ({(op.soloOperacionesViaje ?? []).length > 0 ? `${(op.soloOperacionesViaje ?? []).length} seleccionada(s)` : 'todas'} · no afecta la maquinaria)
+          </Text>
+          <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginTop: 4 }}>
+            <Pastilla
+              on={(op.soloOperacionesViaje ?? []).length === 0}
+              label="⬛ Todas"
+              onPress={() => aplicarFiltroAcarreoEnVivo({ soloOperacionesViaje: [] })}
+            />
+            {operacionesViajeOpciones.map((ov) => {
+              const on = (op.soloOperacionesViaje ?? []).some((x) => x.toLowerCase() === ov.nombre.toLowerCase());
+              return (
+                <Pastilla
+                  key={`op-vj-${ov.nombre}`}
+                  on={on}
+                  label={`🏗️ ${ov.nombre} (${ov.viajes} · ${tons(ov.ton)})`}
+                  onPress={() => toggleOperacionViaje(ov.nombre)}
+                />
+              );
+            })}
+          </View>
+        </View>
+      ) : null}
+
+      {/* 🎟️ 14-dic-2026, a pedido: Formato de Ticket (TFI · Escombro / Miyamoto · Procesado) para cuadrar
           toneladas exactas con 📊 Informe Operativo sin quitar nunca la maquinaria de ningún frente. */}
       {formatosTicketOpciones.length > 0 ? (
         <View>
@@ -1749,7 +1830,7 @@ export function ReporteConsolidadoCard() {
                 <Pastilla
                   key={`fmt-tkt-${fmt.nombre}`}
                   on={on}
-                  label={`🎟️ ${fmt.nombre} (${fmt.viajesMatActual} · ${tons(fmt.tonMatActual)})`}
+                  label={`🎟️ ${etiquetaVisualFormatoConsolidado(fmt.nombre)} (${fmt.viajesMatActual} · ${tons(fmt.tonMatActual)})`}
                   onPress={() => toggleFormatoTicket(fmt.nombre)}
                 />
               );

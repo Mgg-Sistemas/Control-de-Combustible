@@ -100,6 +100,45 @@ export function motivoOperacionInvalida(v: unknown, contexto: 'registrar' | 'car
 }
 
 /**
+ * Auto-sincronización Operación ↔ Material/Sentido (22-dic-2026):
+ *  - TFI → Escombro (entrada al CDT)
+ *  - Miyamoto → Material Triturado / Procesado (salida del CDT)
+ * Evita que al cambiar a un listero entre TFI y Miyamoto queden viajes cruzados
+ * (ej. Miyamoto + Escombro o sin material). El usuario puede cambiarlo luego si hay excepción.
+ */
+export function sugerirMaterialYSentidoPorOperacion(
+  operacion: ProyectoOperacion | null | undefined,
+  materialesActivos: readonly { id: string; nombre?: string | null }[] | null | undefined,
+): { materialId: string | null; sentido: 'entrada' | 'salida' | null } {
+  const op = proyectoOperacionValido(operacion);
+  if (!op) return { materialId: null, sentido: null };
+  const lista = materialesActivos ?? [];
+  const normTxt = (s: unknown) =>
+    String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  if (op === 'tfi') {
+    const mat = lista.find((m) => /\bescombr\w*/.test(normTxt(m?.nombre)));
+    return { materialId: mat?.id ?? null, sentido: 'entrada' };
+  }
+  const mat = lista.find((m) => /\b(triturad\w*|procesad\w*)/.test(normTxt(m?.nombre)));
+  return { materialId: mat?.id ?? null, sentido: 'salida' };
+}
+
+/** Valida que se haya seleccionado Material cuando existe catálogo activo. */
+export function motivoMaterialInvalido(
+  materialId: string | null | undefined,
+  tieneCatalogoMateriales: boolean,
+  contexto: 'registrar' | 'cargar' = 'registrar',
+): string | null {
+  if (!tieneCatalogoMateriales) return null;
+  if (!String(materialId ?? '').trim()) {
+    return contexto === 'cargar'
+      ? 'Debes seleccionar el MATERIAL (Escombro o Procesado / Triturado) para cargar los viajes.'
+      : 'Debes seleccionar el MATERIAL (Escombro o Procesado / Triturado) para registrar el viaje.';
+  }
+  return null;
+}
+
+/**
  * ZONA DE PAGO de una obra/CDT (14-sep-2026).
  *
  * Pedido del cliente: los camiones cobran por viaje una tarifa distinta según el CDT

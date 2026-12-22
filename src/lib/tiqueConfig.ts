@@ -362,6 +362,20 @@ function operacionDeTexto(v: unknown): 'miyamoto' | 'tfi' | '' {
 }
 
 /**
+ * Rótulo visual claro en filtros de reportes (22-dic-2026):
+ * «Formato Principal» se muestra como «TFI (Escombro)» y «MIYAMOTO» como
+ * «MIYAMOTO (Procesado)», conservando intactos los IDs/nombres internos en BD.
+ */
+export function etiquetaVisualFormatoTicket(nombre: string | null | undefined): string {
+  const raw = String(nombre ?? '').trim();
+  if (!raw) return 'TFI (Escombro)';
+  const low = raw.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (low === 'formato principal' || low === 'defecto' || low === 'default') return 'TFI (Escombro)';
+  if (low === 'miyamoto') return 'MIYAMOTO (Procesado)';
+  return raw;
+}
+
+/**
  * Resuelve el formato de ticket para un viaje:
  * 1. Si el viaje/folio ya tiene un formato registrado (sellado al emitir), usa ese.
  * 2. Si no, resuelve con el formato del listero que registró el viaje, PERO respetando

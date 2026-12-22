@@ -52,7 +52,7 @@ import { resumirViajes, camionesQueSalieron, agruparDetalle, resumirFrentesListe
 import {
   SIN_UBICACION_LABEL, nombreLimpio, obraParaGrabar, ordenarUbicaciones, validarNombre, type UbicacionObra,
   avisoCambioCdt, cdtsParaElegir, etiquetaZonaPago, zonaPagoValida,
-  PROYECTOS_OPERACION, proyectoOperacionValido, etiquetaProyectoOperacion, resolverProyectoOperacionDeRegistro, motivoOperacionInvalida, type ProyectoOperacion,
+  PROYECTOS_OPERACION, proyectoOperacionValido, etiquetaProyectoOperacion, resolverProyectoOperacionDeRegistro, motivoOperacionInvalida, sugerirMaterialYSentidoPorOperacion, motivoMaterialInvalido, type ProyectoOperacion,
 } from '../lib/ubicacionesObra';
 import { ViajesMaterialesBox } from '../components/ViajesMaterialesBox';
 import { datosDelCamion, folioDeTique, placaDeTique, empresaDeTique, tieneTique, SIN_DATO as SIN_DATO_TIQUE } from '../lib/tique';
@@ -80,7 +80,7 @@ import { ValuacionViajesCard } from '../components/ValuacionViajesCard';
 import { HistorialTiqueModal } from '../components/HistorialTiqueModal';
 import QrScanner from '../components/QrScanner';
 import { resolverCamionDeQr, MENSAJE_QR } from '../lib/viajesQr';
-import { CONFIG_POR_DEFECTO, PAPELES, crearFormatoDefecto, resolverFormatoDeViaje, resolverFormatoParaListero, FORMATO_DEFECTO_ID, type TiqueConfig, type FormatoTique } from '../lib/tiqueConfig';
+import { CONFIG_POR_DEFECTO, PAPELES, crearFormatoDefecto, resolverFormatoDeViaje, resolverFormatoParaListero, etiquetaVisualFormatoTicket, FORMATO_DEFECTO_ID, type TiqueConfig, type FormatoTique } from '../lib/tiqueConfig';
 import { leerConfigTique, registrarFoliosFormatosEnBase, leerCombustibleTarasDia, guardarCombustibleTaraCamion, type CombustibleTaraEntry } from '../lib/tiqueConfigDatos';
 import { avisoDeCapacidad, documentoDeTiques, hojasQueSalen, medioDeImpresion, nombreArchivoTiques, type DatosTique, type TiqueParaImprimir } from '../lib/tiqueDocumento';
 import { contarEmisionesPendientes, contarEmisionesPorFolio, flushEmisionesPendientes, nuevoUuid, registrarEmisiones, type EmisionNueva } from '../lib/tiqueEmisiones';
@@ -851,10 +851,23 @@ export default function ViajesCamionesScreen() {
   }, [claveStorageOperacion]);
   const cambiarOperacionSel = useCallback((nueva: ProyectoOperacion | null) => {
     setOperacionSel(nueva);
+    if (nueva) {
+      const sug = sugerirMaterialYSentidoPorOperacion(nueva, materialesActivos);
+      if (sug.materialId) setMaterialSel(sug.materialId);
+      if (sug.sentido) setSentidoSel(sug.sentido);
+    }
     if (!claveStorageOperacion) return;
     if (nueva) AsyncStorage.setItem(claveStorageOperacion, nueva).catch(() => {});
     else AsyncStorage.removeItem(claveStorageOperacion).catch(() => {});
-  }, [claveStorageOperacion]);
+  }, [claveStorageOperacion, materialesActivos]);
+
+  // Auto-sincronizar material cuando se carga operacionSel guardada o llega el catálogo de materiales
+  useEffect(() => {
+    if (!operacionSel || materialSel || materialesActivos.length === 0) return;
+    const sug = sugerirMaterialYSentidoPorOperacion(operacionSel, materialesActivos);
+    if (sug.materialId) setMaterialSel(sug.materialId);
+    if (!sentidoSel && sug.sentido) setSentidoSel(sug.sentido);
+  }, [operacionSel, materialSel, sentidoSel, materialesActivos]);
 
   // ── FRENTES DE TRABAJO (28-sep-2026, selector listero blindado 21-nov-2026):
   // La oficina asigna por jornada; además el listero puede elegir el frente
@@ -1514,6 +1527,10 @@ export default function ViajesCamionesScreen() {
       });
       const motivoOp = motivoOperacionInvalida(opEfectivaCheck, 'registrar');
       if (motivoOp) { toast.error(`⚠️ ${motivoOp}`); return; }
+      const matEfectivoCheck = materialSel || sugerirMaterialYSentidoPorOperacion(opEfectivaCheck, materialesActivos).materialId;
+      const motivoMat = motivoMaterialInvalido(matEfectivoCheck, materialesActivos.length > 0, 'registrar');
+      if (motivoMat) { toast.error(`⚠️ ${motivoMat}`); return; }
+      if (!materialSel && matEfectivoCheck) setMaterialSel(matEfectivoCheck);
 
       // ── EL PESO, PRIMERO (26-sep-2026). Obligatorio con su foto: sin los dos
       //    no hay viaje que registrar, y el aviso sale ANTES de tocar la red.
@@ -1661,8 +1678,8 @@ export default function ViajesCamionesScreen() {
         //    registra sin frente (se le puede poner después en ✏️ Editar).
         ...frenteParaGrabar(esFuera ? null : selectedTruck.id),
         sentido: sentidoSel,
-        materialId: materialSel ? (materialesActivos.find((m) => m.id === materialSel)?.id ?? null) : null,
-        materialNombre: materialSel ? (materialesActivos.find((m) => m.id === materialSel)?.nombre ?? null) : null,
+        materialId: matEfectivoCheck ? (materialesActivos.find((m) => m.id === matEfectivoCheck)?.id ?? null) : null,
+        materialNombre: matEfectivoCheck ? (materialesActivos.find((m) => m.id === matEfectivoCheck)?.nombre ?? null) : null,
         proyectoOperacion: resolverProyectoOperacionDeRegistro({
           elegida: operacionSel,
           obraOperacion: miObraId ? obras.find((o) => o.id === miObraId)?.proyecto_operacion : null,
@@ -2466,6 +2483,9 @@ export default function ViajesCamionesScreen() {
       });
       const motivoOpCarga = motivoOperacionInvalida(opCargaEfectiva, 'cargar');
       if (motivoOpCarga) { toast.error(`⚠️ ${motivoOpCarga}`); return; }
+      const matCargaEfectivo = cargaMaterialId || sugerirMaterialYSentidoPorOperacion(opCargaEfectiva, materialesActivos).materialId;
+      const motivoMatCarga = motivoMaterialInvalido(matCargaEfectivo, materialesActivos.length > 0, 'cargar');
+      if (motivoMatCarga) { toast.error(`⚠️ ${motivoMatCarga}`); return; }
 
       const horariosPedidos = horariosDeCarga(cargaFecha, hh, mm, cantidad);
 
@@ -2597,8 +2617,8 @@ export default function ViajesCamionesScreen() {
           tipoViajeTarifa: cargaTipo?.tarifaUsd ?? null,
           tipoViajeUnidad: cargaTipo?.unidad ?? null,
           sentido: cargaSentido,
-          materialId: cargaMaterialId ? (materialesActivos.find((m) => m.id === cargaMaterialId)?.id ?? null) : null,
-          materialNombre: cargaMaterialId ? (materialesActivos.find((m) => m.id === cargaMaterialId)?.nombre ?? null) : null,
+          materialId: matCargaEfectivo ? (materialesActivos.find((m) => m.id === matCargaEfectivo)?.id ?? null) : null,
+          materialNombre: matCargaEfectivo ? (materialesActivos.find((m) => m.id === matCargaEfectivo)?.nombre ?? null) : null,
           proyectoOperacion: resolverProyectoOperacionDeRegistro({
             elegida: cargaOperacion,
             obraOperacion: obraCarga.ubicacionId ? obras.find((o) => o.id === obraCarga.ubicacionId)?.proyecto_operacion : null,
@@ -6841,7 +6861,12 @@ export default function ViajesCamionesScreen() {
                       return (
                         <TouchableOpacity
                           key={p.key}
-                          onPress={() => setCargaOperacion(p.key)}
+                          onPress={() => {
+                            setCargaOperacion(p.key);
+                            const sug = sugerirMaterialYSentidoPorOperacion(p.key, materialesActivos);
+                            if (sug.materialId) setCargaMaterialId(sug.materialId);
+                            if (sug.sentido) setCargaSentido(sug.sentido);
+                          }}
                           style={{
                             paddingHorizontal: spacing.sm, paddingVertical: 6, borderRadius: radius.pill,
                             borderWidth: 1, borderColor: activo ? '#0284C7' : (sinOp ? '#EF4444' : colors.border),
@@ -7448,7 +7473,7 @@ export default function ViajesCamionesScreen() {
                         onPress={() => toggleFilterFormato(o.id, o.label)}
                         style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.brand : colors.border, backgroundColor: on ? colors.brand : colors.surface, paddingHorizontal: spacing.sm, paddingVertical: 5, flexDirection: 'row', alignItems: 'center', gap: 4 }}
                       >
-                        <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>🎟️ {o.label}</Text>
+                        <Text style={{ color: on ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>🎟️ {etiquetaVisualFormatoTicket(o.label)}</Text>
                         <Text style={{ color: on ? colors.brandContrast : colors.muted, fontSize: 11 }}>({o.count})</Text>
                       </TouchableOpacity>
                     );

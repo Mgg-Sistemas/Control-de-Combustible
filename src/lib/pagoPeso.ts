@@ -399,8 +399,30 @@ export const claveResponsableLineaPeso = (l: LineaPeso): string => {
 };
 
 /** Lista vacía = todas. */
-export type FiltroPeso = { empresas: string[]; obras: string[]; maquinas: string[]; frentes: string[]; responsables?: string[] };
-export const FILTRO_PESO_TODO: FiltroPeso = { empresas: [], obras: [], maquinas: [], frentes: [], responsables: [] };
+export const SIN_OPERACION_PESO = '__sin_operacion__';
+export const SIN_MATERIAL_PESO = 'Sin material';
+
+export const operacionDeLineaPeso = (l: LineaPeso): string => {
+  const op = limpio(l.viaje?.proyecto_operacion).toLowerCase();
+  if (op === 'tfi' || op === 'miyamoto') return op;
+  return SIN_OPERACION_PESO;
+};
+export const etiquetaOperacionPeso = (k: string): string =>
+  k === 'tfi' ? 'TFI (Escombro)' : k === 'miyamoto' ? 'Miyamoto (Procesado)' : 'Sin definir';
+export const materialDeLineaPeso = (l: LineaPeso): string => limpio(l.viaje?.material_nombre) || SIN_MATERIAL_PESO;
+
+export type FiltroPeso = {
+  empresas: string[];
+  obras: string[];
+  maquinas: string[];
+  frentes: string[];
+  responsables?: string[];
+  operaciones?: string[];
+  materiales?: string[];
+};
+export const FILTRO_PESO_TODO: FiltroPeso = {
+  empresas: [], obras: [], maquinas: [], frentes: [], responsables: [], operaciones: [], materiales: [],
+};
 
 const pasa = (lista: string[] | null | undefined, clave: string) => !lista || lista.length === 0 || lista.includes(clave);
 
@@ -408,15 +430,28 @@ export function filtrarLineasPeso(lineas: LineaPeso[] | null | undefined, f: Fil
   return (lineas ?? []).filter((l) =>
     pasa(f.empresas, empresaDeLineaPeso(l)) && pasa(f.obras, obraDeLineaPeso(l))
     && pasa(f.maquinas, maquinaDeLineaPeso(l)) && pasa(f.frentes, frenteDeLineaPeso(l))
-    && pasa(f.responsables, claveResponsableLineaPeso(l)));
+    && pasa(f.responsables, claveResponsableLineaPeso(l))
+    && pasa(f.operaciones, operacionDeLineaPeso(l))
+    && pasa(f.materiales, materialDeLineaPeso(l)));
 }
 
 export function acotarFiltroPeso(
-  f: FiltroPeso, hay: { empresas: string[]; obras: string[]; maquinas: string[]; frentes: string[]; responsables?: string[] },
+  f: FiltroPeso,
+  hay: {
+    empresas: string[];
+    obras: string[];
+    maquinas: string[];
+    frentes: string[];
+    responsables?: string[];
+    operaciones?: string[];
+    materiales?: string[];
+  },
 ): FiltroPeso {
   const s = (xs: string[]) => new Set(xs);
   const e = s(hay.empresas), o = s(hay.obras), m = s(hay.maquinas), fr = s(hay.frentes);
   const re = hay.responsables ? new Set(hay.responsables) : null;
+  const op = hay.operaciones ? new Set(hay.operaciones) : null;
+  const mat = hay.materiales ? new Set(hay.materiales) : null;
   const res: FiltroPeso = {
     empresas: (f.empresas ?? []).filter((k) => e.has(k)),
     obras: (f.obras ?? []).filter((k) => o.has(k)),
@@ -424,12 +459,15 @@ export function acotarFiltroPeso(
     frentes: (f.frentes ?? []).filter((k) => fr.has(k)),
   };
   if (f.responsables) res.responsables = f.responsables.filter((k) => !re || re.has(k));
+  if (f.operaciones) res.operaciones = f.operaciones.filter((k) => !op || op.has(k));
+  if (f.materiales) res.materiales = f.materiales.filter((k) => !mat || mat.has(k));
   return res;
 }
 
 export function filtroPesoActivo(f: FiltroPeso): boolean {
   return (f.empresas?.length ?? 0) + (f.obras?.length ?? 0) + (f.maquinas?.length ?? 0)
-    + (f.frentes?.length ?? 0) + (f.responsables?.length ?? 0) > 0;
+    + (f.frentes?.length ?? 0) + (f.responsables?.length ?? 0)
+    + (f.operaciones?.length ?? 0) + (f.materiales?.length ?? 0) > 0;
 }
 
 export type OpcionDisponible = { id: string; name: string; viajes: number };
@@ -443,6 +481,8 @@ function disponibles(lineas: LineaPeso[] | null | undefined, claveDe: (l: LineaP
 
 export const obrasDisponiblesPeso = (lineas: LineaPeso[] | null | undefined) => disponibles(lineas, obraDeLineaPeso, (k) => k, SIN_OBRA_PESO);
 export const frentesDisponiblesPeso = (lineas: LineaPeso[] | null | undefined) => disponibles(lineas, frenteDeLineaPeso, (k) => k, SIN_FRENTE_PESO);
+export const operacionesDisponiblesPeso = (lineas: LineaPeso[] | null | undefined) => disponibles(lineas, operacionDeLineaPeso, etiquetaOperacionPeso, SIN_OPERACION_PESO);
+export const materialesDisponiblesPeso = (lineas: LineaPeso[] | null | undefined) => disponibles(lineas, materialDeLineaPeso, (k) => k, SIN_MATERIAL_PESO);
 export const empresasDisponiblesPeso = (lineas: LineaPeso[] | null | undefined, nombres: Map<string, string> | null | undefined) =>
   disponibles(lineas, empresaDeLineaPeso, (k) => (k === CLAVE_SIN_EMPRESA_PESO ? 'Sin empresa (fuera del catálogo)' : nombres?.get(k) || 'Empresa'), CLAVE_SIN_EMPRESA_PESO);
 
@@ -632,6 +672,8 @@ export function alcancePesoEnPalabras(
   l.push((f.frentes ?? []).length === 0 ? 'Frentes: todos.' : `Frentes: solo ${f.frentes.join(', ')}.`);
   l.push((f.maquinas ?? []).length === 0 ? 'Camiones: todos.' : `Camiones: solo ${f.maquinas.length} elegido(s).`);
   if (etiquetaResponsable) l.push(etiquetaResponsable);
+  if ((f.operaciones ?? []).length > 0) l.push(`Operación: solo ${(f.operaciones ?? []).map(etiquetaOperacionPeso).join(', ')}.`);
+  if ((f.materiales ?? []).length > 0) l.push(`Material: solo ${(f.materiales ?? []).join(', ')}.`);
   if (filtroPesoActivo(f)) l.push('⚠️ Este papel está FILTRADO: su total no es el pago completo del rango.');
   return l;
 }
@@ -644,6 +686,10 @@ export function sufijoArchivoPeso(f: FiltroPeso, eje: EjePeso, o: OpcionesPagoPe
   if (f.empresas.length) partes.push(`${f.empresas.length} empresa(s)`);
   if ((f.frentes ?? []).length) partes.push(`${f.frentes.length} frente(s)`);
   if ((f.maquinas ?? []).length) partes.push(`${f.maquinas.length} camion(es)`);
+  if ((f.operaciones ?? []).length === 1) partes.push(etiquetaOperacionPeso((f.operaciones ?? [])[0]));
+  else if ((f.operaciones ?? []).length > 1) partes.push(`${(f.operaciones ?? []).length} operaciones`);
+  if ((f.materiales ?? []).length === 1) partes.push((f.materiales ?? [])[0]);
+  else if ((f.materiales ?? []).length > 1) partes.push(`${(f.materiales ?? []).length} materiales`);
   const resp = f.responsables ?? [];
   if (resp.length === 1) partes.push(resp[0] === SIN_RESPONSABLE_PESO ? 'sin responsable'
     : `resp-${String(resp[0]).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('es').replace(/[^a-z0-9]+/g, '-')}`);

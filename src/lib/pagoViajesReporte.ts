@@ -102,12 +102,26 @@ export function ocultosPagoEnPalabras(o: OpcionesPagoViajes): string {
 export const SIN_OBRA = 'Sin obra';
 export const SIN_FRENTE_PAGO = 'Sin frente';
 export const CLAVE_SIN_EMPRESA = '(sin empresa)';
+export const SIN_OPERACION_PAGO = '__sin_operacion__';
+export const SIN_MATERIAL_PAGO = 'Sin material';
 
 /** Una lista VACÍA quiere decir «todas»: es lo que espera quien no toca nada.
  *  `maquinas` (30-sep-2026, a pedido: «un buscador por si quiero un reporte de
- *  unas máquinas que yo seleccione»): filtra el papel a esos camiones. */
-export type FiltroPagoViajes = { empresas: string[]; obras: string[]; maquinas: string[]; zonas?: string[]; responsables?: string[] };
-export const FILTRO_PAGO_TODO: FiltroPagoViajes = { empresas: [], obras: [], maquinas: [], zonas: [], responsables: [] };
+ *  unas máquinas que yo seleccione»): filtra el papel a esos camiones.
+ *  `operaciones` y `materiales` (22-dic-2026): separan TFI (Escombro) vs Miyamoto (Procesado)
+ *  viaje por viaje aunque un mismo camión o frente trabaje ambas partidas. */
+export type FiltroPagoViajes = {
+  empresas: string[];
+  obras: string[];
+  maquinas: string[];
+  zonas?: string[];
+  responsables?: string[];
+  operaciones?: string[];
+  materiales?: string[];
+};
+export const FILTRO_PAGO_TODO: FiltroPagoViajes = {
+  empresas: [], obras: [], maquinas: [], zonas: [], responsables: [], operaciones: [], materiales: [],
+};
 
 /**
  * Cómo se parte el papel en bloques.
@@ -175,6 +189,18 @@ export const claveResponsableLinea = (l: LineaViaje): string => {
   return `nombre:${nombre.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('es').replace(/\s+/g, ' ')}`;
 };
 
+/** 🏗️ OPERACIÓN congelada del viaje ('tfi' | 'miyamoto' | SIN_OPERACION_PAGO). */
+export const operacionDeLinea = (l: LineaViaje): string => {
+  const op = limpio(l.viaje?.proyecto_operacion).toLowerCase();
+  if (op === 'tfi' || op === 'miyamoto') return op;
+  return SIN_OPERACION_PAGO;
+};
+export const etiquetaOperacionPago = (k: string): string =>
+  k === 'tfi' ? 'TFI (Escombro)' : k === 'miyamoto' ? 'Miyamoto (Procesado)' : 'Sin definir';
+
+/** 🪨 MATERIAL congelado del viaje (ej. 'Escombro', 'Material Triturado', o SIN_MATERIAL_PAGO). */
+export const materialDeLinea = (l: LineaViaje): string => limpio(l.viaje?.material_nombre) || SIN_MATERIAL_PAGO;
+
 const pasa = (lista: string[] | null | undefined, clave: string) => !lista || lista.length === 0 || lista.includes(clave);
 
 /** Todas las líneas de todos los grupos, en una sola lista. */
@@ -189,19 +215,31 @@ export function filtrarLineasPago(lineas: LineaViaje[] | null | undefined, f: Fi
   // sin `maquinas` sigue funcionando igual.
   return (lineas ?? []).filter((l) =>
     pasa(f.empresas, empresaDeLinea(l)) && pasa(f.obras, obraDeLinea(l)) && pasa(f.maquinas, maquinaDeLinea(l))
-    && pasa(f.zonas, zonaDeLinea(l)) && pasa(f.responsables, claveResponsableLinea(l)));
+    && pasa(f.zonas, zonaDeLinea(l)) && pasa(f.responsables, claveResponsableLinea(l))
+    && pasa(f.operaciones, operacionDeLinea(l)) && pasa(f.materiales, materialDeLinea(l)));
 }
 
 /** El filtro, acotado a lo que de verdad hay: una obra marcada que ya no está en el
  *  rango seguiría filtrando sin verse y sin poder desmarcarse. */
 export function acotarFiltroPago(
-  f: FiltroPagoViajes, hay: { empresas: string[]; obras: string[]; maquinas?: string[]; zonas?: string[]; responsables?: string[] },
+  f: FiltroPagoViajes,
+  hay: {
+    empresas: string[];
+    obras: string[];
+    maquinas?: string[];
+    zonas?: string[];
+    responsables?: string[];
+    operaciones?: string[];
+    materiales?: string[];
+  },
 ): FiltroPagoViajes {
   const e = new Set(hay.empresas);
   const o = new Set(hay.obras);
   const mq = new Set(hay.maquinas ?? []);
   const z = new Set(hay.zonas ?? []);
   const re = hay.responsables ? new Set(hay.responsables) : null;
+  const op = hay.operaciones ? new Set(hay.operaciones) : null;
+  const mat = hay.materiales ? new Set(hay.materiales) : null;
   const res: FiltroPagoViajes = {
     empresas: f.empresas.filter((k) => e.has(k)),
     obras: f.obras.filter((k) => o.has(k)),
@@ -210,7 +248,23 @@ export function acotarFiltroPago(
   };
   // Solo se devuelve si venía: las pruebas viejas comparan el objeto exacto.
   if (f.responsables) res.responsables = f.responsables.filter((k) => !re || re.has(k));
+  if (f.operaciones) res.operaciones = f.operaciones.filter((k) => !op || op.has(k));
+  if (f.materiales) res.materiales = f.materiales.filter((k) => !mat || mat.has(k));
   return res;
+}
+
+export function operacionesDisponiblesPago(lineas: LineaViaje[] | null | undefined): { id: string; name: string; viajes: number }[] {
+  const m = new Map<string, number>();
+  (lineas ?? []).forEach((l) => { const k = operacionDeLinea(l); m.set(k, (m.get(k) ?? 0) + 1); });
+  return Array.from(m, ([id, viajes]) => ({ id, name: etiquetaOperacionPago(id), viajes }))
+    .sort((a, b) => Number(a.id === SIN_OPERACION_PAGO) - Number(b.id === SIN_OPERACION_PAGO) || a.name.localeCompare(b.name, 'es'));
+}
+
+export function materialesDisponiblesPago(lineas: LineaViaje[] | null | undefined): { id: string; name: string; viajes: number }[] {
+  const m = new Map<string, number>();
+  (lineas ?? []).forEach((l) => { const k = materialDeLinea(l); m.set(k, (m.get(k) ?? 0) + 1); });
+  return Array.from(m, ([id, viajes]) => ({ id, name: id, viajes }))
+    .sort((a, b) => Number(a.id === SIN_MATERIAL_PAGO) - Number(b.id === SIN_MATERIAL_PAGO) || a.name.localeCompare(b.name, 'es'));
 }
 
 /** Las ZONAS (y tipos de viaje) que existen en las líneas, para las pastillas del
@@ -474,7 +528,11 @@ export function alcancePagoEnPalabras(
   // ensuciarían el cuadro. Basta con decir que el papel está acotado a unas pocas.
   l.push(maquinas.length === 0 ? 'Máquinas: todas.' : `Máquinas: solo ${maquinas.length} elegida(s).`);
   if (etiquetaResponsable) l.push(etiquetaResponsable);
-  if (f.empresas.length || f.obras.length || maquinas.length || (f.responsables?.length ?? 0)) l.push('⚠️ Este papel está FILTRADO: su total no es el pago completo del rango.');
+  const ops = f.operaciones ?? [];
+  if (ops.length > 0) l.push(`Operación: solo ${ops.map(etiquetaOperacionPago).join(', ')}.`);
+  const mats = f.materiales ?? [];
+  if (mats.length > 0) l.push(`Material: solo ${mats.join(', ')}.`);
+  if (f.empresas.length || f.obras.length || maquinas.length || (f.responsables?.length ?? 0) || ops.length || mats.length) l.push('⚠️ Este papel está FILTRADO: su total no es el pago completo del rango.');
   return l;
 }
 
@@ -488,6 +546,12 @@ export function sufijoArchivoPago(f: FiltroPagoViajes, eje: EjePago, o: Opciones
   else if (f.obras.length > 1) partes.push(`${f.obras.length} obras`);
   if (f.empresas.length) partes.push(`${f.empresas.length} empresa(s)`);
   if ((f.maquinas ?? []).length) partes.push(`${f.maquinas.length} maquina(s)`);
+  const ops = f.operaciones ?? [];
+  if (ops.length === 1) partes.push(etiquetaOperacionPago(ops[0]));
+  else if (ops.length > 1) partes.push(`${ops.length} operaciones`);
+  const mats = f.materiales ?? [];
+  if (mats.length === 1) partes.push(mats[0]);
+  else if (mats.length > 1) partes.push(`${mats.length} materiales`);
   const resp = f.responsables ?? [];
   if (resp.length === 1) partes.push(resp[0] === SIN_RESPONSABLE_PAGO ? 'sin responsable'
     : `resp-${String(resp[0]).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('es').replace(/[^a-z0-9]+/g, '-')}`);

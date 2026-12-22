@@ -46,8 +46,10 @@ import {
   jornadaDeInstantePeso,
   maquinaDeLineaPeso,
   maquinasDisponiblesPeso,
+  materialesDisponiblesPeso,
   obrasDisponiblesPeso,
   ocultosPesoEnPalabras,
+  operacionesDisponiblesPeso,
   pesoTexto,
   renglonesPorCamionPeso,
   sufijoArchivoPeso,
@@ -119,6 +121,8 @@ export function PagoPesoResumen({ canEdit, usuarioId, responsablesSel, nombresRe
   const [obrasSel, setObrasSel] = useState<Set<string>>(new Set());
   const [frentesSel, setFrentesSel] = useState<Set<string>>(new Set());
   const [maquinasSel, setMaquinasSel] = useState<Set<string>>(new Set());
+  const [operacionesSel, setOperacionesSel] = useState<Set<string>>(new Set());
+  const [materialesSel, setMaterialesSel] = useState<Set<string>>(new Set());
   const [buscaMaq, setBuscaMaq] = useState('');
   const [ejePdf, setEjePdf] = useState<EjePeso>('empresa');
   const [opcionesPdf, setOpcionesPdf] = useState<OpcionesPagoPeso>(OPCIONES_PESO_POR_DEFECTO);
@@ -168,6 +172,8 @@ export function PagoPesoResumen({ canEdit, usuarioId, responsablesSel, nombresRe
   const empresasPdf = useMemo(() => empresasDisponiblesPeso(lineas, datos?.empresas), [lineas, datos]);
   const obrasPdf = useMemo(() => obrasDisponiblesPeso(lineas), [lineas]);
   const frentesPdf = useMemo(() => frentesDisponiblesPeso(lineas), [lineas]);
+  const operacionesPdf = useMemo(() => operacionesDisponiblesPeso(lineas), [lineas]);
+  const materialesPdf = useMemo(() => materialesDisponiblesPeso(lineas), [lineas]);
   const maquinasPdf = useMemo(() => maquinasDisponiblesPeso(lineas, datos?.fichas, datos?.empresas), [lineas, datos]);
   // 🧑‍🔧 Faceta del responsable congelado, contada sobre las mismas líneas del papel.
   const responsablesPdf = useMemo(() => {
@@ -187,10 +193,26 @@ export function PagoPesoResumen({ canEdit, usuarioId, responsablesSel, nombresRe
   // puede seguir filtrando sin verse.
   const filtroPdf = useMemo<FiltroPeso>(
     () => acotarFiltroPeso(
-      { empresas: Array.from(empresasSel), obras: Array.from(obrasSel), maquinas: Array.from(maquinasSel), frentes: Array.from(frentesSel), responsables: responsablesSel },
-      { empresas: empresasPdf.map((e) => e.id), obras: obrasPdf.map((x) => x.id), maquinas: maquinasPdf.map((x) => x.id), frentes: frentesPdf.map((x) => x.id), responsables: responsablesPdf.map((x) => x.id) },
+      {
+        empresas: Array.from(empresasSel),
+        obras: Array.from(obrasSel),
+        maquinas: Array.from(maquinasSel),
+        frentes: Array.from(frentesSel),
+        responsables: responsablesSel,
+        operaciones: Array.from(operacionesSel),
+        materiales: Array.from(materialesSel),
+      },
+      {
+        empresas: empresasPdf.map((e) => e.id),
+        obras: obrasPdf.map((x) => x.id),
+        maquinas: maquinasPdf.map((x) => x.id),
+        frentes: frentesPdf.map((x) => x.id),
+        responsables: responsablesPdf.map((x) => x.id),
+        operaciones: operacionesPdf.map((x) => x.id),
+        materiales: materialesPdf.map((x) => x.id),
+      },
     ),
-    [empresasSel, obrasSel, maquinasSel, frentesSel, responsablesSel, empresasPdf, obrasPdf, maquinasPdf, frentesPdf, responsablesPdf],
+    [empresasSel, obrasSel, maquinasSel, frentesSel, responsablesSel, operacionesSel, materialesSel, empresasPdf, obrasPdf, maquinasPdf, frentesPdf, responsablesPdf, operacionesPdf, materialesPdf],
   );
   const lineasPdf = useMemo(() => filtrarLineasPeso(lineas, filtroPdf), [lineas, filtroPdf]);
   const totPdf = useMemo(() => totalPeso(lineasPdf), [lineasPdf]);
@@ -366,6 +388,18 @@ export function PagoPesoResumen({ canEdit, usuarioId, responsablesSel, nombresRe
                 </View>
               </View>
             ) : null}
+
+            {rotuloPdf(`🏗️ OPERACIÓN · TFI / MIYAMOTO (vacío = todas · ${operacionesPdf.length})`)}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+              {pastilla('op-todas', '✅ Todas', (filtroPdf.operaciones ?? []).length === 0, () => setOperacionesSel(new Set()))}
+              {operacionesPdf.map((x) => pastilla('op' + x.id, `🏗️ ${x.name} (${x.viajes})`, (filtroPdf.operaciones ?? []).includes(x.id), () => alternarSel(operacionesSel, setOperacionesSel, x.id)))}
+            </View>
+
+            {rotuloPdf(`🪨 MATERIAL · ESCOMBRO / PROCESADO (vacío = todos · ${materialesPdf.length})`)}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+              {pastilla('mat-todos', '✅ Todos', (filtroPdf.materiales ?? []).length === 0, () => setMaterialesSel(new Set()))}
+              {materialesPdf.map((x) => pastilla('mat' + x.id, `🪨 ${x.name} (${x.viajes})`, (filtroPdf.materiales ?? []).includes(x.id), () => alternarSel(materialesSel, setMaterialesSel, x.id)))}
+            </View>
 
             {rotuloPdf(`📍 OBRAS (vacío = todas · ${obrasPdf.length})`)}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>

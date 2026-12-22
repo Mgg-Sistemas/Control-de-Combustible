@@ -105,7 +105,7 @@ export function esCategoriaTriturado(categoria: unknown): boolean {
  * al catálogo de materiales (sin `material_nombre`) caen en `'escombros'`.
  */
 export function clasificarMaterialViaje(
-  v: { material_nombre?: string | null; tipo_viaje_nombre?: string | null } | null | undefined,
+  v: { material_nombre?: string | null; tipo_viaje_nombre?: string | null; proyecto_operacion?: string | null } | null | undefined,
 ): ClaseMaterialViaje {
   const mat = norm(String(v?.material_nombre ?? ''));
   if (mat) {
@@ -114,11 +114,15 @@ export function clasificarMaterialViaje(
   }
   const tipo = norm(String(v?.tipo_viaje_nombre ?? ''));
   if (tipo && RE_MATERIAL_TRITURADO.test(tipo)) return 'triturado';
+  // Respaldo por operación congelada (22-dic-2026): un viaje de Miyamoto sin material
+  // cargado NO debe colarse por defecto en «Solo Escombros».
+  const op = norm(String(v?.proyecto_operacion ?? ''));
+  if (op === 'miyamoto') return 'triturado';
   return 'escombros';
 }
 
 export function pasaFiltroMaterialViaje(
-  v: { material_nombre?: string | null; tipo_viaje_nombre?: string | null } | null | undefined,
+  v: { material_nombre?: string | null; tipo_viaje_nombre?: string | null; proyecto_operacion?: string | null } | null | undefined,
   tipo?: TipoMaterialConsolidado | null,
 ): boolean {
   const modo = tipo ?? 'escombros';
@@ -128,12 +132,32 @@ export function pasaFiltroMaterialViaje(
 
 export const FORMATO_TICKET_CONSOLIDADO_DEFECTO = 'Formato Principal';
 export const SIN_SENTIDO_CONSOLIDADO = 'Sin sentido';
+export const SIN_OPERACION_CONSOLIDADO = 'Sin definir';
 
 /** Nombre de formato de ticket resuelto del viaje (misma regla que `formatoDeViajeOp` en `informeOperativo.ts`). */
 export function formatoTicketDeViajeConsolidado(
   v: { formato_nombre?: string | null; formato_id?: string | null } | null | undefined,
 ): string {
   return String(v?.formato_nombre ?? v?.formato_id ?? '').trim() || FORMATO_TICKET_CONSOLIDADO_DEFECTO;
+}
+
+/** Rótulo visual amigable para Formato de Ticket en el Consolidado (sin cambiar la clave interna). */
+export function etiquetaVisualFormatoConsolidado(nombre: string | null | undefined): string {
+  const raw = String(nombre ?? '').trim();
+  const low = norm(raw);
+  if (!low || low === 'formato principal' || low === 'defecto' || low === 'default') return 'TFI (Escombro)';
+  if (low === 'miyamoto') return 'MIYAMOTO (Procesado)';
+  return raw;
+}
+
+/** Operación congelada del viaje ('TFI (Escombro)' | 'Miyamoto (Procesado)' | 'Sin definir'). */
+export function operacionDeViajeConsolidado(
+  v: { proyecto_operacion?: string | null } | null | undefined,
+): string {
+  const o = norm(String(v?.proyecto_operacion ?? ''));
+  if (o === 'tfi') return 'TFI (Escombro)';
+  if (o === 'miyamoto') return 'Miyamoto (Procesado)';
+  return SIN_OPERACION_CONSOLIDADO;
 }
 
 /** Sentido operativo resuelto del viaje ('Entrada' | 'Salida' | 'Sin sentido', misma regla que `sentidoDeViajeOp`). */
@@ -148,11 +172,12 @@ export type FiltroAcarreoConsolidado = {
   tipoMaterial?: TipoMaterialConsolidado | null;
   soloFormatosTicket?: readonly string[] | null;
   soloSentidosViaje?: readonly string[] | null;
+  soloOperacionesViaje?: readonly string[] | null;
 };
 
 /**
  * Evalúa si un viaje de camión pasa los filtros exclusivos de acarreo
- * (Material + Formato de Ticket + Sentido Entrada/Salida).
+ * (Material + Operación TFI/Miyamoto + Formato de Ticket + Sentido Entrada/Salida).
  * Igual que `pasaFiltroMaterialViaje`, SOLO recorta viajes/peso de camiones y
  * NUNCA quita maquinaria pesada (horómetros/jornadas) de sus frentes.
  */
@@ -163,10 +188,16 @@ export function pasaFiltroAcarreoViaje(
     formato_nombre?: string | null;
     formato_id?: string | null;
     sentido?: string | null;
+    proyecto_operacion?: string | null;
   } | null | undefined,
   filtro?: FiltroAcarreoConsolidado | null,
 ): boolean {
   if (!pasaFiltroMaterialViaje(v, filtro?.tipoMaterial)) return false;
+  const ops = (filtro?.soloOperacionesViaje ?? []).map((x) => norm(String(x ?? ''))).filter(Boolean);
+  if (ops.length > 0) {
+    const actualOp = norm(operacionDeViajeConsolidado(v));
+    if (!ops.includes(actualOp)) return false;
+  }
   const fmts = (filtro?.soloFormatosTicket ?? []).map((x) => String(x ?? '').trim().toLowerCase()).filter(Boolean);
   if (fmts.length > 0) {
     const actualFmt = formatoTicketDeViajeConsolidado(v).toLowerCase();
@@ -518,6 +549,8 @@ export type OpcionesConsolidado = {
   soloFormatosTicket?: string[];
   /** ↕️ Sentidos de viaje seleccionados ('Entrada' | 'Salida' | 'Sin sentido') para filtrar SOLO camiones sin quitar maquinaria. Vacío = todos. */
   soloSentidosViaje?: string[];
+  /** 🏗️ Operaciones seleccionadas ('TFI (Escombro)' | 'Miyamoto (Procesado)' | 'Sin definir') para filtrar SOLO camiones sin quitar maquinaria. Vacío = todas. */
+  soloOperacionesViaje?: string[];
   /** 🧰 Cómo aplican las Cuentas por Cobrar tildadas en el Consolidado: 'sumar' (por defecto) o 'descontar' (14-dic-2026). */
   modoCxc?: ModoCxcConsolidado;
   /** Cantidad de CxC activas aplicadas (solo para reflejarlo en el nombre del archivo cuando > 0). */
@@ -1548,6 +1581,7 @@ export type ViajeToneladas = {
   formato_id?: string | null;
   formato_nombre?: string | null;
   sentido?: string | null;
+  proyecto_operacion?: string | null;
 };
 
 export type FrenteTonelada = { frente: string; costo: number; horas: number; toneladas: number; usdPorTon: number | null };

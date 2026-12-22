@@ -24,7 +24,7 @@ import { selectAllRows } from '../lib/supabase';
 import { exportPdf, pdfDocument } from '../lib/pdf';
 import { norm } from '../lib/text';
 import { leerConfigTique } from '../lib/tiqueConfigDatos';
-import { resolverFormatoDeViaje } from '../lib/tiqueConfig';
+import { resolverFormatoDeViaje, etiquetaVisualFormatoTicket } from '../lib/tiqueConfig';
 import { etiquetaFiltroResponsables, sufijoArchivoResponsables } from '../lib/camionResponsables';
 import {
   CSS_INFORME_OPERATIVO, FiltroOperativo, OpcionesInformeOperativo, OPCIONES_OPERATIVO_INICIAL,
@@ -225,7 +225,7 @@ export function InformeOperativoCard({ canVer, responsablesSel, nombresResponsab
 
   const formatosVistos = useMemo(() => {
     if (!qFiltro) return formatosHay;
-    return formatosHay.filter((f) => formatosSel.has(f.id) || norm(f.name).includes(qFiltro));
+    return formatosHay.filter((f) => formatosSel.has(f.id) || norm(f.name).includes(qFiltro) || norm(etiquetaVisualFormatoTicket(f.name)).includes(qFiltro));
   }, [formatosHay, formatosSel, qFiltro]);
 
   const filtro: FiltroOperativo = useMemo(() => acotarFiltroOperativo(
@@ -513,7 +513,7 @@ export function InformeOperativoCard({ canVer, responsablesSel, nombresResponsab
         {rotulo(`🎟️ FORMATO DE TICKET${filtro.formatos && filtro.formatos.length > 0 ? ` (${filtro.formatos.length})` : ' (todos)'}`)}
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
           {pastilla('fmt-todos', '✓ TODOS', (filtro.formatos?.length ?? 0) === 0, () => setFormatosSel(new Set()))}
-          {formatosVistos.map((x) => pastilla('fmt' + x.id, `🎟️ ${x.name} (${x.viajes})`, filtro.formatos?.includes(x.id) ?? false, () => alternarSel(formatosSel, setFormatosSel, x.id)))}
+          {formatosVistos.map((x) => pastilla('fmt' + x.id, `🎟️ ${etiquetaVisualFormatoTicket(x.name)} (${x.viajes})`, filtro.formatos?.includes(x.id) ?? false, () => alternarSel(formatosSel, setFormatosSel, x.id)))}
         </View>
 
         {/* 🧭 ZONA DE PAGO */}
