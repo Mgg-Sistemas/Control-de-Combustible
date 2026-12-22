@@ -9994,6 +9994,89 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                           value={pmAccountIdDoc}
                           onChangeText={(t) => setPmAccountIdDoc(t.toUpperCase())}
                           placeholder="J-00000000-0 / V-00000000"
+                          placeholderTextColor={colors.muted}
+                          style={inputStyle}
+                        />
+                      </View>
+                    </View>
+                  </View>
+
+                  {/* Sub-bloque: Pago Móvil */}
+                  <View
+                    style={{
+                      marginTop: spacing.sm,
+                      padding: spacing.sm,
+                      borderRadius: radius.md,
+                      backgroundColor: colors.surfaceAlt,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                      gap: 6,
+                    }}
+                  >
+                    <Text style={{ color: colors.successSoftText, fontSize: 12, fontWeight: '900' }}>
+                      📲 Pago Móvil
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                      <View style={{ flex: 1, minWidth: 130 }}>
+                        <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>Banco Pago Móvil</Text>
+                        <TextInput
+                          value={pmPagoMovilBank}
+                          onChangeText={setPmPagoMovilBank}
+                          placeholder="Ej. 0134 Banesco"
+                          placeholderTextColor={colors.muted}
+                          style={inputStyle}
+                        />
+                      </View>
+                      <View style={{ flex: 1, minWidth: 130 }}>
+                        <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>Teléfono Pago Móvil</Text>
+                        <TextInput
+                          value={pmPagoMovilPhone}
+                          onChangeText={setPmPagoMovilPhone}
+                          keyboardType="phone-pad"
+                          placeholder="0412-0000000"
+                          placeholderTextColor={colors.muted}
+                          style={inputStyle}
+                        />
+                      </View>
+                      <View style={{ flex: 1, minWidth: 130 }}>
+                        <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>C.I. / RIF Pago Móvil</Text>
+                        <TextInput
+                          value={pmPagoMovilId}
+                          onChangeText={(t) => setPmPagoMovilId(t.toUpperCase())}
+                          placeholder="V-12345678 / J-50000000"
+                          placeholderTextColor={colors.muted}
+                          style={inputStyle}
+                        />
+                      </View>
+                    </View>
+                  </View>
+
+                  {/* Sub-bloque: Binance / Zelle / Divisas / Captura QR */}
+                  <View
+                    style={{
+                      marginTop: spacing.sm,
+                      padding: spacing.sm,
+                      borderRadius: radius.md,
+                      backgroundColor: colors.surfaceAlt,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                      gap: 6,
+                    }}
+                  >
+                    <Text style={{ color: colors.warningSoftText, fontSize: 12, fontWeight: '900' }}>
+                      🪙 Binance / 💸 Zelle / 💵 Divisas y Captura QR
+                    </Text>
+                    <View>
+                      <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 2 }}>
+                        Binance Pay ID / Correo Zelle / Billetera USDT
+                      </Text>
+                      <TextInput
+                        value={pmBinanceId}
+                        onChangeText={setPmBinanceId}
+                        autoCapitalize="none"
+                        placeholder="Correo, Pay ID o dirección USDT…"
+                        placeholderTextColor={colors.muted}
+                        style={inputStyle}
                       />
                     </View>
                     <View>
