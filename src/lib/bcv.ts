@@ -183,6 +183,7 @@ export function useBcvRate() {
   const [date, setDate] = useState<string | null>(ini ? ini.rate_date : null);
   const [source, setSource] = useState<string | null>(ini ? ini.source : null);
   const [loading, setLoading] = useState(!ini);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -191,21 +192,56 @@ export function useBcvRate() {
       setRate(Number(r.rate));
       setDate(r.rate_date);
       setSource(r.source);
+      setError(null);
     };
     bcvListeners.add(onUpdate);
-    ensureTodayRate().then((r) => { if (!alive) return; if (r) { setRate(Number(r.rate)); setDate(r.rate_date); setSource(r.source); } setLoading(false); });
+    ensureTodayRate()
+      .then((r) => {
+        if (!alive) return;
+        if (r && Number(r.rate) > 0) {
+          setRate(Number(r.rate));
+          setDate(r.rate_date);
+          setSource(r.source);
+          setError(null);
+        } else {
+          setError('No se pudo cargar la tasa BCV del día.');
+        }
+        setLoading(false);
+      })
+      .catch((e: any) => {
+        if (!alive) return;
+        setError(String(e?.message || 'No se pudo consultar la tasa BCV del día.'));
+        setLoading(false);
+      });
     return () => { alive = false; bcvListeners.delete(onUpdate); };
   }, []);
 
   /** Vuelve a bajar la tasa oficial del BCV para HOY y la guarda. */
   const refresh = async () => {
     setLoading(true);
+    setError(null);
     try {
       const today = todayIsoVE();
       const r = await fetchOfficialRate();
       await upsertRate(today, r, 'BCV');
       setRate(r); setDate(today); setSource('BCV');
       notifyBcvListeners({ rate_date: today, rate: r, source: 'BCV' });
+      return { rate: r, date: today, source: 'BCV', error: null as string | null };
+    } catch (e: any) {
+      const msg = String(e?.message || 'No se pudo actualizar la tasa BCV en línea.');
+      const fallback = await ensureTodayRate(true).catch(() => null);
+      if (fallback && Number(fallback.rate) > 0) {
+        setRate(Number(fallback.rate));
+        setDate(fallback.rate_date);
+        setSource(fallback.source);
+      }
+      setError(msg);
+      return {
+        rate: fallback ? Number(fallback.rate) : rate,
+        date: fallback?.rate_date ?? date,
+        source: fallback?.source ?? source,
+        error: msg,
+      };
     } finally { setLoading(false); }
   };
 
@@ -214,5 +250,5 @@ export function useBcvRate() {
     await setManualBcvRate(value);
   };
 
-  return { rate, date, source, loading, refresh, setManual };
+  return { rate, date, source, loading, error, refresh, setManual };
 }

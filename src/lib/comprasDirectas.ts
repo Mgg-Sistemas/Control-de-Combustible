@@ -216,6 +216,108 @@ export interface ResumenMontosContado {
 }
 
 /**
+ * Determina si una Compra de Contado fue cargada realmente en Bolívares (`VES`).
+ * Importante: `normalizarRenglonCompraContado` también guarda `price_bs` y `total_bs`
+ * de referencia en compras `USD`, por lo que NO se debe asumir `VES` solo porque
+ * exista `price_bs > 0` cuando la moneda explícita es `USD`.
+ */
+export function esCompraContadoEnVes(
+  meta: Pick<ContadoUrgenteMeta, 'moneda'> | null | undefined,
+  items?: readonly PurchaseLine[] | null,
+): boolean {
+  if (meta?.moneda === 'VES') return true;
+  if (meta?.moneda === 'USD') return false;
+  const list = Array.isArray(items) ? items : [];
+  if (list.some((l) => l?.currency === 'VES')) return true;
+  if (list.some((l) => l?.currency === 'USD')) return false;
+  return list.some((l) => ((Number(l?.price_bs) || 0) > 0 || (Number(l?.total_bs) || 0) > 0) && !(Number(l?.price) > 0));
+}
+
+export interface TasaResueltaCompraContado {
+  /** Tasa que debe aplicarse para mostrar/recalcular esta compra. */
+  tasaEfectiva: number;
+  /** Fecha YYYY-MM-DD asociada a `tasaEfectiva` (fecha de la tasa del día o fecha histórica). */
+  fechaTasa: string | null;
+  /** true = usa la tasa BCV vigente del día; false = conserva la tasa histórica guardada. */
+  usaTasaHoy: boolean;
+  /** true = la compra ya está cerrada/pagada/anulada y debe conservar su tasa histórica. */
+  esHistorica: boolean;
+  /** Tasa guardada originalmente en la compra (si existe). */
+  tasaOriginal: number | null;
+  /** Monto en Bs resultante de aplicar la regla correcta (histórico fijo si cerrada en VES; recalculado si abierta). */
+  totalBs: number;
+  /** Etiqueta legible de origen de la tasa (para transparencia en UI/PDF). */
+  etiquetaOrigen: string;
+}
+
+/**
+ * Resuelve la tasa y el total en Bs de una Compra de Contado respetando la regla operativa:
+ * - Compras nuevas o abiertas (`pendiente` / `abonada`): actualizan automáticamente a la tasa BCV vigente del día.
+ * - Compras históricas ya cerradas/pagadas/anuladas: conservan intacta su tasa y sus Bs originales.
+ */
+export function resolverTasaCompraContado(params: {
+  situacion: EstadoLiquidacionContado['situacion'] | 'nueva';
+  moneda: 'USD' | 'VES';
+  totalUsd: number;
+  meta?: Pick<ContadoUrgenteMeta, 'moneda' | 'tasaBcv' | 'totalBs'> | null;
+  items?: readonly PurchaseLine[] | null;
+  tasaBcvHoy: number | null | undefined;
+  fechaTasaHoy?: string | null;
+  fechaCompra?: string | null;
+  /** Override manual (ej. cuando el usuario cambia el toggle «Ver a tasa de ese día / de hoy»). */
+  forzarTasaDiaCompra?: boolean;
+}): TasaResueltaCompraContado {
+  const r2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+  const esHistorica = params.situacion === 'pagada' || params.situacion === 'anulada';
+  const tasaHoy = Number(params.tasaBcvHoy) > 0 ? Number(params.tasaBcvHoy) : 0;
+  const tasaLinea = (params.items ?? []).find((l) => (Number(l?.exchange_rate) || 0) > 0)?.exchange_rate ?? null;
+  const tasaOriginalNum =
+    Number(params.meta?.tasaBcv) > 0
+      ? Number(params.meta!.tasaBcv)
+      : Number(tasaLinea) > 0
+        ? Number(tasaLinea)
+        : null;
+  const fechaOrig = params.fechaCompra ? String(params.fechaCompra).slice(0, 10) : null;
+  const fechaHoy = params.fechaTasaHoy ? String(params.fechaTasaHoy).slice(0, 10) : null;
+
+  const usarOriginal =
+    params.forzarTasaDiaCompra != null
+      ? Boolean(params.forzarTasaDiaCompra && tasaOriginalNum && tasaOriginalNum > 0)
+      : Boolean(esHistorica && tasaOriginalNum && tasaOriginalNum > 0);
+
+  const tasaEfectiva = usarOriginal
+    ? tasaOriginalNum!
+    : (tasaHoy > 0 ? tasaHoy : (tasaOriginalNum ?? 0));
+  const usaTasaHoy = !usarOriginal && tasaHoy > 0;
+  const fechaTasa = usaTasaHoy ? fechaHoy : (fechaOrig || fechaHoy);
+
+  const totalUsdNum = Number(params.totalUsd) || 0;
+  const bsFijoHistorico =
+    usarOriginal && params.moneda === 'VES' && Number(params.meta?.totalBs) > 0
+      ? r2(Number(params.meta!.totalBs))
+      : null;
+  const totalBs = bsFijoHistorico != null
+    ? bsFijoHistorico
+    : (tasaEfectiva > 0 ? r2(totalUsdNum * tasaEfectiva) : 0);
+
+  const etiquetaOrigen = usaTasaHoy
+    ? 'Tasa BCV del día'
+    : esHistorica
+      ? 'Tasa histórica de pago'
+      : 'Tasa registrada';
+
+  return {
+    tasaEfectiva,
+    fechaTasa,
+    usaTasaHoy,
+    esHistorica,
+    tasaOriginal: tasaOriginalNum,
+    totalBs,
+    etiquetaOrigen,
+  };
+}
+
+/**
  * Normaliza un renglón de Compra de Contado asegurando que `price` quede SIEMPRE
  * en USD (para el costo unitario del trigger de inventario en Supabase) mientras
  * preserva los montos exactos en Bolívares si fue cargado en `VES`.
@@ -1338,6 +1440,8 @@ export function desgloseProveedoresDeCompraContado(params: {
   tasaBcvHoy: number | null;
   /** true = usa la tasa/Bs guardados del día de la compra; false = actualiza Bs a `tasaBcvHoy`. */
   usarTasaDiaCompra?: boolean;
+  /** true = compra ya pagada/cerrada/anulada (conserva su tasa original si no se indica `usarTasaDiaCompra`). */
+  esHistorica?: boolean;
 }): ResultadoDesgloseProveedoresContado {
   const r2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
   const { compra, reqOrigen, cuentaEspejo, suppliers } = params;
@@ -1360,9 +1464,7 @@ export function desgloseProveedoresDeCompraContado(params: {
     compra.supplier_id,
   );
 
-  const esMonedaVes =
-    meta?.moneda === 'VES' ||
-    itemsEnriquecidos.some((l) => l.currency === 'VES' || (Number(l.price_bs) || 0) > 0);
+  const esMonedaVes = esCompraContadoEnVes(meta, itemsEnriquecidos);
   const tasaLineas =
     itemsEnriquecidos.find((l) => (Number(l.exchange_rate) || 0) > 0)?.exchange_rate ?? null;
   const tasaDia =
@@ -1371,7 +1473,7 @@ export function desgloseProveedoresDeCompraContado(params: {
       : Number(tasaLineas) > 0
         ? Number(tasaLineas)
         : null;
-  const usarDia = params.usarTasaDiaCompra ?? esMonedaVes;
+  const usarDia = params.usarTasaDiaCompra ?? (params.esHistorica != null ? Boolean(params.esHistorica) : esMonedaVes);
   const tasaEfectiva = usarDia && tasaDia && tasaDia > 0 ? tasaDia : (tasaHoy > 0 ? tasaHoy : tasaDia);
 
   const alicuotaIva = Math.min(

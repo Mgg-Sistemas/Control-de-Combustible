@@ -90,6 +90,8 @@ import {
   extraerContadoMeta,
   inyectarContadoMetaEnNota,
   limpiarNotaFotoProducto,
+  esCompraContadoEnVes,
+  resolverTasaCompraContado,
   normalizarRenglonCompraContado,
   calcularResumenCompraContado,
   calcularDeltasSalidaInmediataContado,
@@ -105,6 +107,7 @@ import {
   extraerMetodosProveedorContado,
   type GrupoDesgloseProveedorContado,
 } from '../../lib/comprasDirectas';
+import { fechaBcvLegible } from '../../lib/bcvTasas';
 import type {
   AuditLog,
   Company,
@@ -206,6 +209,8 @@ export interface CompraContadoAccionesBlockProps {
   puedeAprobarPagos: boolean;
   aprobadoresLabel: string;
   tasaBcv: number | null;
+  tasaBcvFecha?: string | null;
+  tasaBcvError?: string | null;
   companies: Company[];
   suppliers: Supplier[];
   catalog: InventoryLevel[];
@@ -230,6 +235,8 @@ export function CompraContadoAccionesBlock({
   puedeAprobarPagos,
   aprobadoresLabel,
   tasaBcv,
+  tasaBcvFecha = null,
+  tasaBcvError = null,
   companies,
   suppliers,
   catalog,
@@ -294,13 +301,27 @@ export function CompraContadoAccionesBlock({
   const alicuotaNum = Number(c.alicuota_iva ?? ctaProp?.alicuota_iva ?? 0) || 0;
   const totalUsd = estadoLiq.totalUsd;
   const { base: baseUsd, iva: ivaUsd } = baseEIva(totalUsd, alicuotaNum);
-  const tasaCompra = Number(metaCard?.tasaBcv) > 0 ? Number(metaCard?.tasaBcv) : (Number(tasaBcv) > 0 ? Number(tasaBcv) : 0);
-  const totalBsEfectivo =
-    metaCard?.moneda === 'VES' && Number(metaCard?.totalBs) > 0
-      ? Number(metaCard.totalBs)
-      : tasaCompra > 0
-        ? bsFromUsd(totalUsd, tasaCompra)
-        : 0;
+  const esMonedaVes = useMemo(
+    () => esCompraContadoEnVes(metaCard, c.items),
+    [metaCard, c.items],
+  );
+  const esHistoricaCerrada = estadoLiq.situacion === 'pagada' || esAnulada;
+  const tasaResuelta = useMemo(
+    () =>
+      resolverTasaCompraContado({
+        situacion: estadoLiq.situacion,
+        moneda: esMonedaVes ? 'VES' : 'USD',
+        totalUsd,
+        meta: metaCard,
+        items: c.items,
+        tasaBcvHoy: tasaBcv,
+        fechaTasaHoy: tasaBcvFecha,
+        fechaCompra: c.created_at,
+      }),
+    [estadoLiq.situacion, esMonedaVes, totalUsd, metaCard, c.items, tasaBcv, tasaBcvFecha, c.created_at],
+  );
+  const tasaCompra = tasaResuelta.tasaEfectiva;
+  const totalBsEfectivo = tasaResuelta.totalBs;
 
   // Soportes resueltos (múltiples facturas y comprobantes)
   const facInfo = useMemo(
@@ -913,15 +934,13 @@ export function CompraContadoAccionesBlock({
   const [provItemQ, setProvItemQ] = useState('');
   const [guardandoItems, setGuardandoItems] = useState(false);
 
-  const esMonedaVes = useMemo(
-    () =>
-      metaCard?.moneda === 'VES' ||
-      (c.items || []).some((l) => l.currency === 'VES' || (Number(l.price_bs) || 0) > 0),
-    [metaCard, c.items],
-  );
-
   // ── 💳 Desglose por proveedor («cuánto pagarle a cada uno») + Tasa activa ──
-  const [usarTasaDiaCompraMsg, setUsarTasaDiaCompraMsg] = useState(esMonedaVes);
+  // Compras abiertas (pendiente/abonada): arrancan actualizadas a la tasa BCV de hoy.
+  // Compras cerradas/pagadas: conservan intacta su tasa histórica original.
+  const [usarTasaDiaCompraMsg, setUsarTasaDiaCompraMsg] = useState(esHistoricaCerrada);
+  React.useEffect(() => {
+    setUsarTasaDiaCompraMsg(esHistoricaCerrada);
+  }, [esHistoricaCerrada, c.id]);
   const desgloseContado = useMemo(
     () =>
       desgloseProveedoresDeCompraContado({
@@ -931,8 +950,9 @@ export function CompraContadoAccionesBlock({
         suppliers,
         tasaBcvHoy: tasaBcv,
         usarTasaDiaCompra: usarTasaDiaCompraMsg,
+        esHistorica: esHistoricaCerrada,
       }),
-    [c, reqOrigen, ctaProp, suppliers, tasaBcv, usarTasaDiaCompraMsg],
+    [c, reqOrigen, ctaProp, suppliers, tasaBcv, usarTasaDiaCompraMsg, esHistoricaCerrada],
   );
   const variosProveedores = desgloseContado.grupos.length > 1;
   const etiquetaProveedoresCompra = useMemo(() => {
@@ -1043,7 +1063,8 @@ export function CompraContadoAccionesBlock({
       const metaNueva = metaCard
         ? {
             ...metaCard,
-            totalBs: esMonedaVes && resMontos.totalBs > 0 ? resMontos.totalBs : metaCard.totalBs,
+            tasaBcv: !esHistoricaCerrada && tasaCompra > 0 ? tasaCompra : metaCard.tasaBcv,
+            totalBs: resMontos.totalBs > 0 ? resMontos.totalBs : metaCard.totalBs,
           }
         : null;
 
@@ -2906,7 +2927,12 @@ export function CompraContadoAccionesBlock({
             </Text>
             {tasaCompra > 0 ? (
               <Text style={{ color: colors.muted, fontSize: 11.5 }}>
-                · Tasa BCV: <Text style={{ color: colors.text, fontWeight: '700' }}>Bs. {tasaCompra.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}/$</Text>
+                · {tasaResuelta.etiquetaOrigen}{tasaResuelta.fechaTasa ? ` (${fechaBcvLegible(tasaResuelta.fechaTasa)})` : ''}:{' '}
+                <Text style={{ color: colors.text, fontWeight: '700' }}>Bs. {tasaCompra.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}/$</Text>
+              </Text>
+            ) : tasaBcvError ? (
+              <Text style={{ color: colors.danger, fontSize: 11.5, fontWeight: '700' }}>
+                · ⚠️ {tasaBcvError}
               </Text>
             ) : null}
           </View>

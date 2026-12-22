@@ -69,7 +69,8 @@ import {
 import { fmtFechaAprobacionLegible, inyectarEmpresaEnNota } from '../lib/cuentasEmpresa';
 import { exportPdf } from '../lib/pdf';
 import { FIRMA_CHELY_INFO, requerimientoHtml, resolverFirmanteCompra } from '../lib/requerimiento';
-import { useBcvRate, fmtBs, bsFromUsd } from '../lib/bcv';
+import { useBcvRate, fmtBs, bsFromUsd, todayIsoVE } from '../lib/bcv';
+import { fechaBcvLegible } from '../lib/bcvTasas';
 import { pickAndUploadDocFile, takePhotoAndUpload, pickPhotoFromGalleryAndUpload, optimizarAssetParaSubir } from '../lib/photo';
 import { PersonaNominaPicker } from '../components/PersonaNominaPicker';
 import {
@@ -103,6 +104,8 @@ import {
   ContadoUrgenteMeta,
   inyectarContadoMetaEnNota,
   extraerContadoMeta,
+  esCompraContadoEnVes,
+  resolverTasaCompraContado,
   normalizarRenglonCompraContado,
   calcularResumenCompraContado,
   calcularDeltasSalidaInmediataContado,
@@ -1819,7 +1822,14 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
       ? cfgAp.aprobadoresNombres.join(' / ')
       : 'Chely';
   }, []);
-  const { rate: tasaBcv } = useBcvRate();
+  const {
+    rate: tasaBcv,
+    date: tasaBcvFecha,
+    source: tasaBcvFuente,
+    loading: tasaBcvLoading,
+    error: tasaBcvError,
+    refresh: refreshTasaBcv,
+  } = useBcvRate();
   const toast = useToast();
   const { data: compras, loading, refetch } = useTable<DirectPurchase>('direct_purchases', { orderBy: 'created_at', ascending: false, realtimeFrom: 'direct_purchases' });
   const { data: cuentasDirectas, refetch: refetchCuentasDirectas } = useTable<Cuenta>('cuentas', { orderBy: 'created_at', ascending: false });
@@ -1946,6 +1956,9 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   const [cdFrente, setCdFrente] = useState('');
   const [cdMoneda, setCdMoneda] = useState<'USD' | 'VES'>('USD');
   const [cdTasaTexto, setCdTasaTexto] = useState('');
+  const [cdEditandoHistorica, setCdEditandoHistorica] = useState(false);
+  const [cdTasaManualTouched, setCdTasaManualTouched] = useState(false);
+  const [cdRefrescandoTasa, setCdRefrescandoTasa] = useState(false);
   const [cdCotizaciones, setCdCotizaciones] = useState<CotizacionAlternativa[]>([]);
   const [cdCotizacionesModalOpen, setCdCotizacionesModalOpen] = useState(false);
   const [cdCardCotizTarget, setCdCardCotizTarget] = useState<DirectPurchase | null>(null);
@@ -2008,11 +2021,57 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     return null;
   };
 
+  // 🔄 Al abrir el formulario de Compras de Contado, asegurar la tasa BCV vigente de hoy
+  // (evita quedarse con una tasa en caché de un día anterior si la pestaña quedó abierta).
+  React.useEffect(() => {
+    if (!open) return;
+    const hoy = todayIsoVE();
+    if (!tasaBcv || tasaBcvFecha !== hoy) {
+      void refreshTasaBcv();
+    }
+  }, [open]);
+
+  // 💱 Si la compra es nueva o está abierta (NO pagada/cerrada) y el usuario no fijó una tasa manual,
+  // sincronizar automáticamente con la tasa BCV vigente del día y recalcular renglones.
+  React.useEffect(() => {
+    if (!open || cdEditandoHistorica || cdTasaManualTouched) return;
+    if (!(Number(tasaBcv) > 0)) return;
+    const tasaStr = String(tasaBcv);
+    if (cdTasaTexto !== tasaStr) {
+      setCdTasaTexto(tasaStr);
+      setItems((prev) => prev.map((l) => normalizarRenglonCompraContado(l, cdMoneda, Number(tasaBcv))));
+    }
+  }, [open, cdEditandoHistorica, cdTasaManualTouched, tasaBcv, cdMoneda]);
+
   const tasaEfectivaCd = useMemo(() => {
     const escrita = parseNum(cdTasaTexto);
     if (escrita > 0) return escrita;
     return Number(tasaBcv) > 0 ? Number(tasaBcv) : 0;
   }, [cdTasaTexto, tasaBcv]);
+
+  const refrescarTasaEnFormularioCd = async () => {
+    setCdRefrescandoTasa(true);
+    try {
+      const res = await refreshTasaBcv();
+      if (res.error && !(Number(res.rate) > 0)) {
+        toast.error(`No se pudo cargar la tasa del día: ${res.error}`);
+        return;
+      }
+      if (Number(res.rate) > 0) {
+        const tNueva = Number(res.rate);
+        setCdTasaManualTouched(false);
+        setCdTasaTexto(String(tNueva));
+        setItems((prev) => prev.map((l) => normalizarRenglonCompraContado(l, cdMoneda, tNueva)));
+        if (res.error) {
+          toast.info(`BCV en línea no respondió (${res.error}). Se aplicó la última tasa guardada: Bs ${tNueva.toLocaleString('es-VE')}/$.`);
+        } else {
+          toast.success(`Tasa actualizada a Bs ${tNueva.toLocaleString('es-VE')}/$ (${fechaBcvLegible(res.date) || 'hoy'}).`);
+        }
+      }
+    } finally {
+      setCdRefrescandoTasa(false);
+    }
+  };
 
   const cambiarMonedaCd = (nueva: 'USD' | 'VES') => {
     if (nueva === cdMoneda) return;
@@ -2039,11 +2098,12 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setFormKey((k) => k + 1);
   };
 
-  const actualizarTasaCd = (txt: string) => {
+  const actualizarTasaCd = (txt: string, manual = true) => {
+    setCdTasaManualTouched(manual);
     setCdTasaTexto(txt);
     const tNum = parseNum(txt);
-    if (cdMoneda === 'VES' && tNum > 0) {
-      setItems((prev) => prev.map((l) => normalizarRenglonCompraContado(l, 'VES', tNum)));
+    if (tNum > 0) {
+      setItems((prev) => prev.map((l) => normalizarRenglonCompraContado(l, cdMoneda, tNum)));
     }
   };
 
@@ -2082,6 +2142,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setEnviarARevisionChely(false); setCdEstadoPagoInicial('pagada');
     setCdAutorizado(SIN_PERSONA); setCdPagadoPor(SIN_PERSONA); setCdFrente('');
     setCdMoneda('USD'); setCdTasaTexto(tasaBcv ? String(tasaBcv) : '');
+    setCdEditandoHistorica(false); setCdTasaManualTouched(false);
     setCdSalidaInmediata(false); setCdSalidaTouched(false);
     setCdCotizaciones([]);
     setComprobantePago(null); setCdRefPago('');
@@ -2114,6 +2175,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setEnviarARevisionChely(false); setCdEstadoPagoInicial('pagada');
     setCdAutorizado(SIN_PERSONA); setCdPagadoPor(SIN_PERSONA); setCdFrente('');
     setCdMoneda('USD'); setCdTasaTexto(tasaBcv ? String(tasaBcv) : '');
+    setCdEditandoHistorica(false); setCdTasaManualTouched(false);
     setCdSalidaInmediata(false); setCdSalidaTouched(false);
     setCdCotizaciones([]);
     setComprobantePago(null); setCdRefPago('');
@@ -2147,12 +2209,27 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         : SIN_PERSONA,
     );
     setCdFrente(metaPrev?.frente ?? '');
-    const esVesPrev =
-      metaPrev?.moneda === 'VES' ||
-      (c.items || []).some((l) => l.currency === 'VES' || (Number(l.price_bs) || 0) > 0 || (Number(l.total_bs) || 0) > 0);
+    const reqOrigEdit = buscarReqOrigenDe(c);
+    const itemsEdit = enriquecerRenglonesContadoConReqOrigen(c.items, reqOrigEdit, c.supplier_id);
+    const esVesPrev = esCompraContadoEnVes(metaPrev, itemsEdit);
     setCdMoneda(esVesPrev ? 'VES' : 'USD');
-    const tasaPrev = metaPrev?.tasaBcv || (c.items || []).find((l) => (Number(l.exchange_rate) || 0) > 0)?.exchange_rate || tasaBcv || 0;
-    setCdTasaTexto(tasaPrev > 0 ? String(tasaPrev) : '');
+    const abonosPrev = abonosDeCuentaDirecta(ctaPrev?.id);
+    const estLiqEdit = resolverEstadoLiquidacionContado(c, ctaPrev, abonosPrev);
+    const esHistoricaEdit = estLiqEdit.situacion === 'pagada' || estLiqEdit.situacion === 'anulada';
+    setCdEditandoHistorica(esHistoricaEdit);
+    setCdTasaManualTouched(false);
+    const tasaResEdit = resolverTasaCompraContado({
+      situacion: estLiqEdit.situacion,
+      moneda: esVesPrev ? 'VES' : 'USD',
+      totalUsd: estLiqEdit.totalUsd,
+      meta: metaPrev,
+      items: itemsEdit,
+      tasaBcvHoy: tasaBcv,
+      fechaTasaHoy: tasaBcvFecha,
+      fechaCompra: c.created_at,
+    });
+    const tasaInicialEdit = tasaResEdit.tasaEfectiva;
+    setCdTasaTexto(tasaInicialEdit > 0 ? String(tasaInicialEdit) : '');
     setCdSalidaInmediata(Boolean(metaPrev?.salidaInmediata));
     setCdCotizaciones(extraerCotizacionesContado(c.note));
     setCdSalidaTouched(true);
@@ -2162,9 +2239,14 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         : null,
     );
     setCdRefPago(reciboPrev?.referencia ?? '');
-    const reqOrigEdit = buscarReqOrigenDe(c);
-    const itemsEdit = enriquecerRenglonesContadoConReqOrigen(c.items, reqOrigEdit, c.supplier_id);
-    setItems(itemsEdit.length ? itemsEdit.map((l) => ({ ...l })) : [{ description: '', qty: 1, unit: '', price: 0 }]);
+    const itemsPreparados = itemsEdit.length
+      ? itemsEdit.map((l) =>
+          !esHistoricaEdit && tasaInicialEdit > 0
+            ? normalizarRenglonCompraContado({ ...l }, esVesPrev ? 'VES' : 'USD', tasaInicialEdit)
+            : { ...l },
+        )
+      : [{ description: '', qty: 1, unit: '', price: 0 }];
+    setItems(itemsPreparados);
     // Compra vieja sin IVA: alícuota 0, para que editarla no le invente IVA.
     setAlicuota(String(c.alicuota_iva ?? 0));
     const islrCd = leerIslrDeNota(c.note);
@@ -2797,13 +2879,32 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
       const p2 = (n: number) => String(n).padStart(2, '0');
       const fechaDmy = Number.isNaN(d.getTime()) ? '' : `${p2(d.getDate())}/${p2(d.getMonth() + 1)}/${d.getFullYear()}`;
       const reqOrigPdf = buscarReqOrigenDe(c);
+      const esHistPdf = estPdf.situacion === 'pagada' || estPdf.situacion === 'anulada';
+      const esVesPdf = esCompraContadoEnVes(metaPdf, c.items);
+      const tasaResPdf = resolverTasaCompraContado({
+        situacion: estPdf.situacion,
+        moneda: esVesPdf ? 'VES' : 'USD',
+        totalUsd: estPdf.totalUsd,
+        meta: metaPdf,
+        items: c.items,
+        tasaBcvHoy: tasaBcv,
+        fechaTasaHoy: tasaBcvFecha,
+        fechaCompra: c.created_at,
+      });
+      const obsConTasa = [
+        obsExtra,
+        tasaResPdf.tasaEfectiva > 0
+          ? `${tasaResPdf.etiquetaOrigen}${tasaResPdf.fechaTasa ? ` (${fechaBcvLegible(tasaResPdf.fechaTasa)})` : ''}: Bs ${tasaResPdf.tasaEfectiva.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}/$`
+          : '',
+      ].filter(Boolean).join(' · ');
       const desgPdf = desgloseProveedoresDeCompraContado({
         compra: c,
         reqOrigen: reqOrigPdf,
         cuentaEspejo: ctaVinc,
         suppliers,
         tasaBcvHoy: tasaBcv,
-        usarTasaDiaCompra: Boolean(metaPdf?.moneda === 'VES'),
+        usarTasaDiaCompra: !tasaResPdf.usaTasaHoy,
+        esHistorica: esHistPdf,
       });
       const renglonesPdf = desgPdf.itemsEnriquecidos.length > 0
         ? desgPdf.itemsEnriquecidos
@@ -2813,7 +2914,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         fecha: fechaDmy,
         title: `Compra de Contado / Urgente · ${catInfo(c.category).label}`,
         note: limpiarNotaFotoProducto(c.note) || null,
-        observaciones: obsExtra || null,
+        observaciones: obsConTasa || null,
         company: companyName(c.company_id),
         proveedor:
           desgPdf.grupos.length > 1
@@ -2825,7 +2926,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         destino: destinoTxt,
         area: metaPdf?.frente ?? null,
         statusLabel: statusPdf,
-        rate: metaPdf?.tasaBcv ?? tasaBcv ?? null,
+        rate: tasaResPdf.tasaEfectiva > 0 ? tasaResPdf.tasaEfectiva : null,
         ivaAlicuota: Number(c.alicuota_iva) || 0,
         approved: estaAprobada,
         firmaOverride: firmanteCxp,
@@ -3436,12 +3537,14 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           const esAnulada = estLiq.situacion === 'anulada';
           const infoAnulCard = extraerAnulacionContado(c.note) || (ctaEspejo ? extraerAnulacionContado(ctaEspejo.nota) : null);
           const reqOrigenCard = buscarReqOrigenDe(c);
+          const esHistoricaCard = estLiq.situacion === 'pagada' || esAnulada;
           const desgCard = desgloseProveedoresDeCompraContado({
             compra: c,
             reqOrigen: reqOrigenCard,
             cuentaEspejo: ctaEspejo,
             suppliers,
             tasaBcvHoy: tasaBcv,
+            esHistorica: esHistoricaCard,
           });
           const renglonesCard =
             desgCard.itemsEnriquecidos.length > 0
@@ -3461,12 +3564,18 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
           const revEspejo = ctaEspejo ? extraerRevisionContadoCxp(ctaEspejo.nota) : null;
           const revisadaChely = apEspejo?.estado === 'aprobado' || revEspejo?.estado === 'revisado';
           const montoMostrar = esAnulada && infoAnulCard?.montoOriginalUsd ? infoAnulCard.montoOriginalUsd : estLiq.totalUsd;
-          const bsMostrar =
-            metaCard?.moneda === 'VES' && (Number(metaCard.totalBs) || 0) > 0
-              ? Number(metaCard.totalBs) || 0
-              : tasaBcv
-                ? bsFromUsd(Number(montoMostrar) || 0, tasaBcv)
-                : 0;
+          const esVesCard = esCompraContadoEnVes(metaCard, renglonesCard);
+          const tasaCardRes = resolverTasaCompraContado({
+            situacion: estLiq.situacion,
+            moneda: esVesCard ? 'VES' : 'USD',
+            totalUsd: montoMostrar,
+            meta: metaCard,
+            items: renglonesCard,
+            tasaBcvHoy: tasaBcv,
+            fechaTasaHoy: tasaBcvFecha,
+            fechaCompra: c.created_at,
+          });
+          const bsMostrar = tasaCardRes.totalBs;
           return (
             <ExpandableCard
               key={c.id}
@@ -3519,8 +3628,13 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                       <View style={{ alignItems: 'flex-end' }}>
                         <Text style={{ color: esAnulada ? colors.muted : colors.brandText, fontSize: 14, fontWeight: '800', textDecorationLine: esAnulada ? 'line-through' : 'none', fontVariant: ['tabular-nums'] as any }}>{usd(montoMostrar)}</Text>
                         {bsMostrar > 0 ? (
-                          <Text style={{ color: metaCard?.moneda === 'VES' ? colors.text : colors.muted, fontSize: 11, fontWeight: '800', fontVariant: ['tabular-nums'] as any }}>
-                            {metaCard?.moneda === 'VES' ? '' : '≈ '}{fmtBs(bsMostrar)}
+                          <Text style={{ color: esVesCard ? colors.text : colors.muted, fontSize: 11, fontWeight: '800', fontVariant: ['tabular-nums'] as any }}>
+                            {esVesCard ? '' : '≈ '}{fmtBs(bsMostrar)}
+                          </Text>
+                        ) : null}
+                        {tasaCardRes.tasaEfectiva > 0 ? (
+                          <Text style={{ color: colors.muted, fontSize: 9.5, fontWeight: '600' }}>
+                            {tasaCardRes.usaTasaHoy ? 'BCV hoy' : 'Tasa orig.'}{tasaCardRes.fechaTasa ? ` ${fechaBcvLegible(tasaCardRes.fechaTasa)}` : ''}: {tasaCardRes.tasaEfectiva.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </Text>
                         ) : null}
                       </View>
@@ -3827,6 +3941,8 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                       puedeAprobarPagos={Boolean(puedeAprobarPagos)}
                       aprobadoresLabel={aprobadoresLabel}
                       tasaBcv={tasaBcv}
+                      tasaBcvFecha={tasaBcvFecha}
+                      tasaBcvError={tasaBcvError}
                       companies={companies}
                       suppliers={suppliers}
                       catalog={catalog}
@@ -3908,12 +4024,26 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                 ? 'revisada'
                 : 'por_revision';
           const reqOrigV = buscarReqOrigenDe(c);
+          const esHistV = estV.situacion === 'pagada' || esAnulV;
           const desgV = desgloseProveedoresDeCompraContado({
             compra: c,
             reqOrigen: reqOrigV,
             cuentaEspejo: ctaV,
             suppliers,
             tasaBcvHoy: tasaBcv,
+            esHistorica: esHistV,
+          });
+          const montoUsdV = esAnulV && infoAnulV?.montoOriginalUsd ? infoAnulV.montoOriginalUsd : estV.totalUsd;
+          const esVesV = esCompraContadoEnVes(metaV, renglonesV);
+          const tasaResV = resolverTasaCompraContado({
+            situacion: estV.situacion,
+            moneda: esVesV ? 'VES' : 'USD',
+            totalUsd: montoUsdV,
+            meta: metaV,
+            items: renglonesV,
+            tasaBcvHoy: tasaBcv,
+            fechaTasaHoy: tasaBcvFecha,
+            fechaCompra: c.created_at,
           });
           const provLabelV =
             desgV.grupos.length > 1
@@ -3933,10 +4063,10 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
             estadoLabel,
             estadoTono,
             columnaId,
-            montoUsd: esAnulV && infoAnulV?.montoOriginalUsd ? infoAnulV.montoOriginalUsd : estV.totalUsd,
+            montoUsd: montoUsdV,
             saldoUsd: estV.saldoUsd,
             monedaBadge: c.factura_url ? '📎 Factura' : null,
-            montoBsTexto: metaV?.moneda === 'VES' && metaV?.totalBs ? fmtBs(metaV.totalBs) : null,
+            montoBsTexto: tasaResV.totalBs > 0 ? fmtBs(tasaResV.totalBs) : null,
             prioridad: null,
             esUrgente: !esAnulV,
             motivoUrgencia: metaV?.autorizadoPor ? `Autorizó: ${metaV.autorizadoPor}` : null,
@@ -4261,35 +4391,54 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                   })}
                 </View>
               </View>
-              {cdMoneda === 'VES' ? (
-                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: spacing.xs, padding: 8, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}>
-                  <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>💱 Tasa (Bs / $):</Text>
+              {/* 💱 Banner visible de Tasa del día + fecha (tanto en USD como en VES) */}
+              <View style={{ marginBottom: spacing.xs, padding: 8, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: tasaBcvError && !(tasaEfectivaCd > 0) ? colors.danger : colors.border, gap: 6 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                  <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>
+                    💱 Tasa (Bs / $):
+                  </Text>
                   <TextInput
                     value={cdTasaTexto}
-                    onChangeText={actualizarTasaCd}
+                    onChangeText={(txt) => actualizarTasaCd(txt, true)}
                     keyboardType="decimal-pad"
                     inputMode="decimal"
-                    placeholder={tasaBcv ? String(tasaBcv) : 'Ej. 50,00'}
+                    placeholder={tasaBcv ? String(tasaBcv) : 'Ej. 947,40'}
                     placeholderTextColor={colors.muted}
                     style={{ width: 100, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand, borderRadius: radius.sm, paddingHorizontal: spacing.sm, paddingVertical: 5, color: colors.text, fontSize: 13, fontWeight: '800', textAlign: 'right' }}
                   />
                   {tasaBcv && Math.abs(tasaEfectivaCd - tasaBcv) > 0.001 ? (
                     <TouchableOpacity
-                      onPress={() => actualizarTasaCd(String(tasaBcv))}
+                      onPress={() => actualizarTasaCd(String(tasaBcv), false)}
                       style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: radius.pill, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.brand }}
                     >
-                      <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '800' }}>↺ Usar BCV ({tasaBcv.toLocaleString('es-VE')})</Text>
+                      <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '800' }}>
+                        ↺ Usar BCV hoy ({tasaBcv.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+                      </Text>
                     </TouchableOpacity>
                   ) : null}
-                  <Text style={{ color: colors.muted, fontSize: 11, flex: 1, minWidth: 160 }}>
-                    Puedes escribir el precio unitario en Bs o directamente el total del renglón en Bs (ej. 16000).
-                  </Text>
+                  <TouchableOpacity
+                    onPress={() => void refrescarTasaEnFormularioCd()}
+                    disabled={cdRefrescandoTasa || tasaBcvLoading}
+                    style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: radius.pill, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, opacity: cdRefrescandoTasa || tasaBcvLoading ? 0.6 : 1 }}
+                  >
+                    <Text style={{ color: colors.text, fontSize: 11, fontWeight: '700' }}>
+                      {cdRefrescandoTasa || tasaBcvLoading ? '⏳ Cargando tasa…' : '🔄 Actualizar tasa del día'}
+                    </Text>
+                  </TouchableOpacity>
                 </View>
-              ) : (
-                <Text style={{ color: colors.muted, fontSize: 11, marginBottom: spacing.xs }}>
-                  Cada renglón entra al inventario con su precio. Si pagaste en Bolívares (ej. 16.000 Bs), toca arriba «🇻🇪 Bolívares (Bs)».
+                <Text style={{ color: colors.muted, fontSize: 11 }}>
+                  {cdEditandoHistorica
+                    ? `🔒 Compra histórica pagada/cerrada: conserva su tasa original (Bs ${tasaEfectivaCd.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}/$). Toca «↺ Usar BCV hoy» solo si deseas recalcularla.`
+                    : tasaBcv
+                      ? `✅ Tasa BCV vigente: Bs ${tasaBcv.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}/$ · Fecha: ${fechaBcvLegible(tasaBcvFecha) || 'hoy'}${tasaBcvFuente ? ` (${tasaBcvFuente})` : ''}.${cdMoneda === 'VES' ? ' Puedes escribir el precio unitario o el total del renglón en Bs.' : ' Los montos en Bs se recalculan automáticamente al día.'}`
+                      : '⏳ Sin tasa BCV disponible todavía. Toca «🔄 Actualizar tasa del día» o escríbela manualmente.'}
                 </Text>
-              )}
+                {tasaBcvError ? (
+                  <Text style={{ color: colors.danger, fontSize: 11, fontWeight: '700' }}>
+                    ⚠️ Aviso al consultar tasa del día: {tasaBcvError}
+                  </Text>
+                ) : null}
+              </View>
               <LineEditor
                 key={formKey}
                 items={items}
