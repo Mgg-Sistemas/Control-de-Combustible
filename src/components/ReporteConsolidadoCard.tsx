@@ -1062,16 +1062,35 @@ export function ReporteConsolidadoCard() {
   ): Promise<ResumenToneladasSinCamiones> => {
     const { desdeISO } = jornadaWindowISO(d1);
     const { hastaExclusivoISO } = jornadaWindowISO(d2);
+    const filtroRango = (q: any) => q.gte('registered_at', desdeISO).lt('registered_at', hastaExclusivoISO);
+    // ⚠️ `camion_viajes` NO tiene columnas `formato_id` ni `formato_nombre` en Postgres:
+    //    el formato de ticket se resuelve en memoria con `resolverFormatoDeViaje` + `leerConfigTique()`.
+    const leerViajesResumen = async (): Promise<any[]> => {
+      const escalones = [
+        'id, machinery_id, peso_neto_kg, material_nombre, tipo_viaje_nombre, proyecto_operacion, sentido, frente_nombre, registered_at, placa_snap, empresa_snap, folio, listero_id, responsable_nombre',
+        'id, machinery_id, peso_neto_kg, material_nombre, tipo_viaje_nombre, proyecto_operacion, sentido, frente_nombre, registered_at, placa_snap, empresa_snap, folio, listero_id',
+        'id, machinery_id, peso_neto_kg, tipo_viaje_nombre, frente_nombre, registered_at, placa_snap, empresa_snap, folio, listero_id',
+      ];
+      let ultimoErr: any = null;
+      for (const cols of escalones) {
+        try {
+          return await selectAllRows('camion_viajes', cols, filtroRango);
+        } catch (err: any) {
+          ultimoErr = err;
+          const esFaltaCol = err?.code === '42703' || /column .* does not exist/i.test(String(err?.message ?? err));
+          if (!esFaltaCol) throw err;
+        }
+      }
+      throw ultimoErr;
+    };
     let viajesData: any[] = [];
     let maqData: any[] = [];
+    let tiqueCfg: any = { formatos: [], asignaciones: {}, foliosFormatos: {} };
     try {
-      [viajesData, maqData] = await Promise.all([
-        selectAllRows(
-          'camion_viajes',
-          'id, machinery_id, peso_neto_kg, material_nombre, tipo_viaje_nombre, proyecto_operacion, formato_id, formato_nombre, sentido, frente_nombre, registered_at, placa_snap, empresa_snap',
-          (q: any) => q.gte('registered_at', desdeISO).lt('registered_at', hastaExclusivoISO),
-        ),
+      [viajesData, maqData, tiqueCfg] = await Promise.all([
+        leerViajesResumen(),
         selectAllRows('machinery', 'id, plate, companies(name)'),
+        leerConfigTique().catch(() => ({ formatos: [], asignaciones: {}, foliosFormatos: {}, sinTabla: false, config: null as any })),
       ]);
     } catch (viajesErr: any) {
       return {
@@ -1083,6 +1102,24 @@ export function ReporteConsolidadoCard() {
         error: String(viajesErr?.message ?? viajesErr),
       };
     }
+    const viajesEnriquecidos = viajesData.map((r) => {
+      const fmt = resolverFormatoDeViaje(
+        {
+          folio: r.folio != null ? String(r.folio) : null,
+          listeroId: r.listero_id ?? null,
+          proyectoOperacion: r.proyecto_operacion ?? r.proyectoOperacion ?? null,
+          responsableNombre: r.responsable_nombre ?? r.responsableNombre ?? null,
+        },
+        tiqueCfg?.formatos ?? [],
+        tiqueCfg?.asignaciones ?? {},
+        tiqueCfg?.foliosFormatos ?? {},
+      );
+      return {
+        ...r,
+        formato_id: fmt.id,
+        formato_nombre: fmt.nombre,
+      };
+    });
     const maqMap = new Map<string, { empresa?: string | null; placa?: string | null }>();
     for (const m of maqData) {
       const compName = Array.isArray(m.companies) ? m.companies[0]?.name : m.companies?.name;
@@ -1093,7 +1130,7 @@ export function ReporteConsolidadoCard() {
     }
     const idxF = indiceFrentesConsolidado(filas ?? [], viajesTon, opFull);
     return resumenToneladasSinCamionesConsolidado(
-      viajesData as ViajeResumenTonSinCamiones[],
+      viajesEnriquecidos as ViajeResumenTonSinCamiones[],
       maqMap,
       {
         desde: d1,

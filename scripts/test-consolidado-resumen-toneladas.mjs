@@ -154,5 +154,19 @@ assert(!htmlFrente.includes('CAMION VOLTEO TORONTO') && !htmlFrente.includes('98
 assert(htmlFrente.includes('SUBTOTAL LOS PICAPIEDRA') || htmlFrente.includes('Subtotal LOS PICAPIEDRA'), 'Debe renderizar Subtotal LOS PICAPIEDRA');
 assert(htmlFrente.includes('71,64') && htmlFrente.includes('35,82'), 'Subtotal del frente debe incluir el total acarreado ($71,64 y 35,82 t) aunque no salgan los camiones');
 
+// (f) Candado SQL: ReporteConsolidadoCard NO puede pedir columnas inexistentes (formato_id/formato_nombre) a camion_viajes
+const cardSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/ReporteConsolidadoCard.tsx'), 'utf8');
+const idxResumenFn = cardSrc.indexOf('const cargarResumenTonSinCamiones');
+const bloqueResumenFn = cardSrc.slice(idxResumenFn, idxResumenFn + 3500);
+assert(
+  !/'[^'\n]*formato_id[^'\n]*'|"[^"\n]*formato_id[^"\n]*"/.test(bloqueResumenFn) &&
+    !/'[^'\n]*formato_nombre[^'\n]*'|"[^"\n]*formato_nombre[^"\n]*"/.test(bloqueResumenFn),
+  'cargarResumenTonSinCamiones NO debe pedir formato_id ni formato_nombre en el SELECT de camion_viajes',
+);
+assert(
+  bloqueResumenFn.includes('resolverFormatoDeViaje') && bloqueResumenFn.includes('leerConfigTique'),
+  'cargarResumenTonSinCamiones debe resolver formato_id/formato_nombre en memoria con resolverFormatoDeViaje + leerConfigTique',
+);
+
 console.log(`test-consolidado-resumen-toneladas: ${ok} ok · ${fail} fallos`);
 if (fail > 0) process.exit(1);
