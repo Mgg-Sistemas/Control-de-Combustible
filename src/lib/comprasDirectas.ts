@@ -1687,9 +1687,42 @@ function fmtMontoEsContado(n: number): string {
   });
 }
 
-function lineasBancoCopiablesContado(d: DatosProveedorPagoContado): string[] {
+function detectarModalidadPagoContado(condicionesPago?: string | null) {
+  const c = String(condicionesPago ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  if (!c) {
+    return { explicito: false, transferencia: true, pagoMovil: true, binance: true, soloDivisas: false };
+  }
+  const binance = /\b(BINANCE|USDT|TRX|TRC-?20|TRON)\b/.test(c);
+  const pagoMovil = /\bPAGO\s*MOVIL\b/.test(c);
+  const transferencia = /\bTRANSFERENCIA\b/.test(c);
+  const zelle = /\bZELLE\b/.test(c);
+  const efectivo = /\b(EFECTIVO|DIVISA|DIVISAS|CASH)\b/.test(c);
+  const punto = /\b(PUNTO|DEBITO|BIOPAGO)\b/.test(c);
+  const explicito = binance || pagoMovil || transferencia || zelle || efectivo || punto;
+  if (!explicito) {
+    return { explicito: false, transferencia: true, pagoMovil: true, binance: true, soloDivisas: false };
+  }
+  const mencionaBs = pagoMovil || transferencia || punto || /\b(TASA\s*BCV|TASA\s*EURO|BOLIVAR|BOLIVARES|BS)\b/.test(c);
+  const soloDivisas = (binance || zelle || efectivo) && !mencionaBs;
+  return { explicito, transferencia, pagoMovil, binance, soloDivisas };
+}
+
+function instrContadoEsSoloBancoBs(instr: string): boolean {
+  const normI = instr
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  if (/\b(BINANCE|USDT|TRX|TRC-?20|TRON|WALLET|ZELLE|EFECTIVO|DIVISA|CASH)\b/.test(normI)) return false;
+  return /\b(BANESCO|MERCANTIL|PROVINCIAL|BDV|BNC|BANCAMIGA|TESORO|VENEZUELA|EXTERIOR|BANCARIBE|CARONI|PAGO\s*MOVIL|CUENTA\s*(CORRIENTE|AHORRO)|01\d{2})\b/.test(normI);
+}
+
+function lineasBancoCopiablesContado(d: DatosProveedorPagoContado, condicionesPago?: string | null): string[] {
+  const mod = detectarModalidadPagoContado(condicionesPago);
   const out: string[] = [];
-  if (d.banco || d.numeroCuenta) {
+  if (mod.transferencia && (d.banco || d.numeroCuenta)) {
     const partes = [
       d.titular || d.proveedorNombre ? `Titular: ${d.titular || d.proveedorNombre}` : '',
       d.rifTitular || d.proveedorRif ? `CI/RIF: ${d.rifTitular || d.proveedorRif}` : '',
@@ -1698,18 +1731,22 @@ function lineasBancoCopiablesContado(d: DatosProveedorPagoContado): string[] {
     ].filter(Boolean);
     out.push(`💳 Transferencia: ${partes.join(' · ')}`);
   }
-  if (d.pagoMovilTelefono || d.pagoMovilBanco) {
+  if (mod.pagoMovil && (d.pagoMovilTelefono || d.pagoMovilBanco)) {
     const partes = [
       d.pagoMovilBanco ? `Banco: ${d.pagoMovilBanco}` : '',
       d.pagoMovilTelefono ? `Teléfono: ${d.pagoMovilTelefono}` : '',
       d.pagoMovilCedulaRif || d.proveedorRif ? `CI/RIF: ${d.pagoMovilCedulaRif || d.proveedorRif}` : '',
     ].filter(Boolean);
     out.push(`📲 Pago móvil: ${partes.join(' · ')}`);
+  } else if (mod.explicito && mod.pagoMovil && !mod.transferencia && !mod.binance) {
+    out.push('📲 Pago móvil: Sin Pago móvil registrado en la ficha del proveedor');
   }
-  if (d.binanceId) {
+  if (mod.binance && d.binanceId) {
     out.push(`🪙 Binance / USDT: ${d.binanceId}`);
+  } else if (mod.explicito && mod.binance && !mod.transferencia && !mod.pagoMovil) {
+    out.push('🪙 Binance / USDT: Sin ID / wallet registrado en la ficha del proveedor');
   }
-  if (d.instruccionesPago) {
+  if (d.instruccionesPago && (!mod.soloDivisas || !instrContadoEsSoloBancoBs(d.instruccionesPago))) {
     out.push(`📝 Datos de pago: ${d.instruccionesPago}`);
   }
   return out;
@@ -1765,8 +1802,9 @@ export function construirTextoCopiablePagoContado(params: {
   } else {
     L.push(`💵 *TOTAL A PAGAR:* $${fmtMontoEsContado(saldo)}`);
   }
+  const modContado = detectarModalidadPagoContado(condicionesPago);
   const bsTotal = Math.round(desglose.totalAPagarBs * factor * 100) / 100;
-  if (bsTotal > 0) {
+  if (bsTotal > 0 && !modContado.soloDivisas) {
     const tasaTxt =
       desglose.tasaEfectiva && desglose.tasaEfectiva > 0
         ? ` (TASA ${fmtMontoEsContado(desglose.tasaEfectiva)})`
@@ -1781,14 +1819,16 @@ export function construirTextoCopiablePagoContado(params: {
       L.push('');
       const gUsd = Math.round(g.totalUsd * factor * 100) / 100;
       const gBs = Math.round(g.totalBs * factor * 100) / 100;
-      const bsSub = gBs > 0 ? ` · Bs ${fmtMontoEsContado(gBs)}` : '';
+      const condProv = g.metodoPago || condicionesPago;
+      const modProv = detectarModalidadPagoContado(condProv);
+      const bsSub = gBs > 0 && !modContado.soloDivisas && !modProv.soloDivisas ? ` · Bs ${fmtMontoEsContado(gBs)}` : '';
       L.push(`${idx + 1}) 🏭 *${g.proveedor}* — *A pagar: $${fmtMontoEsContado(gUsd)}*${bsSub}`);
       for (const it of g.items) {
         L.push(
           `   📦 ${it.name} (${fmtMontoEsContado(it.qty)} ${it.unit || 'UND'} × $${fmtMontoEsContado(it.uUsd)} = $${fmtMontoEsContado(it.lineUsd)})`,
         );
       }
-      const lineasB = lineasBancoCopiablesContado(g.datosResumen);
+      const lineasB = lineasBancoCopiablesContado(g.datosResumen, condProv);
       if (lineasB.length > 0) {
         for (const lb of lineasB) L.push(`   ${lb}`);
       } else if (g.metodoPago) {
@@ -1808,11 +1848,11 @@ export function construirTextoCopiablePagoContado(params: {
         );
       }
     }
-    const lineasB = lineasBancoCopiablesContado(unico.datosResumen);
+    const lineasB = lineasBancoCopiablesContado(unico.datosResumen, condicionesPago);
     if (lineasB.length > 0) {
       L.push('');
       for (const lb of lineasB) L.push(lb);
-    } else if (unico.metodoPago) {
+    } else if (unico.metodoPago && (!modContado.soloDivisas || !instrContadoEsSoloBancoBs(unico.metodoPago))) {
       L.push(`💳 *Método de pago:* ${unico.metodoPago}`);
     }
   }

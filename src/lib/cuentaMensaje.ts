@@ -216,10 +216,78 @@ export function prioridadTexto(p: PrioridadCuenta): { icono: string; texto: stri
   return { icono: '🟢', texto: 'Normal' };
 }
 
-/** Líneas de datos bancarios (solo las que existen; con plan, solo las de sus métodos). */
-export function lineasBanco(b: DatosBancariosMensaje | null | undefined, plan?: { partes: PartePlan[] } | null): { titulo: string; lineas: string[] }[] {
-  if (!b) return [];
-  const usa = plan && plan.partes.length > 0 ? bloquesBancoDelPlan(plan.partes) : { transferencia: true, pagoMovil: true, binance: true };
+export type ModalidadCondicionPago = {
+  /** true cuando las condiciones nombran al menos un método de pago concreto. */
+  explicito: boolean;
+  transferencia: boolean;
+  pagoMovil: boolean;
+  binance: boolean;
+  zelle: boolean;
+  efectivo: boolean;
+  /** true cuando el método elegido es únicamente en divisas/cripto (sin método ni tasa en Bs). */
+  soloDivisas: boolean;
+};
+
+/**
+ * Detecta la(s) modalidad(es) de pago explícitas en el texto de condiciones
+ * (ej. «CONTADO · 🪙 BINANCE / USDT», «📲 PAGO MÓVIL», «🏦 TRANSFERENCIA»).
+ * Si las condiciones no nombran ningún método (ej. solo «CONTADO / URGENTE» o
+ * «CRÉDITO 15 DÍAS»), `explicito` es `false` y se conservan todos los canales.
+ */
+export function detectarModalidadCondiciones(condiciones?: string | null): ModalidadCondicionPago {
+  const c = txt(condiciones)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  if (!c) {
+    return { explicito: false, transferencia: true, pagoMovil: true, binance: true, zelle: false, efectivo: false, soloDivisas: false };
+  }
+  const binance = /\b(BINANCE|USDT|TRX|TRC-?20|TRON)\b/.test(c);
+  const pagoMovil = /\bPAGO\s*MOVIL\b/.test(c);
+  const transferencia = /\bTRANSFERENCIA\b/.test(c);
+  const zelle = /\bZELLE\b/.test(c);
+  const efectivo = /\b(EFECTIVO|DIVISA|DIVISAS|CASH)\b/.test(c);
+  const punto = /\b(PUNTO|DEBITO|BIOPAGO)\b/.test(c);
+  const explicito = binance || pagoMovil || transferencia || zelle || efectivo || punto;
+  if (!explicito) {
+    return { explicito: false, transferencia: true, pagoMovil: true, binance: true, zelle: false, efectivo: false, soloDivisas: false };
+  }
+  const mencionaBs = pagoMovil || transferencia || punto || /\b(TASA\s*BCV|TASA\s*EURO|BOLIVAR|BOLIVARES|BS)\b/.test(c);
+  const soloDivisas = (binance || zelle || efectivo) && !mencionaBs;
+  return { explicito, transferencia, pagoMovil, binance, zelle, efectivo, soloDivisas };
+}
+
+function instruccionEsSoloBancoBs(instr: string): boolean {
+  const normI = instr
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  const tieneDivisa = /\b(BINANCE|USDT|TRX|TRC-?20|TRON|WALLET|ZELLE|EFECTIVO|DIVISA|CASH)\b/.test(normI);
+  if (tieneDivisa) return false;
+  return /\b(BANESCO|MERCANTIL|PROVINCIAL|BDV|BNC|BANCAMIGA|TESORO|VENEZUELA|EXTERIOR|BANCARIBE|CARONI|PAGO\s*MOVIL|CUENTA\s*(CORRIENTE|AHORRO)|01\d{2})\b/.test(normI);
+}
+
+/** Líneas de datos bancarios (solo las que existen; filtradas por plan o modalidad de condiciones). */
+export function lineasBanco(
+  b: DatosBancariosMensaje | null | undefined,
+  plan?: { partes: PartePlan[] } | null,
+  condiciones?: string | null,
+): { titulo: string; lineas: string[] }[] {
+  const tienePlan = !!(plan && plan.partes.length > 0);
+  const mod = detectarModalidadCondiciones(condiciones);
+  const usa = tienePlan
+    ? bloquesBancoDelPlan(plan!.partes)
+    : mod.explicito
+      ? { transferencia: mod.transferencia, pagoMovil: mod.pagoMovil, binance: mod.binance }
+      : { transferencia: true, pagoMovil: true, binance: true };
+
+  if (!b) {
+    if (!tienePlan && mod.explicito && mod.binance && !mod.transferencia && !mod.pagoMovil) {
+      return [{ titulo: '🪙 Binance / USDT', lineas: ['Sin ID / wallet registrado en la ficha del proveedor'] }];
+    }
+    return [];
+  }
+
   const bloques: { titulo: string; lineas: string[] }[] = [];
   const transf = [
     txt(b.titular) && `Titular: ${txt(b.titular)}`,
@@ -234,8 +302,17 @@ export function lineasBanco(b: DatosBancariosMensaje | null | undefined, plan?: 
     txt(b.pagoMovilCedulaRif) && `CI/RIF: ${txt(b.pagoMovilCedulaRif)}`,
   ].filter(Boolean) as string[];
   if (usa.pagoMovil && txt(b.pagoMovilTelefono)) bloques.push({ titulo: '📲 Pago móvil', lineas: pm });
-  if (usa.binance && txt(b.binanceId)) bloques.push({ titulo: '🪙 Binance / USDT', lineas: [`ID: ${txt(b.binanceId)}`] });
-  if (txt(b.instruccionesPago)) bloques.push({ titulo: '📝 Instrucciones de pago', lineas: [txt(b.instruccionesPago)] });
+  if (usa.binance && txt(b.binanceId)) {
+    bloques.push({ titulo: '🪙 Binance / USDT', lineas: [`ID: ${txt(b.binanceId)}`] });
+  } else if (usa.binance && !usa.transferencia && !usa.pagoMovil && !txt(b.binanceId)) {
+    bloques.push({ titulo: '🪙 Binance / USDT', lineas: ['Sin ID / wallet registrado en la ficha del proveedor'] });
+  }
+  if (usa.pagoMovil && !usa.transferencia && !usa.binance && !txt(b.pagoMovilTelefono)) {
+    bloques.push({ titulo: '📲 Pago móvil', lineas: ['Sin Pago móvil registrado en la ficha del proveedor'] });
+  }
+  if (txt(b.instruccionesPago) && (!mod.soloDivisas || !instruccionEsSoloBancoBs(txt(b.instruccionesPago)))) {
+    bloques.push({ titulo: '📝 Instrucciones de pago', lineas: [txt(b.instruccionesPago)] });
+  }
   return bloques;
 }
 
@@ -250,9 +327,15 @@ export function resumenBancoEnLinea(
 ): string {
   const partes: string[] = [];
   const p = txt(pagoTexto);
+  const mod = detectarModalidadCondiciones(condiciones);
+  const usaTransf = !mod.explicito || mod.transferencia;
+  const usaPm = !mod.explicito || mod.pagoMovil;
+  const usaBin = !mod.explicito || mod.binance;
   const tieneCoordsEnB = !!(
     b &&
-    (txt(b.banco) || txt(b.numeroCuenta) || txt(b.pagoMovilTelefono) || txt(b.binanceId))
+    ((usaTransf && (txt(b.banco) || txt(b.numeroCuenta))) ||
+      (usaPm && txt(b.pagoMovilTelefono)) ||
+      (usaBin && txt(b.binanceId)))
   );
 
   if (p) {
@@ -263,13 +346,14 @@ export function resumenBancoEnLinea(
     const esMetodoSolo = /^(transferencia|pago\s*m[oó]vil|binance|usdt|cta|pm)$/i.test(
       p.replace(/[^\w\sáéíóúñ]/gi, '').trim(),
     );
-    if (!tieneCoordsEnB || (!ctaYa && !pmYa && !binYa && !esMetodoSolo)) {
+    const bloquearPorModalidad = mod.soloDivisas && instruccionEsSoloBancoBs(p);
+    if (!bloquearPorModalidad && (!tieneCoordsEnB || (!ctaYa && !pmYa && !binYa && !esMetodoSolo))) {
       partes.push(p);
     }
   }
 
   if (b) {
-    if (txt(b.banco) || txt(b.numeroCuenta)) {
+    if (usaTransf && (txt(b.banco) || txt(b.numeroCuenta))) {
       const tit = [txt(b.titular), txt(b.rifTitular)].filter(Boolean).join(' ');
       const ctaStr = txt(b.numeroCuenta);
       const lineaCta = `🏦 ${[txt(b.banco), ctaStr ? `Cta: ${ctaStr}` : '', tit ? `(${tit})` : ''].filter(Boolean).join(' ')}`;
@@ -278,25 +362,29 @@ export function resumenBancoEnLinea(
         : partes.some((x) => x.toLowerCase().includes(lineaCta.toLowerCase()));
       if (!yaEsta) partes.push(lineaCta);
     }
-    if (txt(b.pagoMovilTelefono)) {
+    if (usaPm && txt(b.pagoMovilTelefono)) {
       const pmTel = txt(b.pagoMovilTelefono);
       const lineaPm = `📱 PM: ${[txt(b.pagoMovilBanco), pmTel, txt(b.pagoMovilCedulaRif) ? `(${txt(b.pagoMovilCedulaRif)})` : ''].filter(Boolean).join(' ')}`;
       if (!partes.some((x) => x.toLowerCase().includes(pmTel.toLowerCase()))) {
         partes.push(lineaPm);
       }
     }
-    if (txt(b.binanceId)) {
+    if (usaBin && txt(b.binanceId)) {
       const bin = txt(b.binanceId);
       if (!partes.some((x) => x.toLowerCase().includes(bin.toLowerCase()))) {
         partes.push(`🟡 Binance: ${bin}`);
       }
+    } else if (mod.explicito && mod.binance && !mod.transferencia && !mod.pagoMovil && !txt(b.binanceId)) {
+      partes.push('🪙 Binance / USDT (sin ID / wallet registrado en ficha)');
     }
-    if (txt(b.instruccionesPago)) {
+    if (txt(b.instruccionesPago) && (!mod.soloDivisas || !instruccionEsSoloBancoBs(txt(b.instruccionesPago)))) {
       const instr = txt(b.instruccionesPago);
       if (!partes.join(' ').toLowerCase().includes(instr.toLowerCase())) {
         partes.push(`📝 ${instr}`);
       }
     }
+  } else if (mod.explicito && mod.binance && !mod.transferencia && !mod.pagoMovil) {
+    partes.push('🪙 Binance / USDT (sin ID / wallet registrado en ficha)');
   }
 
   if (!omitirCondiciones && txt(condiciones)) {
@@ -355,6 +443,9 @@ function cuerpoCuenta(d: DatosMensajeCuenta, op: OpcionesMensajeCuenta): string[
   const parcial = saldo > 0 && saldo < objetivo - 0.005;
   const factorSaldo = parcial && objetivo > 0 ? saldo / objetivo : 1;
   const retQuien = esEmpresaGoldenTouch(d.empresa) ? 'Golden Touch' : (txt(d.empresa) || 'Golden Touch');
+  const tienePlan = !!(d.plan && d.plan.partes.length > 0);
+  const modOrden = detectarModalidadCondiciones(d.condiciones);
+  const mostrarBs = op.bs && (tienePlan || !modOrden.soloDivisas);
   L.push('');
   if (islrAct) {
     L.push(`💵 *Total Factura:* $${montoEs(islrAct.totalFacturaUsd)}`);
@@ -362,7 +453,7 @@ function cuerpoCuenta(d: DatosMensajeCuenta, op: OpcionesMensajeCuenta): string[
     const bsNeto = islrAct.netoTransferirBs && islrAct.netoTransferirBs > 0
       ? islrAct.netoTransferirBs
       : (Number(d.tasaBs) > 0 ? Math.round(islrAct.netoTransferirUsd * Number(d.tasaBs) * 100) / 100 : 0);
-    const bsNetoTxt = op.bs && bsNeto > 0 ? ` (Bs ${montoEs(bsNeto)})` : '';
+    const bsNetoTxt = mostrarBs && bsNeto > 0 ? ` (Bs ${montoEs(bsNeto)})` : '';
     L.push(`✅ *NETO A TRANSFERIR AL PROVEEDOR:* $${montoEs(islrAct.netoTransferirUsd)}${bsNetoTxt}`);
   } else {
     L.push(`💵 *Total:* $${montoEs(total)}`);
@@ -374,7 +465,7 @@ function cuerpoCuenta(d: DatosMensajeCuenta, op: OpcionesMensajeCuenta): string[
       const est = d.plan?.estados?.find((e) => e.parte.id === p.id) ?? null;
       L.push(`${i + 1}) ${lineaParte(p, d.plan?.alicuotaIva, est)}`);
     });
-  } else if (op.bs && !islrAct) {
+  } else if (mostrarBs && !islrAct) {
     const bs = parcial ? Number(d.saldoBs) || 0 : Number(d.totalBs) || 0;
     if (bs > 0) {
       const tasa = Number(d.tasaBs) || 0;
@@ -394,7 +485,10 @@ function cuerpoCuenta(d: DatosMensajeCuenta, op: OpcionesMensajeCuenta): string[
         const tasaCuenta = Number(d.tasaBs) || 0;
         const gBsBase = Number(g.totalBs) > 0 ? Number(g.totalBs) : tasaCuenta > 0 ? (Number(g.totalUsd) || 0) * tasaCuenta : 0;
         const gBs = Math.round(gBsBase * factorSaldo * 100) / 100;
-        const bsTxt = op.bs && gBs > 0 ? ` · Bs ${montoEs(gBs)}` : '';
+        const condProv = txt(g.pago) || d.condiciones;
+        const modProv = detectarModalidadCondiciones(condProv);
+        const mostrarBsProv = op.bs && !modProv.soloDivisas && !modOrden.soloDivisas;
+        const bsTxt = mostrarBsProv && gBs > 0 ? ` · Bs ${montoEs(gBs)}` : '';
         L.push(`${idx + 1}) 🏭 *${txt(g.proveedor)}* — *A pagar: $${montoEs(gUsd)}*${bsTxt}`);
         if (Array.isArray(g.items) && g.items.length > 0) {
           g.items.forEach((it) => {
@@ -402,7 +496,7 @@ function cuerpoCuenta(d: DatosMensajeCuenta, op: OpcionesMensajeCuenta): string[
           });
         }
         if (op.banco) {
-          const bLineas = lineasBanco(g.banco, null);
+          const bLineas = lineasBanco(g.banco, null, condProv);
           if (bLineas.length > 0) {
             for (const b of bLineas) {
               L.push(`   ${b.titulo}: ${b.lineas.join(' · ')}`);
@@ -423,19 +517,19 @@ function cuerpoCuenta(d: DatosMensajeCuenta, op: OpcionesMensajeCuenta): string[
       }
       if (op.banco) {
         const bancoEfectivo = d.banco || unico.banco;
-        const bLineas = lineasBanco(bancoEfectivo, d.plan);
+        const bLineas = lineasBanco(bancoEfectivo, d.plan, d.condiciones);
         if (bLineas.length > 0) {
           for (const b of bLineas) {
             L.push(`${b.titulo}:`);
             for (const x of b.lineas) L.push(`• ${x}`);
           }
-        } else if (txt(unico.pago)) {
+        } else if (txt(unico.pago) && (!modOrden.soloDivisas || !instruccionEsSoloBancoBs(txt(unico.pago)))) {
           L.push(`💳 *Método de pago:* ${txt(unico.pago)}`);
         }
       }
     }
   } else if (op.banco) {
-    for (const b of lineasBanco(d.banco, d.plan)) {
+    for (const b of lineasBanco(d.banco, d.plan, d.condiciones)) {
       L.push(`${b.titulo}:`);
       for (const x of b.lineas) L.push(`• ${x}`);
     }
@@ -488,6 +582,9 @@ export function mensajeCuentasHtml(lista: DatosMensajeCuenta[], op: OpcionesMens
     const parcial = saldo > 0 && saldo < objetivo - 0.005;
     const factorSaldo = parcial && objetivo > 0 ? saldo / objetivo : 1;
     const retQuien = esEmpresaGoldenTouch(d.empresa) ? 'Golden Touch' : (txt(d.empresa) || 'Golden Touch');
+    const tienePlanHtml = !!(d.plan && d.plan.partes.length > 0);
+    const modHtml = detectarModalidadCondiciones(d.condiciones);
+    const mostrarBsHtml = op.bs && (tienePlanHtml || !modHtml.soloDivisas);
     const des = (d.desgloseProveedores ?? []).filter(Boolean);
     const multiProv = des.length > 1;
     const filas: string[] = [];
@@ -508,7 +605,7 @@ export function mensajeCuentasHtml(lista: DatosMensajeCuenta[], op: OpcionesMens
       const bsNeto = islrAct.netoTransferirBs && islrAct.netoTransferirBs > 0
         ? islrAct.netoTransferirBs
         : (Number(d.tasaBs) > 0 ? Math.round(islrAct.netoTransferirUsd * Number(d.tasaBs) * 100) / 100 : 0);
-      const bsNetoTxt = op.bs && bsNeto > 0 ? ` (Bs ${montoEs(bsNeto)})` : '';
+      const bsNetoTxt = mostrarBsHtml && bsNeto > 0 ? ` (Bs ${montoEs(bsNeto)})` : '';
       filas.push(fila('NETO A TRANSFERIR AL PROVEEDOR', `$${montoEs(islrAct.netoTransferirUsd)}${bsNetoTxt}`));
     } else {
       filas.push(fila('Total', `$${montoEs(total)}`));
@@ -519,7 +616,7 @@ export function mensajeCuentasHtml(lista: DatosMensajeCuenta[], op: OpcionesMens
         const est = d.plan?.estados?.find((e) => e.parte.id === p.id) ?? null;
         filas.push(fila(i === 0 ? 'Forma de pago' : '', `${i + 1}) ${lineaParte(p, d.plan?.alicuotaIva, est)}`));
       });
-    } else if (op.bs && !islrAct) {
+    } else if (mostrarBsHtml && !islrAct) {
       const bs = parcial ? Number(d.saldoBs) || 0 : Number(d.totalBs) || 0;
       const tasa = Number(d.tasaBs) || 0;
       if (bs > 0) filas.push(fila(parcial ? 'Falta en Bs' : 'En Bs', `Bs ${montoEs(bs)}${tasa > 0 ? ` (tasa ${d.bsFijos ? '' : 'BCV de hoy '}${montoEs(tasa)})` : ''}`));
@@ -543,20 +640,20 @@ export function mensajeCuentasHtml(lista: DatosMensajeCuenta[], op: OpcionesMens
           <td style="text-align:center;width:26px">${idx + 1}</td>
           <td><b>🏭 ${esc(txt(g.proveedor))}</b>${itemsHtml}${metHtml}</td>
           <td style="text-align:right;white-space:nowrap;font-weight:800">$${esc(montoEs(gUsd))}</td>
-          ${op.bs ? `<td style="text-align:right;white-space:nowrap">${gBs > 0 ? `Bs ${esc(montoEs(gBs))}` : '—'}</td>` : ''}
+          ${mostrarBsHtml ? `<td style="text-align:right;white-space:nowrap">${gBs > 0 ? `Bs ${esc(montoEs(gBs))}` : '—'}</td>` : ''}
         </tr>`;
       }).join('');
       desgloseHtml = `<div style="margin-top:8px">
         <div style="font-size:11px;font-weight:800;color:#16324F;margin-bottom:4px">💳 Desglose de pago por proveedor (${des.length}) y métodos de pago:</div>
         <table class="t" style="border:1px solid #cbd5e1">
-          <thead><tr style="background:#16324F;color:#fff"><th style="padding:4px 6px;text-align:center">#</th><th style="padding:4px 6px;text-align:left">Proveedor / Productos / Método de pago</th><th style="padding:4px 6px;text-align:right">A pagar (USD)</th>${op.bs ? '<th style="padding:4px 6px;text-align:right">En Bs</th>' : ''}</tr></thead>
+          <thead><tr style="background:#16324F;color:#fff"><th style="padding:4px 6px;text-align:center">#</th><th style="padding:4px 6px;text-align:left">Proveedor / Productos / Método de pago</th><th style="padding:4px 6px;text-align:right">A pagar (USD)</th>${mostrarBsHtml ? '<th style="padding:4px 6px;text-align:right">En Bs</th>' : ''}</tr></thead>
           <tbody>${rowsProv}</tbody>
         </table>
       </div>`;
     }
 
     const banco = op.banco && !multiProv
-      ? lineasBanco(d.banco || des[0]?.banco, d.plan).map((b) => `<div class="bq"><b>${esc(b.titulo)}</b>${b.lineas.map((x) => `<div>${esc(x)}</div>`).join('')}</div>`).join('')
+      ? lineasBanco(d.banco || des[0]?.banco, d.plan, d.condiciones).map((b) => `<div class="bq"><b>${esc(b.titulo)}</b>${b.lineas.map((x) => `<div>${esc(x)}</div>`).join('')}</div>`).join('')
       : '';
     const firmaIndividual =
       cuentas.length === 1 && d.firmaAutorizacion && d.firmaAutorizacion.imgDataUri
@@ -723,7 +820,9 @@ export function construirListaTesoreriaCuentas(
     if (cfg.incluirCondiciones && txt(d.condiciones)) {
       L.push(`   🤝 Condiciones: ${txt(d.condiciones)}`);
     }
-    if (cfg.incluirBs) {
+    const modTes = detectarModalidadCondiciones(d.condiciones);
+    const mostrarBsTes = cfg.incluirBs && !(modTes.soloDivisas && !(d.plan && d.plan.partes.length > 0));
+    if (mostrarBsTes) {
       const bs = montoBsAPagarDe(d);
       if (bs > 0) L.push(`   💱 En Bs: Bs ${montoEs(bs)}`);
     }
@@ -742,7 +841,8 @@ export function construirListaTesoreriaCuentas(
         const gUsd = Math.round((Number(g.totalUsd) || 0) * factorSaldo * 100) / 100;
         const gBsBase = Number(g.totalBs) > 0 ? Number(g.totalBs) : tasaCuenta > 0 ? (Number(g.totalUsd) || 0) * tasaCuenta : 0;
         const gBs = Math.round(gBsBase * factorSaldo * 100) / 100;
-        const bsSub = (cfg.incluirBs || gBs > 0) ? ` (Bs ${montoEs(gBs)})` : '';
+        const modGTes = detectarModalidadCondiciones(txt(g.pago) || d.condiciones);
+        const bsSub = !modTes.soloDivisas && !modGTes.soloDivisas && (cfg.incluirBs || gBs > 0) ? ` (Bs ${montoEs(gBs)})` : '';
         L.push(`   • ${idx + 1}.${gi + 1} 🏭 *${txt(g.proveedor)}* — *USD ${montoEs(gUsd)}*${bsSub}`);
         if (cfg.incluirMetodosPago !== false) {
           const met = resumenBancoEnLinea(g.banco, g.pago, d.condiciones, !!cfg.incluirCondiciones);
