@@ -508,7 +508,7 @@ export function maquinasDisponiblesPeso(
     a.empresa.localeCompare(b.empresa, 'es') || a.code.localeCompare(b.code, 'es', { numeric: true }) || a.placa.localeCompare(b.placa, 'es'));
 }
 
-export type EjePeso = 'empresa' | 'obra' | 'frente' | 'maquina';
+export type EjePeso = 'empresa' | 'obra' | 'frente' | 'maquina' | 'operacion';
 export type BloquePeso = { clave: string; nombre: string; lineas: LineaPeso[]; total: TotalPeso };
 
 /** Los bloques del papel y de la pantalla. Cada línea va a UN solo bloque. */
@@ -521,7 +521,11 @@ export function bloquesPeso(
   const m = new Map<string, LineaPeso[]>();
   const nombreMaq = new Map<string, string>();
   (lineas ?? []).forEach((l) => {
-    const k = eje === 'obra' ? obraDeLineaPeso(l) : eje === 'frente' ? frenteDeLineaPeso(l) : eje === 'maquina' ? maquinaDeLineaPeso(l) : empresaDeLineaPeso(l);
+    const k = eje === 'obra' ? obraDeLineaPeso(l)
+      : eje === 'frente' ? frenteDeLineaPeso(l)
+        : eje === 'maquina' ? maquinaDeLineaPeso(l)
+          : eje === 'operacion' ? operacionDeLineaPeso(l)
+            : empresaDeLineaPeso(l);
     if (eje === 'maquina' && !nombreMaq.has(k)) nombreMaq.set(k, `${limpio(l.viaje?.machine_code) || '—'}${limpio(l.viaje?.placa_snap) ? ` · ${limpio(l.viaje?.placa_snap)}` : ''}`);
     const lista = m.get(k) ?? [];
     lista.push(l);
@@ -529,9 +533,10 @@ export function bloquesPeso(
   });
   const nombreReal = (k: string) =>
     eje === 'maquina' ? nombreMaq.get(k) || k
-      : eje !== 'empresa' ? k
-        : k === CLAVE_SIN_EMPRESA_PESO ? 'Sin empresa (fuera del catálogo)' : nombresEmpresa?.get(k) || 'Empresa';
-  const ultimo = eje === 'obra' ? SIN_OBRA_PESO : eje === 'frente' ? SIN_FRENTE_PESO : eje === 'empresa' ? CLAVE_SIN_EMPRESA_PESO : '';
+      : eje === 'operacion' ? etiquetaOperacionPeso(k)
+        : eje !== 'empresa' ? k
+          : k === CLAVE_SIN_EMPRESA_PESO ? 'Sin empresa (fuera del catálogo)' : nombresEmpresa?.get(k) || 'Empresa';
+  const ultimo = eje === 'obra' ? SIN_OBRA_PESO : eje === 'frente' ? SIN_FRENTE_PESO : eje === 'operacion' ? SIN_OPERACION_PESO : eje === 'empresa' ? CLAVE_SIN_EMPRESA_PESO : '';
   const bloques = Array.from(m, ([clave, ls]) => ({ clave, nombre: nombreReal(clave), lineas: ls, total: totalPeso(ls) }))
     .sort((a, b) => Number(a.clave === ultimo) - Number(b.clave === ultimo) || a.nombre.localeCompare(b.nombre, 'es', { numeric: true }));
   if (eje === 'empresa' && o?.sinEmpresas) bloques.forEach((b, i) => { b.nombre = `Empresa ${i + 1}`; });
@@ -599,6 +604,9 @@ function contarPor(lineas: LineaPeso[] | null | undefined, claveDe: (l: LineaPes
 
 export const conteoPorTipoPeso = (lineas: LineaPeso[] | null | undefined) => contarPor(lineas, (l) => limpio(l.viaje?.machine_code) || 'Sin tipo');
 export const conteoPorZonaPeso = (lineas: LineaPeso[] | null | undefined) => contarPor(lineas, (l) => (l.zona === 'este' ? 'Este' : l.zona === 'oeste' ? 'Oeste' : 'Sin zona'));
+export const conteoPorOperacionPeso = (lineas: LineaPeso[] | null | undefined) =>
+  contarPor(lineas, (l) => etiquetaOperacionPeso(operacionDeLineaPeso(l)))
+    .sort((a, b) => Number(a.clave === 'Sin definir') - Number(b.clave === 'Sin definir') || a.clave.localeCompare(b.clave, 'es'));
 /** Cantidad por JORNADA (día), para el histórico del rango. */
 export const conteoPorDiaPeso = (lineas: LineaPeso[] | null | undefined) => contarPor(lineas, (l) => l.jornada);
 
@@ -666,7 +674,7 @@ export function alcancePesoEnPalabras(
   etiquetaResponsable?: string | null,
 ): string[] {
   const nombreE = (k: string) => (k === CLAVE_SIN_EMPRESA_PESO ? 'Sin empresa' : nombresEmpresa?.get(k) || 'Empresa');
-  const l: string[] = [`Agrupado por ${eje === 'obra' ? 'obra / ubicación' : eje === 'frente' ? 'frente de trabajo' : eje === 'maquina' ? 'camión' : 'empresa'}.`];
+  const l: string[] = [`Agrupado por ${eje === 'obra' ? 'obra / ubicación' : eje === 'frente' ? 'frente de trabajo' : eje === 'maquina' ? 'camión' : eje === 'operacion' ? 'operación (TFI / Miyamoto)' : 'empresa'}.`];
   l.push(f.empresas.length === 0 ? 'Empresas: todas.' : o.sinEmpresas ? `Empresas: solo ${f.empresas.length} elegida(s).` : `Empresas: solo ${f.empresas.map(nombreE).join(', ')}.`);
   l.push(f.obras.length === 0 ? 'Obras: todas.' : `Obras: solo ${f.obras.join(', ')}.`);
   l.push((f.frentes ?? []).length === 0 ? 'Frentes: todos.' : `Frentes: solo ${f.frentes.join(', ')}.`);
@@ -680,7 +688,7 @@ export function alcancePesoEnPalabras(
 
 export function sufijoArchivoPeso(f: FiltroPeso, eje: EjePeso, o: OpcionesPagoPeso): string {
   const partes: string[] = [];
-  if (eje !== 'empresa') partes.push(`por ${eje === 'obra' ? 'obra' : eje === 'frente' ? 'frente' : 'camion'}`);
+  if (eje !== 'empresa') partes.push(`por ${eje === 'obra' ? 'obra' : eje === 'frente' ? 'frente' : eje === 'operacion' ? 'operacion' : 'camion'}`);
   if (f.obras.length === 1) partes.push(f.obras[0]);
   else if (f.obras.length > 1) partes.push(`${f.obras.length} obras`);
   if (f.empresas.length) partes.push(`${f.empresas.length} empresa(s)`);
@@ -770,7 +778,7 @@ export function cuerpoPagoPeso(d: DatosPapelPeso): string {
   const U = u === 'kg' ? 'Kg' : 'Ton';
   const bloques = bloquesPeso(d.lineas, d.eje, d.nombresEmpresa, o);
   const tot = totalPeso(d.lineas);
-  const rotulo = d.eje === 'obra' ? 'Obra / ubicación' : d.eje === 'frente' ? 'Frente de trabajo' : d.eje === 'maquina' ? 'Camión' : 'Empresa';
+  const rotulo = d.eje === 'obra' ? 'Obra / ubicación' : d.eje === 'frente' ? 'Frente de trabajo' : d.eje === 'maquina' ? 'Camión' : d.eje === 'operacion' ? 'Operación (TFI / Miyamoto)' : 'Empresa';
   const partes: string[] = [];
 
   if (!o.sinResumen) {
@@ -784,6 +792,10 @@ export function cuerpoPagoPeso(d: DatosPapelPeso): string {
   const cuadro = (titulo: string, col: string, filas: ConteoPeso[]) => `<h3>${titulo}</h3>
     <table><thead><tr><th>${col}</th><th class="r">Viajes</th><th class="r">Pagados</th><th class="r">${U}</th><th class="r">Monto</th></tr></thead>
     <tbody>${filas.map((c) => `<tr><td>${esc(c.clave)}</td><td class="r">${c.viajes}</td><td class="r">${c.pagados}</td><td class="r">${fijo(u === 'kg' ? c.kg : c.kg / 1000, 2)}</td><td class="r b">${usd(c.monto)}</td></tr>`).join('')}</tbody></table>`;
+  const opsResumen = conteoPorOperacionPeso(d.lineas);
+  if (d.eje !== 'operacion' && opsResumen.length > 1) {
+    partes.push(cuadro('Desglose por Operación (Escombro vs Procesado)', 'Operación', opsResumen));
+  }
   if (!o.sinTipos) partes.push(cuadro('Cantidad por tipo de equipo', 'Tipo', conteoPorTipoPeso(d.lineas)));
   if (!o.sinZonas) partes.push(cuadro('Cantidad por zona', 'Zona', conteoPorZonaPeso(d.lineas)));
   if (!o.sinDias) partes.push(cuadro('Día por día (jornada 7am a 7am)', 'Jornada', conteoPorDiaPeso(d.lineas).map((c) => ({ ...c, clave: dmy(c.clave) }))));
@@ -795,25 +807,32 @@ export function cuerpoPagoPeso(d: DatosPapelPeso): string {
       const porQue = Array.from(motivos.entries()).sort((a, c) => c[1] - a[1]).map(([k, n]) => `${n} ${etiquetaMotivoSinPagoPeso(k).toLowerCase()}`).join(' · ');
       partes.push(`<h3>${esc(b.nombre)} — ${usd(b.total.monto)} · ${pesoTexto(b.total.kg, u)}</h3>`);
       if (!o.sinListado) {
-        const rs = renglonesPorCamionPeso(b.lineas, d.fichas, d.nombresEmpresa);
-        const cols: string[] = ['Camión'];
-        if (!o.sinEmpresas) cols.push('Empresa');
-        if (!o.sinMarca || !o.sinModelo) cols.push(!o.sinMarca && !o.sinModelo ? 'Marca / Modelo' : !o.sinMarca ? 'Marca' : 'Modelo');
-        if (!o.sinPlaca) cols.push('Serial / Placa');
-        if (!o.sinEncargado) cols.push('Encargado');
-        cols.push('Viajes', U, 'Tarifa', 'Monto');
-        const celdas = (r: RenglonCamionPeso) => {
-          const c: string[] = [`<td>${esc(r.code)}</td>`];
-          if (!o.sinEmpresas) c.push(`<td>${esc(r.empresa)}</td>`);
-          if (!o.sinMarca || !o.sinModelo) c.push(`<td>${esc([o.sinMarca ? '' : r.marca, o.sinModelo ? '' : r.modelo].filter(Boolean).join(' ') || '—')}</td>`);
-          if (!o.sinPlaca) c.push(`<td>${esc(r.placa || '—')}</td>`);
-          if (!o.sinEncargado) c.push(`<td>${esc(r.encargado || '—')}</td>`);
-          c.push(`<td class="r">${r.pagados}${r.viajes > r.pagados ? ` <small>de ${r.viajes}</small>` : ''}</td>`, `<td class="r">${fijo(u === 'kg' ? r.kg : r.kg / 1000, 2)}</td>`, `<td class="r">${esc(r.tarifa)}</td>`, `<td class="r b">${usd(r.monto)}</td>`);
-          return c.join('');
-        };
-        const numCols = new Set(['Viajes', U, 'Tarifa', 'Monto']);
-        partes.push(`<table><thead><tr>${cols.map((c) => `<th${numCols.has(c) ? ' class="r"' : ''}>${c}</th>`).join('')}</tr></thead>
-          <tbody>${rs.map((r) => `<tr>${celdas(r)}</tr>`).join('') || `<tr><td colspan="${cols.length}" class="c">Sin viajes</td></tr>`}</tbody></table>`);
+        const subBloques = d.eje === 'operacion' ? null : bloquesPeso(b.lineas, 'operacion', d.nombresEmpresa, o);
+        const gruposListado = subBloques && subBloques.length > 1
+          ? subBloques.map((sb) => ({ titulo: `${sb.nombre} — ${usd(sb.total.monto)} · ${pesoTexto(sb.total.kg, u)}`, ls: sb.lineas }))
+          : [{ titulo: null as string | null, ls: b.lineas }];
+        for (const gr of gruposListado) {
+          if (gr.titulo) partes.push(`<p class="n" style="font-weight:700;color:#1E3A5F;margin:6px 0 2px">▸ ${esc(gr.titulo)}</p>`);
+          const rs = renglonesPorCamionPeso(gr.ls, d.fichas, d.nombresEmpresa);
+          const cols: string[] = ['Camión'];
+          if (!o.sinEmpresas) cols.push('Empresa');
+          if (!o.sinMarca || !o.sinModelo) cols.push(!o.sinMarca && !o.sinModelo ? 'Marca / Modelo' : !o.sinMarca ? 'Marca' : 'Modelo');
+          if (!o.sinPlaca) cols.push('Serial / Placa');
+          if (!o.sinEncargado) cols.push('Encargado');
+          cols.push('Viajes', U, 'Tarifa', 'Monto');
+          const celdas = (r: RenglonCamionPeso) => {
+            const c: string[] = [`<td>${esc(r.code)}</td>`];
+            if (!o.sinEmpresas) c.push(`<td>${esc(r.empresa)}</td>`);
+            if (!o.sinMarca || !o.sinModelo) c.push(`<td>${esc([o.sinMarca ? '' : r.marca, o.sinModelo ? '' : r.modelo].filter(Boolean).join(' ') || '—')}</td>`);
+            if (!o.sinPlaca) c.push(`<td>${esc(r.placa || '—')}</td>`);
+            if (!o.sinEncargado) c.push(`<td>${esc(r.encargado || '—')}</td>`);
+            c.push(`<td class="r">${r.pagados}${r.viajes > r.pagados ? ` <small>de ${r.viajes}</small>` : ''}</td>`, `<td class="r">${fijo(u === 'kg' ? r.kg : r.kg / 1000, 2)}</td>`, `<td class="r">${esc(r.tarifa)}</td>`, `<td class="r b">${usd(r.monto)}</td>`);
+            return c.join('');
+          };
+          const numCols = new Set(['Viajes', U, 'Tarifa', 'Monto']);
+          partes.push(`<table><thead><tr>${cols.map((c) => `<th${numCols.has(c) ? ' class="r"' : ''}>${c}</th>`).join('')}</tr></thead>
+            <tbody>${rs.map((r) => `<tr>${celdas(r)}</tr>`).join('') || `<tr><td colspan="${cols.length}" class="c">Sin viajes</td></tr>`}</tbody></table>`);
+        }
       }
       if (!o.sinViajes) {
         const cols: string[] = ['Folio', 'Jornada', 'Hora', 'Camión'];

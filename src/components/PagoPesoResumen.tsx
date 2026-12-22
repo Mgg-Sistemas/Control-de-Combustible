@@ -221,7 +221,7 @@ export function PagoPesoResumen({ canEdit, usuarioId, responsablesSel, nombresRe
   const rangoInvalido = hasta < desde;
   const rangoAntesDelInicio = hasta < INICIO_PAGO_PESO;
   const faltaSql = !!datos?.faltaSql;
-  const nombreEje = (e: EjePeso) => (e === 'obra' ? 'obra' : e === 'frente' ? 'frente' : e === 'maquina' ? 'camión' : 'empresa');
+  const nombreEje = (e: EjePeso) => (e === 'obra' ? 'obra' : e === 'frente' ? 'frente' : e === 'maquina' ? 'camión' : e === 'operacion' ? 'operación' : 'empresa');
 
   const descargarPdf = async () => {
     const sResp = sufijoArchivoResponsables(responsablesSel).replace(/^-/, '');
@@ -374,6 +374,7 @@ export function PagoPesoResumen({ canEdit, usuarioId, responsablesSel, nombresRe
               {pastilla('eje-e', '🏢 Empresa', ejePdf === 'empresa', () => setEjePdf('empresa'))}
               {pastilla('eje-o', '📍 Obra / ubicación', ejePdf === 'obra', () => setEjePdf('obra'))}
               {pastilla('eje-f', '⛏️ Frente de trabajo', ejePdf === 'frente', () => setEjePdf('frente'))}
+              {pastilla('eje-op', '🏗️ Operación (TFI / Miyamoto)', ejePdf === 'operacion', () => setEjePdf('operacion'))}
               {pastilla('eje-m', '🚛 Camión', ejePdf === 'maquina', () => setEjePdf('maquina'))}
             </View>
 

@@ -135,7 +135,7 @@ export const FILTRO_PAGO_TODO: FiltroPagoViajes = {
  * Se combinan con los mismos filtros (empresa, obra, camión, zona) y las mismas
  * pastillas de columnas: el eje solo decide cómo se agrupa, nunca cuánto se paga.
  */
-export type EjePago = 'empresa' | 'obra' | 'frente' | 'zona' | 'global';
+export type EjePago = 'empresa' | 'obra' | 'frente' | 'zona' | 'operacion' | 'global';
 
 export const SIN_ZONA_PAGO = 'Sin zona';
 export const CLAVE_GLOBAL_PAGO = 'Todos los viajes';
@@ -144,11 +144,11 @@ export const CLAVE_GLOBAL_PAGO = 'Todos los viajes';
  *  En un solo sitio para que no se olvide ninguno al agregar un eje. */
 export const ETIQUETA_EJE: Record<EjePago, string> = {
   empresa: 'empresa', obra: 'obra / ubicación', frente: 'frente de trabajo',
-  zona: 'zona de pago (Este / Oeste)', global: 'todo junto (un solo total)',
+  zona: 'zona de pago (Este / Oeste)', operacion: 'operación (TFI / Miyamoto)', global: 'todo junto (un solo total)',
 };
 export const COLUMNA_EJE: Record<EjePago, string> = {
   empresa: 'Empresa', obra: 'Obra / ubicación', frente: 'Frente de trabajo',
-  zona: 'Zona', global: 'Total',
+  zona: 'Zona', operacion: 'Operación (TFI / Miyamoto)', global: 'Total',
 };
 /** Las pastillas de «AGRUPAR POR», en el orden en que se ven. */
 export const EJES_PAGO: { key: EjePago; chip: string }[] = [
@@ -156,6 +156,7 @@ export const EJES_PAGO: { key: EjePago; chip: string }[] = [
   { key: 'obra', chip: '📍 Obra / ubicación' },
   { key: 'frente', chip: '⛏️ Frente de trabajo' },
   { key: 'zona', chip: '🧭 Zona (Este / Oeste)' },
+  { key: 'operacion', chip: '🏗️ Operación (TFI / Miyamoto)' },
   { key: 'global', chip: '🌐 Todo junto (global)' },
 ];
 
@@ -355,8 +356,9 @@ export function bloquesPago(
     eje === 'obra' ? obraDeLinea(l)
       : eje === 'frente' ? frenteDeLinea(l)
         : eje === 'zona' ? zonaDeLinea(l)
-          : eje === 'global' ? CLAVE_GLOBAL_PAGO
-            : empresaDeLinea(l);
+          : eje === 'operacion' ? operacionDeLinea(l)
+            : eje === 'global' ? CLAVE_GLOBAL_PAGO
+              : empresaDeLinea(l);
   const m = new Map<string, LineaViaje[]>();
   (lineas ?? []).forEach((l) => {
     const k = clavePorEje(l);
@@ -364,8 +366,11 @@ export function bloquesPago(
     lista.push(l);
     m.set(k, lista);
   });
-  const nombreReal = (k: string) => (eje !== 'empresa' ? k : k === CLAVE_SIN_EMPRESA ? 'Sin empresa (fuera del catálogo)' : nombresEmpresa?.get(k) || 'Empresa');
-  const ultimo = eje === 'obra' ? SIN_OBRA : eje === 'frente' ? SIN_FRENTE_PAGO : eje === 'zona' ? SIN_ZONA_PAGO : eje === 'global' ? '' : CLAVE_SIN_EMPRESA;
+  const nombreReal = (k: string) =>
+    eje === 'operacion' ? etiquetaOperacionPago(k)
+      : eje !== 'empresa' ? k
+        : k === CLAVE_SIN_EMPRESA ? 'Sin empresa (fuera del catálogo)' : nombresEmpresa?.get(k) || 'Empresa';
+  const ultimo = eje === 'obra' ? SIN_OBRA : eje === 'frente' ? SIN_FRENTE_PAGO : eje === 'zona' ? SIN_ZONA_PAGO : eje === 'operacion' ? SIN_OPERACION_PAGO : eje === 'global' ? '' : CLAVE_SIN_EMPRESA;
   const bloques = Array.from(m, ([clave, ls]) => ({ clave, nombre: nombreReal(clave), lineas: ls, total: totalDeLineas(ls) }))
     .sort((a, b) => Number(a.clave === ultimo) - Number(b.clave === ultimo) || a.nombre.localeCompare(b.nombre, 'es', { numeric: true }));
   // «Sin nombre de empresas»: se numeran DESPUÉS de ordenar por su nombre real, así el
@@ -541,6 +546,7 @@ export function sufijoArchivoPago(f: FiltroPagoViajes, eje: EjePago, o: Opciones
   if (eje === 'obra') partes.push('por obra');
   if (eje === 'frente') partes.push('por frente');
   if (eje === 'zona') partes.push('por zona');
+  if (eje === 'operacion') partes.push('por operacion');
   if (eje === 'global') partes.push('global');
   if (f.obras.length === 1) partes.push(f.obras[0]);
   else if (f.obras.length > 1) partes.push(`${f.obras.length} obras`);
@@ -625,6 +631,11 @@ export function cuerpoPagoViajes(d: DatosPapelPago): string {
   const cuadroConteo = (titulo: string, col: string, filas: ConteoPago[]) => `<h3>${titulo}</h3>
     <table><thead><tr><th>${col}</th><th class="r">Viajes</th><th class="r">Pagados</th><th class="r">Monto</th></tr></thead>
     <tbody>${filas.map((c) => `<tr><td>${esc(c.clave)}</td><td class="r">${c.viajes}</td><td class="r">${c.pagados}</td><td class="r b">${usd(c.monto)}</td></tr>`).join('')}</tbody></table>`;
+  const opsResumen = contarPor(d.lineas, (l) => etiquetaOperacionPago(operacionDeLinea(l)))
+    .sort((a, b) => Number(a.clave === 'Sin definir') - Number(b.clave === 'Sin definir') || a.clave.localeCompare(b.clave, 'es'));
+  if (d.eje !== 'operacion' && opsResumen.length > 1) {
+    partes.push(cuadroConteo('Desglose por Operación (Escombro vs Procesado)', 'Operación', opsResumen));
+  }
   if (!o.sinTipos) partes.push(cuadroConteo('Cantidad por tipo de equipo', 'Tipo', conteoPorTipo(d.lineas)));
   if (!o.sinZonas) partes.push(cuadroConteo('Cantidad por zona de pago', 'Zona', conteoPorZona(d.lineas)));
   if (!o.sinTipoViaje) partes.push(cuadroConteo('Cantidad por tipo de viaje', 'Tipo de viaje', conteoPorTipoViaje(d.lineas)));
@@ -639,7 +650,7 @@ export function cuerpoPagoViajes(d: DatosPapelPago): string {
     };
     const num = new Set<ColumnaEquipo>(['viajes', 'm3', 'precio', 'monto']);
     bloques.forEach((b) => {
-      const rs = renglonesPorEquipo(b.lineas, d.fichas, d.m3PorViaje, d.nombresEmpresa, !o.sinFrente);
+      const rsTodos = renglonesPorEquipo(b.lineas, d.fichas, d.m3PorViaje, d.nombresEmpresa, !o.sinFrente);
       const celda = (r: RenglonEquipo, c: ColumnaEquipo) =>
         c === 'code' ? esc(r.code) : c === 'empresa' ? esc(r.empresa) : c === 'marcaModelo' ? esc(marcaModeloPago(r, o)) : c === 'placa' ? esc(r.placa || '—')
           : c === 'encargado' ? esc(r.encargado || '—') : c === 'frente' ? esc(r.frente || '—') : c === 'zona' ? r.zona : c === 'viajes' ? String(r.viajes)
@@ -647,11 +658,20 @@ export function cuerpoPagoViajes(d: DatosPapelPago): string {
       const motivos = new Map<MotivoSinPago, number>();
       b.lineas.forEach((l) => { if (l.motivoSinPago && l.motivoSinPago !== 'no_facturo') motivos.set(l.motivoSinPago, (motivos.get(l.motivoSinPago) ?? 0) + 1); });
       const porQue = Array.from(motivos.entries()).sort((a, c) => c[1] - a[1]).map(([k, n]) => `${n} ${d.etiquetaMotivo(k).toLowerCase()}`).join(' · ');
-      const m3Bloque = redondear(rs.reduce((a, r) => a + r.m3, 0));
-      partes.push(`<h3>${esc(b.nombre)} — ${usd(b.total.monto)}${!o.sinCubicaje && m3Bloque > 0 ? ` · ${m3Texto(m3Bloque)}` : ''}</h3>
-        <table><thead><tr>${cols.map((c) => `<th${num.has(c) ? ' class="r"' : ''}>${titulos[c]}</th>`).join('')}</tr></thead>
-        <tbody>${rs.map((r) => `<tr>${cols.map((c) => `<td${num.has(c) ? ` class="r${c === 'monto' ? ' b' : ''}"` : ''}>${celda(r, c)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${cols.length}" class="c">Sin viajes con tarifa</td></tr>`}</tbody></table>
-        ${b.total.noFacturados || b.total.pendientes ? `<p class="n">${b.total.noFacturados ? `${b.total.noFacturados} viaje(s) marcados «no facturó». ` : ''}${b.total.pendientes ? `${b.total.pendientes} viaje(s) no entran al total: ${porQue}.` : ''}</p>` : ''}`);
+      const m3Bloque = redondear(rsTodos.reduce((a, r) => a + r.m3, 0));
+      partes.push(`<h3>${esc(b.nombre)} — ${usd(b.total.monto)}${!o.sinCubicaje && m3Bloque > 0 ? ` · ${m3Texto(m3Bloque)}` : ''}</h3>`);
+      const subBloques = d.eje === 'operacion' ? null : bloquesPago(b.lineas, 'operacion', d.nombresEmpresa, o);
+      const gruposListado = subBloques && subBloques.length > 1
+        ? subBloques.map((sb) => ({ titulo: `${sb.nombre} — ${usd(sb.total.monto)}`, rs: renglonesPorEquipo(sb.lineas, d.fichas, d.m3PorViaje, d.nombresEmpresa, !o.sinFrente) }))
+        : [{ titulo: null as string | null, rs: rsTodos }];
+      for (const gr of gruposListado) {
+        if (gr.titulo) partes.push(`<p class="n" style="font-weight:700;color:#1E3A5F;margin:6px 0 2px">▸ ${esc(gr.titulo)}</p>`);
+        partes.push(`<table><thead><tr>${cols.map((c) => `<th${num.has(c) ? ' class="r"' : ''}>${titulos[c]}</th>`).join('')}</tr></thead>
+        <tbody>${gr.rs.map((r) => `<tr>${cols.map((c) => `<td${num.has(c) ? ` class="r${c === 'monto' ? ' b' : ''}"` : ''}>${celda(r, c)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${cols.length}" class="c">Sin viajes con tarifa</td></tr>`}</tbody></table>`);
+      }
+      if (b.total.noFacturados || b.total.pendientes) {
+        partes.push(`<p class="n">${b.total.noFacturados ? `${b.total.noFacturados} viaje(s) marcados «no facturó». ` : ''}${b.total.pendientes ? `${b.total.pendientes} viaje(s) no entran al total: ${porQue}.` : ''}</p>`);
+      }
     });
   }
 

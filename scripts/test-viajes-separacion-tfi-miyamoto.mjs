@@ -151,5 +151,146 @@ function check(name, cond, detail = '') {
   check('motivoMaterialInvalido no bloquea si no hay catálogo de materiales', UO.motivoMaterialInvalido(null, false, 'registrar') === null);
 }
 
+// 5) PDF de Pago por Peso y Pago por Viajes: separación automática de TFI (Escombro) y Miyamoto (Procesado)
+{
+  const nombresEmpresa = new Map([['emp-ferre', 'FERRECONSTRUCCIONES 3-G, C.A']]);
+  const fichas = new Map([['cam-a74', { marca: 'SINOTRUK', modelo: 'HOWO', placa: 'A74AB3P', serial: 'A74AB3P', encargado: '' }]]);
+  const makeLinea = (id, op, mat) => ({
+    viaje: {
+      id,
+      machinery_id: 'cam-a74',
+      machine_code: 'CAMION VOLTEO TORONTO',
+      company_id: 'emp-ferre',
+      ubicacion_nombre: 'CDT Playa Escondida',
+      frente_nombre: 'Coral Beach',
+      proyecto_operacion: op,
+      material_nombre: mat,
+      registered_at: '2026-12-16T14:00:00Z',
+      peso_neto_kg: 20000,
+    },
+    jornada: '2026-12-16',
+    zona: 'este',
+    kg: 20000,
+    tarifa: { precio: 2, unidad: 'ton' },
+    precio: 40,
+    unidad: 'viaje',
+    toneladas: 20,
+    monto: 40,
+    motivoSinPago: null,
+  });
+
+  const mixtas = [
+    makeLinea('v1', 'tfi', 'Escombro'),
+    makeLinea('v2', 'tfi', 'Escombro'),
+    makeLinea('v3', 'miyamoto', 'Material Triturado'),
+    makeLinea('v4', 'miyamoto', 'Material Triturado'),
+    makeLinea('v5', 'miyamoto', 'Material Triturado'),
+  ];
+  const soloTfi = mixtas.slice(0, 2);
+
+  // Pago por Peso — mixto agrupado por empresa
+  const htmlPesoMix = PP.cuerpoPagoPeso({
+    lineas: mixtas,
+    eje: 'empresa',
+    filtro: PP.FILTRO_PESO_TODO,
+    unidad: 'ton',
+    nombresEmpresa,
+    fichas,
+    opciones: PP.OPCIONES_PESO_POR_DEFECTO,
+  });
+  check(
+    'PagoPeso PDF (mixto, eje empresa) muestra Desglose por Operación (Escombro vs Procesado)',
+    htmlPesoMix.includes('Desglose por Operación (Escombro vs Procesado)'),
+  );
+  check(
+    'PagoPeso PDF (mixto, eje empresa) separa sub-bloques ▸ TFI (Escombro) y ▸ Miyamoto (Procesado) dentro de la empresa',
+    htmlPesoMix.includes('▸ TFI (Escombro)') && htmlPesoMix.includes('▸ Miyamoto (Procesado)'),
+  );
+
+  // Pago por Peso — agrupado por operación
+  const htmlPesoOp = PP.cuerpoPagoPeso({
+    lineas: mixtas,
+    eje: 'operacion',
+    filtro: PP.FILTRO_PESO_TODO,
+    unidad: 'ton',
+    nombresEmpresa,
+    fichas,
+    opciones: PP.OPCIONES_PESO_POR_DEFECTO,
+  });
+  check(
+    'PagoPeso PDF (eje operacion) agrupa directamente en TFI (Escombro) y Miyamoto (Procesado) sin tabla redundante',
+    htmlPesoOp.includes('TFI (Escombro)') &&
+      htmlPesoOp.includes('Miyamoto (Procesado)') &&
+      !htmlPesoOp.includes('Desglose por Operación (Escombro vs Procesado)') &&
+      !htmlPesoOp.includes('▸ TFI (Escombro)'),
+  );
+
+  // Pago por Peso — una sola operación (no duplica encabezados)
+  const htmlPesoSolo = PP.cuerpoPagoPeso({
+    lineas: soloTfi,
+    eje: 'empresa',
+    filtro: PP.FILTRO_PESO_TODO,
+    unidad: 'ton',
+    nombresEmpresa,
+    fichas,
+    opciones: PP.OPCIONES_PESO_POR_DEFECTO,
+  });
+  check(
+    'PagoPeso PDF (solo TFI) omite Desglose por Operación y sub-encabezados redundantes',
+    !htmlPesoSolo.includes('Desglose por Operación (Escombro vs Procesado)') &&
+      !htmlPesoSolo.includes('▸ TFI (Escombro)'),
+  );
+
+  // Pago por Viajes — mixto agrupado por empresa
+  const htmlViajesMix = PR.cuerpoPagoViajes({
+    lineas: mixtas,
+    eje: 'empresa',
+    filtro: PR.FILTRO_PAGO_TODO,
+    nombresEmpresa,
+    fichas,
+    opciones: PR.OPCIONES_PAGO_COMO_ANTES,
+    etiquetaMotivo: () => '',
+  });
+  check(
+    'PagoViajes PDF (mixto, eje empresa) muestra Desglose por Operación y sub-bloques TFI/Miyamoto',
+    htmlViajesMix.includes('Desglose por Operación (Escombro vs Procesado)') &&
+      htmlViajesMix.includes('▸ TFI (Escombro)') &&
+      htmlViajesMix.includes('▸ Miyamoto (Procesado)'),
+  );
+
+  // Pago por Viajes — agrupado por operación
+  const htmlViajesOp = PR.cuerpoPagoViajes({
+    lineas: mixtas,
+    eje: 'operacion',
+    filtro: PR.FILTRO_PAGO_TODO,
+    nombresEmpresa,
+    fichas,
+    opciones: PR.OPCIONES_PAGO_COMO_ANTES,
+    etiquetaMotivo: () => '',
+  });
+  check(
+    'PagoViajes PDF (eje operacion) agrupa en TFI (Escombro) y Miyamoto (Procesado) sin duplicar desglose',
+    htmlViajesOp.includes('TFI (Escombro)') &&
+      htmlViajesOp.includes('Miyamoto (Procesado)') &&
+      !htmlViajesOp.includes('Desglose por Operación (Escombro vs Procesado)'),
+  );
+
+  // Pago por Viajes — una sola operación
+  const htmlViajesSolo = PR.cuerpoPagoViajes({
+    lineas: soloTfi,
+    eje: 'empresa',
+    filtro: PR.FILTRO_PAGO_TODO,
+    nombresEmpresa,
+    fichas,
+    opciones: PR.OPCIONES_PAGO_COMO_ANTES,
+    etiquetaMotivo: () => '',
+  });
+  check(
+    'PagoViajes PDF (solo TFI) omite Desglose por Operación y sub-encabezados',
+    !htmlViajesSolo.includes('Desglose por Operación (Escombro vs Procesado)') &&
+      !htmlViajesSolo.includes('▸ TFI (Escombro)'),
+  );
+}
+
 console.log(`test-viajes-separacion-tfi-miyamoto: ${ok} ok, ${fail} fail`);
 if (fail > 0) process.exit(1);
