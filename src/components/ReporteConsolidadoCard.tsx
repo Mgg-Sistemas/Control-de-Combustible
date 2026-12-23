@@ -31,6 +31,8 @@ import {
   type FilaCobroServicio,
 } from '../lib/cobrosServicio';
 import { Toggle } from './CubicajeTab';
+import { WithHelpTip } from './HelpTooltip';
+import { AYUDAS_CONSOLIDADO } from '../lib/ayudasConsolidado';
 import { DateField } from './DateField';
 import { pdfDocument, exportPdf, dateRangeLabel } from '../lib/pdf';
 import { exportControlMaquinariaExcel } from '../lib/controlMaquinariaExcel';
@@ -1894,9 +1896,11 @@ export function ReporteConsolidadoCard() {
       {/* 🧱🪨 14-dic-2026, a pedido: filtra SOLO los camiones de acarreo (nace en Solo Escombros);
           toda la maquinaria con horas o jornada sale siempre en su frente sin importar este filtro. */}
       <View>
-        <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>
-          🧱🪨 ACARREO DE CAMIONES: MATERIAL (nace en Solo Escombros · no afecta la maquinaria)
-        </Text>
+        <WithHelpTip texto={AYUDAS_CONSOLIDADO.material}>
+          <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>
+            🧱🪨 ACARREO DE CAMIONES: MATERIAL (nace en Solo Escombros · no afecta la maquinaria)
+          </Text>
+        </WithHelpTip>
         <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginTop: 4 }}>
           {MATERIALES_CONSOLIDADO_ORDEN.map((mKey) => {
             const meta = MATERIALES_CONSOLIDADO_META[mKey];
@@ -1923,9 +1927,11 @@ export function ReporteConsolidadoCard() {
       {/* 🏗️ 22-dic-2026: Operación (TFI · Escombro / Miyamoto · Procesado) solo sobre camiones de acarreo */}
       {operacionesViajeOpciones.length > 0 || (op.soloOperacionesViaje ?? []).length > 0 ? (
         <View>
-          <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>
-            🏗️ ACARREO DE CAMIONES: OPERACIÓN · TFI / MIYAMOTO ({(op.soloOperacionesViaje ?? []).length > 0 ? `${(op.soloOperacionesViaje ?? []).length} seleccionada(s)` : 'todas'} · no afecta la maquinaria)
-          </Text>
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.operacion}>
+            <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>
+              🏗️ ACARREO DE CAMIONES: OPERACIÓN · TFI / MIYAMOTO ({(op.soloOperacionesViaje ?? []).length > 0 ? `${(op.soloOperacionesViaje ?? []).length} seleccionada(s)` : 'todas'} · no afecta la maquinaria)
+            </Text>
+          </WithHelpTip>
           <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginTop: 4 }}>
             <Pastilla
               on={(op.soloOperacionesViaje ?? []).length === 0}
@@ -1951,9 +1957,11 @@ export function ReporteConsolidadoCard() {
           toneladas exactas con 📊 Informe Operativo sin quitar nunca la maquinaria de ningún frente. */}
       {formatosTicketOpciones.length > 0 ? (
         <View>
-          <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>
-            🎟️ ACARREO DE CAMIONES: FORMATO DE TICKET ({(op.soloFormatosTicket ?? []).length > 0 ? `${(op.soloFormatosTicket ?? []).length} seleccionado(s)` : 'todos'} · no afecta la maquinaria)
-          </Text>
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.formatoTicket}>
+            <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>
+              🎟️ ACARREO DE CAMIONES: FORMATO DE TICKET ({(op.soloFormatosTicket ?? []).length > 0 ? `${(op.soloFormatosTicket ?? []).length} seleccionado(s)` : 'todos'} · no afecta la maquinaria)
+            </Text>
+          </WithHelpTip>
           <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginTop: 4 }}>
             <Pastilla
               on={(op.soloFormatosTicket ?? []).length === 0}
@@ -1995,9 +2003,11 @@ export function ReporteConsolidadoCard() {
       {/* ↕️ 14-dic-2026, a pedido: Sentido del viaje (Entrada / Salida) solo sobre camiones de acarreo */}
       {sentidosViajeOpciones.length > 1 || (op.soloSentidosViaje ?? []).length > 0 ? (
         <View>
-          <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>
-            ↕️ ACARREO DE CAMIONES: SENTIDO DEL VIAJE ({(op.soloSentidosViaje ?? []).length > 0 ? `${(op.soloSentidosViaje ?? []).length} seleccionado(s)` : 'todos'} · no afecta la maquinaria)
-          </Text>
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.sentido}>
+            <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>
+              ↕️ ACARREO DE CAMIONES: SENTIDO DEL VIAJE ({(op.soloSentidosViaje ?? []).length > 0 ? `${(op.soloSentidosViaje ?? []).length} seleccionado(s)` : 'todos'} · no afecta la maquinaria)
+            </Text>
+          </WithHelpTip>
           <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginTop: 4 }}>
             <Pastilla
               on={(op.soloSentidosViaje ?? []).length === 0}
@@ -2021,7 +2031,9 @@ export function ReporteConsolidadoCard() {
       ) : null}
 
       {/* Fuentes: 3 posiciones */}
-      <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>QUÉ FUENTES ENTRAN (toca para rotar: suma → sin sumar → oculta)</Text>
+      <WithHelpTip texto={AYUDAS_CONSOLIDADO.fuentes}>
+        <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>QUÉ FUENTES ENTRAN (toca para rotar: suma → sin sumar → oculta)</Text>
+      </WithHelpTip>
       <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' }}>
         {FUENTES_ORDEN.map((k) => {
           const modo = op.fuentes[k];
@@ -2032,18 +2044,22 @@ export function ReporteConsolidadoCard() {
       {/* 🏗️🚛 22-oct-2026, a pedido: en el PAPEL solo dos columnas, Maquinaria
           (jornadas + horómetros) y Acarreo (viajes + peso). Las 4 pastillas de
           arriba siguen mandando qué entra en cada columna. */}
-      <Toggle on={op.columnasPorGrupo} label="🏗️🚛 En el papel: columnas Maquinaria (jornadas + horómetros) y Acarreo (viajes + peso)" ayuda="Apagado, sale una columna por cada fuente, como antes." onPress={() => setOp((p) => ({ ...p, columnasPorGrupo: !p.columnasPorGrupo }))} />
+      <WithHelpTip texto={AYUDAS_CONSOLIDADO.columnasPorGrupo}>
+        <Toggle on={op.columnasPorGrupo} label="🏗️🚛 En el papel: columnas Maquinaria (jornadas + horómetros) y Acarreo (viajes + peso)" ayuda="Apagado, sale una columna por cada fuente, como antes." onPress={() => setOp((p) => ({ ...p, columnasPorGrupo: !p.columnasPorGrupo }))} />
+      </WithHelpTip>
 
       {/* Agrupar */}
-      <View style={{ flexDirection: 'row', gap: spacing.xs, alignItems: 'center', flexWrap: 'wrap' }}>
-        <Text style={{ color: colors.muted, fontSize: 11 }}>Agrupar:</Text>
-        <Pastilla on={op.agruparPor === 'empresa'} label="🏢 Por empresa" onPress={() => setOp((p) => ({ ...p, agruparPor: 'empresa' }))} />
-        <Pastilla on={op.agruparPor === 'maquina'} label="🚜 Por máquina" onPress={() => setOp((p) => ({ ...p, agruparPor: 'maquina' }))} />
-        <Pastilla on={op.agruparPor === 'categoria'} label="🏷️ Por categoría" onPress={() => setOp((p) => ({ ...p, agruparPor: 'categoria' }))} />
-        <Pastilla on={op.agruparPor === 'frente'} label="⛏️ Por frente" onPress={() => setOp((p) => ({ ...p, agruparPor: 'frente' }))} />
-        <Pastilla on={op.agruparPor === 'encargado'} label="👤 Por encargado" onPress={() => setOp((p) => ({ ...p, agruparPor: 'encargado' }))} />
-        <Pastilla on={op.agruparPor === 'global'} label="📋 Global" onPress={() => setOp((p) => ({ ...p, agruparPor: 'global' }))} />
-      </View>
+      <WithHelpTip texto={AYUDAS_CONSOLIDADO.agrupar}>
+        <View style={{ flexDirection: 'row', gap: spacing.xs, alignItems: 'center', flexWrap: 'wrap' }}>
+          <Text style={{ color: colors.muted, fontSize: 11 }}>Agrupar:</Text>
+          <Pastilla on={op.agruparPor === 'empresa'} label="🏢 Por empresa" onPress={() => setOp((p) => ({ ...p, agruparPor: 'empresa' }))} />
+          <Pastilla on={op.agruparPor === 'maquina'} label="🚜 Por máquina" onPress={() => setOp((p) => ({ ...p, agruparPor: 'maquina' }))} />
+          <Pastilla on={op.agruparPor === 'categoria'} label="🏷️ Por categoría" onPress={() => setOp((p) => ({ ...p, agruparPor: 'categoria' }))} />
+          <Pastilla on={op.agruparPor === 'frente'} label="⛏️ Por frente" onPress={() => setOp((p) => ({ ...p, agruparPor: 'frente' }))} />
+          <Pastilla on={op.agruparPor === 'encargado'} label="👤 Por encargado" onPress={() => setOp((p) => ({ ...p, agruparPor: 'encargado' }))} />
+          <Pastilla on={op.agruparPor === 'global'} label="📋 Global" onPress={() => setOp((p) => ({ ...p, agruparPor: 'global' }))} />
+        </View>
+      </WithHelpTip>
 
       {/* Totales en vivo */}
       {t ? (
@@ -2209,7 +2225,9 @@ export function ReporteConsolidadoCard() {
           sale FILTRADO y, con una sola, el archivo dice CUÁL. */}
       {filas?.length ? (
         <View>
-          <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>🏢 SOLO ESTAS EMPRESAS (vacío = todas)</Text>
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.soloEmpresas}>
+            <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>🏢 SOLO ESTAS EMPRESAS (vacío = todas)</Text>
+          </WithHelpTip>
           <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginTop: 4 }}>
             <Pastilla on={(op.soloEmpresas ?? []).length === 0} label="⬛ Todas" onPress={() => setOp((p) => ({ ...p, soloEmpresas: [] }))} />
             {empresasParaPastillas.map((e) => {
@@ -2228,12 +2246,14 @@ export function ReporteConsolidadoCard() {
             <Text style={{ color: colors.muted, fontSize: 10, marginTop: 2 }}>Filtrar SÍ cambia el total: el papel sale FILTRADO y el archivo dice de quién es.</Text>
           ) : null}
           <View style={{ marginTop: 6 }}>
-            <Toggle
-              on={!!op.incluirCamionesAcarreo}
-              label="🚛 Incluir todos los camiones de acarreo (aunque sean de otra empresa)"
-              ayuda="Úsalo para sacar solo la maquinaria de un cliente (ej. AJJE) junto con todos los camiones que acarrearon en el frente."
-              onPress={() => setOp((p) => ({ ...p, incluirCamionesAcarreo: !p.incluirCamionesAcarreo }))}
-            />
+            <WithHelpTip texto={AYUDAS_CONSOLIDADO.incluirCamionesAcarreo}>
+              <Toggle
+                on={!!op.incluirCamionesAcarreo}
+                label="🚛 Incluir todos los camiones de acarreo (aunque sean de otra empresa)"
+                ayuda="Úsalo para sacar solo la maquinaria de un cliente (ej. AJJE) junto con todos los camiones que acarrearon en el frente."
+                onPress={() => setOp((p) => ({ ...p, incluirCamionesAcarreo: !p.incluirCamionesAcarreo }))}
+              />
+            </WithHelpTip>
           </View>
         </View>
       ) : null}
@@ -2780,31 +2800,53 @@ export function ReporteConsolidadoCard() {
 
       {/* Qué sale en el papel */}
       <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800', marginTop: spacing.xs }}>🖨️ QUÉ SALE EN EL PAPEL</Text>
-      <Toggle on={op.resumen} label="📊 Resumen ejecutivo (todo el bloque)" onPress={() => setOp((p) => ({ ...p, resumen: !p.resumen }))} />
+      <WithHelpTip texto={AYUDAS_CONSOLIDADO.resumen}>
+        <Toggle on={op.resumen} label="📊 Resumen ejecutivo (todo el bloque)" onPress={() => setOp((p) => ({ ...p, resumen: !p.resumen }))} />
+      </WithHelpTip>
       {op.resumen ? (
         <View style={{ paddingLeft: spacing.md }}>
-          <Toggle on={op.tarjetasFuente} label="Tarjetas por fuente (con su Participación Porcentual %)" onPress={() => setOp((p) => ({ ...p, tarjetasFuente: !p.tarjetasFuente }))} />
-          <Toggle
-            on={op.cuadroEmpresas && !op.sinEmpresas}
-            label="🏢 Cuánto se le paga a cada empresa (con Horas, Toneladas, Costo/Ton, fila TOTAL y Participación %)"
-            onPress={() => setOp((p) => ({ ...p, cuadroEmpresas: !p.cuadroEmpresas }))}
-          />
-          <Toggle
-            on={!!op.cuadroResumenFrentes}
-            label="⛏️ Resumen por frente (arriba del todo, con fila TOTAL y participación %)"
-            ayuda="Agrega arriba del todo un cuadro ejecutivo con Frente, Máquinas, Horas, Toneladas, Monto ($), Costo/Ton ($/t) y Participación Porcentual (%)."
-            onPress={() => setOp((p) => ({ ...p, cuadroResumenFrentes: !p.cuadroResumenFrentes }))}
-          />
-          <Toggle on={op.top5} label="🏆 Las 5 máquinas más costosas" onPress={() => setOp((p) => ({ ...p, top5: !p.top5 }))} />
-          <Toggle on={op.solapes} label="⚠️ Cobran por dos fuentes a la vez" onPress={() => setOp((p) => ({ ...p, solapes: !p.solapes }))} />
-          <Toggle on={op.comparacion} label="📊 Comparación con el período anterior" onPress={() => setOp((p) => ({ ...p, comparacion: !p.comparacion }))} />
-          <Toggle on={op.promedioDia} label="📅 Promedio por día" onPress={() => setOp((p) => ({ ...p, promedioDia: !p.promedioDia }))} />
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.tarjetasFuente}>
+            <Toggle on={op.tarjetasFuente} label="Tarjetas por fuente (con su Participación Porcentual %)" onPress={() => setOp((p) => ({ ...p, tarjetasFuente: !p.tarjetasFuente }))} />
+          </WithHelpTip>
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.cuadroEmpresas}>
+            <Toggle
+              on={op.cuadroEmpresas && !op.sinEmpresas}
+              label="🏢 Cuánto se le paga a cada empresa (con Horas, Toneladas, Costo/Ton, fila TOTAL y Participación %)"
+              onPress={() => setOp((p) => ({ ...p, cuadroEmpresas: !p.cuadroEmpresas }))}
+            />
+          </WithHelpTip>
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.cuadroResumenFrentes}>
+            <Toggle
+              on={!!op.cuadroResumenFrentes}
+              label="⛏️ Resumen por frente (arriba del todo, con fila TOTAL y participación %)"
+              ayuda="Agrega arriba del todo un cuadro ejecutivo con Frente, Máquinas, Horas, Toneladas, Monto ($), Costo/Ton ($/t) y Participación Porcentual (%)."
+              onPress={() => setOp((p) => ({ ...p, cuadroResumenFrentes: !p.cuadroResumenFrentes }))}
+            />
+          </WithHelpTip>
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.top5}>
+            <Toggle on={op.top5} label="🏆 Las 5 máquinas más costosas" onPress={() => setOp((p) => ({ ...p, top5: !p.top5 }))} />
+          </WithHelpTip>
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.solapes}>
+            <Toggle on={op.solapes} label="⚠️ Cobran por dos fuentes a la vez" onPress={() => setOp((p) => ({ ...p, solapes: !p.solapes }))} />
+          </WithHelpTip>
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.comparacion}>
+            <Toggle on={op.comparacion} label="📊 Comparación con el período anterior" onPress={() => setOp((p) => ({ ...p, comparacion: !p.comparacion }))} />
+          </WithHelpTip>
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.promedioDia}>
+            <Toggle on={op.promedioDia} label="📅 Promedio por día" onPress={() => setOp((p) => ({ ...p, promedioDia: !p.promedioDia }))} />
+          </WithHelpTip>
           {/* ⚖️🕐 21-oct-2026, a pedido del jefe: maquinaria ÷ toneladas del acarreo
               (global y frente por frente) y el costo de la hora facturada. */}
-          <Toggle on={op.costoTonelada} label="⚖️ Costo maquinaria por tonelada (y por frente)" onPress={() => setOp((p) => ({ ...p, costoTonelada: !p.costoTonelada }))} />
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.costoTonelada}>
+            <Toggle on={op.costoTonelada} label="⚖️ Costo maquinaria por tonelada (y por frente)" onPress={() => setOp((p) => ({ ...p, costoTonelada: !p.costoTonelada }))} />
+          </WithHelpTip>
           {/* ⚖️ 22-oct-2026, a pedido: la maquinaria de cada frente ÷ TODO el acarreo del rango. */}
-          <Toggle on={op.costoTonAcarreoTotal} label="⚖️ Costo por tonelada sobre TODO el acarreo (maquinaria de cada frente ÷ toneladas del rango)" onPress={() => setOp((p) => ({ ...p, costoTonAcarreoTotal: !p.costoTonAcarreoTotal }))} />
-          <Toggle on={op.horaPromedio} label="🕐 Hora promedio de maquinaria" onPress={() => setOp((p) => ({ ...p, horaPromedio: !p.horaPromedio }))} />
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.costoTonAcarreoTotal}>
+            <Toggle on={op.costoTonAcarreoTotal} label="⚖️ Costo por tonelada sobre TODO el acarreo (maquinaria de cada frente ÷ toneladas del rango)" onPress={() => setOp((p) => ({ ...p, costoTonAcarreoTotal: !p.costoTonAcarreoTotal }))} />
+          </WithHelpTip>
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.horaPromedio}>
+            <Toggle on={op.horaPromedio} label="🕐 Hora promedio de maquinaria" onPress={() => setOp((p) => ({ ...p, horaPromedio: !p.horaPromedio }))} />
+          </WithHelpTip>
           {/* Ocultar tarjetas una por una (como el resumen de frentes) */}
           <Text style={{ color: colors.muted, fontSize: 10.5, marginTop: 2 }}>Ocultar tarjetas sueltas:</Text>
           <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginTop: 2 }}>
@@ -2837,57 +2879,71 @@ export function ReporteConsolidadoCard() {
           ))}
         </View>
       ) : null}
-      <Toggle
-        on={!!op.soloResumenEjecutivo}
-        label="📋 Solo resumen ejecutivo (ocultar detalle de máquinas/frentes)"
-        ayuda="Imprime únicamente el encabezado, el Resumen Ejecutivo y los cuadros resumen superiores activos, omitiendo los desgloses largos máquina por máquina de abajo."
-        onPress={() => setOp((p) => ({
-          ...p,
-          soloResumenEjecutivo: !p.soloResumenEjecutivo,
-          ...(!p.soloResumenEjecutivo && !p.resumen ? { resumen: true } : {}),
-        }))}
-      />
-      <Toggle
-        on={!op.sinCostoOperativoTon}
-        label="⚖️ Costo Operativo Toneladas ($/t por equipo, fila total y tarjeta real /t)"
-        ayuda="Divide el subtotal de cada equipo y el total operativo entre las toneladas salidas del sitio/rango."
-        onPress={() => setOp((p) => ({ ...p, sinCostoOperativoTon: !p.sinCostoOperativoTon }))}
-      />
-      <Toggle
-        on={!op.sinParticipacionPorcentual}
-        label="📊 Participación Porcentual (%) en empresas, cuadros y detalle por equipo"
-        ayuda="Muestra qué porcentaje representa cada empresa, cuadro, día y equipo sobre el 100,00% total."
-        onPress={() => setOp((p) => ({ ...p, sinParticipacionPorcentual: !p.sinParticipacionPorcentual }))}
-      />
+      <WithHelpTip texto={AYUDAS_CONSOLIDADO.soloResumenEjecutivo}>
+        <Toggle
+          on={!!op.soloResumenEjecutivo}
+          label="📋 Solo resumen ejecutivo (ocultar detalle de máquinas/frentes)"
+          ayuda="Imprime únicamente el encabezado, el Resumen Ejecutivo y los cuadros resumen superiores activos, omitiendo los desgloses largos máquina por máquina de abajo."
+          onPress={() => setOp((p) => ({
+            ...p,
+            soloResumenEjecutivo: !p.soloResumenEjecutivo,
+            ...(!p.soloResumenEjecutivo && !p.resumen ? { resumen: true } : {}),
+          }))}
+        />
+      </WithHelpTip>
+      <WithHelpTip texto={AYUDAS_CONSOLIDADO.costoOperativoTon}>
+        <Toggle
+          on={!op.sinCostoOperativoTon}
+          label="⚖️ Costo Operativo Toneladas ($/t por equipo, fila total y tarjeta real /t)"
+          ayuda="Divide el subtotal de cada equipo y el total operativo entre las toneladas salidas del sitio/rango."
+          onPress={() => setOp((p) => ({ ...p, sinCostoOperativoTon: !p.sinCostoOperativoTon }))}
+        />
+      </WithHelpTip>
+      <WithHelpTip texto={AYUDAS_CONSOLIDADO.participacionPorcentual}>
+        <Toggle
+          on={!op.sinParticipacionPorcentual}
+          label="📊 Participación Porcentual (%) en empresas, cuadros y detalle por equipo"
+          ayuda="Muestra qué porcentaje representa cada empresa, cuadro, día y equipo sobre el 100,00% total."
+          onPress={() => setOp((p) => ({ ...p, sinParticipacionPorcentual: !p.sinParticipacionPorcentual }))}
+        />
+      </WithHelpTip>
       {/* ☀️🌙📊 14-dic-2026, a pedido: desglose Día / Noche + Total de ambos + Promedio por equipo en el Consolidado */}
-      <Toggle
-        on={!!(op.desgloseTurnos || op.promedioEquipo)}
-        label="☀️🌙📊 Desglose Día / Noche, Total trabajado y Promedio por equipo"
-        ayuda="Muestra cuánto trabajó de Día, cuánto de Noche, la suma de ambos y el promedio por equipo (Ton/viaje en camiones; horas/día o turno y Ton/h en maquinaria)."
-        onPress={() => setOp((p) => {
-          const prender = !(p.desgloseTurnos || p.promedioEquipo);
-          return { ...p, desgloseTurnos: prender, promedioEquipo: prender };
-        })}
-      />
+      <WithHelpTip texto={AYUDAS_CONSOLIDADO.desgloseTurnosGrupo}>
+        <Toggle
+          on={!!(op.desgloseTurnos || op.promedioEquipo)}
+          label="☀️🌙📊 Desglose Día / Noche, Total trabajado y Promedio por equipo"
+          ayuda="Muestra cuánto trabajó de Día, cuánto de Noche, la suma de ambos y el promedio por equipo (Ton/viaje en camiones; horas/día o turno y Ton/h en maquinaria)."
+          onPress={() => setOp((p) => {
+            const prender = !(p.desgloseTurnos || p.promedioEquipo);
+            return { ...p, desgloseTurnos: prender, promedioEquipo: prender };
+          })}
+        />
+      </WithHelpTip>
       {(op.desgloseTurnos || op.promedioEquipo) ? (
         <View style={{ paddingLeft: spacing.md }}>
-          <Toggle
-            on={!!op.desgloseTurnos}
-            label="☀️🌙 Columnas ☀️ Día, 🌙 Noche y Total Día+Noche (y resumen en cabeceras)"
-            onPress={() => setOp((p) => ({ ...p, desgloseTurnos: !p.desgloseTurnos }))}
-          />
-          <Toggle
-            on={!!op.promedioEquipo}
-            label="📊 Columna de Promedio por equipo (Prom. por viaje en Ton / Prom. horas)"
-            onPress={() => setOp((p) => ({ ...p, promedioEquipo: !p.promedioEquipo }))}
-          />
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.desgloseTurnos}>
+            <Toggle
+              on={!!op.desgloseTurnos}
+              label="☀️🌙 Columnas ☀️ Día, 🌙 Noche y Total Día+Noche (y resumen en cabeceras)"
+              onPress={() => setOp((p) => ({ ...p, desgloseTurnos: !p.desgloseTurnos }))}
+            />
+          </WithHelpTip>
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.promedioEquipo}>
+            <Toggle
+              on={!!op.promedioEquipo}
+              label="📊 Columna de Promedio por equipo (Prom. por viaje en Ton / Prom. horas)"
+              onPress={() => setOp((p) => ({ ...p, promedioEquipo: !p.promedioEquipo }))}
+            />
+          </WithHelpTip>
         </View>
       ) : null}
       {/* 📅📈 21-oct-2026, a pedido: «que tenga una tabla operativa diaria con un
           desglose del estilo del de viajes de camiones, y la gráfica también».
           El día por día usa los mismos motores con el rango de un solo día, y
           respeta la decisión 🤖 del rango (si no, no sumaría el mismo total). */}
-      <Toggle on={op.tablaDiaria} label="📅 Tabla operativa diaria (día por día, fuente por fuente)" onPress={() => setOp((p) => ({ ...p, tablaDiaria: !p.tablaDiaria }))} />
+      <WithHelpTip texto={AYUDAS_CONSOLIDADO.tablaDiaria}>
+        <Toggle on={op.tablaDiaria} label="📅 Tabla operativa diaria (día por día, fuente por fuente)" onPress={() => setOp((p) => ({ ...p, tablaDiaria: !p.tablaDiaria }))} />
+      </WithHelpTip>
       {op.tablaDiaria ? (
         <View style={{ paddingLeft: spacing.md }}>
           <Toggle on={!op.sinDiaSemana} label="Día de la semana" onPress={() => setOp((p) => ({ ...p, sinDiaSemana: !p.sinDiaSemana }))} />
@@ -2896,11 +2952,15 @@ export function ReporteConsolidadoCard() {
           <Toggle on={!op.sinCostoTonDia} label="$/t del día" onPress={() => setOp((p) => ({ ...p, sinCostoTonDia: !p.sinCostoTonDia }))} />
         </View>
       ) : null}
-      <Toggle on={op.graficoDiario} label="📈 Gráfico del día por día (barras = lo facturado, línea = toneladas)" ayuda={`Con más de ${MAX_DIAS_GRAFICO_CONSOLIDADO} días no sale: serían barras ilegibles.`} onPress={() => setOp((p) => ({ ...p, graficoDiario: !p.graficoDiario }))} />
+      <WithHelpTip texto={AYUDAS_CONSOLIDADO.graficoDiario}>
+        <Toggle on={op.graficoDiario} label="📈 Gráfico del día por día (barras = lo facturado, línea = toneladas)" ayuda={`Con más de ${MAX_DIAS_GRAFICO_CONSOLIDADO} días no sale: serían barras ilegibles.`} onPress={() => setOp((p) => ({ ...p, graficoDiario: !p.graficoDiario }))} />
+      </WithHelpTip>
       {/* 🤖 21-oct-2026, decisión del jefe: en ESTE papel, jornada y horómetro son
           uno u otro por máquina — manda el horómetro. Apagarlo vuelve a sumar los
           dos (y lo dice el nombre del archivo, porque cambia la plata). */}
-      <Toggle on={op.seleccionAutomatica} label="🤖 Selección automática (⚖️ el peso manda en el camión; ⚙️ el horómetro sobre la jornada)" onPress={() => setOp((p) => ({ ...p, seleccionAutomatica: !p.seleccionAutomatica }))} />
+      <WithHelpTip texto={AYUDAS_CONSOLIDADO.seleccionAutomatica}>
+        <Toggle on={op.seleccionAutomatica} label="🤖 Selección automática (⚖️ el peso manda en el camión; ⚙️ el horómetro sobre la jornada)" onPress={() => setOp((p) => ({ ...p, seleccionAutomatica: !p.seleccionAutomatica }))} />
+      </WithHelpTip>
       {/* 🚛⚖️🕐 22-oct-2026, a pedido: «que si quiero que esos camiones que tienen
           peso los quiero en jornada o peso, pueda seleccionar todos o uno por
           uno». Solo con la selección automática y el peso sumando (si no, nada
@@ -2936,7 +2996,9 @@ export function ReporteConsolidadoCard() {
           esa información si no quiero» — apaga el cuadro «Mandó el horómetro» y la
           cola de «fuera del cuadro: … sin toneladas». La regla sigue aplicando. */}
       {op.seleccionAutomatica ? (
-        <Toggle on={op.desgloseAutomatico} label="🧾 El desglose de lo descartado (cuadro «Mandó el horómetro» y «sin toneladas»)" onPress={() => setOp((p) => ({ ...p, desgloseAutomatico: !p.desgloseAutomatico }))} />
+        <WithHelpTip texto={AYUDAS_CONSOLIDADO.desgloseAutomatico}>
+          <Toggle on={op.desgloseAutomatico} label="🧾 El desglose de lo descartado (cuadro «Mandó el horómetro» y «sin toneladas»)" onPress={() => setOp((p) => ({ ...p, desgloseAutomatico: !p.desgloseAutomatico }))} />
+        </WithHelpTip>
       ) : null}
       {/* ⚠️🔁 22-oct-2026, a pedido («ese cambio tiene sentido y debería ser
           así, correcto?»): un día sin horómetro no se nota — la jornada de
@@ -2947,47 +3009,58 @@ export function ReporteConsolidadoCard() {
           horómetro, a mano y con motivo). */}
       {op.seleccionAutomatica ? (
         <View style={{ backgroundColor: colors.surfaceAlt, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, padding: spacing.xs, gap: 4 }}>
-          <Toggle
-            on={op.avisoHuecosHorometro}
-            label="⚠️ Avisar días sin horómetro que la jornada sí cubriría"
-            ayuda="Detecta los días completos sin horómetro en los que sí hubo jornada."
-            onPress={() => setOp((p) => ({ ...p, avisoHuecosHorometro: !p.avisoHuecosHorometro }))}
-          />
-          <Toggle
-            on={op.rellenoAutomaticoDia}
-            label="🔁 Rellenar esos días automáticamente con su jornada"
-            ayuda="Rellena únicamente los días completos que NO tuvieron horómetro. Si el día ya tuvo horómetro, manda el horómetro y no se mezcla con jornada."
-            onPress={() => setOp((p) => ({ ...p, rellenoAutomaticoDia: !p.rellenoAutomaticoDia }))}
-          />
-          {op.rellenoAutomaticoDia ? (
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.avisoHuecosHorometro}>
             <Toggle
-              on={!!op.rellenoPorTurnoSuelto}
-              label="☀️🌙 También rellenar turnos sueltos (Día/Noche) dentro del mismo día"
-              ayuda="Apagado por defecto: solo si lo enciendes rellena un turno sin horómetro cuando el otro turno del mismo día sí tuvo horómetro."
-              onPress={() => setOp((p) => ({ ...p, rellenoPorTurnoSuelto: !p.rellenoPorTurnoSuelto }))}
+              on={op.avisoHuecosHorometro}
+              label="⚠️ Avisar días sin horómetro que la jornada sí cubriría"
+              ayuda="Detecta los días completos sin horómetro en los que sí hubo jornada."
+              onPress={() => setOp((p) => ({ ...p, avisoHuecosHorometro: !p.avisoHuecosHorometro }))}
             />
+          </WithHelpTip>
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.rellenoAutomaticoDia}>
+            <Toggle
+              on={op.rellenoAutomaticoDia}
+              label="🔁 Rellenar esos días automáticamente con su jornada"
+              ayuda="Rellena únicamente los días completos que NO tuvieron horómetro. Si el día ya tuvo horómetro, manda el horómetro y no se mezcla con jornada."
+              onPress={() => setOp((p) => ({ ...p, rellenoAutomaticoDia: !p.rellenoAutomaticoDia }))}
+            />
+          </WithHelpTip>
+          {op.rellenoAutomaticoDia ? (
+            <WithHelpTip texto={AYUDAS_CONSOLIDADO.rellenoPorTurnoSuelto}>
+              <Toggle
+                on={!!op.rellenoPorTurnoSuelto}
+                label="☀️🌙 También rellenar turnos sueltos (Día/Noche) dentro del mismo día"
+                ayuda="Apagado por defecto: solo si lo enciendes rellena un turno sin horómetro cuando el otro turno del mismo día sí tuvo horómetro."
+                onPress={() => setOp((p) => ({ ...p, rellenoPorTurnoSuelto: !p.rellenoPorTurnoSuelto }))}
+              />
+            </WithHelpTip>
           ) : null}
         </View>
       ) : null}
-      <Toggle on={!op.sinCantidades} label="📏 Lo que respalda cada monto (horas, viajes, toneladas)" onPress={() => setOp((p) => ({ ...p, sinCantidades: !p.sinCantidades }))} />
+      <WithHelpTip texto={AYUDAS_CONSOLIDADO.sinCantidades}>
+        <Toggle on={!op.sinCantidades} label="📏 Lo que respalda cada monto (horas, viajes, toneladas)" onPress={() => setOp((p) => ({ ...p, sinCantidades: !p.sinCantidades }))} />
+      </WithHelpTip>
       <View style={{ backgroundColor: colors.surfaceAlt, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, padding: spacing.xs, gap: 4 }}>
-        <Toggle
-          on={!!op.incluirResumenToneladas}
-          label="🪨 Incluir resumen de toneladas (sin mostrar camiones)"
-          ayuda={op.incluirResumenToneladas
-            ? 'Encendido: muestra Total Toneladas y desglose por Empresa/Material en pantalla, PDF y Excel sin listar camiones ni placas.'
-            : 'Apagado (así arranca siempre): no consulta ni incluye toneladas en pantalla, PDF ni Excel.'}
-          onPress={() => setOp((p) => {
-            const next = !p.incluirResumenToneladas;
-            return {
-              ...p,
-              incluirResumenToneladas: next,
-              ...(next ? { resumenToneladasMaterial: (p.tipoMaterial ?? 'escombros') as TipoMaterialConsolidado } : {}),
-            };
-          })}
-        />
+        <WithHelpTip texto={AYUDAS_CONSOLIDADO.incluirResumenToneladas}>
+          <Toggle
+            on={!!op.incluirResumenToneladas}
+            label="🪨 Incluir resumen de toneladas (sin mostrar camiones)"
+            ayuda={op.incluirResumenToneladas
+              ? 'Encendido: muestra Total Toneladas y desglose por Empresa/Material en pantalla, PDF y Excel sin listar camiones ni placas.'
+              : 'Apagado (así arranca siempre): no consulta ni incluye toneladas en pantalla, PDF ni Excel.'}
+            onPress={() => setOp((p) => {
+              const next = !p.incluirResumenToneladas;
+              return {
+                ...p,
+                incluirResumenToneladas: next,
+                ...(next ? { resumenToneladasMaterial: (p.tipoMaterial ?? 'escombros') as TipoMaterialConsolidado } : {}),
+              };
+            })}
+          />
+        </WithHelpTip>
         {op.incluirResumenToneladas ? (
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingHorizontal: spacing.xs, paddingBottom: 4 }}>
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.resumenToneladasMaterial}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingHorizontal: spacing.xs, paddingBottom: 4 }}>
             {([
               { key: 'ambos', label: 'AMBOS' },
               { key: 'escombros', label: 'ESCOMBROS' },
@@ -3011,7 +3084,8 @@ export function ReporteConsolidadoCard() {
                 </TouchableOpacity>
               );
             })}
-          </View>
+            </View>
+          </WithHelpTip>
         ) : null}
         {op.incluirResumenToneladas && resumenTonBusy ? (
           <Text style={{ color: colors.muted, fontSize: 11, paddingHorizontal: spacing.xs }}>Cargando resumen de toneladas…</Text>
@@ -3046,21 +3120,33 @@ export function ReporteConsolidadoCard() {
           </View>
         ) : null}
       </View>
-      <Toggle
-        on={!!op.unificarHorasSinIconos}
-        label="⏱️ Quitar logos de horómetro y jornada (⚙️ / 🕐) y mostrar solo la sumatoria de horas"
-        ayuda="Oculta los íconos ⚙️ y 🕐 en todo el reporte y unifica las horas de maquinaria en un solo total (ej. 12,8 h en vez de 🕐 6 h · ⚙️ 6,8 h)."
-        onPress={() => setOp((p) => ({ ...p, unificarHorasSinIconos: !p.unificarHorasSinIconos }))}
-      />
-      <Toggle on={!op.sinPlaca} label="🔢 Placa / serial" onPress={() => setOp((p) => ({ ...p, sinPlaca: !p.sinPlaca }))} />
-      <Toggle on={!op.sinMarcaModelo} label="🏷️ Marca y modelo (nace apagada)" onPress={() => setOp((p) => ({ ...p, sinMarcaModelo: !p.sinMarcaModelo }))} />
-      <Toggle on={!op.sinEmpresas} label="🏢 Nombres de empresa" ayuda="Apagado, no salen por ninguna parte (ni el cuadro por empresa)." onPress={() => setOp((p) => ({ ...p, sinEmpresas: !p.sinEmpresas }))} />
-      <Toggle on={op.sinPagos} label="⏱️ Quitar columna de pagos (solo imprimir información de horas)" ayuda="Oculta los montos en dinero y deja visible solo las horas trabajadas y cantidades." onPress={() => setOp((p) => ({ ...p, sinPagos: !p.sinPagos }))} />
+      <WithHelpTip texto={AYUDAS_CONSOLIDADO.unificarHorasSinIconos}>
+        <Toggle
+          on={!!op.unificarHorasSinIconos}
+          label="⏱️ Quitar logos de horómetro y jornada (⚙️ / 🕐) y mostrar solo la sumatoria de horas"
+          ayuda="Oculta los íconos ⚙️ y 🕐 en todo el reporte y unifica las horas de maquinaria en un solo total (ej. 12,8 h en vez de 🕐 6 h · ⚙️ 6,8 h)."
+          onPress={() => setOp((p) => ({ ...p, unificarHorasSinIconos: !p.unificarHorasSinIconos }))}
+        />
+      </WithHelpTip>
+      <WithHelpTip texto={AYUDAS_CONSOLIDADO.placaSerial}>
+        <Toggle on={!op.sinPlaca} label="🔢 Placa / serial" onPress={() => setOp((p) => ({ ...p, sinPlaca: !p.sinPlaca }))} />
+      </WithHelpTip>
+      <WithHelpTip texto={AYUDAS_CONSOLIDADO.marcaModelo}>
+        <Toggle on={!op.sinMarcaModelo} label="🏷️ Marca y modelo (nace apagada)" onPress={() => setOp((p) => ({ ...p, sinMarcaModelo: !p.sinMarcaModelo }))} />
+      </WithHelpTip>
+      <WithHelpTip texto={AYUDAS_CONSOLIDADO.nombresEmpresa}>
+        <Toggle on={!op.sinEmpresas} label="🏢 Nombres de empresa" ayuda="Apagado, no salen por ninguna parte (ni el cuadro por empresa)." onPress={() => setOp((p) => ({ ...p, sinEmpresas: !p.sinEmpresas }))} />
+      </WithHelpTip>
+      <WithHelpTip texto={AYUDAS_CONSOLIDADO.sinPagos}>
+        <Toggle on={op.sinPagos} label="⏱️ Quitar columna de pagos (solo imprimir información de horas)" ayuda="Oculta los montos en dinero y deja visible solo las horas trabajadas y cantidades." onPress={() => setOp((p) => ({ ...p, sinPagos: !p.sinPagos }))} />
+      </WithHelpTip>
 
       {/* ✏️ Quitar o cambiar el título del documento */}
       <View style={{ marginTop: spacing.xs, padding: spacing.sm, backgroundColor: colors.surfaceAlt, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border }}>
         <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>✏️ TÍTULO DEL DOCUMENTO</Text>
-        <Toggle on={!!op.sinTitulo} label="🚫 Ocultar título (sin título en el encabezado)" onPress={() => setOp((p) => ({ ...p, sinTitulo: !p.sinTitulo }))} />
+        <WithHelpTip texto={AYUDAS_CONSOLIDADO.sinTitulo}>
+          <Toggle on={!!op.sinTitulo} label="🚫 Ocultar título (sin título en el encabezado)" onPress={() => setOp((p) => ({ ...p, sinTitulo: !p.sinTitulo }))} />
+        </WithHelpTip>
         {!op.sinTitulo ? (
           <View style={{ marginTop: 4 }}>
             <Text style={{ color: colors.muted, fontSize: 10.5 }}>Título personalizado (vacío = título por defecto):</Text>
