@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, useWindowDimensions } from 'react-native';
 import { Screen, Card, SectionTitle, Loading, EmptyState, SkeletonList } from '../components/ui';
 import { ConfigBanner } from '../components/ConfigBanner';
 import { DateField } from '../components/DateField';
@@ -77,6 +77,8 @@ function startOfMonthISO(iso: string): string {
  */
 export default function ComidaScreen() {
   const { colors } = useTheme();
+  const { width: winWidth } = useWindowDimensions();
+  const esPantallaAncha = winWidth >= 680;
   const { session, moduleLevel, fullName } = useAuth();
   // El cobro (montos y precios) solo lo ve quien tiene permiso completo de Comida.
   // El MISMO nivel manda para corregir el histórico (18-sep-2026): quien ya puede
@@ -482,7 +484,8 @@ export default function ComidaScreen() {
         key={label}
         style={{
           flex: 1,
-          minWidth: 74,
+          flexBasis: esPantallaAncha ? 0 : '46%',
+          minWidth: 0,
           backgroundColor: colors.surfaceAlt,
           borderWidth: 1,
           borderColor: colors.border,
@@ -774,34 +777,50 @@ export default function ComidaScreen() {
 
       <SectionTitle>🍽️ Cocina y Distribución de comida</SectionTitle>
 
-      {/* Opción 1: 4 pestañas limpias y responsivas (2×2 en teléfono, 1 fila en PC) */}
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.sm }}>
-        {pestanas.map((p) => {
-          const active = tab === p.key;
-          return (
-            <TouchableOpacity
-              key={p.key}
-              onPress={() => setTab(p.key)}
-              style={{
-                flexGrow: 1,
-                minWidth: '46%',
-                paddingVertical: 9,
-                paddingHorizontal: spacing.sm,
-                borderRadius: radius.md,
-                alignItems: 'center',
-                justifyContent: 'center',
-                backgroundColor: active ? colors.brand : colors.surface,
-                borderWidth: 1,
-                borderColor: active ? colors.brand : colors.border,
-              }}
-            >
-              <Text style={{ color: active ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 12.5 }} numberOfLines={1}>
-                {p.icon} {p.label}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
+      {/* Opción 1: pestañas 100% simétricas (4 iguales en 1 fila en PC/tablet, 2×2 exacto en teléfono) */}
+      {(() => {
+        const filasPestanas = esPantallaAncha
+          ? [pestanas]
+          : pestanas.reduce<typeof pestanas[]>((acc, p, i) => {
+              if (i % 2 === 0) acc.push([p]);
+              else acc[acc.length - 1].push(p);
+              return acc;
+            }, []);
+        return (
+          <View style={{ gap: 6, marginBottom: spacing.sm }}>
+            {filasPestanas.map((fila, idx) => (
+              <View key={`tabs-row-${idx}`} style={{ flexDirection: 'row', gap: 6 }}>
+                {fila.map((p) => {
+                  const active = tab === p.key;
+                  return (
+                    <TouchableOpacity
+                      key={p.key}
+                      onPress={() => setTab(p.key)}
+                      style={{
+                        flex: 1,
+                        flexBasis: 0,
+                        minWidth: 0,
+                        paddingVertical: 10,
+                        paddingHorizontal: spacing.xs,
+                        borderRadius: radius.md,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        backgroundColor: active ? colors.brand : colors.surface,
+                        borderWidth: 1,
+                        borderColor: active ? colors.brand : colors.border,
+                      }}
+                    >
+                      <Text style={{ color: active ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 12.5 }} numberOfLines={1}>
+                        {p.icon} {p.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            ))}
+          </View>
+        );
+      })()}
 
       {/* ═══════════════════ PESTAÑA 1: 📅 HOY / POR DÍA ═══════════════════ */}
       {tab === 'hoy' ? (
