@@ -44,6 +44,7 @@ import {
 import { cargarFacturasYPagos, emitirFactura } from '../lib/comidaFacturasDb';
 import { FacturasComidaPanel } from './FacturasComidaPanel';
 import { PagoComidaModal } from './PagoComidaModal';
+import { descuentosEfectivos } from '../lib/comidaVista';
 
 type Props = {
   desde: string;
@@ -59,6 +60,8 @@ type Props = {
   usuarioId: string | null;
   /** Nombre de quien usa la pantalla: queda en el contacto de cocina que cree. */
   usuarioNombre?: string | null;
+  /** Si true, la tarjeta arranca expandida (útil cuando vive en su propia pestaña de Cobro). */
+  abiertaPorDefecto?: boolean;
 };
 
 const usd = (n: number) => `$${Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -96,13 +99,14 @@ const contarItems = (cuentas: CuentaComida[], cond: (it: ItemCobro) => boolean) 
 };
 const resumirDetalle = (d: string[]) => (d.length > 4 ? `${d.slice(0, 4).join(', ')} y ${d.length - 4} más` : d.join(', '));
 
-export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, filtroEmpresa, canEdit, usuarioId, usuarioNombre }: Props) {
+export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, filtroEmpresa, canEdit, usuarioId, usuarioNombre, abiertaPorDefecto = false }: Props) {
   const { colors } = useTheme();
   const [precios, setPrecios] = useState<PrecioComida[] | null>(null);
   const [fichas, setFichas] = useState<Map<string, EmpresaDePersona> | null>(null);
   const [config, setConfig] = useState<ConfigCuenta[] | null>(null);
   const [encargados, setEncargados] = useState<EncargadoCatalogo[]>([]);
   const [descuentos, setDescuentos] = useState<DescuentoComida[]>([]);
+  const [conDescuentos, setConDescuentos] = useState(true);
   const [encargadoPorContacto, setEncargadoPorContacto] = useState<Map<string, string | null>>(new Map());
   const [encargadoPorEmpleado, setEncargadoPorEmpleado] = useState<Map<string, string>>(new Map());
   const [platos, setPlatos] = useState<PlatoCatalogo[] | null>(null);
@@ -182,6 +186,11 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
 
   useEffect(() => { cargar(); }, [cargar]);
 
+  const descuentosAplicados = useMemo(
+    () => descuentosEfectivos(descuentos, conDescuentos),
+    [descuentos, conDescuentos],
+  );
+
   const cuentas = useMemo(() => {
     // Sin los platos no se sabe el precio de «Otros»: nada de montos a medias.
     if (!precios || !fichas || !config || !platos || error) return [] as CuentaComida[];
@@ -192,7 +201,7 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
       precios,
       config: indexarConfigCuentas(config),
       encargados: new Map(encargados.map((e) => [e.id, e.name])),
-      descuentos,
+      descuentos: descuentosAplicados,
       encargadoPorContacto,
       encargadoPorEmpleado,
       eje,
@@ -200,7 +209,7 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
     });
     // El filtro de empresa de la pantalla solo tiene sentido viendo por cuenta.
     return eje === 'cuenta' && filtroEmpresa !== 'all' ? todas.filter((c) => c.clave === filtroEmpresa) : todas;
-  }, [precios, fichas, config, platos, encargados, descuentos, encargadoPorContacto, encargadoPorEmpleado, error, empresas, personas, filtroEmpresa, eje]);
+  }, [precios, fichas, config, platos, encargados, descuentosAplicados, encargadoPorContacto, encargadoPorEmpleado, error, empresas, personas, filtroEmpresa, eje]);
 
   const tot = useMemo(() => totalCobroComidas(cuentas), [cuentas]);
   // Dos avisos distintos porque se arreglan en sitios distintos: a una comida fija le
@@ -221,7 +230,7 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
       <tbody>${c.items.map((it) => `<tr><td>${esc(etiquetaItem(it))}</td><td class="r">${it.cantidad}</td><td class="r">${esc(precioItem(it))}</td><td class="r b">${it.precio === null ? '—' : usd(it.monto)}</td><td>${it.seCobra ? 'Sí' : 'No (interno)'}</td></tr>`).join('')}</tbody></table>`).join('');
     const html = pdfDocument({
       title: 'Cobro de comidas',
-      subtitle: `Del ${dmy(desde)} al ${dmy(hasta)} · ${eje === 'encargado' ? 'por encargado' : 'por cuenta'}`,
+      subtitle: `Del ${dmy(desde)} al ${dmy(hasta)} · ${eje === 'encargado' ? 'por encargado' : 'por cuenta'}${conDescuentos ? '' : ' · sin descuentos (precio fijo)'}`,
       extraCss: `
         table{width:100%;border-collapse:collapse;font-size:11px;margin:4px 0 10px}
         th,td{border:1px solid #ccc;padding:4px 7px;text-align:left}
@@ -236,7 +245,7 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
         <tfoot><tr><td>TOTAL</td><td></td><td></td><td></td><td class="r">${tot.sinPrecio}</td><td class="r">${usd(tot.montoInterno)}</td><td class="r">${usd(tot.monto)}</td></tr></tfoot></table>
         ${detalle}`,
     });
-    await exportPdf(html, `Cobro de comidas ${dmy(desde)} a ${dmy(hasta)}`);
+    await exportPdf(html, `Cobro de comidas ${dmy(desde)} a ${dmy(hasta)}${conDescuentos ? '' : ' sin descuentos'}`);
   };
 
   const boton = (label: string, onPress: () => void, principal = false, disabled = false) => (
@@ -259,21 +268,52 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
     <>
       <Plegable
         titulo="💵 Cobro de comidas"
-        resumen={error ? '⚠️ no se pudo leer' : `${usd(tot.monto)} a cobrar${tot.montoInterno ? ` · interno ${usd(tot.montoInterno)}` : ''} · ${dmy(desde)} al ${dmy(hasta)}`}
+        resumen={error ? '⚠️ no se pudo leer' : `${usd(tot.monto)} a cobrar${conDescuentos ? '' : ' (sin desc.)'}${tot.montoInterno ? ` · interno ${usd(tot.montoInterno)}` : ''} · ${dmy(desde)} al ${dmy(hasta)}`}
         alerta={!!error || tot.sinPrecio > 0 || otrosConCostoCocina.n > 0}
+        abiertaPorDefecto={abiertaPorDefecto}
       >
         <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.sm }}>
-          Lo entregado en el rango de arriba, con el precio de cada comida ese día. Lo que se entregó por QR va a la
-          empresa del QR; lo que se entregó por carnet va a la empresa de la ficha de la persona; y lo de un 📇 contacto
-          de cocina va a su empresa o a su propia cuenta, según como quedó en cada entrega. Lo que no se cobra
-          (consumo interno) se muestra aparte y no suma al total. Los platos de «Otros» se cobran con su precio de
-          «🧾 Platos»; si todavía no tienen, con el costo por plato que escribió la cocina.
+          Lo entregado en el rango seleccionado con el precio vigente de cada comida. El consumo interno se muestra aparte y no suma al total a cobrar.
         </Text>
 
-        <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginBottom: spacing.sm }}>
-          <Text style={{ color: colors.muted, fontSize: 12, alignSelf: 'center' }}>Agrupar por:</Text>
+        <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginBottom: spacing.xs, alignItems: 'center' }}>
+          <Text style={{ color: colors.muted, fontSize: 12 }}>Agrupar:</Text>
           {chipEje('cuenta', '🏢 Cuenta')}
           {chipEje('encargado', '👤 Encargado')}
+        </View>
+
+        <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginBottom: spacing.sm, alignItems: 'center' }}>
+          <Text style={{ color: colors.muted, fontSize: 12 }}>Tarifa:</Text>
+          <TouchableOpacity
+            onPress={() => setConDescuentos(true)}
+            style={{
+              paddingHorizontal: spacing.md,
+              paddingVertical: spacing.xs,
+              borderRadius: radius.pill,
+              borderWidth: 1,
+              borderColor: conDescuentos ? colors.brand : colors.border,
+              backgroundColor: conDescuentos ? colors.brand : colors.surface,
+            }}
+          >
+            <Text style={{ color: conDescuentos ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>
+              🏷️ Con descuentos
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setConDescuentos(false)}
+            style={{
+              paddingHorizontal: spacing.md,
+              paddingVertical: spacing.xs,
+              borderRadius: radius.pill,
+              borderWidth: 1,
+              borderColor: !conDescuentos ? colors.brand : colors.border,
+              backgroundColor: !conDescuentos ? colors.brand : colors.surface,
+            }}
+          >
+            <Text style={{ color: !conDescuentos ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>
+              💲 Sin descuentos (precio fijo)
+            </Text>
+          </TouchableOpacity>
         </View>
 
         <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' }}>

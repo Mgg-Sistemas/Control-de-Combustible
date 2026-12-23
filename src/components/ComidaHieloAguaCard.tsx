@@ -4,6 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Card } from './ui';
+import { Plegable } from './Plegable';
 import { useTheme } from '../theme/ThemeContext';
 import { spacing, radius } from '../theme';
 import {
@@ -30,6 +31,9 @@ type Props = {
   canWrite: boolean;
   usuarioId?: string | null;
   usuarioNombre?: string | null;
+  /** Si true, se presenta plegable con resumen en una línea para no saturar la pantalla diaria. */
+  colapsable?: boolean;
+  abiertaPorDefecto?: boolean;
 };
 
 const dmy = (iso?: string | null) => {
@@ -57,6 +61,8 @@ export function ComidaHieloAguaCard({
   canWrite,
   usuarioId,
   usuarioNombre,
+  colapsable = false,
+  abiertaPorDefecto = false,
 }: Props) {
   const { colors } = useTheme();
   const esUnDia = desde === hasta;
@@ -212,11 +218,14 @@ export function ComidaHieloAguaCard({
     );
   };
 
-  return (
-    <Card>
-      <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700', marginBottom: spacing.xs }}>
-        🧊 Hielo y 💧 Agua {esUnDia ? 'del día' : 'del rango'} (llegadas vs. despachado)
-      </Text>
+  const resumenLinea = `🧊 Hielo: ${resumen.hielo.despachado} desp. (saldo ${resumen.hielo.saldo > 0 ? `+${resumen.hielo.saldo}` : resumen.hielo.saldo}) · 💧 Agua: ${resumen.agua.despachado} desp. (saldo ${resumen.agua.saldo > 0 ? `+${resumen.agua.saldo}` : resumen.agua.saldo})`;
+  const contenido = (
+    <>
+      {!colapsable ? (
+        <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700', marginBottom: spacing.xs }}>
+          🧊 Hielo y 💧 Agua {esUnDia ? 'del día' : 'del rango'} (llegadas vs. despachado)
+        </Text>
+      ) : null}
 
       <View style={{ flexDirection: 'row', gap: spacing.sm, flexWrap: 'wrap' }}>
         {bloqueItem('🧊 BOLSAS DE HIELO', '#38BDF8', resumen.hielo)}
@@ -424,6 +433,20 @@ export function ComidaHieloAguaCard({
           )}
         </View>
       ) : null}
-    </Card>
+    </>
   );
+
+  if (colapsable) {
+    return (
+      <Plegable
+        titulo={`🧊 Hielo y 💧 Agua ${esUnDia ? 'del día' : 'del rango'}`}
+        resumen={resumenLinea}
+        alerta={resumen.hielo.saldo < 0 || resumen.agua.saldo < 0}
+        abiertaPorDefecto={abiertaPorDefecto}
+      >
+        {contenido}
+      </Plegable>
+    );
+  }
+  return <Card>{contenido}</Card>;
 }

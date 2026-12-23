@@ -124,6 +124,8 @@ export function ComidaReporteModal({
   const [editContactoId, setEditContactoId] = useState<string | null>(null);
   const [guardandoEnc, setGuardandoEnc] = useState(false);
   const [conMontoPorComida, setConMontoPorComida] = useState(false);
+  const [conDescuentos, setConDescuentos] = useState(true);
+  const [columnasOpen, setColumnasOpen] = useState(false);
   const [ajustesPrecio, setAjustesPrecio] = useState<Record<string, AjustePrecioReporte>>({});
   const [editPreciosOpen, setEditPreciosOpen] = useState(false);
   const [editCat, setEditCat] = useState<string>(MEALS[0].key);
@@ -153,6 +155,8 @@ export function ComidaReporteModal({
     setBusqPersona('');
     setEditContactoId(null);
     setConMontoPorComida(false);
+    setConDescuentos(true);
+    setColumnasOpen(false);
     setConHielo(true);
     setConAgua(true);
     setEditPreciosOpen(false);
@@ -439,13 +443,19 @@ export function ComidaReporteModal({
     ajustesPrecio: Object.values(ajustesPrecio).map(
       (a) => `${etiquetaCat(a.categoria)} a $${a.precio.toFixed(2)} (${a.motivo})`,
     ),
-  }), [empresasDisponibles, personasDisponibles, gruposQrMapa, nombreEncargadoPorId, ajustesPrecio, platos]);
+    descuentosOmitidos: !conDescuentos && !opcionesReales.sinMontos,
+  }), [empresasDisponibles, personasDisponibles, gruposQrMapa, nombreEncargadoPorId, ajustesPrecio, platos, conDescuentos, opcionesReales.sinMontos]);
+
+  const descuentosAplicados = useMemo(
+    () => (conDescuentos ? descuentos : []),
+    [conDescuentos, descuentos],
+  );
 
   const optsPrecio = useMemo<OptsPrecioReporte | undefined>(
-    () => (descuentos.length || encargadoPorContacto.size || encargadoPorEmpleado.size
-      ? { descuentos, encargadoPorContacto, encargadoPorEmpleado }
+    () => (descuentosAplicados.length || encargadoPorContacto.size || encargadoPorEmpleado.size
+      ? { descuentos: descuentosAplicados, encargadoPorContacto, encargadoPorEmpleado }
       : undefined),
-    [descuentos, encargadoPorContacto, encargadoPorEmpleado],
+    [descuentosAplicados, encargadoPorContacto, encargadoPorEmpleado],
   );
 
   // Se calcula en vivo para poder decir CUÁNTO va a salir antes de generar: un
@@ -946,28 +956,48 @@ export function ComidaReporteModal({
               </>
             ) : null}
 
-            {/* Las pastillas del Conteo de equipos: ocultan, no filtran. */}
-            {rotulo('🖨️ ¿Qué se oculta en el PDF?')}
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
-              {PASTILLAS_COMIDA.map((p) => {
-                const forzada = p.key === 'sinMontos' && !puedeVerMontos;
-                const on = opcionesReales[p.key];
-                return (
-                  <TouchableOpacity
-                    key={p.key}
-                    disabled={forzada}
-                    onPress={() => setOpciones((o) => alternarComida(o, p.key))}
-                    style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.warning : colors.border, backgroundColor: on ? colors.warning : colors.surface, paddingHorizontal: spacing.md, paddingVertical: 6, opacity: forzada ? 0.6 : 1 }}
-                  >
-                    <Text style={{ color: on ? '#FFFFFF' : colors.text, fontSize: 12, fontWeight: '700' }}>{p.chip}</Text>
-                  </TouchableOpacity>
-                );
-              })}
+            {/* Opción 6: Acordeón limpio para personalizar columnas/cuadros ocultos del PDF */}
+            <View style={{ marginTop: spacing.md, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface, overflow: 'hidden' }}>
+              <TouchableOpacity
+                onPress={() => setColumnasOpen((v) => !v)}
+                activeOpacity={0.75}
+                style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: spacing.sm, gap: spacing.sm }}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>
+                    ⚙️ Personalizar columnas del PDF (opcional)
+                  </Text>
+                  <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }} numberOfLines={columnasOpen ? undefined : 2}>
+                    {ocultosComidaEnPalabras(opcionesReales)}
+                    {puedeVerMontos ? '' : ' Los montos no salen porque no tienes permiso completo de Comida.'}
+                  </Text>
+                </View>
+                <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 12 }}>
+                  {columnasOpen ? '▲ Ocultar' : '▼ Editar'}
+                </Text>
+              </TouchableOpacity>
+
+              {columnasOpen ? (
+                <View style={{ paddingHorizontal: spacing.sm, paddingBottom: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.sm }}>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                    {PASTILLAS_COMIDA.map((p) => {
+                      const forzada = p.key === 'sinMontos' && !puedeVerMontos;
+                      const on = opcionesReales[p.key];
+                      return (
+                        <TouchableOpacity
+                          key={p.key}
+                          disabled={forzada}
+                          onPress={() => setOpciones((o) => alternarComida(o, p.key))}
+                          style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.warning : colors.border, backgroundColor: on ? colors.warning : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: 6, opacity: forzada ? 0.6 : 1 }}
+                        >
+                          <Text style={{ color: on ? '#FFFFFF' : colors.text, fontSize: 12, fontWeight: '700' }}>{p.chip}</Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
             </View>
-            <Text style={{ color: colors.muted, fontSize: 11, marginTop: spacing.xs }}>
-              {ocultosComidaEnPalabras(opcionesReales)}
-              {puedeVerMontos ? '' : ' Los montos no salen porque no tienes permiso completo de Comida.'}
-            </Text>
 
             {rotulo('🧊 Cuadro de Hielo y 💧 Agua en el PDF')}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
@@ -976,19 +1006,35 @@ export function ComidaReporteModal({
             </View>
 
             {puedeVerMontos ? (
-              <View style={{ marginTop: spacing.sm, gap: 4 }}>
-                {casilla(
-                  'monto-comida',
-                  '💵 Mostrar monto ($) por comida',
-                  conMontoPorComida && !opcionesReales.sinMontos,
-                  () => {
-                    if (opcionesReales.sinMontos) {
-                      setAviso('ℹ️ Apaga «🚫 Montos ($)» para mostrar el monto cobrado por cada comida.');
-                      return;
-                    }
-                    setConMontoPorComida((v) => !v);
-                  },
-                )}
+              <View style={{ marginTop: spacing.sm, gap: spacing.xs }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                  {casilla(
+                    'montos-on',
+                    opcionesReales.sinMontos ? '💲 Incluir montos ($) en el PDF' : '💲 Montos ($) incluidos',
+                    !opcionesReales.sinMontos,
+                    () => setOpciones((o) => alternarComida(o, 'sinMontos')),
+                  )}
+                  {casilla(
+                    'monto-comida',
+                    '💵 Mostrar monto ($) por comida',
+                    conMontoPorComida && !opcionesReales.sinMontos,
+                    () => {
+                      if (opcionesReales.sinMontos) {
+                        setOpciones((o) => ({ ...o, sinMontos: false }));
+                        setConMontoPorComida(true);
+                        return;
+                      }
+                      setConMontoPorComida((v) => !v);
+                    },
+                  )}
+                </View>
+                {!opcionesReales.sinMontos ? (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, alignItems: 'center' }}>
+                    <Text style={{ color: colors.muted, fontSize: 11.5, fontWeight: '700' }}>Tarifa:</Text>
+                    {casilla('desc-con', '🏷️ Con descuentos', conDescuentos, () => setConDescuentos(true))}
+                    {casilla('desc-sin', '💲 Sin descuentos (precio fijo)', !conDescuentos, () => setConDescuentos(false))}
+                  </View>
+                ) : null}
               </View>
             ) : null}
 

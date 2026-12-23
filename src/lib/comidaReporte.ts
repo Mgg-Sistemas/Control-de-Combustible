@@ -641,7 +641,7 @@ export function lineasDetalle(
  */
 export function alcanceEnPalabras(
   f: FiltroComida,
-  nombres: { empresas?: Map<string, string>; personas?: Map<string, string>; gruposQr?: Map<string, string>; comidas?: Map<string, string>; encargados?: Map<string, string>; ajustesPrecio?: string[] } = {},
+  nombres: { empresas?: Map<string, string>; personas?: Map<string, string>; gruposQr?: Map<string, string>; comidas?: Map<string, string>; encargados?: Map<string, string>; ajustesPrecio?: string[]; descuentosOmitidos?: boolean } = {},
 ): string[] {
   const l: string[] = [];
   const nombrar = (claves: string[], m: Map<string, string> | undefined) =>
@@ -674,6 +674,9 @@ export function alcanceEnPalabras(
   l.push(f.comidas.length ? `Comidas: solo ${nombrar(f.comidas, nombres.comidas)}.` : 'Comidas: todas.');
   if (nombres.ajustesPrecio?.length) {
     l.push(`Precios ajustados solo en este reporte: ${nombres.ajustesPrecio.join(' · ')}.`);
+  }
+  if (nombres.descuentosOmitidos) {
+    l.push('Descuentos: omitidos (precio fijo sin descuentos).');
   }
   return l;
 }
