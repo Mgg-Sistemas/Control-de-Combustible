@@ -1,0 +1,50 @@
+name: Respaldo Automático de Base de Datos
+
+on:
+  schedule:
+    # Revisa cada hora (minuto 05 UTC). Solo ejecuta pg_dump si coincide el día
+    # y la hora de Caracas configurados en Ajustes (backup_schedule_config) y no
+    # ha corrido todavía ese día.
+    - cron: '5 * * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Ejecutar ahora aunque no sea el día/hora programados'
+        type: boolean
+        default: true
+
+concurrency:
+  group: auto-backup-sos
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Instalar cliente PostgreSQL (pg_dump)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+
+      - name: Ejecutar respaldo solo lectura y enviar correo
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          FORCE_RUN: ${{ github.event_name == 'workflow_dispatch' && (inputs.force == true || inputs.force == 'true' || inputs.force == '') && 'true' || 'false' }}
+        run: node scripts/auto-backup-gh.mjs
