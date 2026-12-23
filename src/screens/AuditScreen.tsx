@@ -6,7 +6,6 @@ import { ConfigBanner } from '../components/ConfigBanner';
 import UsuariosActividad from '../components/UsuariosActividad';
 import { DateField } from '../components/DateField';
 import { supabase } from '../lib/supabase';
-import { useRealtimeRefresh } from '../hooks/useRealtime';
 import { pdfDocument, exportPdf } from '../lib/pdf';
 import { norm, cmpText } from '../lib/text';
 import { fieldLabel, changesSummary, formatAuditTextValue } from '../lib/auditLabels';
@@ -81,8 +80,10 @@ function fmtVal(x: any): string {
   if (typeof x === 'object') { try { return JSON.stringify(x); } catch { return String(x); } }
   return String(x);
 }
-// Tope de filas que traemos de la BD. Con búsqueda subimos el tope porque el
-// filtro ya lo hace el servidor (no trae "todo el día", solo lo que coincide).
+// Tope de filas que traemos de la BD. Paginamos por lotes de 150 para no bajar
+// miles de registros (ni `changes` JSONB pesado) en cada consulta.
+const AUDIT_LIST_COLS = 'id, at, user_id, user_name, action, table_name, row_id, row_label, detail, device';
+const PAGE_SIZE = 150;
 const LIMIT_BASE = 2000;
 const LIMIT_SEARCH = 5000;
 const LIMIT_FULL_HISTORY = 8000;
@@ -149,6 +150,45 @@ const TABLE_LABEL: Record<string, string> = {
   cop_produccion: 'Centro de Operaciones · Producción de trituración',
   inspection_records: 'Inspección general',
   whatsapp_directory: 'Directorio de WhatsApp',
+  bcv_rates: 'Tasa BCV',
+  comida_contactos: 'Contacto de comida',
+  comida_empresas_ocultas: 'Empresas ocultas (comida)',
+  comida_encargados: 'Encargado de comida',
+  camion_responsables: 'Responsable de camión',
+  camion_taras: 'Tara de camión',
+  contacto_maquinas: 'Máquinas por contacto',
+  cop_sitio_accesos: 'Acceso de sitio (CDT)',
+  cop_unidades: 'Unidad (CDT)',
+  dias_libres_cargo: 'Días libres por cargo',
+  edificios: 'Edificio',
+  employee_commitment_acts: 'Acta de compromiso (empleado)',
+  feature_toggles: 'Interruptor de función',
+  ficha_tecnica_documentos: 'Documento de ficha técnica',
+  guard_inspector_meta: 'Meta de inspector de guardia',
+  guard_shifts: 'Turno de guardia',
+  horometro_ajustes: 'Ajuste de horómetro',
+  horometro_cambios: 'Cambio de horómetro',
+  horometro_fotos: 'Foto de horómetro',
+  horometro_precios: 'Precio de horómetro',
+  informes_archivos: 'Archivo de informe',
+  inventory_stock_requests: 'Solicitud de stock',
+  lm_washes: 'Lavado / mantenimiento',
+  machinery_precio_historial: 'Historial de precio de máquina',
+  machinery_service_edits: 'Edición de servicio de máquina',
+  maquinaria_frente_asignaciones: 'Asignación de máquina a frente',
+  maquinaria_frentes: 'Frente de maquinaria',
+  sales: 'Venta',
+  sales_services: 'Servicio de venta',
+  service_categories: 'Categoría de servicio',
+  service_kinds: 'Tipo de servicio',
+  staff_payments: 'Pago de personal',
+  stock_movements: 'Movimiento de stock',
+  tique_config: 'Configuración de ticket',
+  tique_emisiones: 'Emisión de ticket',
+  ubicaciones_obra: 'Ubicación de obra',
+  viaje_frente_asignaciones: 'Asignación de frente (viajes)',
+  viaje_tarifas_peso: 'Tarifa por peso (viajes)',
+  viajes_estado_permisos: 'Permisos de estado (viajes)',
 };
 const tableLabel = (t: string) => TABLE_LABEL[t] ?? t;
 
@@ -359,17 +399,29 @@ export default function AuditScreen() {
   const [truncated, setTruncated] = useState(false); // se alcanzó el tope de filas
   const [loadError, setLoadError] = useState<string | null>(null); // la consulta falló (≠ "no hay nada")
   const [detail, setDetail] = useState<AuditLog | null>(null);   // fila abierta en detalle
+  const [detailChanges, setDetailChanges] = useState<Record<string, any> | null>(null);
+  const [detailChangesLoading, setDetailChangesLoading] = useState(false);
   const [target, setTarget] = useState<TargetInfo>({ nombre: null, row: null, empresa: null });
   const [targetLoading, setTargetLoading] = useState(false);
   const targetName = target.nombre;
   const [pdfBusy, setPdfBusy] = useState(false); // generando el PDF (puede tardar con miles de filas)
-  const [rtNonce, setRtNonce] = useState(0); // se incrementa al llegar un cambio en tiempo real, para forzar la recarga de abajo
+  const [rtNonce, setRtNonce] = useState(0); // se incrementa al pulsar «Actualizar» o recargar
+  const [pageLimit, setPageLimit] = useState(PAGE_SIZE);
+  const [userSearch, setUserSearch] = useState('');
+  const [tableSearch, setTableSearch] = useState('');
+  const [showAllUsers, setShowAllUsers] = useState(false);
+  const [showAllTables, setShowAllTables] = useState(false);
 
   // Mapa id → nombre del usuario. RESUELVE quién hizo cada acción cuando el trigger
   // guardó el `user_id` pero no el nombre (`user_name` vacío → antes salía "Alguien",
   // p. ej. "ALGUIEN MODIFICÓ MÁQUINA"). Se llena una vez desde `profiles`; arregla
   // también los registros VIEJOS sin tocar la base de datos.
   const [nameById, setNameById] = useState<Map<string, string>>(new Map());
+  const idByName = useMemo(() => {
+    const inv = new Map<string, string>();
+    nameById.forEach((name, id) => { if (!inv.has(name)) inv.set(name, id); });
+    return inv;
+  }, [nameById]);
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -458,15 +510,41 @@ export default function AuditScreen() {
   };
 
   useEffect(() => {
-    if (!detail) { setTarget({ nombre: null, row: null, empresa: null }); return; }
+    if (!detail) {
+      setTarget({ nombre: null, row: null, empresa: null });
+      setDetailChanges(null);
+      setDetailChangesLoading(false);
+      return;
+    }
     let alive = true;
     setTargetLoading(true);
     resolveTarget(detail.table_name, detail.row_id).then((info) => {
       if (!alive) return; // se cambió de fila antes de que llegara esta respuesta
       setTarget(info); setTargetLoading(false);
     });
+    if (detail.changes !== undefined) {
+      setDetailChanges(detail.changes ?? null);
+      setDetailChangesLoading(false);
+    } else if (ACCIONES_DE_TABLA.includes(detail.action)) {
+      setDetailChanges(null);
+      setDetailChangesLoading(true);
+      supabase.from('audit_log').select('changes').eq('id', detail.id).maybeSingle()
+        .then(({ data }) => {
+          if (!alive) return;
+          setDetailChanges(((data as any)?.changes as Record<string, any> | null) ?? null);
+          setDetailChangesLoading(false);
+        });
+    } else {
+      setDetailChanges(null);
+      setDetailChangesLoading(false);
+    }
     return () => { alive = false; };
   }, [detail]);
+
+  // Al cambiar filtros de servidor, reiniciar la paginación a la primera página.
+  useEffect(() => {
+    setPageLimit(PAGE_SIZE);
+  }, [from, to, q, fullHistory, estadoMaqOnly, userFilter, tableFilter]);
 
   // Carga con debounce cuando hay búsqueda (para no pegarle a la BD en cada tecla).
   useEffect(() => {
@@ -496,9 +574,13 @@ export default function AuditScreen() {
       // Con "🚜 Estados de máquina" el tope es SIEMPRE el suyo: escribir una palabra
       // no puede SUBIR de 3000 a 8000 filas justo en el modo que menos las necesita
       // (la consulta ya viene acotada a máquinas + acciones de tabla).
-      const limit = estadoMaqOnly
+      const hardLimit = estadoMaqOnly
         ? (searchAllTime ? LIMIT_ESTADOS_HISTORY : LIMIT_BASE)
         : searchAllTime ? LIMIT_FULL_HISTORY : hasQuery ? LIMIT_SEARCH : LIMIT_BASE;
+      const limit = estadoMaqOnly ? hardLimit : Math.min(pageLimit, hardLimit);
+      // En modo normal NO traemos `changes` JSONB (ahorra ~60-80% de egress de Supabase).
+      // Solo lo pedimos en la lista cuando `estadoMaqOnly` necesita leer `changes`.
+      const selectCols = estadoMaqOnly ? '*' : AUDIT_LIST_COLS;
       // Tipos cuyo NOMBRE legible coincide con el texto (ej. "máquina" → machinery).
       const matchTables = hasQuery ? Object.entries(TABLE_LABEL).filter(([, label]) => norm(label).includes(nq)).map(([t]) => t) : [];
       // Acciones cuyo verbo coincide (ej. "modificó" → UPDATE).
@@ -646,11 +728,20 @@ export default function AuditScreen() {
       //    historial" con una retirada real fuera de la ventana — justo la pregunta
       //    que este filtro vino a contestar. Los eventos nunca traen `changes`, así
       //    que descartarlos no pierde ni un solo cambio de estado.
-      const acotar = (query: any) => (estadoMaqOnly
-        ? query.in('table_name', TABLAS_CON_ESTADO as unknown as string[]).in('action', ACCIONES_DE_TABLA)
-        : query);
+      const acotar = (query: any) => {
+        let qMod = estadoMaqOnly
+          ? query.in('table_name', TABLAS_CON_ESTADO as unknown as string[]).in('action', ACCIONES_DE_TABLA)
+          : query;
+        if (tableFilter !== '__all__') qMod = qMod.eq('table_name', tableFilter);
+        if (userFilter !== '__all__') {
+          const uid = idByName.get(userFilter);
+          if (uid) qMod = qMod.eq('user_id', uid);
+          else qMod = qMod.eq('user_name', userFilter);
+        }
+        return qMod;
+      };
       const buildStructured = () => {
-        let query = supabase.from('audit_log').select('*');
+        let query = supabase.from('audit_log').select(selectCols);
         if (!searchAllTime) query = query.gte('at', fromTs).lte('at', toTs);
         query = query.or(structuredOrs.join(','));
         return acotar(query).order('at', { ascending: false }).limit(limit);
@@ -664,7 +755,7 @@ export default function AuditScreen() {
       // pagar el escaneo con lo que se está mostrando de sobra.
       const TEXT_FALLBACK_MERGE_THRESHOLD = 50;
       const buildTextFallback = (withRowLabel: boolean) => {
-        let query = supabase.from('audit_log').select('*').gte('at', fromTs).lte('at', toTs);
+        let query = supabase.from('audit_log').select(selectCols).gte('at', fromTs).lte('at', toTs);
         const ors = [`user_name.ilike.%${safe}%`];
         if (withRowLabel) ors.push(`row_label.ilike.%${safe}%`);
         query = query.or(ors.join(','));
@@ -694,7 +785,7 @@ export default function AuditScreen() {
         // Los cambios de nombre se ven aunque estén fuera del rango (ver más arriba).
         if (!error && historicos.length) data = mezclarPorFecha((data ?? []) as AuditLog[], historicos, limit);
       } else {
-        let base = supabase.from('audit_log').select('*');
+        let base = supabase.from('audit_log').select(selectCols);
         if (!searchAllTime) base = base.gte('at', fromTs).lte('at', toTs);
         ({ data, error } = await acotar(base).order('at', { ascending: false }).limit(limit));
       }
@@ -711,23 +802,11 @@ export default function AuditScreen() {
     };
     const t = setTimeout(run, q ? 350 : 0);
     return () => { alive = false; clearTimeout(t); };
-  }, [from, to, q, fullHistory, rtNonce, estadoMaqOnly]);
+  }, [from, to, q, fullHistory, rtNonce, estadoMaqOnly, userFilter, tableFilter, pageLimit, idByName]);
 
-  // Bitácora en vivo: si otro usuario/dispositivo genera una acción, se refresca sola.
-  // `audit_log` recibe una fila por CADA escritura en ~30 tablas de TODA la app (no
-  // es una tabla de un módulo puntual) — con el debounce por defecto (600ms/2.5s)
-  // una pantalla de Auditoría dejada abierta podía terminar reconsultando la BD
-  // varias veces por minuto sin que nadie la estuviera mirando. Con la app en uso
-  // normal (varios usuarios a la vez) esto es tráfico constante e innecesario, así
-  // que aquí se estira bastante más: se nota igual de "en vivo" para quien la está
-  // usando, pero no dispara una consulta por cada acción que pasa en cualquier
-  // rincón del sistema.
-  // 20-ago-2026: el `maxWaitMs` de 20 s no servía de tope, servía de RELOJ. Con
-  // 15-20 mil inserts al día la ráfaga no para nunca, así que el debounce jamás
-  // llegaba a cumplirse y la pantalla abierta y quieta reconsultaba CADA 20
-  // SEGUNDOS — hasta 8000 filas, más las 3 consultas de resolución si había
-  // búsqueda. Para una bitácora, dos minutos se siente igual de "en vivo".
-  useRealtimeRefresh(['audit_log'], () => setRtNonce((n) => n + 1), { debounceMs: 8000, maxWaitMs: 120000 });
+  // Nota: quitamos useRealtimeRefresh automático porque `audit_log` recibe miles de
+  // escrituras al día y reconsultaba la BD cada 2 min aunque nadie tocara la pantalla.
+  // Ahora se actualiza bajo demanda con el botón «🔄 Actualizar».
 
   // Filas con el usuario RESUELTO: si el trigger no guardó el nombre pero sí el
   // user_id, se completa desde `nameById` (perfiles). Todo lo de abajo (lista,
@@ -741,14 +820,17 @@ export default function AuditScreen() {
 
   const users = useMemo(() => {
     const s = new Set<string>();
+    nameById.forEach((n) => { if (n) s.add(n); });
     resolvedRows.forEach((r) => { if (r.user_name) s.add(r.user_name); });
+    if (userFilter !== '__all__') s.add(userFilter);
     return Array.from(s).sort(cmpText);
-  }, [resolvedRows]);
+  }, [nameById, resolvedRows, userFilter]);
   const tables = useMemo(() => {
-    const s = new Set<string>();
+    const s = new Set<string>(Object.keys(TABLE_LABEL));
     resolvedRows.forEach((r) => s.add(r.table_name));
+    if (tableFilter !== '__all__') s.add(tableFilter);
     return Array.from(s).sort((a, b) => cmpText(tableLabel(a), tableLabel(b)));
-  }, [resolvedRows]);
+  }, [resolvedRows, tableFilter]);
 
   // La búsqueda libre ya la aplicó el servidor; aquí solo refinamos por los CHIPS
   // (usuario / tipo) y el menú ▾ (módulos / tipo de acción / solo dinero) sobre lo
@@ -844,7 +926,21 @@ export default function AuditScreen() {
     // se mete en un iframe y en el teléfono pasa por Print. Se corta y se AVISA en
     // el propio documento: un PDF recortado en silencio es peor que uno corto.
     const MAX_PDF_FILAS = 1500;
-    const filasPdf = shown.slice(0, MAX_PDF_FILAS);
+    const filasPdfBase = shown.slice(0, MAX_PDF_FILAS);
+    // Si la lista vino en modo liviano (sin `changes`), traer `changes` SOLO para las
+    // filas del PDF en lotes de 150 IDs (así el PDF mantiene todo el detalle campo a campo).
+    const idsSinChanges = filasPdfBase
+      .filter((r) => r.changes === undefined && ACCIONES_DE_TABLA.includes(r.action))
+      .map((r) => r.id);
+    const changesMap = new Map<string | number, Record<string, any> | null>();
+    for (let i = 0; i < idsSinChanges.length; i += 150) {
+      const chunk = idsSinChanges.slice(i, i + 150);
+      const { data: chData } = await supabase.from('audit_log').select('id, changes').in('id', chunk);
+      (chData ?? []).forEach((row: any) => changesMap.set(row.id, row.changes ?? null));
+    }
+    const filasPdf = filasPdfBase.map((r) => (
+      r.changes !== undefined ? r : { ...r, changes: changesMap.get(r.id) ?? null }
+    ));
     const recortado = shown.length - filasPdf.length;
     const filtro = [
       q.trim() ? `Búsqueda: "${q.trim()}"` : '',
@@ -1026,27 +1122,51 @@ export default function AuditScreen() {
             <Text style={{ color: colors.primary, fontWeight: '800' }}>▶</Text>
           </TouchableOpacity>
         </View>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: spacing.xs, marginTop: spacing.sm }}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm }}>
           <Preset label="Hoy" kind="hoy" />
           <Preset label="7 días" kind="7" />
           <Preset label="30 días" kind="30" />
           <Preset label="Este mes" kind="mes" />
-        </ScrollView>
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.sm, gap: spacing.xs }}>
-          <Text style={{ color: colors.muted, fontSize: 12, flex: 1 }}>
+        </View>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.sm, gap: spacing.xs }}>
+          <Text style={{ color: colors.muted, fontSize: 12, flexGrow: 1 }}>
             {shown.length} acción(es) · {rangoLabel}
             {userFilter !== '__all__' || tableFilter !== '__all__' || extraFilterCount > 0 ? ' (filtradas)' : ''}
-            {truncated ? ` · ⚠️ tope ${rows.length}, acota el rango o afina la búsqueda` : ''}
+            {truncated ? ` · hay más (pulsa Cargar más o acota el rango)` : ''}
           </Text>
-          {/* Menú ▾ tipo Odoo: Filtrar / Agrupar por / Favoritos (se combina con lo de arriba). */}
-          <TouchableOpacity onPress={() => setMenuOpen(true)} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: extraFilterCount > 0 || groupBy !== 'none' ? colors.primary : colors.surfaceAlt, borderWidth: 1, borderColor: extraFilterCount > 0 || groupBy !== 'none' ? colors.primary : colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
-            <Text style={{ color: extraFilterCount > 0 || groupBy !== 'none' ? colors.primaryContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
-              🔽 Filtros{extraFilterCount > 0 ? ` (${extraFilterCount})` : ''}
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={generarPdf} disabled={shown.length === 0 || pdfBusy} style={{ backgroundColor: shown.length === 0 || pdfBusy ? colors.surfaceAlt : colors.primary, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, opacity: shown.length === 0 || pdfBusy ? 0.5 : 1 }}>
-            <Text style={{ color: shown.length === 0 || pdfBusy ? colors.muted : colors.primaryContrast, fontWeight: '800', fontSize: 12 }}>{pdfBusy ? 'Generando…' : '📄 PDF'}</Text>
-          </TouchableOpacity>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+            <TouchableOpacity onPress={() => setRtNonce((n) => n + 1)} disabled={loading} style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, opacity: loading ? 0.5 : 1 }}>
+              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12 }}>{loading ? '⏳…' : '🔄 Actualizar'}</Text>
+            </TouchableOpacity>
+            {/* Menú ▾ tipo Odoo: Filtrar / Agrupar por / Favoritos (se combina con lo de arriba). */}
+            <TouchableOpacity onPress={() => setMenuOpen(true)} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: extraFilterCount > 0 || groupBy !== 'none' ? colors.primary : colors.surfaceAlt, borderWidth: 1, borderColor: extraFilterCount > 0 || groupBy !== 'none' ? colors.primary : colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
+              <Text style={{ color: extraFilterCount > 0 || groupBy !== 'none' ? colors.primaryContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
+                🔽 Filtros{extraFilterCount > 0 ? ` (${extraFilterCount})` : ''}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={generarPdf} disabled={shown.length === 0 || pdfBusy} style={{ backgroundColor: shown.length === 0 || pdfBusy ? colors.surfaceAlt : colors.primary, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, opacity: shown.length === 0 || pdfBusy ? 0.5 : 1 }}>
+              <Text style={{ color: shown.length === 0 || pdfBusy ? colors.muted : colors.primaryContrast, fontWeight: '800', fontSize: 12 }}>{pdfBusy ? 'Generando…' : '📄 PDF'}</Text>
+            </TouchableOpacity>
+            {(q.trim() || userFilter !== '__all__' || tableFilter !== '__all__' || extraFilterCount > 0 || fullHistory) ? (
+              <TouchableOpacity
+                onPress={() => {
+                  setQ('');
+                  setUserFilter('__all__');
+                  setTableFilter('__all__');
+                  setModuleFilter(new Set());
+                  setActionFilter(new Set());
+                  setMoneyOnly(false);
+                  setEstadoMaqOnly(false);
+                  setFullHistory(false);
+                  setUserSearch('');
+                  setTableSearch('');
+                }}
+                style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.danger, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}
+              >
+                <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 12 }}>✕ Limpiar</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
         </View>
         {/* 🚜 ESTADOS DE MÁQUINA — a la vista (pedido del cliente 20-ago-2026:
             "necesito que me diga quién colocó la maquinaria retirada o todos esos
@@ -1153,21 +1273,71 @@ export default function AuditScreen() {
         </TouchableOpacity>
       ) : null}
 
-      {/* Filtro por usuario */}
-      {users.length > 0 ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: spacing.xs, paddingVertical: spacing.sm }}>
-          <Chip label="Todos" on={userFilter === '__all__'} onPress={() => setUserFilter('__all__')} />
-          {users.map((u) => <Chip key={u} label={u} on={userFilter === u} onPress={() => setUserFilter(u)} />)}
-        </ScrollView>
-      ) : null}
+      {/* Filtro por usuario (wrap + buscador + colapsable para PC y teléfono) */}
+      {users.length > 0 ? (() => {
+        const nu = norm(userSearch.trim());
+        const filtrados = nu ? users.filter((u) => norm(u).includes(nu)) : users;
+        const visibles = showAllUsers || nu ? filtrados : filtrados.slice(0, 10);
+        if (userFilter !== '__all__' && !visibles.includes(userFilter)) visibles.unshift(userFilter);
+        return (
+          <View style={{ gap: spacing.xs }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs }}>
+              <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800' }}>USUARIOS ({users.length})</Text>
+              <TextInput
+                value={userSearch}
+                onChangeText={setUserSearch}
+                placeholder="Filtrar usuario…"
+                placeholderTextColor={colors.muted}
+                style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 3, color: colors.text, fontSize: 11.5, minWidth: 140 }}
+              />
+              {!nu && users.length > 10 ? (
+                <TouchableOpacity onPress={() => setShowAllUsers((v) => !v)}>
+                  <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '800' }}>
+                    {showAllUsers ? '▴ Colapsar' : `▾ Ver todos (${users.length})`}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+              <Chip label="Todos" on={userFilter === '__all__'} onPress={() => setUserFilter('__all__')} />
+              {visibles.map((u) => <Chip key={u} label={u} on={userFilter === u} onPress={() => setUserFilter(u)} />)}
+            </View>
+          </View>
+        );
+      })() : null}
 
-      {/* Filtro por tipo */}
-      {tables.length > 0 ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: spacing.xs, paddingBottom: spacing.sm }}>
-          <Chip label="Todo" on={tableFilter === '__all__'} onPress={() => setTableFilter('__all__')} />
-          {tables.map((t) => <Chip key={t} label={tableLabel(t)} on={tableFilter === t} onPress={() => setTableFilter(t)} />)}
-        </ScrollView>
-      ) : null}
+      {/* Filtro por tipo / tabla (wrap + buscador + colapsable para PC y teléfono) */}
+      {tables.length > 0 ? (() => {
+        const nt = norm(tableSearch.trim());
+        const filtrados = nt ? tables.filter((t) => norm(tableLabel(t)).includes(nt) || norm(t).includes(nt)) : tables;
+        const visibles = showAllTables || nt ? filtrados : filtrados.slice(0, 10);
+        if (tableFilter !== '__all__' && !visibles.includes(tableFilter)) visibles.unshift(tableFilter);
+        return (
+          <View style={{ gap: spacing.xs, paddingBottom: spacing.xs }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs }}>
+              <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800' }}>TIPO / MÓDULO ({tables.length})</Text>
+              <TextInput
+                value={tableSearch}
+                onChangeText={setTableSearch}
+                placeholder="Filtrar tipo…"
+                placeholderTextColor={colors.muted}
+                style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 3, color: colors.text, fontSize: 11.5, minWidth: 140 }}
+              />
+              {!nt && tables.length > 10 ? (
+                <TouchableOpacity onPress={() => setShowAllTables((v) => !v)}>
+                  <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '800' }}>
+                    {showAllTables ? '▴ Colapsar' : `▾ Ver todos (${tables.length})`}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+              <Chip label="Todo" on={tableFilter === '__all__'} onPress={() => setTableFilter('__all__')} />
+              {visibles.map((t) => <Chip key={t} label={tableLabel(t)} on={tableFilter === t} onPress={() => setTableFilter(t)} />)}
+            </View>
+          </View>
+        );
+      })() : null}
     </View>
   );
 
@@ -1181,6 +1351,18 @@ export default function AuditScreen() {
     ? <Loading />
     : <EmptyState title="Sin actividad" subtitle={q.trim() ? `No hay acciones que coincidan con "${q.trim()}" en ${rangoLabel}.` : `No hay acciones registradas en ${rangoTxt} y filtro.`} />;
 
+  const listFooter = truncated && !estadoMaqOnly ? (
+    <TouchableOpacity
+      onPress={() => setPageLimit((p) => p + PAGE_SIZE)}
+      disabled={loading}
+      style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center', marginTop: spacing.xs, opacity: loading ? 0.6 : 1 }}
+    >
+      <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>
+        {loading ? '⏳ Cargando…' : `⬇️ Cargar ${PAGE_SIZE} registros más`}
+      </Text>
+    </TouchableOpacity>
+  ) : null;
+
   return (
     <Screen scroll={false}>
       {/* Bitácora VIRTUALIZADA: puede traer hasta 2000–5000 filas; FlatList/SectionList
@@ -1191,6 +1373,7 @@ export default function AuditScreen() {
           keyExtractor={(r) => String(r.id)}
           renderItem={({ item }) => <AuditRowCard r={item} colors={colors} onPress={setDetail} />}
           ListHeaderComponent={listHeader}
+          ListFooterComponent={listFooter}
           ListEmptyComponent={emptyEl}
           contentContainerStyle={{ padding: spacing.md, gap: spacing.md }}
           keyboardShouldPersistTaps="handled"
@@ -1215,12 +1398,10 @@ export default function AuditScreen() {
               </TouchableOpacity>
             );
           }}
-          ListHeaderComponent={listHeader}
-          ListEmptyComponent={emptyEl}
-          contentContainerStyle={{ padding: spacing.md, gap: spacing.md }}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
           stickySectionHeadersEnabled={false}
+          ListHeaderComponent={listHeader}
+          ListFooterComponent={listFooter}
+          ListEmptyComponent={emptyEl}
         />
       )}
 
@@ -1252,9 +1433,10 @@ export default function AuditScreen() {
                   {/* CAMBIO DE ESTADO — lo primero que se viene a buscar acá. Sale con
                       su color antes que el desglose campo por campo. */}
                   {(() => {
-                    const estados: CambioEstadoMaquina[] = cambiosEstadoMaquina(detail);
+                    const detailFull = detailChanges !== null && detail.changes === undefined ? { ...detail, changes: detailChanges } : detail;
+                    const estados: CambioEstadoMaquina[] = cambiosEstadoMaquina(detailFull);
                     if (!estados.length) return null;
-                    const acomp = acompanantes(detail);
+                    const acomp = acompanantes(detailFull);
                     const si = (b: boolean | null) => (b === null ? '—' : b ? 'sí' : 'no');
                     return (
                       <View style={{ marginTop: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.sm, gap: 4 }}>
@@ -1382,14 +1564,17 @@ export default function AuditScreen() {
                     );
                   })() : null}
 
-                  {/* CAMBIOS: UPDATE muestra campo + (de → a); INSERT/DELETE muestra la fila. */}
-                  {detail.changes && Object.keys(detail.changes).length > 0 ? (
+                  {/* CAMBIOS: UPDATE muestra campo + (de → a); INSERT/DELETE muestra la fila.
+                      En modo liviano se cargan bajo demanda al abrir este modal. */}
+                  {detailChangesLoading ? (
+                    <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.xs }}>⏳ Cargando detalle de cambios…</Text>
+                  ) : detailChanges && Object.keys(detailChanges).length > 0 ? (
                     <View style={{ marginTop: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.sm }}>
                       <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700', marginBottom: spacing.xs }}>
-                        {detail.action === 'UPDATE' ? `Cambios (${Object.keys(detail.changes).length})` : detail.action === 'INSERT' ? 'Datos creados' : 'Datos eliminados'}
+                        {detail.action === 'UPDATE' ? `Cambios (${Object.keys(detailChanges).length})` : detail.action === 'INSERT' ? 'Datos creados' : 'Datos eliminados'}
                       </Text>
                       <ScrollView style={{ maxHeight: 220 }} nestedScrollEnabled>
-                        {Object.entries(detail.changes).map(([k, v]) => (
+                        {Object.entries(detailChanges).map(([k, v]) => (
                           <View key={k} style={{ marginBottom: 5 }}>
                             <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '700' }}>{fieldLabel(k)}</Text>
                             {detail.action === 'UPDATE' ? (
