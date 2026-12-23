@@ -53,12 +53,12 @@ function tabla(titulos: string[], numericas: boolean[], filas: Celda[][], pie?: 
 const etiquetaComida = (k: string, cat: CatalogoComidas): string =>
   cat.find((c) => c.key === k)?.label ?? (k === 'sin_comida' ? 'Sin comida marcada' : k);
 
-/** Cuadro por EMPRESA o por PERSONA: mismas reglas, columnas distintas. */
+/** Cuadro por EMPRESA, CARNET GRUPAL o PERSONA: mismas reglas, columnas distintas. */
 function cuadroGrupos(
   grupos: GrupoComida[],
   o: OpcionesComida,
   cat: CatalogoComidas,
-  quien: 'empresa' | 'persona',
+  quien: 'empresa' | 'persona' | 'grupoQr',
   cedulas?: Map<string, string>,
   encargados?: Map<string, string>,
 ): string {
@@ -71,9 +71,14 @@ function cuadroGrupos(
     .filter((k) => !cat.some((m) => m.key === k))
     .sort();
   cat = [...cat, ...extras.map((k) => ({ key: k, label: k === 'sin_comida' ? 'Sin comida' : k }))];
-  const cols: (ColumnaEmpresa | ColumnaPersona)[] = quien === 'empresa' ? columnasEmpresa(o) : columnasPersona(o);
-  const TIT: Record<string, string> = quien === 'empresa' ? TITULO_EMPRESA : (TITULO_PERSONA as Record<string, string>);
-  const NUM: Record<string, boolean> = quien === 'empresa' ? NUMERICA_EMPRESA : (NUMERICA_PERSONA as Record<string, boolean>);
+  const esTipoEmpresa = quien === 'empresa' || quien === 'grupoQr';
+  const cols: (ColumnaEmpresa | ColumnaPersona)[] = esTipoEmpresa ? columnasEmpresa(o) : columnasPersona(o);
+  const TIT: Record<string, string> = quien === 'grupoQr'
+    ? { ...TITULO_EMPRESA, empresa: 'Carnet grupal' }
+    : quien === 'empresa'
+      ? TITULO_EMPRESA
+      : (TITULO_PERSONA as Record<string, string>);
+  const NUM: Record<string, boolean> = esTipoEmpresa ? NUMERICA_EMPRESA : (NUMERICA_PERSONA as Record<string, boolean>);
 
   // «comidas» es una columna que se ABRE en una por cada tiempo de comida.
   const titulos: string[] = [];
@@ -116,7 +121,11 @@ function cuadroGrupos(
     else if (c === 'dias') pie.push({ txt: '' });
   });
 
-  const titulo = quien === 'empresa' ? '🏢 Entregas por empresa' : '👤 Entregas por persona';
+  const titulo = quien === 'empresa'
+    ? '🏢 Entregas por empresa'
+    : quien === 'grupoQr'
+      ? '👥 Entregas por carnet grupal'
+      : '👤 Entregas por persona';
   return `<h2>${titulo}</h2>${tabla(titulos, numericas, filas, pie)}`;
 }
 
@@ -270,6 +279,8 @@ export type DatosReporteComida = {
   comidas: CatalogoComidas;
   gruposEmpresas: GrupoComida[];
   gruposPersonas: GrupoComida[];
+  /** Resumen agrupado por carnet grupal (QR grupal), cuando se incluye en el reporte. */
+  gruposQr?: GrupoComida[];
   cedulas?: Map<string, string>;
   encargados?: Map<string, string>;
   montoPorComida?: Record<string, number>;
@@ -342,7 +353,7 @@ export function cuerpoReporteComida(d: DatosReporteComida): string {
 
   partes.push(`<div class="kpis">
     Comidas entregadas: <b>${t.total}</b> ·
-    Empresas: <b>${t.empresas}</b> ·
+    Empresas: <b>${t.empresas}</b>${d.gruposQr?.length ? ` · Carnets grupales: <b>${d.gruposQr.length}</b>` : ''} ·
     Personas: <b>${t.personas}</b>${o.sinMontos ? '' : ` · Valor: <b>${usd(t.monto)}</b>`}
   </div>`);
 
@@ -351,6 +362,7 @@ export function cuerpoReporteComida(d: DatosReporteComida): string {
     partes.push(cuadroHieloAgua(d.resumenHieloAgua, !!d.conHielo, !!d.conAgua));
   }
   if (!o.sinEmpresas) partes.push(cuadroGrupos(d.gruposEmpresas, o, d.comidas, 'empresa'));
+  if (d.gruposQr?.length) partes.push(cuadroGrupos(d.gruposQr, o, d.comidas, 'grupoQr'));
   if (!o.sinPersonas) partes.push(cuadroGrupos(d.gruposPersonas, o, d.comidas, 'persona', d.cedulas, d.encargados));
   if (!o.sinDetalle) partes.push(cuadroDetalle(d.lineas, o, d.comidas));
   if (!o.sinAlcance) partes.push(cuadroAlcance(d.filtro, o, t, d.nombres ?? {}));
@@ -378,9 +390,15 @@ export function subtituloReporteComida(f: FiltroComida): string {
 }
 
 /** Nombre del archivo, con el sufijo de lo que se ocultó (lo pone quien llama). */
-export function nombreArchivoComida(f: FiltroComida, sufijo: string, c?: CuentaDeContacto | null): string {
+export function nombreArchivoComida(
+  f: FiltroComida,
+  sufijo: string,
+  c?: CuentaDeContacto | null,
+  nombreGrupoUnico?: string | null,
+): string {
   const rango = f.desde === f.hasta ? dmy(f.desde) : `${dmy(f.desde)} a ${dmy(f.hasta)}`;
-  // Con el nombre: las cuentas de dos personas del mismo rango no se pisan en Descargas.
-  const quien = c ? ` ${c.nombre.replace(/[\\/:*?"<>|]/g, ' ')}` : '';
+  // Con el nombre: las cuentas de dos personas o carnets grupales del mismo rango no se pisan en Descargas.
+  const etiqueta = c?.nombre || nombreGrupoUnico || '';
+  const quien = etiqueta ? ` ${etiqueta.replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim()}` : '';
   return `Comidas${quien} ${rango}${sufijo}`.replace(/\//g, '-');
 }

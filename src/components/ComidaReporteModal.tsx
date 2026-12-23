@@ -42,12 +42,19 @@ import {
   ocultosComidaEnPalabras, sufijoArchivoComida, OpcionesComida,
 } from '../lib/comidaReporteOpciones';
 import {
-  AjustePrecioReporte, FiltroComida, OptsPrecioReporte, SIN_ENCARGADO_FILTRO, acotarFiltro, agruparEmpresas, agruparPersonas,
-  alcanceEnPalabras, aplicarPreciosDeReporte, cedulasPorClave, comidasDeContactosACobrarA, cuentaDeContacto,
-  esDeContacto, claveEmpresa, clavePersona, filtrarComidas, filtroSinEntregas, lineasDetalle,
+  AjustePrecioReporte, FiltroComida, MapaGrupoQrReporte, OptsPrecioReporte, SIN_ENCARGADO_FILTRO, acotarFiltro, agruparEmpresas, agruparPersonas,
+  agruparPorGrupoQr, alcanceEnPalabras, aplicarPreciosDeReporte, cedulasPorClave, comidasDeContactosACobrarA, cuentaDeContacto,
+  entregaPerteneceAGrupoQr, esDeContacto, claveEmpresa, clavePersona, filtrarComidas, filtroSinEntregas, lineasDetalle,
   montoPorComidaDe, precioUnitarioPorComidaDe, totalesDeGrupos,
 } from '../lib/comidaReporte';
 import { CSS_REPORTE_COMIDA, cuerpoReporteComida, nombreArchivoComida, tituloReporteComida, subtituloReporteComida } from '../lib/comidaReporteHtml';
+import {
+  ComidaQrGrupo, ComidaQrGrupoMiembro, EmpleadoGrupoQr,
+  normalizarTextoQrGrupo, notaDespachoQrGrupal, resolverIntegrantesGrupoQr, tagCupoAdicionalGrupoQr,
+} from '../lib/comidaQrGrupos';
+import { cargarGruposQrComida } from '../lib/comidaQrGruposDb';
+import { DEFAULT_GRUPOS_APARTADOS, GrupoApartadoConfig } from '../lib/nominaGrupos';
+import { leerGruposApartados } from '../lib/nominaGruposStorage';
 
 type Props = {
   visible: boolean;
@@ -84,7 +91,15 @@ export function ComidaReporteModal({
   const [comidasSel, setComidasSel] = useState<Set<string>>(new Set());
   const [conEmpresas, setConEmpresas] = useState(false);
   const [conPersonas, setConPersonas] = useState(false);
+  const [conGruposQr, setConGruposQr] = useState(false);
   const [conContactos, setConContactos] = useState(false);
+  const [gruposQrSel, setGruposQrSel] = useState<Set<string>>(new Set());
+  const [busqGrupoQr, setBusqGrupoQr] = useState('');
+  const [gruposQr, setGruposQr] = useState<ComidaQrGrupo[]>([]);
+  const [miembrosQr, setMiembrosQr] = useState<ComidaQrGrupoMiembro[]>([]);
+  const [empleadosQr, setEmpleadosQr] = useState<EmpleadoGrupoQr[]>([]);
+  const [gruposApartados, setGruposApartados] = useState<GrupoApartadoConfig[]>(DEFAULT_GRUPOS_APARTADOS);
+  const [cargandoGruposQr, setCargandoGruposQr] = useState(false);
   const [cargandoFechas, setCargandoFechas] = useState(false);
   const [rangoExtra, setRangoExtra] = useState<{
     desde: string;
@@ -150,16 +165,24 @@ export function ComidaReporteModal({
     // arriba ya viene filtrada una empresa puntual).
     setConEmpresas(Boolean(unaEmpresa));
     setConPersonas(false);
+    setConGruposQr(false);
     setConContactos(false);
+    setGruposQrSel(new Set());
+    setBusqGrupoQr('');
     setRangoExtra(null);
     setCargandoFechas(false);
+    setCargandoGruposQr(true);
     Promise.all([
       cargarEncargadosCocina().catch(() => [] as EncargadoCocina[]),
       supabase.from('comida_contactos').select('id, encargado_id'),
       cargarDescuentosComida().catch(() => ({ descuentos: [] as DescuentoComida[], sinTabla: false })),
       cargarAsignacionesEncargadoEmpleados().catch(() => ({ asignaciones: [], sinTabla: false })),
       cargarEntradasHieloAgua(desdeInicial, hastaInicial).catch(() => ({ entradas: [] as EntradaHieloAgua[], sinTabla: false })),
-    ]).then(([encs, cRes, dRes, asigRes, haRes]) => {
+      cargarGruposQrComida().catch(() => ({ grupos: [] as ComidaQrGrupo[], miembros: [] as ComidaQrGrupoMiembro[], sinTabla: false })),
+      selectAllRows('employees', 'id, first_name, last_name, cedula, cargo, department, status, payroll_company_id').catch(() => [] as any[]),
+      selectAllRows('payroll_companies', 'id, name').catch(() => [] as any[]),
+      leerGruposApartados().catch(() => DEFAULT_GRUPOS_APARTADOS),
+    ]).then(([encs, cRes, dRes, asigRes, haRes, gRes, empRows, payCos, grpsAp]) => {
       setEncargados(encs);
       const m = new Map<string, string | null>();
       ((cRes.data as any[] | null) ?? []).forEach((r) => m.set(String(r.id), r.encargado_id ? String(r.encargado_id) : null));
@@ -167,7 +190,19 @@ export function ComidaReporteModal({
       setDescuentos(dRes.descuentos);
       setEncargadoPorEmpleado(mapaEncargadoPorEmpleado(asigRes.asignaciones));
       setEntradasHieloAgua(haRes.entradas);
-    }).catch(() => {});
+      setGruposQr(gRes.grupos);
+      setMiembrosQr(gRes.miembros);
+      const payCoById = new Map<string, string>(
+        ((payCos as any[]) ?? []).map((c) => [String(c.id), String(c.name ?? '')]),
+      );
+      setEmpleadosQr(
+        ((empRows as any[]) ?? []).map((e) => ({
+          ...e,
+          payroll_company_name: e.payroll_company_id ? (payCoById.get(String(e.payroll_company_id)) ?? null) : null,
+        })),
+      );
+      setGruposApartados(grpsAp);
+    }).catch(() => {}).finally(() => setCargandoGruposQr(false));
   }, [visible, desdeInicial, hastaInicial, empresaInicial]);
 
   // Fix de fecha en desglose (16-dic-2026): si dentro del modal eligen fechas
@@ -281,6 +316,28 @@ export function ComidaReporteModal({
     });
   }, [personasDisponibles, busqPersona, encargadoNombrePorClave]);
 
+  const gruposQrMapa = useMemo<MapaGrupoQrReporte[]>(() => {
+    return gruposQr
+      .filter((g) => g.active !== false)
+      .map((g) => {
+        const integrantes = resolverIntegrantesGrupoQr(g, empleadosQr, miembrosQr, gruposApartados);
+        return {
+          id: g.id,
+          nombre: g.nombre,
+          empleadoIds: new Set(integrantes.map((e) => e.id)),
+          tagAdicional: tagCupoAdicionalGrupoQr(g.id),
+          notaPrefijo: notaDespachoQrGrupal(g.nombre),
+        };
+      })
+      .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' }));
+  }, [gruposQr, empleadosQr, miembrosQr, gruposApartados]);
+
+  const gruposQrFiltrados = useMemo(() => {
+    const q = normalizarTextoQrGrupo(busqGrupoQr);
+    if (!q) return gruposQrMapa;
+    return gruposQrMapa.filter((g) => normalizarTextoQrGrupo(g.nombre).includes(q));
+  }, [gruposQrMapa, busqGrupoQr]);
+
   const asignarEncargadoAContacto = async (contactoId: string, encId: string | null, sinEnc: boolean) => {
     const finalId = resolverEncargadoSeleccion(sinEnc, encId);
     setGuardandoEnc(true);
@@ -308,17 +365,42 @@ export function ComidaReporteModal({
       desde, hasta,
       empresas: Array.from(empresasSel),
       personas: Array.from(personasSel),
+      gruposQr: Array.from(gruposQrSel),
       comidas: Array.from(comidasSel),
       encargados: (conContactos || conPersonas) ? Array.from(encargadosSel) : [],
-      conEmpresas, conPersonas, conContactos,
+      conEmpresas, conPersonas, conGruposQr, conContactos,
     },
     {
       desde: rangoDesdeEfectivo,
       hasta: rangoHastaEfectivo < hoy ? rangoHastaEfectivo : hoy,
       empresas: empresasDisponibles.map((e) => e.id),
       personas: personasDisponibles.map((p) => p.id),
+      gruposQr: gruposQrMapa.map((g) => g.id),
     },
-  ), [desde, hasta, empresasSel, personasSel, comidasSel, encargadosSel, conEmpresas, conPersonas, conContactos, rangoDesdeEfectivo, rangoHastaEfectivo, hoy, empresasDisponibles, personasDisponibles]);
+  ), [desde, hasta, empresasSel, personasSel, gruposQrSel, comidasSel, encargadosSel, conEmpresas, conPersonas, conGruposQr, conContactos, rangoDesdeEfectivo, rangoHastaEfectivo, hoy, empresasDisponibles, personasDisponibles, gruposQrMapa]);
+
+  const conteoPorGrupoQr = useMemo(() => {
+    const m = new Map<string, number>();
+    if (!gruposQrMapa.length) return m;
+    const d1 = filtro.desde;
+    const d2 = filtro.hasta;
+    const coms = filtro.comidas;
+    for (const r of entregasPersonaActivas) {
+      if (esDeContacto(r)) continue;
+      const f = String(r.distribution_date ?? '').slice(0, 10);
+      if ((d1 && f < d1) || (d2 && f > d2)) continue;
+      const mt = String(r.meal_type ?? '').trim();
+      if (coms.length && !coms.includes(mt)) continue;
+      const meals = Number(r.meals) || 0;
+      if (!meals) continue;
+      for (const g of gruposQrMapa) {
+        if (entregaPerteneceAGrupoQr(r, g)) {
+          m.set(g.id, (m.get(g.id) ?? 0) + meals);
+        }
+      }
+    }
+    return m;
+  }, [entregasPersonaActivas, gruposQrMapa, filtro.desde, filtro.hasta, filtro.comidas]);
 
   // Elegir una EMPRESA apaga lo de carnet la primera vez: las entregas por
   // carnet no dicen de qué empresa son, y dejarlas encendidas metería en el papel
@@ -351,12 +433,13 @@ export function ComidaReporteModal({
   const nombres = useMemo(() => ({
     empresas: new Map(empresasDisponibles.map((e) => [e.id, e.name])),
     personas: new Map(personasDisponibles.map((p) => [p.id, p.name])),
+    gruposQr: new Map(gruposQrMapa.map((g) => [g.id, g.nombre])),
     comidas: new Map(CATALOGO_COMIDAS.map((c) => [c.key, c.label])),
     encargados: nombreEncargadoPorId,
     ajustesPrecio: Object.values(ajustesPrecio).map(
       (a) => `${etiquetaCat(a.categoria)} a $${a.precio.toFixed(2)} (${a.motivo})`,
     ),
-  }), [empresasDisponibles, personasDisponibles, nombreEncargadoPorId, ajustesPrecio, platos]);
+  }), [empresasDisponibles, personasDisponibles, gruposQrMapa, nombreEncargadoPorId, ajustesPrecio, platos]);
 
   const optsPrecio = useMemo<OptsPrecioReporte | undefined>(
     () => (descuentos.length || encargadoPorContacto.size || encargadoPorEmpleado.size
@@ -368,18 +451,21 @@ export function ComidaReporteModal({
   // Se calcula en vivo para poder decir CUÁNTO va a salir antes de generar: un
   // botón que produce una hoja vacía se toca dos veces y se pierde la confianza.
   const previo = useMemo(() => {
-    const e = filtrarComidas({ empresas: entregasEmpresaActivas, personas: entregasPersonaActivas }, filtro, encargadoPorContacto, encargadoPorEmpleado);
+    const e = filtrarComidas({ empresas: entregasEmpresaActivas, personas: entregasPersonaActivas }, filtro, encargadoPorContacto, encargadoPorEmpleado, gruposQrMapa);
     const gE = agruparEmpresas(e.empresas, precios, platoAPrecio, optsPrecio);
     const gP = optsPrecio ? agruparPersonas(e.personas, precios, platoAPrecio, optsPrecio) : agruparPersonas(e.personas, precios, platoAPrecio);
+    const gQr = conGruposQr
+      ? agruparPorGrupoQr(e.personas, gruposQrMapa, filtro.gruposQr, precios, platoAPrecio, optsPrecio)
+      : [];
     return {
-      e, gE, gP, totales: totalesDeGrupos(gE, gP), vacio: filtroSinEntregas(e),
+      e, gE, gP, gQr, totales: totalesDeGrupos(gE, gP), vacio: filtroSinEntregas(e),
       // ¿El papel es de UN contacto? Entonces se encabeza como su cuenta.
       cuenta: cuentaDeContacto(e),
       // Comidas de contactos que se le cobran a la(s) empresa(s) elegida(s) y que este
       // papel NO trae: la tarjeta de cobro sí se las suma, y hay que decirlo.
       deContactosFuera: conContactos ? 0 : comidasDeContactosACobrarA(entregasPersonaActivas, filtro),
     };
-  }, [entregasEmpresaActivas, entregasPersonaActivas, filtro, precios, platoAPrecio, conContactos, encargadoPorContacto, encargadoPorEmpleado, optsPrecio]);
+  }, [entregasEmpresaActivas, entregasPersonaActivas, filtro, precios, platoAPrecio, conContactos, conGruposQr, encargadoPorContacto, encargadoPorEmpleado, optsPrecio, gruposQrMapa]);
 
   const platosActivos = useMemo(() => ordenarPlatos(platos ?? []).filter(platoActivo), [platos]);
 
@@ -479,6 +565,7 @@ export function ComidaReporteModal({
         comidas: CATALOGO_COMIDAS,
         gruposEmpresas: gE,
         gruposPersonas: gP,
+        gruposQr: previo.gQr,
         cedulas: cedulasPorClave(e.personas),
         encargados: encargadoNombrePorClave,
         montoPorComida: mostrarMontoComida ? montoPorComidaDe(e, precios, platoAPrecio, optsPrecio) : undefined,
@@ -500,7 +587,10 @@ export function ComidaReporteModal({
         extraCss: CSS_REPORTE_COMIDA,
       });
       const sufijo = `${sufijoArchivoComida(opcionesReales)}${mostrarMontoComida ? ' con monto por comida' : ''}`;
-      await exportPdf(html, nombreArchivoComida(filtro, sufijo, previo.cuenta));
+      const nombreGrupoUnico = !previo.cuenta && !conEmpresas && !conPersonas && !conContactos && previo.gQr.length === 1
+        ? previo.gQr[0].nombre
+        : null;
+      await exportPdf(html, nombreArchivoComida(filtro, sufijo, previo.cuenta, nombreGrupoUnico));
     } catch (err: any) {
       setAviso('❌ No se pudo armar el reporte: ' + (err?.message ?? 'revisa la conexión'));
     } finally {
@@ -523,8 +613,8 @@ export function ComidaReporteModal({
     <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginTop: spacing.md, marginBottom: spacing.xs }}>{texto}</Text>
   );
 
-  const sinContenido = comidaSinContenido(opcionesReales);
-  const noSePuede = sinContenido || previo.vacio || (!conEmpresas && !conPersonas && !conContactos);
+  const sinContenido = comidaSinContenido(opcionesReales) && previo.gQr.length === 0;
+  const noSePuede = sinContenido || previo.vacio || (!conEmpresas && !conPersonas && !conGruposQr && !conContactos);
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
@@ -552,11 +642,12 @@ export function ComidaReporteModal({
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
               {casilla('qr', '🏢 Entregas por empresa (QR)', conEmpresas, () => setConEmpresas((v) => !v))}
               {casilla('carnet', '👤 Entregas por carnet', conPersonas, () => { setConPersonas((v) => !v); setNotaCarnet(false); })}
+              {casilla('grupos-qr', '👥 Carnets grupales (QR grupal)', conGruposQr, () => { setConGruposQr((v) => !v); setNotaCarnet(false); })}
               {casilla('contactos', '📇 Contactos de cocina', conContactos, () => { setConContactos((v) => !v); setNotaCarnet(false); })}
             </View>
-            {!conEmpresas && !conPersonas && !conContactos ? (
+            {!conEmpresas && !conPersonas && !conGruposQr && !conContactos ? (
               <Text style={{ color: colors.muted, fontSize: 11.5, marginTop: spacing.xs }}>
-                Marca arriba qué deseas incluir en el reporte (Empresas, Carnet y/o Contactos).
+                Marca arriba qué deseas incluir en el reporte (Empresas, Carnet, Carnets grupales y/o Contactos).
               </Text>
             ) : null}
             {previo.cuenta ? (
@@ -707,6 +798,62 @@ export function ComidaReporteModal({
               </>
             ) : null}
 
+            {conGruposQr ? (
+              <>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: spacing.md, marginBottom: spacing.xs, gap: spacing.xs, flexWrap: 'wrap' }}>
+                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>
+                    {`👥 Carnets grupales (vacío = todos · ${gruposQrMapa.length})`}
+                  </Text>
+                  {gruposQrMapa.length > 0 ? (
+                    <View style={{ flexDirection: 'row', gap: spacing.xs }}>
+                      <TouchableOpacity
+                        onPress={() => setGruposQrSel(new Set(gruposQrMapa.map((g) => g.id)))}
+                        style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, paddingHorizontal: spacing.sm, paddingVertical: 3 }}
+                      >
+                        <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '700' }}>✓ Todos</Text>
+                      </TouchableOpacity>
+                      {gruposQrSel.size > 0 ? (
+                        <TouchableOpacity
+                          onPress={() => setGruposQrSel(new Set())}
+                          style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, paddingHorizontal: spacing.sm, paddingVertical: 3 }}
+                        >
+                          <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700' }}>✕ Limpiar</Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+                {cargandoGruposQr ? (
+                  <Text style={{ color: colors.muted, fontSize: 11.5 }}>⏳ Cargando carnets grupales…</Text>
+                ) : gruposQrMapa.length === 0 ? (
+                  <Text style={{ color: colors.muted, fontSize: 11.5 }}>No hay carnets grupales activos registrados.</Text>
+                ) : (
+                  <>
+                    {gruposQrMapa.length > 6 ? (
+                      <TextInput
+                        value={busqGrupoQr}
+                        onChangeText={setBusqGrupoQr}
+                        placeholder="🔎 Buscar carnet grupal…"
+                        placeholderTextColor={colors.muted}
+                        style={{
+                          borderWidth: 1, borderColor: colors.border, borderRadius: radius.md,
+                          paddingHorizontal: spacing.sm, paddingVertical: spacing.xs,
+                          color: colors.text, backgroundColor: colors.surface, fontSize: 13, marginBottom: spacing.xs,
+                        }}
+                      />
+                    ) : null}
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                      {gruposQrFiltrados.map((g) => {
+                        const cant = conteoPorGrupoQr.get(g.id) ?? 0;
+                        const label = cant > 0 ? `${g.nombre} (${cant})` : g.nombre;
+                        return casilla('gqr-' + g.id, label, gruposQrSel.has(g.id), () => alternarEn(gruposQrSel, setGruposQrSel, g.id));
+                      })}
+                    </View>
+                  </>
+                )}
+              </>
+            ) : null}
+
             {(conContactos || conPersonas) && (contactoIds.size > 0 || encargados.length > 0) ? (
               <>
                 {rotulo('👤 Encargado (empleados y contactos · vacío = todos)')}
@@ -849,7 +996,9 @@ export function ComidaReporteModal({
             <View style={{ marginTop: spacing.md, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, backgroundColor: colors.surface }}>
               <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12, marginBottom: 2 }}>Va a salir</Text>
               <Text style={{ color: colors.muted, fontSize: 11 }}>
-                {previo.totales.total} comida(s) · {previo.totales.empresas} empresa(s) · {previo.totales.personas} persona(s)
+                {previo.totales.total} comida(s) · {previo.totales.empresas} empresa(s)
+                {conGruposQr ? ` · ${previo.gQr.length} carnet(s) grupal(es)` : ''}
+                {` · ${previo.totales.personas} persona(s)`}
                 {opcionesReales.sinMontos ? '' : ` · $${previo.totales.monto.toFixed(2)}`}
               </Text>
               {alcanceEnPalabras(filtro, nombres).map((l) => (

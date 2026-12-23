@@ -80,6 +80,10 @@ export type FiltroComida = {
   conEmpresas: boolean;
   /** ¿Entran las entregas por carnet (nómina)? */
   conPersonas: boolean;
+  /** ¿Entran las entregas de carnets grupales (QR grupal)? (23-dic-2026) */
+  conGruposQr?: boolean;
+  /** IDs de carnets grupales seleccionados (`comida_qr_grupos.id`). Vacío = todos los carnets grupales. */
+  gruposQr?: string[];
   /**
    * ¿Entran las entregas a contactos de cocina? (21-sep-2026)
    *
@@ -96,7 +100,18 @@ export type FiltroComida = {
 export const SIN_ENCARGADO_FILTRO = '__sin_encargado__';
 
 export const FILTRO_COMIDA_TODO: FiltroComida = {
-  desde: '', hasta: '', empresas: [], personas: [], comidas: [], conEmpresas: true, conPersonas: true, conContactos: true, encargados: [],
+  desde: '', hasta: '', empresas: [], personas: [], comidas: [], conEmpresas: true, conPersonas: true, conGruposQr: false, gruposQr: [], conContactos: true, encargados: [],
+};
+
+/** Mapa precalculado de un carnet grupal (QR grupal) para filtrar y agrupar en el reporte. */
+export type MapaGrupoQrReporte = {
+  id: string;
+  nombre: string;
+  empleadoIds: Set<string>;
+  /** Etiqueta de cupo adicional: `[QR_GRUPO_ADICIONAL:<id>]`. */
+  tagAdicional?: string;
+  /** Prefijo de nota automática: `Despachado por QR grupal: <nombre>`. */
+  notaPrefijo?: string;
 };
 
 /** ¿Esta entrega es de un contacto de cocina (y no de un carnet de nómina)? */
@@ -155,9 +170,29 @@ const pasa = (lista: string[] | null | undefined, clave: string): boolean =>
  *    · SELECCIONES: una empresa marcada que ya no está en lo cargado seguía
  *      filtrando, sin verse y sin poder desmarcarse. Se descarta lo que no está.
  */
+/** ¿Esta entrega de `food_distributions` pertenece al carnet grupal indicado? */
+export function entregaPerteneceAGrupoQr(r: EntregaPersona, g: MapaGrupoQrReporte): boolean {
+  if (esDeContacto(r)) return false;
+  const eid = limpio(r.employee_id);
+  if (eid && g.empleadoIds.has(eid)) return true;
+  const nota = limpio(r.note);
+  if (!nota) return false;
+  if (g.tagAdicional && nota.includes(g.tagAdicional)) return true;
+  const pref = limpio(g.notaPrefijo);
+  if (pref) {
+    const nl = nota.toLowerCase();
+    const pl = pref.toLowerCase();
+    if (nl.startsWith(pl)) {
+      const resto = nl.slice(pl.length).trim();
+      if (!resto || resto.startsWith('|') || resto.startsWith('·') || resto.startsWith('[')) return true;
+    }
+  }
+  return false;
+}
+
 export function acotarFiltro(
   f: FiltroComida,
-  cargado: { desde: string; hasta: string; empresas: string[]; personas: string[] },
+  cargado: { desde: string; hasta: string; empresas: string[]; personas: string[]; gruposQr?: string[] },
 ): FiltroComida {
   const d = dia(f.desde);
   const h = dia(f.hasta);
@@ -166,12 +201,14 @@ export function acotarFiltro(
   if (desde > hasta) [desde, hasta] = [hasta, desde];
   const empresasOk = new Set(cargado.empresas);
   const personasOk = new Set(cargado.personas);
+  const gruposQrOk = cargado.gruposQr ? new Set(cargado.gruposQr) : null;
   return {
     ...f,
     desde,
     hasta,
     empresas: f.empresas.filter((k) => empresasOk.has(k)),
     personas: f.personas.filter((k) => personasOk.has(k)),
+    ...(gruposQrOk ? { gruposQr: (f.gruposQr ?? []).filter((k) => gruposQrOk.has(k)) } : {}),
   };
 }
 
@@ -181,18 +218,29 @@ export function filtrarComidas(
   f: FiltroComida,
   encargadoPorContacto?: Map<string, string | null> | null,
   encargadoPorEmpleado?: Map<string, string | null> | null,
+  gruposQrMapa?: readonly MapaGrupoQrReporte[] | null,
 ): { empresas: EntregaEmpresa[]; personas: EntregaPersona[] } {
   const filtroEnc = (f.encargados ?? []).filter(Boolean);
+  const filtroGrupos = (f.gruposQr ?? []).filter(Boolean);
+  const gruposActivos = f.conGruposQr && gruposQrMapa?.length
+    ? (filtroGrupos.length ? gruposQrMapa.filter((g) => filtroGrupos.includes(g.id)) : gruposQrMapa)
+    : [];
   const empresas = !f.conEmpresas ? [] : (entregas.empresas ?? []).filter(
     (r) => entreFechas(dia(r.meal_date), f.desde, f.hasta)
       && pasa(f.empresas, claveEmpresa(r))
       && pasa(f.comidas, limpio(r.meal_type)),
   );
-  // Las dos clases viven en la misma tabla (`food_distributions`) y en el mismo cuadro
-  // del papel, pero cada una tiene su interruptor: el carnet de nómina y el contacto.
+  // Las entregas individuales, de carnets grupales y de contactos viven en la misma
+  // tabla (`food_distributions`), pero cada una responde a su interruptor.
   const personas = (entregas.personas ?? []).filter(
     (r) => {
-      if (!(esDeContacto(r) ? entranContactos(f) : f.conPersonas)) return false;
+      if (esDeContacto(r)) {
+        if (!entranContactos(f)) return false;
+      } else {
+        const entraPorCarnet = f.conPersonas;
+        const entraPorGrupoQr = Boolean(f.conGruposQr) && gruposActivos.some((g) => entregaPerteneceAGrupoQr(r, g));
+        if (!entraPorCarnet && !entraPorGrupoQr) return false;
+      }
       if (!entreFechas(dia(r.distribution_date), f.desde, f.hasta)) return false;
       if (!pasa(f.personas, clavePersona(r))) return false;
       if (!pasa(f.comidas, limpio(r.meal_type))) return false;
@@ -352,6 +400,50 @@ export function agruparPersonas(filas: EntregaPersona[], precios: PrecioComida[]
     filas, clavePersona, (r) => limpio(r.employee_name), (r) => limpio(r.meal_type),
     (r) => num(r.meals), (r) => dia(r.distribution_date), (r) => montoDePersona(r, precios, platoAPrecio, optsPrecio),
   );
+}
+
+/** Agrupa entregas filtradas por cada carnet grupal (QR grupal) con entregas en el período. */
+export function agruparPorGrupoQr(
+  filas: EntregaPersona[],
+  gruposQrMapa: readonly MapaGrupoQrReporte[] | null | undefined,
+  gruposSelIds?: readonly string[] | null,
+  precios?: PrecioComida[] | null,
+  platoAPrecio?: PlatoAPrecio,
+  optsPrecio?: OptsPrecioReporte,
+): GrupoComida[] {
+  if (!filas.length || !gruposQrMapa?.length) return [];
+  const sel = (gruposSelIds ?? []).filter(Boolean);
+  const objetivos = sel.length ? gruposQrMapa.filter((g) => sel.includes(g.id)) : gruposQrMapa;
+  const res: GrupoComida[] = [];
+  for (const g of objetivos) {
+    const delGrupo = filas.filter((r) => entregaPerteneceAGrupoQr(r, g));
+    if (!delGrupo.length) continue;
+    const porComida: Record<string, number> = {};
+    let total = 0;
+    let monto = 0;
+    let sinPrecio = 0;
+    const dias = new Set<string>();
+    for (const r of delGrupo) {
+      const c = num(r.meals);
+      const cat = limpio(r.meal_type) || 'sin_comida';
+      porComida[cat] = (porComida[cat] || 0) + c;
+      total += c;
+      const m = montoDePersona(r, precios, platoAPrecio, optsPrecio);
+      if (m.conPrecio) monto = redondear(monto + m.monto);
+      else sinPrecio += c;
+      dias.add(dia(r.distribution_date));
+    }
+    res.push({
+      clave: g.id,
+      nombre: g.nombre || '—',
+      porComida,
+      total,
+      monto,
+      sinPrecio,
+      dias: dias.size,
+    });
+  }
+  return res.sort((a, b) => cmp(a.nombre, b.nombre));
 }
 
 /** La cédula de cada persona, para la columna (la clave no siempre es la cédula). */
@@ -549,25 +641,30 @@ export function lineasDetalle(
  */
 export function alcanceEnPalabras(
   f: FiltroComida,
-  nombres: { empresas?: Map<string, string>; personas?: Map<string, string>; comidas?: Map<string, string>; encargados?: Map<string, string>; ajustesPrecio?: string[] } = {},
+  nombres: { empresas?: Map<string, string>; personas?: Map<string, string>; gruposQr?: Map<string, string>; comidas?: Map<string, string>; encargados?: Map<string, string>; ajustesPrecio?: string[] } = {},
 ): string[] {
   const l: string[] = [];
   const nombrar = (claves: string[], m: Map<string, string> | undefined) =>
     claves.map((k) => m?.get(k) || k).join(', ');
+  const unirEs = (items: string[]) =>
+    items.length <= 1 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} y ${items[items.length - 1]}`;
 
-  // Tres interruptores (21-sep-2026). Se nombran los que ENTRAN: con tres banderas ya
-  // no alcanza con un «y», y una frase que calle a los contactos diría que el papel
-  // trae menos (o más) de lo que trae.
+  // Interruptores de origen. Se nombran los que ENTRAN para auditar el total del papel.
   const entran = [
     f.conEmpresas ? 'por QR de empresa' : '',
     f.conPersonas ? 'por carnet' : '',
+    f.conGruposQr ? 'por carnet grupal' : '',
     entranContactos(f) ? 'a contactos de cocina' : '',
   ].filter(Boolean);
-  if (entran.length === 0) l.push('⚠️ No se pidió ni lo de empresas, ni lo de carnet, ni lo de contactos: el papel sale vacío.');
-  else if (entran.length === 3) l.push('Entra todo: lo entregado por QR de empresa, por carnet y a contactos de cocina.');
-  else l.push(`Entra SOLO lo entregado ${entran.join(' y ')}.`);
+  if (entran.length === 0) l.push('⚠️ No se pidió ni lo de empresas, ni lo de carnet, ni lo de carnets grupales, ni lo de contactos: el papel sale vacío.');
+  else if (!f.conGruposQr && entran.length === 3) l.push('Entra todo: lo entregado por QR de empresa, por carnet y a contactos de cocina.');
+  else if (f.conGruposQr && entran.length === 4) l.push('Entra todo: lo entregado por QR de empresa, por carnet, por carnet grupal y a contactos de cocina.');
+  else l.push(`Entra SOLO lo entregado ${unirEs(entran)}.`);
 
   l.push(f.empresas.length ? `Empresas: solo ${nombrar(f.empresas, nombres.empresas)}.` : 'Empresas: todas.');
+  if (f.conGruposQr) {
+    l.push(f.gruposQr?.length ? `Carnets grupales: solo ${nombrar(f.gruposQr, nombres.gruposQr)}.` : 'Carnets grupales: todos.');
+  }
   l.push(f.personas.length ? `Personas: solo ${nombrar(f.personas, nombres.personas)}.` : 'Personas: todas.');
   if (f.encargados?.length) {
     const mapaEnc = new Map(nombres.encargados ?? []);
