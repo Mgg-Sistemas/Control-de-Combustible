@@ -25,7 +25,7 @@ const js = ts.transpileModule(src, {
 }).outputText;
 const mod = { exports: {} };
 new Function('exports', 'module', js)(mod.exports, mod);
-const { fieldLabel, changesSummary, formatAuditTextValue, formatAuditRowLabel, parseStructuredAuditLabel, RESUMEN_MAX_CAMPOS } = mod.exports;
+const { fieldLabel, changesSummary, formatAuditTextValue, formatAuditRowLabel, parseStructuredAuditLabel, diffStructuredAuditValues, RESUMEN_MAX_CAMPOS } = mod.exports;
 
 // Formateador equivalente al fmtVal de AuditScreen para lo que se prueba acá
 // (booleano → sí/no, vacío → ∅). El de la pantalla además formatea fechas, pero
@@ -263,6 +263,14 @@ console.log('AUDITORÍA — etiquetas legibles y resumen de cambios\n');
   const parsed = parseStructuredAuditLabel(rawHab);
   ok('parseStructuredAuditLabel devuelve lista legible para el modal',
     parsed !== null && parsed.titulo === 'Habilidades de nómina' && parsed.items.length === 2 && parsed.items[0].value === 'DECORACIONES, MANICURISTA');
+  const rawHabDespues = '__nomina_habilidades__:{"9c3e21eb-b085-4a08-8bde-11f1f8658715":["DECORACIONES","MANICURISTA","COCINERA"],"e8c71763-8f0a-4215-9e40-924c4a54ed9b":["OPERADOR DE MAQUINARIA"]}';
+  const diff = diffStructuredAuditValues(rawHab, rawHabDespues);
+  ok('diffStructuredAuditValues devuelve SOLO el empleado que cambió y su antes → después',
+    diff !== null &&
+    diff.cambios.length === 1 &&
+    diff.cambios[0].estado === 'modificado' &&
+    diff.cambios[0].antes === 'DECORACIONES, MANICURISTA' &&
+    diff.cambios[0].despues === 'DECORACIONES, MANICURISTA, COCINERA');
 }
 
 if (fail) {

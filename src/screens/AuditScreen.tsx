@@ -8,7 +8,7 @@ import { DateField } from '../components/DateField';
 import { supabase } from '../lib/supabase';
 import { pdfDocument, exportPdf } from '../lib/pdf';
 import { norm, cmpText } from '../lib/text';
-import { fieldLabel, changesSummary, formatAuditTextValue, formatAuditRowLabel, parseStructuredAuditLabel } from '../lib/auditLabels';
+import { fieldLabel, changesSummary, formatAuditTextValue, formatAuditRowLabel, parseStructuredAuditLabel, diffStructuredAuditValues } from '../lib/auditLabels';
 // Los MÓDULOS son las SECCIONES DE LA APP (Control, Inspecciones, Nómina…), no las
 // tablas de la base. La regla vive en su librería para poder probarla; ver el archivo.
 import { MODULOS_AUDITORIA, etiquetaModulo, etiquetaPastilla, filaEnModulos } from '../lib/auditModulos';
@@ -401,6 +401,7 @@ export default function AuditScreen() {
   const [detail, setDetail] = useState<AuditLog | null>(null);   // fila abierta en detalle
   const [detailChanges, setDetailChanges] = useState<Record<string, any> | null>(null);
   const [detailChangesLoading, setDetailChangesLoading] = useState(false);
+  const [detailEmpNames, setDetailEmpNames] = useState<Map<string, string>>(new Map());
   const [target, setTarget] = useState<TargetInfo>({ nombre: null, row: null, empresa: null });
   const [targetLoading, setTargetLoading] = useState(false);
   const targetName = target.nombre;
@@ -514,6 +515,7 @@ export default function AuditScreen() {
       setTarget({ nombre: null, row: null, empresa: null });
       setDetailChanges(null);
       setDetailChangesLoading(false);
+      setDetailEmpNames(new Map());
       return;
     }
     let alive = true;
@@ -540,6 +542,49 @@ export default function AuditScreen() {
     }
     return () => { alive = false; };
   }, [detail]);
+
+  // Resolver nombres reales de empleados (UUID → "NOMBRE APELLIDO (Cédula)")
+  // solo al abrir un detalle estructurado tipo __nomina_habilidades__:{...}.
+  useEffect(() => {
+    if (!detail) return;
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const keys = new Set<string>();
+    const addParsed = (raw: unknown) => {
+      if (typeof raw !== 'string') return;
+      const p = parseStructuredAuditLabel(raw);
+      if (!p) return;
+      p.items.forEach((it) => { if (uuidRe.test(it.key)) keys.add(it.key.toLowerCase()); });
+    };
+    addParsed(detail.row_label || detail.detail);
+    if (detailChanges && typeof detailChanges === 'object') {
+      Object.values(detailChanges).forEach((v) => {
+        if (v && typeof v === 'object') {
+          addParsed((v as any).de);
+          addParsed((v as any).a);
+        } else {
+          addParsed(v);
+        }
+      });
+    }
+    if (keys.size === 0) {
+      setDetailEmpNames(new Map());
+      return;
+    }
+    let alive = true;
+    const ids = Array.from(keys).slice(0, 150);
+    supabase.from('employees').select('id, first_name, last_name, cedula').in('id', ids)
+      .then(({ data }) => {
+        if (!alive || !data) return;
+        const m = new Map<string, string>();
+        data.forEach((e: any) => {
+          const nom = [e.first_name, e.last_name].filter(Boolean).join(' ').trim();
+          const label = nom ? `${nom}${e.cedula ? ` (${e.cedula})` : ''}` : (e.cedula || String(e.id).slice(0, 8));
+          m.set(String(e.id).toLowerCase(), label);
+        });
+        setDetailEmpNames(m);
+      });
+    return () => { alive = false; };
+  }, [detail, detailChanges]);
 
   // Al cambiar filtros de servidor, reiniciar la paginación a la primera página.
   useEffect(() => {
@@ -1568,25 +1613,56 @@ export default function AuditScreen() {
                     );
                   })() : null}
 
-                  {/* Desglose legible si `row_label`/`detail` trae JSON tipo __nomina_habilidades__:{...} */}
+                  {/* Desglose legible + comparación ANTES → DESPUÉS para JSON tipo __nomina_habilidades__:{...} */}
                   {(() => {
+                    const resolverNombreKey = (k: string) =>
+                      detailEmpNames.get(k.toLowerCase()) || (k.length > 20 ? `${k.slice(0, 8)}…` : k);
+                    const rawDe = detailChanges?.name && typeof detailChanges.name === 'object' ? (detailChanges.name as any).de : null;
+                    const rawA = detailChanges?.name && typeof detailChanges.name === 'object' ? (detailChanges.name as any).a : null;
+                    const diff = detail.action === 'UPDATE' ? diffStructuredAuditValues(rawDe, rawA) : null;
                     const estructurado = parseStructuredAuditLabel(detail.row_label || detail.detail);
-                    if (!estructurado || estructurado.items.length === 0) return null;
+                    if (!diff && (!estructurado || estructurado.items.length === 0)) return null;
                     return (
-                      <View style={{ marginTop: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.sm }}>
-                        <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700', marginBottom: spacing.xs }}>
-                          {estructurado.titulo} ({estructurado.items.length})
-                        </Text>
-                        <ScrollView style={{ maxHeight: 200 }} nestedScrollEnabled>
-                          {estructurado.items.map((it) => (
-                            <View key={it.key} style={{ marginBottom: 4, flexDirection: 'row', gap: spacing.xs }}>
-                              <Text style={{ color: colors.brandText, fontSize: 11.5, fontWeight: '700', minWidth: 90 }}>
-                                {it.key.length > 20 ? `${it.key.slice(0, 8)}…` : it.key}
-                              </Text>
-                              <Text style={{ color: colors.text, fontSize: 11.5, flex: 1 }}>{it.value}</Text>
-                            </View>
-                          ))}
-                        </ScrollView>
+                      <View style={{ marginTop: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.sm, gap: spacing.xs }}>
+                        {diff ? (
+                          <>
+                            <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '800' }}>
+                              {diff.cambios.length > 0
+                                ? `Qué cambió en ${diff.titulo} (${diff.cambios.length})`
+                                : `Sin diferencias detectadas en ${diff.titulo}`}
+                            </Text>
+                            {diff.cambios.map((c) => (
+                              <View key={c.key} style={{ backgroundColor: colors.surfaceAlt, borderRadius: radius.sm, padding: spacing.xs, gap: 2 }}>
+                                <Text style={{ color: colors.text, fontSize: 12, fontWeight: '800' }}>
+                                  {c.estado === 'agregado' ? '➕ ' : c.estado === 'eliminado' ? '🗑️ ' : '✏️ '}
+                                  {resolverNombreKey(c.key)}
+                                </Text>
+                                <Text style={{ fontSize: 11.5 }}>
+                                  <Text style={{ color: colors.danger }}>{c.antes ?? '∅ (no estaba)'}</Text>
+                                  <Text style={{ color: colors.muted }}>{'  →  '}</Text>
+                                  <Text style={{ color: colors.success, fontWeight: '700' }}>{c.despues ?? '∅ (eliminado)'}</Text>
+                                </Text>
+                              </View>
+                            ))}
+                          </>
+                        ) : null}
+                        {estructurado && estructurado.items.length > 0 ? (
+                          <>
+                            <Text style={{ color: colors.muted, fontSize: 11.5, fontWeight: '700', marginTop: diff ? spacing.xs : 0 }}>
+                              {diff ? `Lista completa guardada (${estructurado.items.length})` : `${estructurado.titulo} (${estructurado.items.length})`}
+                            </Text>
+                            <ScrollView style={{ maxHeight: 190 }} nestedScrollEnabled>
+                              {estructurado.items.map((it) => (
+                                <View key={it.key} style={{ marginBottom: 4, flexDirection: 'row', gap: spacing.xs }}>
+                                  <Text style={{ color: colors.brandText, fontSize: 11.5, fontWeight: '700', minWidth: 130, flexShrink: 1 }}>
+                                    {resolverNombreKey(it.key)}
+                                  </Text>
+                                  <Text style={{ color: colors.text, fontSize: 11.5, flex: 1 }}>{it.value}</Text>
+                                </View>
+                              ))}
+                            </ScrollView>
+                          </>
+                        ) : null}
                       </View>
                     );
                   })()}

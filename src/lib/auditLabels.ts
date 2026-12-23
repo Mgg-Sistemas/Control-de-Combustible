@@ -158,6 +158,47 @@ export function parseStructuredAuditLabel(
   return null;
 }
 
+export type StructuredDiffItem = {
+  key: string;
+  antes: string | null;
+  despues: string | null;
+  estado: 'agregado' | 'modificado' | 'eliminado';
+};
+
+/**
+ * Compara el `de` y el `a` de un campo `__prefijo__:{...}` y devuelve SOLO
+ * los elementos que cambiaron (agregados, modificados o eliminados), para saber
+ * exactamente qué cambió y cómo estaba antes sin leer todo el JSON.
+ */
+export function diffStructuredAuditValues(
+  deRaw: string | null | undefined,
+  aRaw: string | null | undefined,
+): { titulo: string; cambios: StructuredDiffItem[] } | null {
+  const deP = parseStructuredAuditLabel(deRaw);
+  const aP = parseStructuredAuditLabel(aRaw);
+  if (!deP && !aP) return null;
+  const titulo = (aP ?? deP)!.titulo;
+  const deMap = new Map<string, string>();
+  const aMap = new Map<string, string>();
+  (deP?.items ?? []).forEach((it) => deMap.set(it.key.toLowerCase(), it.value));
+  (aP?.items ?? []).forEach((it) => aMap.set(it.key.toLowerCase(), it.value));
+  const rawKeyMap = new Map<string, string>();
+  (deP?.items ?? []).forEach((it) => rawKeyMap.set(it.key.toLowerCase(), it.key));
+  (aP?.items ?? []).forEach((it) => rawKeyMap.set(it.key.toLowerCase(), it.key));
+
+  const allKeys = new Set<string>([...deMap.keys(), ...aMap.keys()]);
+  const cambios: StructuredDiffItem[] = [];
+  allKeys.forEach((lk) => {
+    const antes = deMap.has(lk) ? deMap.get(lk)! : null;
+    const despues = aMap.has(lk) ? aMap.get(lk)! : null;
+    if (antes === despues) return;
+    const estado: StructuredDiffItem['estado'] =
+      antes === null ? 'agregado' : despues === null ? 'eliminado' : 'modificado';
+    cambios.push({ key: rawKeyMap.get(lk) ?? lk, antes, despues, estado });
+  });
+  return { titulo, cambios };
+}
+
 /**
  * Convierte el contenido crudo de `nota` u `observaciones` (que puede traer bloques
  * codificados `[[HISTORIAL_COMPRA:...]]`, `[RECIBO_PAGO:...]`, `[EMPRESA:...]`, etc.)
