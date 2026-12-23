@@ -949,6 +949,7 @@ export function ReporteConsolidadoCard() {
         soloOperacionesViaje: soloOps,
         camionesPorJornada: (p.camionesPorJornada ?? []).filter((id) => conPesoIds.has(id)),
         soloFrentes: (p.soloFrentes ?? []).filter((fr) => frentesDisponiblesClaves.has(idxPodar.clave(fr))),
+        excluirFrentesAcarreo: (p.excluirFrentesAcarreo ?? []).filter((fr) => frentesDisponiblesClaves.has(idxPodar.clave(fr))),
       }));
       // 📅 EL DÍA POR DÍA (21-oct-2026, a pedido: «una tabla operativa diaria
       //    con un desglose del estilo del de viajes de camiones, y la gráfica»):
@@ -1050,6 +1051,7 @@ export function ReporteConsolidadoCard() {
     mat,
     (op.soloEmpresas ?? []).join('|'),
     (op.soloFrentes ?? []).join('|'),
+    (op.excluirFrentesAcarreo ?? []).join('|'),
     (op.soloOperacionesViaje ?? []).join('|'),
     (op.soloFormatosTicket ?? []).join('|'),
     (op.soloSentidosViaje ?? []).join('|'),
@@ -1138,6 +1140,7 @@ export function ReporteConsolidadoCard() {
         tipoMaterial: mat,
         soloEmpresas: op.soloEmpresas,
         soloFrentes: op.soloFrentes,
+        excluirFrentesAcarreo: op.excluirFrentesAcarreo,
         soloOperacionesViaje: op.soloOperacionesViaje,
         soloFormatosTicket: op.soloFormatosTicket,
         soloSentidosViaje: op.soloSentidosViaje,
@@ -1188,6 +1191,7 @@ export function ReporteConsolidadoCard() {
     rangoCalculado?.hasta,
     (op.soloEmpresas ?? []).join('|'),
     (op.soloFrentes ?? []).join('|'),
+    (op.excluirFrentesAcarreo ?? []).join('|'),
     (op.soloOperacionesViaje ?? []).join('|'),
     (op.soloFormatosTicket ?? []).join('|'),
     (op.soloSentidosViaje ?? []).join('|'),
@@ -1337,6 +1341,7 @@ export function ReporteConsolidadoCard() {
     try {
       const filtrado = (op.soloMaquinas ?? []).length > 0 || (op.soloEmpresas ?? []).length > 0
         || (op.soloCategorias ?? []).length > 0 || (op.soloFrentes ?? []).length > 0
+        || (op.excluirFrentesAcarreo ?? []).length > 0
         || (op.soloEncargados ?? []).length > 0 || (op.soloEstados ?? []).length > 0
         || (op.soloFormatosTicket ?? []).length > 0 || (op.soloSentidosViaje ?? []).length > 0
         || (op.soloOperacionesViaje ?? []).length > 0
@@ -2525,6 +2530,32 @@ export function ReporteConsolidadoCard() {
                     const s = new Set(p.soloFrentes ?? []);
                     on ? s.delete(fr) : s.add(fr);
                     return { ...p, soloFrentes: Array.from(s) };
+                  })} />
+              );
+            })}
+          </View>
+        </View>
+      ) : null}
+
+      {/* 🚫 Excluir viajes/toneladas de uno o varios frentes (22-dic-2026, a pedido:
+          «separar las toneladas por frente, que no me refleje los viajes arriba y
+          abajo»). Conserva toda la maquinaria y descuenta solo el acarreo del frente. */}
+      {filas?.length && frentesParaPastillas.length > 0 ? (
+        <View>
+          <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>🚫 EXCLUIR VIAJES / TONELADAS DE ESTOS FRENTES (vacío = ninguno)</Text>
+          <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>
+            Mantiene toda la maquinaria, pero quita del acarreo los viajes y toneladas de los frentes marcados (para no duplicarlos con otro reporte por frente).
+          </Text>
+          <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginTop: 4 }}>
+            <Pastilla on={(op.excluirFrentesAcarreo ?? []).length === 0} label="⬛ Ninguno" onPress={() => setOp((p) => ({ ...p, excluirFrentesAcarreo: [] }))} />
+            {frentesParaPastillas.map((fr) => {
+              const on = (op.excluirFrentesAcarreo ?? []).includes(fr);
+              return (
+                <Pastilla key={`exfr-${fr}`} on={on} warn={on} label={`${on ? '🚫' : '⬜'} ${fr}`} onPress={() =>
+                  setOp((p) => {
+                    const s = new Set(p.excluirFrentesAcarreo ?? []);
+                    on ? s.delete(fr) : s.add(fr);
+                    return { ...p, excluirFrentesAcarreo: Array.from(s) };
                   })} />
               );
             })}

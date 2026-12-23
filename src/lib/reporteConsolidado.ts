@@ -395,11 +395,11 @@ function nombresDeFrente(
 export function indiceFrentesConsolidado(
   filas: readonly FilaConsolidada[] | null | undefined,
   viajes: readonly ViajeToneladas[] | null | undefined,
-  op: Pick<OpcionesConsolidado, 'soloFrentes' | 'catalogoFrentes' | 'tipoMaterial' | 'soloFormatosTicket' | 'soloSentidosViaje' | 'soloOperacionesViaje'>,
+  op: Pick<OpcionesConsolidado, 'soloFrentes' | 'excluirFrentesAcarreo' | 'catalogoFrentes' | 'tipoMaterial' | 'soloFormatosTicket' | 'soloSentidosViaje' | 'soloOperacionesViaje'>,
 ): IndiceFrentes {
   // Lo MARCADO en el filtro también entra: así marcar «RESIDENCIAS CORAL»
   // alcanza a los viajes que decían «RES. CORAL», aunque esa fila ya no esté.
-  const marcados = (op.soloFrentes ?? []).map((m) => String(m ?? '').trim()).filter(Boolean);
+  const marcados = [...(op.soloFrentes ?? []), ...(op.excluirFrentesAcarreo ?? [])].map((m) => String(m ?? '').trim()).filter(Boolean);
   const catalogo = (op.catalogoFrentes ?? []).map((m) => String(m ?? '').trim()).filter(Boolean);
   return indiceFrentes([...nombresDeFrente(filas, viajes, op), ...marcados, ...catalogo], catalogo);
 }
@@ -486,6 +486,11 @@ export type OpcionesConsolidado = {
    *  (20-oct-2026, a pedido: «poder seleccionar un frente o varios»). «Sin
    *  frente» también se puede marcar. Cambia el total: va FILTRADO. */
   soloFrentes?: string[];
+  /** 🚫 EXCLUIR VIAJES / TONELADAS DE ESTOS FRENTES (22-dic-2026): resta del
+   *  acarreo (viajes y toneladas) los frentes marcados SIN quitar la maquinaria.
+   *  Útil para presentar un consolidado general sin duplicar las toneladas de un
+   *  frente ya entregado aparte. */
+  excluirFrentesAcarreo?: string[];
   /** 🚛⚖️🕐 CAMIONES CON PESO QUE FACTURAN POR JORNADA (22-oct-2026, a pedido:
    *  «que si quiero que esos camiones que tienen peso los quiero en jornada o
    *  peso, pueda seleccionar todos o uno por uno»). Ids de los camiones que,
@@ -633,6 +638,7 @@ export const OPCIONES_CONSOLIDADO_POR_DEFECTO: OpcionesConsolidado = {
   avisoHuecosHorometro: true,
   rellenoAutomaticoDia: false,
   rellenoPorTurnoSuelto: false,
+  excluirFrentesAcarreo: [],
   incluirResumenToneladas: false,
   resumenToneladasMaterial: 'ambos',
   incluirCamionesAcarreo: false,
@@ -1128,6 +1134,7 @@ export function filasElegidas(filas: readonly FilaConsolidada[], op: OpcionesCon
   // mayúsculas NI acentos («Túnel» marca también a «TUNEL»).
   const idxF = indiceFrentesConsolidado(filas, null, op);
   const frentes = new Set((op.soloFrentes ?? []).map((e) => idxF.clave(e)).filter(Boolean));
+  const excluirAcarreo = new Set((op.excluirFrentesAcarreo ?? []).map((e) => idxF.clave(e)).filter(Boolean));
   const visibles = fuentesVisibles(op);
   return (filas ?? [])
     .filter((f) => pasaFiltroMaterialFila(f, op.tipoMaterial))
@@ -1135,11 +1142,25 @@ export function filasElegidas(filas: readonly FilaConsolidada[], op: OpcionesCon
     .filter((f) => empresas.size === 0 || empresas.has(f.empresa.trim().toLowerCase()) || (conCamiones && esFilaCamionAcarreo(f)))
     .filter((f) => categorias.size === 0 || categorias.has(categoriaDe(f).toLowerCase()) || (conCamiones && esFilaCamionAcarreo(f)))
     .map((f): FilaConsolidada | null => {
-      if (frentes.size === 0) return f;
+      if (frentes.size === 0 && excluirAcarreo.size === 0) return f;
       const tieneAcarreoFrente = f.acarreoPorFrente && Object.keys(f.acarreoPorFrente).length > 0;
-      if (!tieneAcarreoFrente) return frentes.has(idxF.clave(frenteDe(f))) ? f : null;
+      if (!tieneAcarreoFrente) {
+        if (frentes.size > 0 && !frentes.has(idxF.clave(frenteDe(f)))) return null;
+        if (excluirAcarreo.size > 0 && esFilaCamionAcarreo(f) && excluirAcarreo.has(idxF.clave(frenteDe(f)))) {
+          const tieneMaqSimple = (f.montos.jornadas ?? 0) !== 0 || (f.montos.horometros ?? 0) !== 0
+            || (f.cant?.jornadas ?? 0) !== 0 || (f.cant?.horometros ?? 0) !== 0;
+          if (!tieneMaqSimple) return null;
+          const montosSinAc = { ...f.montos };
+          delete montosSinAc.viajes;
+          delete montosSinAc.peso;
+          const cantSinAc = f.cant ? { ...f.cant } : undefined;
+          if (cantSinAc) { delete cantSinAc.viajes; delete cantSinAc.peso; }
+          return { ...f, montos: montosSinAc, cant: cantSinAc };
+        }
+        return f;
+      }
 
-      const maqEnFrente = frentes.has(idxF.clave(frenteDe(f)));
+      const maqEnFrente = frentes.size === 0 || frentes.has(idxF.clave(frenteDe(f)));
       const tieneMaq = maqEnFrente && (
         (f.montos.jornadas ?? 0) !== 0 || (f.montos.horometros ?? 0) !== 0
         || (f.cant?.jornadas ?? 0) !== 0 || (f.cant?.horometros ?? 0) !== 0
@@ -1153,7 +1174,9 @@ export function filasElegidas(filas: readonly FilaConsolidada[], op: OpcionesCon
       let tieneTurnosFrente = false;
 
       for (const [fr, sl] of Object.entries(f.acarreoPorFrente!)) {
-        if (!frentes.has(idxF.clave(fr || SIN_FRENTE))) continue;
+        const fk = idxF.clave(fr || SIN_FRENTE);
+        if (frentes.size > 0 && !frentes.has(fk)) continue;
+        if (excluirAcarreo.size > 0 && excluirAcarreo.has(fk)) continue;
         nuevoAcarreo[fr] = sl;
         const mp = descJor ? 0 : r2(sl.peso ?? 0);
         const cp = descJor ? 0 : r2(sl.pesoKg ?? 0);
@@ -1362,6 +1385,7 @@ export function resumenPorFrenteConsolidado(
   const claveF = (nombre: string) => idxF.clave(nombre);
   const nombreF = (nombre: string) => idxF.nombre(nombre);
   const soloFrentesClaves = new Set((op.soloFrentes ?? []).map((e) => claveF(e)).filter(Boolean));
+  const excluirAcClaves = new Set((op.excluirFrentesAcarreo ?? []).map((e) => claveF(e)).filter(Boolean));
 
   const tonPorFrenteViajes = new Map<string, { nombre: string; ton: number }>();
   for (const v of d.viajesTon ?? []) {
@@ -1369,6 +1393,7 @@ export function resumenPorFrenteConsolidado(
     const rawNom = String(v.frente_nombre ?? '').trim() || SIN_FRENTE;
     const fk = claveF(rawNom);
     if (soloFrentesClaves.size > 0 && !soloFrentesClaves.has(fk)) continue;
+    if (excluirAcClaves.size > 0 && excluirAcClaves.has(fk)) continue;
     const kg = Number(v.peso_neto_kg);
     if (!Number.isFinite(kg) || kg <= 0) continue;
     const prev = tonPorFrenteViajes.get(fk);
@@ -1610,6 +1635,7 @@ export function costoPorTonelada(
 ): CostoTonelada {
   const idxF = indiceFrentesConsolidado(filas, viajes, op);
   const soloFrentes = new Set((op.soloFrentes ?? []).map((e) => idxF.clave(e)).filter(Boolean));
+  const excluirAcarreo = new Set((op.excluirFrentesAcarreo ?? []).map((e) => idxF.clave(e)).filter(Boolean));
   // El cruce por frente es por NOMBRE sin distinguir mayúsculas NI acentos: el de
   // la máquina viene del catálogo de frentes y el del viaje quedó congelado como
   // texto — si se llaman igual, es el MISMO frente.
@@ -1664,7 +1690,9 @@ export function costoPorTonelada(
   for (const v of viajes ?? []) {
     if (!pasaFiltroAcarreoViaje(v, op)) continue;
     const fnom = String(v.frente_nombre ?? '').trim() || SIN_FRENTE;
-    if (soloFrentes.size > 0 && !soloFrentes.has(idxF.clave(fnom))) continue;
+    const fclave = idxF.clave(fnom);
+    if (soloFrentes.size > 0 && !soloFrentes.has(fclave)) continue;
+    if (excluirAcarreo.size > 0 && excluirAcarreo.has(fclave)) continue;
     nViajes += 1;
     const kg = Number(v.peso_neto_kg);
     if (Number.isFinite(kg) && kg > 0) {
@@ -2450,6 +2478,7 @@ export function resumenToneladasSinCamionesConsolidado(
     tipoMaterial?: TipoMaterialConsolidado;
     soloEmpresas?: readonly string[];
     soloFrentes?: readonly string[];
+    excluirFrentesAcarreo?: readonly string[];
     soloOperacionesViaje?: readonly string[];
     soloFormatosTicket?: readonly string[];
     soloSentidosViaje?: readonly string[];
@@ -2463,6 +2492,9 @@ export function resumenToneladasSinCamionesConsolidado(
   };
   const soloFrentesClaves = new Set(
     (op.soloFrentes ?? []).map((f) => claveF(f)).filter(Boolean),
+  );
+  const excluirFrentesClaves = new Set(
+    (op.excluirFrentesAcarreo ?? []).map((f) => claveF(f)).filter(Boolean),
   );
   const soloEmpresasClaves = new Set(
     (op.soloEmpresas ?? []).map((e) => norm(String(e ?? ''))).filter(Boolean),
@@ -2503,6 +2535,10 @@ export function resumenToneladasSinCamionesConsolidado(
     if (soloFrentesClaves.size > 0) {
       const fk = claveF(v.frente_nombre);
       if (!soloFrentesClaves.has(fk)) continue;
+    }
+    if (excluirFrentesClaves.size > 0) {
+      const fk = claveF(v.frente_nombre);
+      if (excluirFrentesClaves.has(fk)) continue;
     }
 
     const placaNorm = String(v.placa_snap ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -3293,6 +3329,9 @@ export function sufijoArchivoConsolidado(op: OpcionesConsolidado): string {
   const fts = (op.soloFrentes ?? []).map((e) => e.trim()).filter(Boolean);
   if (fts.length === 1) partes.push(`solo ${fts[0]}`);
   else if (fts.length > 1) partes.push(`solo ${fts.length} frentes`);
+  const exFts = (op.excluirFrentesAcarreo ?? []).map((e) => e.trim()).filter(Boolean);
+  if (exFts.length === 1) partes.push(`sin viajes de ${exFts[0]}`);
+  else if (exFts.length > 1) partes.push(`sin viajes de ${exFts.length} frentes`);
   const encs = (op.soloEncargados ?? []).map((e) => e.trim()).filter(Boolean);
   if (encs.length === 1) partes.push(`solo ${encs[0].toLowerCase()}`);
   else if (encs.length > 1) partes.push(`solo ${encs.length} encargados`);
