@@ -7,6 +7,9 @@ import {
   construirMensajeMime,
   debeEjecutarRespaldo,
   fmtBytes,
+  insertsDeTablaRest,
+  seRespaldaTablaRest,
+  valorSql,
 } from './auto-backup-gh.mjs';
 
 let ok = 0;
@@ -64,6 +67,18 @@ test('workflow y script no contienen secretos reales hardcoded', () => {
   assert(yml.includes('secrets.SUPABASE_DB_URL'));
   assert(yml.includes('secrets.GMAIL_APP_PASSWORD'));
   assert(!/ddcwqmuqdqnsrtpticpx|eyJhbGci|re_[A-Za-z0-9_]{10,}/.test(yml + script));
+});
+
+test('modo REST sin clave de BD filtra tablas y escapa SQL correctamente', () => {
+  assert.equal(seRespaldaTablaRest('machines'), true);
+  assert.equal(seRespaldaTablaRest('audit_log'), false);
+  assert.equal(seRespaldaTablaRest('spatial_ref_sys'), false);
+  assert.equal(seRespaldaTablaRest('backup_20261223_x'), false);
+  assert.equal(valorSql("ATLANTA'S"), "'ATLANTA''S'");
+  const ins = insertsDeTablaRest('companies', [{ id: '1', name: "D'ACQUA" }]);
+  assert(ins.includes('INSERT INTO public."companies"'));
+  assert(ins.includes("'D''ACQUA'"));
+  assert(ins.includes('ON CONFLICT DO NOTHING;'));
 });
 
 console.log(`\n✅ test-auto-backup-gh: ${ok} ok · 0 fail`);

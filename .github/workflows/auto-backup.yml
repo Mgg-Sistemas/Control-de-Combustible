@@ -34,10 +34,16 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Instalar cliente PostgreSQL (pg_dump)
+      - name: Instalar cliente PostgreSQL (opcional, solo si hay SUPABASE_DB_URL)
+        env:
+          HAS_DB_URL: ${{ secrets.SUPABASE_DB_URL != '' }}
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq postgresql-client
+          if [ "$HAS_DB_URL" = "true" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql-client
+          else
+            echo "Sin SUPABASE_DB_URL: se usará respaldo solo lectura vía REST API (sin clave de Postgres)."
+          fi
 
       - name: Ejecutar respaldo solo lectura y enviar correo
         env:
