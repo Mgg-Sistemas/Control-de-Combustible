@@ -106,7 +106,9 @@ console.log('\n🧪 3. Formateo y cableado en AjustesScreen y Edge Function auto
   check('AjustesScreen invoca Edge Function auto-backup y lee backup_schedule_config', ajustesSrc.includes("functions.invoke('auto-backup'") && ajustesSrc.includes("from('backup_schedule_config')"));
   check('AjustesScreen permite eliminar respaldos del historial y bóveda con confirmación', ajustesSrc.includes("action: 'delete_run'") && ajustesSrc.includes('eliminarRespaldoBoveda'));
   check('auto-backup comprime con gzip, usa bucket privado backups-privados y excluye tablas backup_*', fnSrc.includes("CompressionStream('gzip')") && fnSrc.includes('backups-privados') && fnSrc.includes('esTablaDeRespaldoViejo'));
-  check('auto-backup soporta delete_run y usa tablas_para_respaldo_servidor', fnSrc.includes("action === 'delete_run'") && fnSrc.includes("rpc('tablas_para_respaldo_servidor')") && fnSrc.includes('tablas.length === 0'));
+  check('auto-backup soporta delete_run y usa tablas_para_respaldo_servidor', fnSrc.includes("action === 'delete_run'") && fnSrc.includes("rpc('tablas_para_respaldo_servidor')") && (fnSrc.includes('tablas.length === 0') || fnSrc.includes('tablasRaw.length === 0')));
+  check('auto-backup comprime en streaming (paginarTablaStream) para evitar HTTP 546 por RAM', fnSrc.includes('paginarTablaStream') && fnSrc.includes('cs.writable.getWriter()') && !fnSrc.includes('const cuerpo = new Array<string>'));
+  check('AjustesScreen traduce HTTP 546 a un mensaje claro en español', ajustesSrc.includes('ctx.status === 546'));
 }
 
 console.log(`\nResultado final: ${passed} pruebas pasaron, ${failed} fallaron.`);

@@ -17,13 +17,16 @@ const cors = {
 const BUCKET = 'backups-privados';
 const MAX_EMAIL_ATTACHMENT_BYTES = 18 * 1024 * 1024; // 18 MB (límite seguro para Gmail/Resend)
 const TABLAS_EXCLUIDAS = ['audit_log', 'sesiones_usuario', 'backup_runs'];
+const TABLAS_CON_BASE64_PESADO = ['actas_recepcion', 'informes_archivos', 'staff_pay_item_docs'];
 const FILAS_POR_INSERT = 200;
 const MAX_CARACTERES_POR_INSERT = 512_000;
 const PAGINA_POR_DEFECTO = 1000;
 const TABLAS_PAGINA_CHICA: Record<string, number> = {
-  actas_recepcion: 2,
-  informes_archivos: 5,
-  staff_pay_item_docs: 5,
+  // En producción cada fila de actas_recepcion pesa ~3 MB (fotos/firmas en datos jsonb):
+  // pedir lotes grandes corta por statement_timeout o agota la RAM (HTTP 546).
+  actas_recepcion: 1,
+  informes_archivos: 3,
+  staff_pay_item_docs: 3,
   tique_config: 5,
   employee_commitment_acts: 10,
   reportes_personalizados_historial: 20,
@@ -121,13 +124,15 @@ function esErrorPorPesoOTiempo(motivo: string): boolean {
   );
 }
 
-async function paginarTabla(
+async function paginarTablaStream(
   admin: ReturnType<typeof createClient>,
   tabla: string,
-): Promise<Record<string, unknown>[]> {
-  const todas: Record<string, unknown>[] = [];
+  onLote: (filas: Record<string, unknown>[], esPrimero: boolean) => Promise<void>,
+): Promise<number> {
   let lote = TABLAS_PAGINA_CHICA[tabla] ?? PAGINA_POR_DEFECTO;
   let desde = 0;
+  let total = 0;
+  let esPrimero = true;
   const maxFilas = 1_000_000;
 
   while (desde < maxFilas) {
@@ -147,11 +152,15 @@ async function paginarTabla(
     }
 
     const filas = (data ?? []) as Record<string, unknown>[];
-    todas.push(...filas);
+    if (filas.length > 0) {
+      await onLote(filas, esPrimero);
+      esPrimero = false;
+      total += filas.length;
+    }
     if (filas.length < lote) break;
     desde += filas.length;
   }
-  return todas;
+  return total;
 }
 
 function caracasAhora(now: Date = new Date()) {
@@ -455,12 +464,16 @@ Deno.serve(async (req) => {
       // 1) Obtener lista dinámica de tablas (función exclusiva para service_role)
       const { data: tablasData, error: tabErr } = await admin.rpc('tablas_para_respaldo_servidor');
       if (tabErr) throw new Error(`No se pudo consultar tablas_para_respaldo_servidor: ${tabErr.message}`);
-      const tablas = ((tablasData ?? []) as { tabla: string }[]).map((r) => r.tabla).filter(seRespalda);
-      if (tablas.length === 0) {
+      const tablasRaw = ((tablasData ?? []) as { tabla: string }[]).map((r) => r.tabla).filter(seRespalda);
+      if (tablasRaw.length === 0) {
         throw new Error('La lista de tablas devolvió 0 tablas; se canceló para no generar un respaldo vacío.');
       }
+      // Tablas normales primero y las con adjuntos base64 pesados al final.
+      const tablas = [
+        ...tablasRaw.filter((t) => !TABLAS_CON_BASE64_PESADO.includes(t)),
+        ...tablasRaw.filter((t) => TABLAS_CON_BASE64_PESADO.includes(t)),
+      ];
 
-      const cuerpo = new Array<string>(tablas.length);
       let totalFilas = 0;
       let tablasOk = 0;
       const tablasFallidas: string[] = [];
@@ -480,43 +493,92 @@ Deno.serve(async (req) => {
           );
         });
 
-      const CONCURRENCIA = 6;
-      for (let i = 0; i < tablas.length; i += CONCURRENCIA) {
-        const lote = tablas.slice(i, i + CONCURRENCIA);
-        await Promise.all(
-          lote.map(async (t, offset) => {
-            const idx = i + offset;
-            try {
-              const filas = await conTope(paginarTabla(admin, t), 25_000, t);
-              cuerpo[idx] = insertsDeTabla(t, filas);
-              totalFilas += filas.length;
-              tablasOk += 1;
-            } catch (e) {
-              const msg = e instanceof Error ? e.message : String(e);
-              tablasFallidas.push(`${t}: ${msg}`);
-              cuerpo[idx] = `-- ❌ ${t}: NO SE PUDO RESPALDAR (${msg})\n`;
-            }
-          }),
-        );
-      }
+      // Compresión en streaming: evita acumular 215k+ filas en RAM (HTTP 546 WORKER_LIMIT).
+      const enc = new TextEncoder();
+      const cs = new CompressionStream('gzip');
+      const writer = cs.writable.getWriter();
+      const gzChunks: Uint8Array[] = [];
+      let bytesSql = 0;
+      let bytesGz = 0;
+
+      const readerPromise = (async () => {
+        const reader = cs.readable.getReader();
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            gzChunks.push(value);
+            bytesGz += value.byteLength;
+          }
+        }
+      })();
+
+      const escribirTexto = async (txt: string) => {
+        const buf = enc.encode(txt);
+        bytesSql += buf.byteLength;
+        await writer.write(buf);
+      };
 
       const cabecera = [
         '-- ============================================================================',
         '-- Control de Combustible · SOS La Guaira — Respaldo automático .SQL',
         `-- Generado (Caracas): ${ccs.human}`,
-        `-- Tablas respaldadas: ${tablasOk}/${tablas.length} · Filas: ${totalFilas}`,
-        tablasFallidas.length > 0
-          ? `-- ⚠️ TABLAS FALLIDAS (${tablasFallidas.length}): ${tablasFallidas.join(' | ')}`
-          : '-- ✅ Estado: COMPLETO (0 tablas fallidas)',
+        `-- Tablas previstas: ${tablas.length}`,
         '-- ============================================================================',
         'BEGIN;',
         '',
       ].join('\n');
-      const pie = '\nCOMMIT;\n';
-      const sqlText = cabecera + cuerpo.join('\n') + pie;
-      const bytesSql = new TextEncoder().encode(sqlText).byteLength;
-      const gzBytes = await gzipText(sqlText);
-      const bytesGz = gzBytes.byteLength;
+      await escribirTexto(cabecera);
+
+      // Procesar 1 tabla a la vez y liberar cada lote tras comprimirlo en el stream.
+      for (const t of tablas) {
+        try {
+          let totalTabla = 0;
+          await conTope(
+            paginarTablaStream(admin, t, async (loteFilas, esPrimero) => {
+              if (esPrimero) {
+                await escribirTexto(`\n-- ── ${t} ──\n`);
+              }
+              await escribirTexto(insertsDeTabla(t, loteFilas) + '\n');
+              totalTabla += loteFilas.length;
+            }),
+            25_000,
+            t,
+          );
+          if (totalTabla === 0) {
+            await escribirTexto(`\n-- ${t}: 0 filas\n`);
+          } else {
+            await escribirTexto(`-- ${t}: total ${totalTabla} fila(s)\n`);
+          }
+          totalFilas += totalTabla;
+          tablasOk += 1;
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          tablasFallidas.push(`${t}: ${msg}`);
+          await escribirTexto(`\n-- ❌ ${t}: NO SE PUDO RESPALDAR (${msg})\n`);
+        }
+      }
+
+      const resumenPie = [
+        '',
+        `-- Tablas respaldadas: ${tablasOk}/${tablas.length} · Filas: ${totalFilas}`,
+        tablasFallidas.length > 0
+          ? `-- ⚠️ TABLAS FALLIDAS (${tablasFallidas.length}): ${tablasFallidas.join(' | ')}`
+          : '-- ✅ Estado: COMPLETO (0 tablas fallidas)',
+        'COMMIT;',
+        '',
+      ].join('\n');
+      await escribirTexto(resumenPie);
+      await writer.close();
+      await readerPromise;
+
+      const gzBytes = new Uint8Array(bytesGz);
+      let pos = 0;
+      for (const ch of gzChunks) {
+        gzBytes.set(ch, pos);
+        pos += ch.byteLength;
+      }
+      gzChunks.length = 0;
 
       // 2) Guardar en bóveda privada de Supabase Storage
       const filename = `respaldo-sos-${ccs.stamp}.sql.gz`;

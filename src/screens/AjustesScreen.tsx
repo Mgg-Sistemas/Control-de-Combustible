@@ -179,7 +179,28 @@ export default function AjustesScreen() {
           test_emails: validos,
         },
       });
-      if (error) throw new Error(error.message || 'No se pudo ejecutar el respaldo en el servidor.');
+      if (error) {
+        let detalle = error.message || 'No se pudo ejecutar el respaldo en el servidor.';
+        const ctx: any = (error as any)?.context;
+        if (ctx && typeof ctx.status === 'number' && ctx.status === 546) {
+          detalle = 'El servidor se quedó sin memoria o CPU (HTTP 546) al armar el respaldo. Despliega la versión actualizada de auto-backup (con compresión en streaming) o usa el respaldo manual de arriba.';
+        } else if (ctx && typeof ctx.text === 'function') {
+          try {
+            const raw = await ctx.text();
+            if (raw) {
+              try {
+                const parsed = JSON.parse(raw);
+                if (parsed?.error) detalle = String(parsed.error);
+              } catch {
+                detalle = raw.slice(0, 220);
+              }
+            }
+          } catch {
+            // conservar error.message
+          }
+        }
+        throw new Error(detalle);
+      }
       if (data?.error) throw new Error(String(data.error));
 
       const msg = data?.emailNote
