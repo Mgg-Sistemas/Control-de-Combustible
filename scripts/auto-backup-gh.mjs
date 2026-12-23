@@ -578,7 +578,7 @@ async function main() {
       }
     }
 
-    // Enlace firmado temporal de 7 días
+    // Enlace firmado temporal de 30 días (1 mes)
     let signedUrl = null;
     const signRes = await fetch(`${supabaseUrl}/storage/v1/object/sign/${BUCKET_RESPALDOS}/${storagePath}`, {
       method: 'POST',
@@ -587,7 +587,7 @@ async function main() {
         Authorization: `Bearer ${serviceKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ expiresIn: 60 * 60 * 24 * 7 }),
+      body: JSON.stringify({ expiresIn: 60 * 60 * 24 * 30 }),
     });
     if (signRes.ok) {
       const signData = await signRes.json();
@@ -619,7 +619,7 @@ async function main() {
             <p style="margin:4px 0"><b>Tamaño:</b> ${fmtBytes(bytesGz)} comprimido (${fmtBytes(bytesSql)} sin comprimir)</p>
             ${adjuntoIncluido ? '<p style="margin:6px 0 0;color:#047857"><b>📎 El archivo .sql.gz va adjunto en este correo.</b></p>' : '<p style="margin:6px 0 0;color:#b45309">Por su tamaño (&gt;18 MB), descárgalo de forma segura con el botón de abajo.</p>'}
           </div>
-          ${signedUrl ? `<p style="margin:18px 0"><a href="${signedUrl}" style="display:inline-block;background:#0284c7;color:#fff;text-decoration:none;padding:12px 18px;border-radius:8px;font-weight:700;font-size:14px">⬇️ Descargar respaldo (.sql.gz)</a></p><p style="color:#64748b;font-size:12px">Enlace privado válido por 7 días.</p>` : ''}
+          ${signedUrl ? `<p style="margin:18px 0"><a href="${signedUrl}" style="display:inline-block;background:#0284c7;color:#fff;text-decoration:none;padding:12px 18px;border-radius:8px;font-weight:700;font-size:14px">⬇️ Descargar respaldo (.sql.gz)</a></p><p style="color:#64748b;font-size:12px">Enlace privado válido por 30 días (1 mes).</p>` : ''}
         </div>
       `;
       await enviarPorGmailSmtp({
