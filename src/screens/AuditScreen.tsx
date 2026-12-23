@@ -402,6 +402,13 @@ export default function AuditScreen() {
   const [detailChanges, setDetailChanges] = useState<Record<string, any> | null>(null);
   const [detailChangesLoading, setDetailChangesLoading] = useState(false);
   const [detailEmpNames, setDetailEmpNames] = useState<Map<string, string>>(new Map());
+  const [detailSession, setDetailSession] = useState<{
+    dispositivo: string | null;
+    navegador: string | null;
+    pantalla: string | null;
+    inicio: string | null;
+    ultimo_latido: string | null;
+  } | null>(null);
   const [target, setTarget] = useState<TargetInfo>({ nombre: null, row: null, empresa: null });
   const [targetLoading, setTargetLoading] = useState(false);
   const targetName = target.nombre;
@@ -516,6 +523,7 @@ export default function AuditScreen() {
       setDetailChanges(null);
       setDetailChangesLoading(false);
       setDetailEmpNames(new Map());
+      setDetailSession(null);
       return;
     }
     let alive = true;
@@ -539,6 +547,22 @@ export default function AuditScreen() {
     } else {
       setDetailChanges(null);
       setDetailChangesLoading(false);
+    }
+    if (!detail.device && detail.user_id && detail.at) {
+      supabase
+        .from('sesiones_usuario')
+        .select('dispositivo, navegador, pantalla, inicio, ultimo_latido')
+        .eq('user_id', detail.user_id)
+        .lte('inicio', detail.at)
+        .order('inicio', { ascending: false })
+        .limit(1)
+        .maybeSingle()
+        .then(({ data }) => {
+          if (!alive) return;
+          setDetailSession((data as any) ?? null);
+        });
+    } else {
+      setDetailSession(null);
     }
     return () => { alive = false; };
   }, [detail]);
@@ -1476,7 +1500,20 @@ export default function AuditScreen() {
                   <Row k="Qué hizo" v={EVENT_ACTIONS.has(detail.action) ? a.label.toUpperCase() : `${a.label.toUpperCase()} · ${tableLabel(detail.table_name)}`} />
                   <Row k={EVENT_ACTIONS.has(detail.action) ? 'Máquina / detalle' : 'A qué registro'} v={detail.detail ?? detail.row_label ? formatAuditRowLabel(detail.detail ?? detail.row_label) : (targetLoading ? 'Buscando…' : (targetName ?? (detail.row_id ? `ID ${detail.row_id}` : '—')))} />
                   <Row k="Cuándo" v={caracasDT(detail.at)} />
-                  {detail.device ? <Row k="Dispositivo" v={detail.device} /> : null}
+                  {detail.device ? (
+                    <Row k="Dispositivo" v={detail.device} />
+                  ) : detailSession && (detailSession.dispositivo || detailSession.navegador || detailSession.pantalla) ? (
+                    <>
+                      <Row
+                        k="Dispositivo*"
+                        v={[detailSession.dispositivo, detailSession.navegador].filter(Boolean).join(' · ') || '—'}
+                      />
+                      {detailSession.pantalla ? <Row k="Pantalla*" v={detailSession.pantalla} /> : null}
+                      <Text style={{ color: colors.muted, fontSize: 10.5, marginTop: -2 }}>
+                        * Sesión más cercana registrada de este usuario{detailSession.inicio ? ` (${caracasDT(detailSession.inicio)})` : ''}.
+                      </Text>
+                    </>
+                  ) : null}
                   {detail.row_id ? <Row k="ID interno" v={detail.row_id} /> : null}
 
                   {/* CAMBIO DE ESTADO — lo primero que se viene a buscar acá. Sale con
