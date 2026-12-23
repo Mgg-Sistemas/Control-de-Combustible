@@ -151,4 +151,19 @@ const soloEnQuinta = filas.map((f) =>
 const elegidasSoloQ = C.filasElegidas(soloEnQuinta, opEx);
 ok('camión que solo trabajó en el frente excluido se omite al quedar sin acarreo ni maquinaria', !elegidasSoloQ.some((x) => x.id === 'c1'));
 
+// Si también se enciende `excluirMaquinariaDeFrentesExcluidos`, quita las 2 máquinas asignadas a QUINTA RABICOM ($2.260,01)
+// y mantiene intactos los 2 camiones ($1.435,20 / 717,60 T) incluso si la ficha del camión decía QUINTA RABICOM.
+const opExCompleto = { ...opEx, excluirMaquinariaDeFrentesExcluidos: true };
+const totExCompleto = C.totalesConsolidado(filas, opExCompleto);
+assert.equal(totExCompleto.porFuente.horometros, 16580.83, 'Con excluirMaquinariaDeFrentesExcluidos se restan los $2.260,01 de QUINTA RABICOM');
+assert.equal(totExCompleto.porFuente.peso, 1435.20, 'Acarreo fuera de QUINTA RABICOM ($1.435,20) NO debe desaparecer aunque el frente vigente del camión sea QUINTA RABICOM');
+assert.equal(totExCompleto.cantPorFuente.peso, 717600, 'Toneladas de camiones fuera de QUINTA RABICOM deben seguir en 717,60 T');
+assert.equal(totExCompleto.maquinas, 3, 'Quedan PAYLOADER + 98WGBI + A74AB3P (3 equipos)');
+pass++;
+
+ok('sufijoArchivoConsolidado distingue exclusión completa vs solo viajes', C.sufijoArchivoConsolidado(opExCompleto).includes('sin QUINTA RABICOM (maq. y viajes)'));
+
+const resFrentesEx = C.resumenPorFrenteConsolidado({ filas, viajesTon: viajes }, opExCompleto);
+ok('QUINTA RABICOM desaparece del resumen por frente cuando se excluyen maquinaria y viajes', !resFrentesEx.filas.some((x) => x.frente.toUpperCase().includes('QUINTA')));
+
 console.log(`✅ test-consolidado-excluir-frentes-acarreo: todas las verificaciones pasaron (${pass}/${pass}).`);

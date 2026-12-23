@@ -1437,24 +1437,88 @@ export function ReporteConsolidadoCard() {
   }, [filas, viajesTon, opFull]);
   const filasBaseSelector = useMemo(() => {
     if (!filas?.length) return [];
-    if (!(op.soloFrentes ?? []).length) return filas;
-    const delFrente = filasElegidas(filas, {
+    const hayFiltroBase =
+      (op.soloFrentes ?? []).length > 0
+      || (op.soloEmpresas ?? []).length > 0
+      || (op.soloEncargados ?? []).length > 0
+      || (op.soloEstados ?? []).length > 0
+      || ((op.excluirFrentesAcarreo ?? []).length > 0 && !!op.excluirMaquinariaDeFrentesExcluidos);
+    if (!hayFiltroBase) return filas;
+    const filtradas = filasElegidas(filas, {
       ...opFull,
       soloMaquinas: [],
-      soloEmpresas: [],
       soloCategorias: [],
-      soloEncargados: [],
-      soloEstados: [],
-      incluirCamionesAcarreo: false,
     }, porDia);
-    const idsEnFrente = new Set(delFrente.map((f) => f.id));
-    const extrasMarcadas = filas.filter((f) => !idsEnFrente.has(f.id) && (op.soloMaquinas ?? []).includes(f.id));
-    return [...delFrente, ...extrasMarcadas];
-  }, [filas, opFull, op.soloFrentes, op.soloMaquinas, porDia]);
+    const idsBase = new Set(filtradas.map((f) => f.id));
+    const extrasMarcadas = filas.filter((f) => !idsBase.has(f.id) && (op.soloMaquinas ?? []).includes(f.id));
+    return [...filtradas, ...extrasMarcadas];
+  }, [
+    filas, opFull, porDia,
+    op.soloFrentes, op.soloEmpresas, op.soloEncargados, op.soloEstados,
+    op.excluirFrentesAcarreo, op.excluirMaquinariaDeFrentesExcluidos, op.soloMaquinas,
+  ]);
   const elegidasIds = useMemo(
     () => new Set(filas ? filasElegidas(filas, opFull, porDia).map((f) => f.id) : []),
     [filas, opFull, porDia],
   );
+  const camionesOcultosInfo = useMemo(() => {
+    if (!filas?.length) return null;
+    const camionesEnVivo = elegidasVivo.filter((f) => esFilaCamionAcarreo(f));
+    if (camionesEnVivo.length > 0) return null;
+    const opConAcarreoVis = {
+      ...opFull,
+      soloMaquinas: [],
+      soloCategorias: [],
+      soloEncargados: [],
+      soloEstados: [],
+      fuentes: {
+        ...opFull.fuentes,
+        peso: opFull.fuentes.peso === 'oculta' ? ('suma' as ModoFuente) : opFull.fuentes.peso,
+        viajes: opFull.fuentes.viajes === 'oculta' ? ('suma' as ModoFuente) : opFull.fuentes.viajes,
+      },
+    };
+    const disponibles = filasElegidas(filas, opConAcarreoVis, porDia).filter((f) => esFilaCamionAcarreo(f));
+    if (disponibles.length === 0) return null;
+    const motivos: string[] = [];
+    if ((op.soloMaquinas ?? []).length > 0) motivos.push('Elegir máquinas');
+    if ((op.soloCategorias ?? []).length > 0) motivos.push('Categorías');
+    if ((op.soloEncargados ?? []).length > 0) motivos.push('Encargados');
+    if ((op.soloEstados ?? []).length > 0) motivos.push('Estados');
+    if (op.fuentes.peso === 'oculta' && op.fuentes.viajes !== 'suma') motivos.push('Peso oculto');
+    if (!motivos.length) return null;
+    return { camiones: disponibles, motivos };
+  }, [filas, elegidasVivo, opFull, porDia, op.soloMaquinas, op.soloCategorias, op.soloEncargados, op.soloEstados, op.fuentes.peso, op.fuentes.viajes]);
+  const restaurarCamionesAcarreo = () => {
+    if (!camionesOcultosInfo) return;
+    const cams = camionesOcultosInfo.camiones;
+    setOp((p) => {
+      const next: OpcionesConsolidado = { ...p };
+      if ((p.soloMaquinas ?? []).length > 0) {
+        const s = new Set(p.soloMaquinas ?? []);
+        for (const c of cams) s.add(c.id);
+        next.soloMaquinas = Array.from(s);
+      }
+      if ((p.soloCategorias ?? []).length > 0) {
+        const s = new Set(p.soloCategorias ?? []);
+        for (const c of cams) s.add(categoriaDe(c));
+        next.soloCategorias = Array.from(s);
+      }
+      if ((p.soloEncargados ?? []).length > 0) {
+        const s = new Set(p.soloEncargados ?? []);
+        for (const c of cams) s.add(encargadoDe(c));
+        next.soloEncargados = Array.from(s);
+      }
+      if ((p.soloEstados ?? []).length > 0) {
+        const s = new Set(p.soloEstados ?? []);
+        for (const c of cams) s.add(String(c.estado ?? 'Operativa'));
+        next.soloEstados = Array.from(s);
+      }
+      if (p.fuentes.peso === 'oculta') {
+        next.fuentes = { ...p.fuentes, peso: 'suma' };
+      }
+      return next;
+    });
+  };
   const marcadasOcultasPorFiltro = useMemo(
     () => (op.soloMaquinas ?? []).filter((id) => !elegidasIds.has(id)),
     [op.soloMaquinas, elegidasIds],
@@ -2031,6 +2095,21 @@ export function ReporteConsolidadoCard() {
                 }).join(' · ')}
           </Text>
           <Text style={{ color: colors.muted, fontSize: 11 }}>{t.maquinas} máquina(s) · {t.empresas} empresa(s) · del {rangoCalculado?.desde} al {rangoCalculado?.hasta}</Text>
+          {camionesOcultosInfo ? (
+            <View style={{ marginTop: 6, padding: spacing.xs, borderRadius: radius.md, borderWidth: 1, borderColor: colors.warning, backgroundColor: colors.surface }}>
+              <Text style={{ color: '#92400E', fontSize: 11, fontWeight: '800' }}>
+                ⚠️ El Acarreo está en $0,00 porque el filtro ({camionesOcultosInfo.motivos.join(', ')}) dejó fuera {camionesOcultosInfo.camiones.length} camión(es) de acarreo.
+              </Text>
+              <TouchableOpacity
+                onPress={restaurarCamionesAcarreo}
+                style={{ alignSelf: 'flex-start', marginTop: 4, backgroundColor: colors.primary, borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 4 }}
+              >
+                <Text style={{ color: colors.primaryContrast, fontWeight: '800', fontSize: 11 }}>
+                  🚛 Incluir los {camionesOcultosInfo.camiones.length} camión(es) de acarreo en este reporte
+                </Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
           {!op.sinPagos && tonEfectivasVivo > 0 ? (
             <Text style={{ color: colors.primary, fontSize: 11.5, fontWeight: '800', marginTop: 3 }}>
               ⚖️ Toneladas salidas: {tons(tonEfectivasVivo)} · Costo operativo real: {usd(Math.round((t.total / tonEfectivasVivo) * 100) / 100)} /t
@@ -2547,7 +2626,7 @@ export function ReporteConsolidadoCard() {
             Mantiene toda la maquinaria, pero quita del acarreo los viajes y toneladas de los frentes marcados (para no duplicarlos con otro reporte por frente).
           </Text>
           <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginTop: 4 }}>
-            <Pastilla on={(op.excluirFrentesAcarreo ?? []).length === 0} label="⬛ Ninguno" onPress={() => setOp((p) => ({ ...p, excluirFrentesAcarreo: [] }))} />
+            <Pastilla on={(op.excluirFrentesAcarreo ?? []).length === 0} label="⬛ Ninguno" onPress={() => setOp((p) => ({ ...p, excluirFrentesAcarreo: [], excluirMaquinariaDeFrentesExcluidos: false }))} />
             {frentesParaPastillas.map((fr) => {
               const on = (op.excluirFrentesAcarreo ?? []).includes(fr);
               return (
@@ -2555,11 +2634,22 @@ export function ReporteConsolidadoCard() {
                   setOp((p) => {
                     const s = new Set(p.excluirFrentesAcarreo ?? []);
                     on ? s.delete(fr) : s.add(fr);
-                    return { ...p, excluirFrentesAcarreo: Array.from(s) };
+                    const arr = Array.from(s);
+                    return { ...p, excluirFrentesAcarreo: arr, ...(arr.length === 0 ? { excluirMaquinariaDeFrentesExcluidos: false } : {}) };
                   })} />
               );
             })}
           </View>
+          {(op.excluirFrentesAcarreo ?? []).length > 0 ? (
+            <View style={{ marginTop: 4 }}>
+              <Toggle
+                on={!!op.excluirMaquinariaDeFrentesExcluidos}
+                label="🏗️ Excluir también la maquinaria asignada a ese(os) frente(s)"
+                ayuda="Apagado: mantiene TODA la maquinaria (solo descuenta los viajes y toneladas del frente marcado). Encendido: quita también las máquinas asignadas a ese frente para no duplicarlas si ya sacaste el reporte por frente aparte."
+                onPress={() => setOp((p) => ({ ...p, excluirMaquinariaDeFrentesExcluidos: !p.excluirMaquinariaDeFrentesExcluidos }))}
+              />
+            </View>
+          ) : null}
         </View>
       ) : null}
 
@@ -2633,9 +2723,9 @@ export function ReporteConsolidadoCard() {
           ) : null}
           {verMaquinas ? (
             <View style={{ marginTop: spacing.xs }}>
-              {(op.soloFrentes ?? []).length > 0 ? (
+              {((op.soloFrentes ?? []).length > 0 || (op.soloEmpresas ?? []).length > 0) ? (
                 <Text style={{ color: colors.muted, fontSize: 10.5, marginBottom: 4 }}>
-                  ⛏️ Mostrando los {filasBaseSelector.length} equipo(s) del frente elegido. Puedes marcar todos y desmarcar solo las máquinas que quieras excluir.
+                  ⛏️ Mostrando los {filasBaseSelector.length} equipo(s) de los filtros activos (empresa / frente). Puedes marcar todos y desmarcar solo las máquinas que quieras excluir (asegúrate de dejar marcados los 🚛 camiones si quieres acarreo).
                 </Text>
               ) : null}
               <TextInput value={buscaMaq} onChangeText={setBuscaMaq} placeholder="🔎 Buscar por código, placa o empresa…" placeholderTextColor={colors.muted}
@@ -2988,6 +3078,21 @@ export function ReporteConsolidadoCard() {
       <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800', marginTop: spacing.xs }}>🏷️ QUÉ LOGOS LLEVA EL MEMBRETE</Text>
       {LOGOS.map(([k, label]) => <Toggle key={`lg-${k}`} on={logos[k]} label={label} onPress={() => setLogos((p) => ({ ...p, [k]: !p[k] }))} />)}
 
+      {camionesOcultosInfo ? (
+        <View style={{ padding: spacing.xs, borderRadius: radius.md, borderWidth: 1, borderColor: colors.warning, backgroundColor: colors.surfaceAlt }}>
+          <Text style={{ color: '#92400E', fontSize: 11, fontWeight: '800' }}>
+            ⚠️ Cuidado: el Acarreo saldrá en $0,00 porque un filtro ({camionesOcultosInfo.motivos.join(', ')}) dejó fuera {camionesOcultosInfo.camiones.length} camión(es) de acarreo.
+          </Text>
+          <TouchableOpacity
+            onPress={restaurarCamionesAcarreo}
+            style={{ alignSelf: 'flex-start', marginTop: 4, backgroundColor: colors.primary, borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 4 }}
+          >
+            <Text style={{ color: colors.primaryContrast, fontWeight: '800', fontSize: 11 }}>
+              🚛 Incluir los {camionesOcultosInfo.camiones.length} camión(es) de acarreo antes de generar el PDF
+            </Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
       <TouchableOpacity disabled={!filas || pdfBusy} onPress={generarPdf}
         style={{ backgroundColor: colors.primary, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center', opacity: !filas || pdfBusy ? 0.5 : 1, marginTop: spacing.xs }}>
         <Text style={{ color: colors.primaryContrast, fontWeight: '800', fontSize: 13 }}>{pdfBusy ? 'Generando…' : '🖨️ Generar PDF del consolidado'}</Text>

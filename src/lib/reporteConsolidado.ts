@@ -491,6 +491,11 @@ export type OpcionesConsolidado = {
    *  Útil para presentar un consolidado general sin duplicar las toneladas de un
    *  frente ya entregado aparte. */
   excluirFrentesAcarreo?: string[];
+  /** 🏗️ Cuando `excluirFrentesAcarreo` tiene frentes marcados, si también está
+   *  encendido (apagado por defecto), excluye además la MAQUINARIA asignada a
+   *  esos frentes (útil cuando el frente ya se facturó aparte con su maquinaria
+   *  y sus camiones y no se quiere duplicar en el reporte general). */
+  excluirMaquinariaDeFrentesExcluidos?: boolean;
   /** 🚛⚖️🕐 CAMIONES CON PESO QUE FACTURAN POR JORNADA (22-oct-2026, a pedido:
    *  «que si quiero que esos camiones que tienen peso los quiero en jornada o
    *  peso, pueda seleccionar todos o uno por uno»). Ids de los camiones que,
@@ -639,6 +644,7 @@ export const OPCIONES_CONSOLIDADO_POR_DEFECTO: OpcionesConsolidado = {
   rellenoAutomaticoDia: false,
   rellenoPorTurnoSuelto: false,
   excluirFrentesAcarreo: [],
+  excluirMaquinariaDeFrentesExcluidos: false,
   incluirResumenToneladas: false,
   resumenToneladasMaterial: 'ambos',
   incluirCamionesAcarreo: false,
@@ -1135,6 +1141,7 @@ export function filasElegidas(filas: readonly FilaConsolidada[], op: OpcionesCon
   const idxF = indiceFrentesConsolidado(filas, null, op);
   const frentes = new Set((op.soloFrentes ?? []).map((e) => idxF.clave(e)).filter(Boolean));
   const excluirAcarreo = new Set((op.excluirFrentesAcarreo ?? []).map((e) => idxF.clave(e)).filter(Boolean));
+  const excluirMaqFrente = Boolean(op.excluirMaquinariaDeFrentesExcluidos) && excluirAcarreo.size > 0;
   const visibles = fuentesVisibles(op);
   return (filas ?? [])
     .filter((f) => pasaFiltroMaterialFila(f, op.tipoMaterial))
@@ -1146,6 +1153,7 @@ export function filasElegidas(filas: readonly FilaConsolidada[], op: OpcionesCon
       const tieneAcarreoFrente = f.acarreoPorFrente && Object.keys(f.acarreoPorFrente).length > 0;
       if (!tieneAcarreoFrente) {
         if (frentes.size > 0 && !frentes.has(idxF.clave(frenteDe(f)))) return null;
+        if (excluirMaqFrente && excluirAcarreo.has(idxF.clave(frenteDe(f)))) return null;
         if (excluirAcarreo.size > 0 && esFilaCamionAcarreo(f) && excluirAcarreo.has(idxF.clave(frenteDe(f)))) {
           const tieneMaqSimple = (f.montos.jornadas ?? 0) !== 0 || (f.montos.horometros ?? 0) !== 0
             || (f.cant?.jornadas ?? 0) !== 0 || (f.cant?.horometros ?? 0) !== 0;
@@ -1160,7 +1168,9 @@ export function filasElegidas(filas: readonly FilaConsolidada[], op: OpcionesCon
         return f;
       }
 
-      const maqEnFrente = frentes.size === 0 || frentes.has(idxF.clave(frenteDe(f)));
+      const frenteMaqClave = idxF.clave(frenteDe(f));
+      const maqEnFrente = (frentes.size === 0 || frentes.has(frenteMaqClave))
+        && !(excluirMaqFrente && excluirAcarreo.has(frenteMaqClave));
       const tieneMaq = maqEnFrente && (
         (f.montos.jornadas ?? 0) !== 0 || (f.montos.horometros ?? 0) !== 0
         || (f.cant?.jornadas ?? 0) !== 0 || (f.cant?.horometros ?? 0) !== 0
@@ -3330,8 +3340,11 @@ export function sufijoArchivoConsolidado(op: OpcionesConsolidado): string {
   if (fts.length === 1) partes.push(`solo ${fts[0]}`);
   else if (fts.length > 1) partes.push(`solo ${fts.length} frentes`);
   const exFts = (op.excluirFrentesAcarreo ?? []).map((e) => e.trim()).filter(Boolean);
-  if (exFts.length === 1) partes.push(`sin viajes de ${exFts[0]}`);
-  else if (exFts.length > 1) partes.push(`sin viajes de ${exFts.length} frentes`);
+  if (exFts.length === 1) {
+    partes.push(op.excluirMaquinariaDeFrentesExcluidos ? `sin ${exFts[0]} (maq. y viajes)` : `sin viajes de ${exFts[0]}`);
+  } else if (exFts.length > 1) {
+    partes.push(op.excluirMaquinariaDeFrentesExcluidos ? `sin ${exFts.length} frentes (maq. y viajes)` : `sin viajes de ${exFts.length} frentes`);
+  }
   const encs = (op.soloEncargados ?? []).map((e) => e.trim()).filter(Boolean);
   if (encs.length === 1) partes.push(`solo ${encs[0].toLowerCase()}`);
   else if (encs.length > 1) partes.push(`solo ${encs.length} encargados`);
