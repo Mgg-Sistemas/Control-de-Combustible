@@ -9,6 +9,7 @@ import { View, Text, TouchableOpacity, Platform, Linking } from 'react-native';
 import {
   CotizacionAlternativa,
   ResumenComparativaCotizaciones,
+  calcularTotalConIvaCotizacion,
   formatearMoneda,
   resumirComparativaCotizaciones,
 } from '../lib/cotizaciones';
@@ -103,6 +104,8 @@ export function PillEstadoCotizaciones({
 export interface ComparativaCotizacionesBoxProps {
   cotizaciones: CotizacionAlternativa[];
   rateBcv?: number;
+  /** Alícuota de IVA del requerimiento/compra/cuenta (ej. 16). Si es > 0, aclara «Sin IVA» en la base y muestra el total con IVA. */
+  ivaAlicuota?: number | null;
   canManage?: boolean;
   canSelectWinner?: boolean;
   onOpenModal?: () => void;
@@ -113,6 +116,7 @@ export interface ComparativaCotizacionesBoxProps {
 export function ComparativaCotizacionesBox({
   cotizaciones,
   rateBcv = 0,
+  ivaAlicuota = 0,
   canManage = false,
   canSelectWinner = false,
   onOpenModal,
@@ -381,28 +385,59 @@ export function ComparativaCotizacionesBox({
                     ) : null}
                   </View>
 
-                  {/* Columna derecha: Precio original + equivalente USD */}
-                  <View style={{ alignItems: 'flex-end' }}>
-                    <Text
-                      style={{
-                        fontSize: 14,
-                        fontWeight: '900',
-                        color: sel ? '#16A34A' : colors.text,
-                      }}
-                    >
-                      {formatearMoneda(c.price, c.currency)}
-                    </Text>
-                    {c.currency !== 'USD' ? (
-                      <Text style={{ fontSize: 10.5, fontWeight: '800', color: colors.brandText }}>
-                        ≈ ${fmtUsd(oferta.usdEquiv)} USD
-                        {c.exchange_rate ? ` (Tasa ${c.exchange_rate})` : ''}
-                      </Text>
-                    ) : rateBcv > 0 ? (
-                      <Text style={{ fontSize: 10, fontWeight: '700', color: colors.muted }}>
-                        ≈ Bs. {fmtUsd(oferta.usdEquiv * rateBcv)}
-                      </Text>
-                    ) : null}
-                  </View>
+                  {/* Columna derecha: Precio base (sin IVA) + total con IVA cuando aplica */}
+                  {(() => {
+                    const desgIva = calcularTotalConIvaCotizacion(oferta.usdEquiv, ivaAlicuota, rateBcv);
+                    return (
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 4 }}>
+                          <Text
+                            style={{
+                              fontSize: 14,
+                              fontWeight: '900',
+                              color: sel ? '#16A34A' : colors.text,
+                            }}
+                          >
+                            {formatearMoneda(c.price, c.currency)}
+                          </Text>
+                          {desgIva.tieneIva ? (
+                            <Text style={{ fontSize: 9.5, fontWeight: '800', color: colors.muted }}>
+                              (sin IVA)
+                            </Text>
+                          ) : null}
+                        </View>
+                        {c.currency !== 'USD' ? (
+                          <Text style={{ fontSize: 10.5, fontWeight: '800', color: colors.brandText }}>
+                            ≈ ${fmtUsd(oferta.usdEquiv)} USD
+                            {c.exchange_rate ? ` (Tasa ${c.exchange_rate})` : ''}
+                            {desgIva.tieneIva ? ' · sin IVA' : ''}
+                          </Text>
+                        ) : !desgIva.tieneIva && rateBcv > 0 ? (
+                          <Text style={{ fontSize: 10, fontWeight: '700', color: colors.muted }}>
+                            ≈ Bs. {fmtUsd(oferta.usdEquiv * rateBcv)}
+                          </Text>
+                        ) : null}
+                        {desgIva.tieneIva ? (
+                          <View style={{ alignItems: 'flex-end', marginTop: 2 }}>
+                            <Text
+                              style={{
+                                fontSize: 11,
+                                fontWeight: '900',
+                                color: colors.brandText,
+                              }}
+                            >
+                              Con IVA ({desgIva.alicuota}%): ${fmtUsd(desgIva.totalConIvaUsd)}
+                            </Text>
+                            {desgIva.totalConIvaBs > 0 ? (
+                              <Text style={{ fontSize: 10, fontWeight: '700', color: colors.muted }}>
+                                ≈ Bs. {fmtUsd(desgIva.totalConIvaBs)}
+                              </Text>
+                            ) : null}
+                          </View>
+                        ) : null}
+                      </View>
+                    );
+                  })()}
                 </View>
 
                 {/* Archivos adjuntos + botón "Elegir esta" */}

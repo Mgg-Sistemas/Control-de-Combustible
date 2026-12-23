@@ -6330,6 +6330,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                               <ComparativaCotizacionesBox
                                 cotizaciones={cotsReqCard}
                                 rateBcv={rate || 0}
+                                ivaAlicuota={r.iva_alicuota != null ? Number(r.iva_alicuota) : resolverAlicuotaIvaRequerimiento(r)}
                                 canManage={puedeEditarCotReq}
                                 canSelectWinner={puedeEditarCotReq}
                                 onOpenModal={() => abrirCotizaciones(r)}
@@ -8425,6 +8426,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
               <ComparativaCotizacionesBox
                 cotizaciones={draftCotizacionesReqEfectivas}
                 rateBcv={rate || 0}
+                ivaAlicuota={createAlicuotaNum}
                 canManage
                 canSelectWinner
                 onOpenModal={() => setDraftCotModalReqOpen(true)}

@@ -6642,6 +6642,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                     <ComparativaCotizacionesBox
                       cotizaciones={cotsCuentaCard}
                       rateBcv={tasaBcv || 0}
+                      ivaAlicuota={alicuotaDe(c) ?? 0}
                       canManage={puedeEditarCotCxp}
                       canSelectWinner={puedeEditarCotCxp}
                       onOpenModal={() => setCotizacionesCuentaCxp(c)}
@@ -8603,6 +8604,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                 <ComparativaCotizacionesBox
                   cotizaciones={cotizacionesDraftEfectivas}
                   rateBcv={tasaBcv || 0}
+                  ivaAlicuota={aplicaIvaForm ? (Number(alicuotaIvaForm) || 0) : 0}
                   canManage={!proveedorBloqueado}
                   canSelectWinner={!proveedorBloqueado && !atadaReq}
                   onOpenModal={() => setDraftCotizacionesModalOpen(true)}

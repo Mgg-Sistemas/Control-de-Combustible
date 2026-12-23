@@ -3923,6 +3923,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                         <ComparativaCotizacionesBox
                           cotizaciones={cotizCard}
                           rateBcv={tasaEfectivaCd || 0}
+                          ivaAlicuota={Number(c.alicuota_iva) || 0}
                         />
                       ) : canWrite && !esAnulada ? (
                         <TouchableOpacity
@@ -4371,6 +4372,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                 <ComparativaCotizacionesBox
                   cotizaciones={cdCotizaciones}
                   rateBcv={tasaEfectivaCd || 0}
+                  ivaAlicuota={Math.min(100, Math.max(0, parseNum(alicuota) || 0))}
                 />
               ) : null}
             </Card>

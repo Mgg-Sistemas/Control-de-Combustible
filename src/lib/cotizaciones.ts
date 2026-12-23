@@ -515,6 +515,50 @@ export function resolverCotizacionesCompra(params: {
   return resultado;
 }
 
+export interface DesgloseIvaCotizacion {
+  tieneIva: boolean;
+  alicuota: number;
+  baseUsd: number;
+  ivaUsd: number;
+  totalConIvaUsd: number;
+  totalConIvaBs: number;
+}
+
+/**
+ * Calcula el total con IVA (USD y Bs) de una cotización registrada en precio base sin IVA,
+ * usando la alícuota del requerimiento / compra / cuenta (Opción A: claridad visual sin alterar la base).
+ */
+export function calcularTotalConIvaCotizacion(
+  baseUsdRaw: number,
+  ivaAlicuotaRaw?: number | null,
+  rateBcvRaw: number = 0,
+): DesgloseIvaCotizacion {
+  const baseUsd = r2(Math.max(0, Number(baseUsdRaw) || 0));
+  const alicuota = Math.min(100, Math.max(0, Number(ivaAlicuotaRaw) || 0));
+  const rateBcv = Number(rateBcvRaw) > 0 ? Number(rateBcvRaw) : 0;
+  if (!(alicuota > 0) || !(baseUsd > 0)) {
+    return {
+      tieneIva: false,
+      alicuota: 0,
+      baseUsd,
+      ivaUsd: 0,
+      totalConIvaUsd: baseUsd,
+      totalConIvaBs: rateBcv > 0 ? r2(baseUsd * rateBcv) : 0,
+    };
+  }
+  const ivaUsd = r2(baseUsd * (alicuota / 100));
+  const totalConIvaUsd = r2(baseUsd + ivaUsd);
+  const totalConIvaBs = rateBcv > 0 ? r2(totalConIvaUsd * rateBcv) : 0;
+  return {
+    tieneIva: true,
+    alicuota,
+    baseUsd,
+    ivaUsd,
+    totalConIvaUsd,
+    totalConIvaBs,
+  };
+}
+
 /**
  * Construye el cuadro comparativo completo de las cotizaciones de una compra:
  * identifica la oferta seleccionada, la más económica (más favorable), las diferencias en $ y %,
