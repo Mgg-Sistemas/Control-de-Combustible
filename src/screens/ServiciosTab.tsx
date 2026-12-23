@@ -21,9 +21,11 @@ import {
   CONCEPTO_ISLR_SERVICIO_DEFAULT,
   ISLR_PCT_SERVICIO_DEFAULT,
   aplicarIslrEnNota,
+  estaIslrDesactivadoEnNota,
   leerIslrDeNota,
   limpiarTagIslrDeNota,
   resolverDesgloseIslrCuenta,
+  resolverIslrEfectivoEnCadena,
 } from '../lib/islrRetencion';
 import { supabase } from '../lib/supabase';
 import { subscribeRealtime } from '../lib/realtimeBus';
@@ -59,6 +61,7 @@ import {
   extraerCondicionesPago,
   limpiarCondicionesPagoDeNota,
   inyectarCondicionesPagoEnNota,
+  extraerIvaCuenta,
   inyectarIvaEnCuentaNota,
   inyectarFacturaEnCuentaNota,
   extraerAprobacionCxp,
@@ -466,8 +469,18 @@ export function ServiciosTab({
     setSupplier(s.supplier_id ?? ctaVinc?.supplier_id ?? '');
     setServiceDate(String(s.service_date ?? todayISO()).slice(0, 10));
     setNumeroFactura(s.numero_factura ?? '');
-    setAlicuotaIva(esAcIvaYaIncluido ? 0 : Number(s.alicuota_iva ?? ctaVinc?.alicuota_iva ?? 0) || 0);
-    const islrPrev = leerIslrDeNota(s.note) ?? leerIslrDeNota(ctaVinc?.nota);
+    const ivaNotaSrv = extraerIvaCuenta(s.note);
+    const alicIniSrv = esAcIvaYaIncluido
+      ? 0
+      : s.alicuota_iva != null
+        ? Number(s.alicuota_iva)
+        : ivaNotaSrv != null
+          ? ivaNotaSrv
+          : ctaVinc?.alicuota_iva != null
+            ? Number(ctaVinc.alicuota_iva)
+            : 0;
+    setAlicuotaIva(Number.isFinite(alicIniSrv) && alicIniSrv > 0 ? alicIniSrv : 0);
+    const islrPrev = resolverIslrEfectivoEnCadena([s.note, ctaVinc?.nota]);
     setIslrCfg(
       islrPrev
         ? { activo: true, codigo: islrPrev.codigo, pct: String(islrPrev.pct) }
@@ -678,11 +691,10 @@ export function ServiciosTab({
     }
 
     const condSrv = extraerCondicionesPago(srv.note);
-    const ivaTagEnNota = (() => {
-      const m = String(srv.note ?? '').match(/\[IVA_CUENTA:\s*(\d+(?:\.\d+)?)\s*\]/i);
-      return m ? Number(m[1]) || 0 : 0;
-    })();
-    const ivaNum = Number(srv.alicuota_iva ?? ivaTagEnNota ?? 0) || 0;
+    const ivaTagEnNota = extraerIvaCuenta(srv.note);
+    const ivaNum = srv.alicuota_iva != null
+      ? Math.max(0, Number(srv.alicuota_iva) || 0)
+      : Math.max(0, Number(ivaTagEnNota ?? 0) || 0);
     const notaHumana = limpiarTagsInternosNotaSrv(srv.note);
 
     let baseNota = notaHumana;
@@ -702,15 +714,23 @@ export function ServiciosTab({
 
     let notaCxp = inyectarEmpresaEnNota(baseNota, srv.company_id, companyName(srv.company_id)) || baseNota;
     notaCxp = inyectarCondicionesPagoEnNota(notaCxp, condSrv || null) || notaCxp;
-    notaCxp = inyectarIvaEnCuentaNota(notaCxp, ivaNum) || notaCxp;
-    const islrSrv = leerIslrDeNota(srv.note);
-    notaCxp = aplicarIslrEnNota(notaCxp, islrSrv ? {
-      activo: true,
-      pct: islrSrv.pct,
-      codigo: islrSrv.codigo,
-      baseImponibleUsd: islrSrv.baseImponibleUsd,
-      totalFacturaUsd: islrSrv.totalFacturaUsd ?? montoTotal,
-    } : null);
+    notaCxp = inyectarIvaEnCuentaNota(notaCxp, ivaNum) ?? '';
+    const islrDesactivadoSrv = estaIslrDesactivadoEnNota(srv.note);
+    const islrSrv = islrDesactivadoSrv ? null : leerIslrDeNota(srv.note);
+    notaCxp = aplicarIslrEnNota(
+      notaCxp,
+      islrSrv
+        ? {
+            activo: true,
+            pct: islrSrv.pct,
+            codigo: islrSrv.codigo,
+            baseImponibleUsd: islrSrv.baseImponibleUsd,
+            totalFacturaUsd: islrSrv.totalFacturaUsd ?? montoTotal,
+          }
+        : islrDesactivadoSrv
+          ? { activo: false, explicito: true }
+          : null,
+    );
 
     if (srv.factura_url) {
       const esPdfFac = /\.pdf($|\?|#)/i.test(srv.factura_url);
@@ -766,7 +786,7 @@ export function ServiciosTab({
           concepto: conceptoCxp,
           documento: docFinal,
           factura_url: srv.factura_url || cuentaExistente.factura_url || null,
-          alicuota_iva: ivaNum > 0 ? ivaNum : null,
+          alicuota_iva: ivaNum,
           monto: montoTotal,
           fecha_emision: srv.service_date || todayISO(),
           fecha_vencimiento: venceFinal,
@@ -795,7 +815,7 @@ export function ServiciosTab({
         concepto: conceptoCxp,
         documento: docFinal,
         factura_url: srv.factura_url || null,
-        alicuota_iva: ivaNum > 0 ? ivaNum : null,
+        alicuota_iva: ivaNum,
         monto: montoTotal,
         fecha_emision: srv.service_date || todayISO(),
         fecha_vencimiento: venceFinal,
@@ -972,20 +992,21 @@ export function ServiciosTab({
       note.trim().toUpperCase() || null,
       condicionesPago.trim().toUpperCase() || null,
     );
-    const ivaTagPrevio = (() => {
-      const m = String(editingNoteRaw ?? '').match(/\[IVA_CUENTA:\s*(\d+(?:\.\d+)?)\s*\]/i);
-      return m ? Number(m[1]) || 0 : 0;
-    })();
-    const ivaTagGuardar = alicuotaIva > 0 ? alicuotaIva : ivaTagPrevio;
-    notaFinal = inyectarIvaEnCuentaNota(notaFinal, ivaTagGuardar) || notaFinal;
+    const alicGuardar = Math.min(100, Math.max(0, Number(alicuotaIva) || 0));
+    notaFinal = inyectarIvaEnCuentaNota(notaFinal, alicGuardar) ?? '';
     const pctIslrNum = Number(String(islrCfg.pct).replace(',', '.')) || 0;
-    notaFinal = aplicarIslrEnNota(notaFinal, islrCfg.activo && pctIslrNum > 0 ? {
-      activo: true,
-      pct: pctIslrNum,
-      codigo: islrCfg.codigo,
-      baseImponibleUsd: sub,
-      totalFacturaUsd: totalSrv,
-    } : null);
+    const cfgIslrSrv = islrCfg.activo && pctIslrNum > 0
+      ? {
+          activo: true,
+          pct: pctIslrNum,
+          codigo: islrCfg.codigo,
+          baseImponibleUsd: sub,
+          totalFacturaUsd: totalSrv,
+        }
+      : editingId
+        ? { activo: false, explicito: true }
+        : null;
+    notaFinal = aplicarIslrEnNota(notaFinal, cfgIslrSrv);
     const bloquesFormatosPrevios = extraerBloquesRawFormatosAdjuntos(editingNoteRaw);
     if (bloquesFormatosPrevios.length > 0) {
       notaFinal = [notaFinal, ...bloquesFormatosPrevios].filter(Boolean).join('\n');
@@ -1020,7 +1041,7 @@ export function ServiciosTab({
       items: clean,
       total: totalSrv,
       numero_factura: numeroFactura.trim().toUpperCase() || null,
-      alicuota_iva: alicuotaIva > 0 ? alicuotaIva : null,
+      alicuota_iva: alicGuardar,
       factura_url: factura?.url ?? null,
       factura_type: factura?.kind ?? null,
       factura_name: factura?.name ?? null,

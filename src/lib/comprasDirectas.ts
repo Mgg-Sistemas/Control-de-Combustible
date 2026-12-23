@@ -1,5 +1,12 @@
 import type { DirectPurchase, InventoryRequirement, PurchaseLine, RequirementLine, Supplier } from '../types/database';
-import { calcularRetencionIslr, leerIslrDeNota, aplicarIslrEnNota, type DesgloseIslr } from './islrRetencion';
+import {
+  calcularRetencionIslr,
+  leerIslrDeNota,
+  aplicarIslrEnNota,
+  resolverIslrEfectivoEnCadena,
+  netoPendienteProveedor,
+  type DesgloseIslr,
+} from './islrRetencion';
 import { extraerCapturaPago, limpiarNotasUsuario, type CapturaPagoInfo } from './proveedorPago';
 import type { CotizacionAlternativa } from './cotizaciones';
 
@@ -924,8 +931,8 @@ export interface EstadoLiquidacionContado {
  * Si es una compra histórica sin cuenta espejo, se considera pagada de contado ($0 saldo).
  */
 export function resolverEstadoLiquidacionContado(
-  compra: Pick<DirectPurchase, 'total' | 'note'>,
-  cuentaEspejo?: { estado?: string | null; monto?: number | null } | null,
+  compra: Pick<DirectPurchase, 'total' | 'note'> & { alicuota_iva?: number | null },
+  cuentaEspejo?: { estado?: string | null; monto?: number | null; nota?: string | null; alicuota_iva?: number | null } | null,
   abonos?: readonly { monto?: number | null }[] | null,
 ): EstadoLiquidacionContado {
   const r2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
@@ -941,7 +948,10 @@ export function resolverEstadoLiquidacionContado(
     };
   }
 
-  const totalUsd = r2(Number(cuentaEspejo?.monto) > 0 ? Number(cuentaEspejo?.monto) : Number(compra.total) || 0);
+  // Fuente de verdad del total: la propia compra (`direct_purchases.total`), cayendo a
+  // `cuentaEspejo.monto` solo si la compra no trae monto (> 0). Evita que un monto viejo
+  // en `cuentas` descuadre «Saldo por pagar» contra «A pagar» tras editar IVA/ítems.
+  const totalUsd = r2(Number(compra.total) > 0 ? Number(compra.total) : Number(cuentaEspejo?.monto) || 0);
   if (!cuentaEspejo) {
     return {
       situacion: 'pagada',
@@ -952,18 +962,38 @@ export function resolverEstadoLiquidacionContado(
     };
   }
 
+  const islrMeta = resolverIslrEfectivoEnCadena([compra.note, cuentaEspejo.nota]);
+  const alicEff = compra.alicuota_iva ?? cuentaEspejo.alicuota_iva ?? null;
+  const desgIslr =
+    islrMeta && islrMeta.activo && islrMeta.pct > 0
+      ? calcularRetencionIslr({
+          totalFacturaUsd: totalUsd,
+          baseImponibleUsd: islrMeta.baseImponibleUsd,
+          alicuotaIva: alicEff,
+          pct: islrMeta.pct,
+          codigo: islrMeta.codigo,
+          activo: true,
+        })
+      : null;
+
   const sumaAbonos = r2((abonos || []).reduce((s, a) => s + (Number(a?.monto) || 0), 0));
-  if (cuentaEspejo.estado === 'pagada' || (totalUsd > 0 && sumaAbonos >= totalUsd - 0.005)) {
+  const { objetivoTransferirUsd, saldoNetoUsd } = netoPendienteProveedor({
+    montoCuentaUsd: totalUsd,
+    abonadoUsd: sumaAbonos,
+    desgloseIslr: desgIslr,
+  });
+
+  if (cuentaEspejo.estado === 'pagada' || (objetivoTransferirUsd > 0 && sumaAbonos >= objetivoTransferirUsd - 0.005)) {
     return {
       situacion: 'pagada',
       totalUsd,
-      abonadoUsd: sumaAbonos > 0 ? Math.min(totalUsd, sumaAbonos) : totalUsd,
+      abonadoUsd: sumaAbonos > 0 ? Math.min(objetivoTransferirUsd, sumaAbonos) : objetivoTransferirUsd,
       saldoUsd: 0,
       tieneCuentaEspejo: true,
     };
   }
 
-  const saldoUsd = Math.max(0, r2(totalUsd - sumaAbonos));
+  const saldoUsd = Math.max(0, saldoNetoUsd);
   return {
     situacion: sumaAbonos > 0.005 ? 'abonada' : 'pendiente',
     totalUsd,
@@ -1625,12 +1655,13 @@ export function desgloseProveedoresDeCompraContado(params: {
         : totalCompraGuardado;
   const ivaTotalUsd = Math.max(0, r2(totalFacturaUsd - sumaSubUsd));
 
-  // Retención ISLR (si está activa en la compra, cuenta espejo o requerimiento origen)
-  const islrMeta =
-    leerIslrDeNota(compra.note) ||
-    leerIslrDeNota(cuentaEspejo?.nota) ||
-    leerIslrDeNota(reqOrigen?.observaciones) ||
-    leerIslrDeNota(reqOrigen?.note);
+  // Retención ISLR respetando desactivación explícita (`[ISLR:OFF]` en compra/cuenta corta el fallback al REQ)
+  const islrMeta = resolverIslrEfectivoEnCadena([
+    compra.note,
+    cuentaEspejo?.nota,
+    reqOrigen?.observaciones,
+    reqOrigen?.note,
+  ]);
 
   const totalBsFijoCompra =
     esMonedaVes && Number(meta?.totalBs) > 0 ? r2(Number(meta!.totalBs)) : null;

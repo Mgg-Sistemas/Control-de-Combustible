@@ -47,6 +47,7 @@ import {
 import {
   extraerReciboPagoCuenta,
   inyectarReciboPagoEnNota,
+  inyectarIvaEnCuentaNota,
   extraerComprobanteAbono,
   inyectarComprobanteEnAbonoNota,
   extraerFacturaCuenta,
@@ -108,6 +109,12 @@ import {
   type GrupoDesgloseProveedorContado,
 } from '../../lib/comprasDirectas';
 import { fechaBcvLegible } from '../../lib/bcvTasas';
+import {
+  actualizarMontosIslrEnNota,
+  aplicarIslrEnNota,
+  estaIslrDesactivadoEnNota,
+  leerIslrDeNota,
+} from '../../lib/islrRetencion';
 import type {
   AuditLog,
   Company,
@@ -1085,6 +1092,7 @@ export function CompraContadoAccionesBlock({
       };
 
       let notaCd = metaNueva ? inyectarContadoMetaEnNota(c.note, metaNueva) : c.note;
+      notaCd = actualizarMontosIslrEnNota(notaCd, resMontos.subtotalUsd, resMontos.totalUsd);
       notaCd = anexarEventoHistorial(notaCd, evItems);
 
       const { data: updCd, error: errCd } = await supabase
@@ -1178,11 +1186,27 @@ export function CompraContadoAccionesBlock({
           .join(' · ');
         const nuevoConcepto = `Compra de contado ${c.code ? `(${c.code}) ` : ''}· ${limpios.map((l) => `${l.qty} ${l.unit || ''} ${l.description}`.trim()).join(', ')}${destinoConcepto ? ` para ${destinoConcepto}` : ''}`.slice(0, 480);
         let notaCta = metaNueva ? (inyectarContadoMetaEnNota(cta.nota, metaNueva) || cta.nota) : cta.nota;
+        notaCta = inyectarIvaEnCuentaNota(notaCta, alicuotaNum) ?? '';
+        const islrCdAct = leerIslrDeNota(notaCd);
+        if (estaIslrDesactivadoEnNota(notaCd)) {
+          notaCta = aplicarIslrEnNota(notaCta, { activo: false, explicito: true });
+        } else if (islrCdAct?.activo) {
+          notaCta = aplicarIslrEnNota(notaCta, {
+            activo: true,
+            pct: islrCdAct.pct,
+            codigo: islrCdAct.codigo,
+            baseImponibleUsd: resMontos.subtotalUsd,
+            totalFacturaUsd: resMontos.totalUsd,
+          });
+        } else {
+          notaCta = actualizarMontosIslrEnNota(notaCta, resMontos.subtotalUsd, resMontos.totalUsd);
+        }
         notaCta = anexarEventoHistorial(notaCta, evItems);
         await supabase
           .from('cuentas')
           .update({
             monto: resMontos.totalUsd,
+            alicuota_iva: alicuotaNum,
             concepto: nuevoConcepto,
             nota: notaCta,
             updated_at: ahora,

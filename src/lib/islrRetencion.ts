@@ -172,6 +172,8 @@ export function calcularRetencionIslr(params: {
 // original incluso cuando `cuenta.monto` guarda el neto a transferir o el total).
 
 const ISLR_TAG_RE = /\[ISLR:([0-9]+(?:\.[0-9]+)?)%(?:\|(\d{3}))?(?:\|BASE:([0-9]+(?:\.[0-9]+)?))?(?:\|FAC:([0-9]+(?:\.[0-9]+)?))?\]/i;
+export const ISLR_OFF_TAG = '[ISLR:OFF]';
+const ISLR_OFF_RE = /\[ISLR:OFF\]/i;
 
 export interface IslrMetaNota {
   activo: boolean;
@@ -181,9 +183,16 @@ export interface IslrMetaNota {
   totalFacturaUsd: number | null;
 }
 
+/** Indica si el usuario desactivó explícitamente la retención ISLR en este registro (`[ISLR:OFF]`). */
+export function estaIslrDesactivadoEnNota(nota?: string | null): boolean {
+  if (!nota) return false;
+  return ISLR_OFF_RE.test(String(nota));
+}
+
 /** Lee el metadato de retención ISLR desde `nota` / `note`. */
 export function leerIslrDeNota(nota?: string | null): IslrMetaNota | null {
   if (!nota) return null;
+  if (estaIslrDesactivadoEnNota(nota)) return null;
   const m = String(nota).match(ISLR_TAG_RE);
   if (!m) return null;
   const pct = Number(m[1]);
@@ -194,11 +203,27 @@ export function leerIslrDeNota(nota?: string | null): IslrMetaNota | null {
   return { activo: true, pct, codigo, baseImponibleUsd, totalFacturaUsd };
 }
 
-/** Quita la etiqueta técnica `[ISLR:...]` para mostrar la nota limpia al usuario. */
+/**
+ * Resuelve la retención ISLR recorriendo una cadena de prioridad (ej. `[compra.note, cuenta.nota, req.observaciones]`).
+ * Si un registro prioritario fue guardado explícitamente sin ISLR (`[ISLR:OFF]`), corta la cadena y devuelve `null`
+ * para que una cuenta vieja o requerimiento de origen jamás resucite una retención eliminada por el usuario.
+ */
+export function resolverIslrEfectivoEnCadena(notas: readonly (string | null | undefined)[]): IslrMetaNota | null {
+  for (const n of notas) {
+    if (!n) continue;
+    if (estaIslrDesactivadoEnNota(n)) return null;
+    const meta = leerIslrDeNota(n);
+    if (meta?.activo) return meta;
+  }
+  return null;
+}
+
+/** Quita la etiqueta técnica `[ISLR:...]` (y `[ISLR:OFF]`) para mostrar la nota limpia al usuario. */
 export function limpiarTagIslrDeNota(nota?: string | null): string {
   if (!nota) return '';
   return String(nota)
     .replace(new RegExp(`\\s*${ISLR_TAG_RE.source}`, 'gi'), '')
+    .replace(/\s*\[ISLR:OFF\]/gi, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
@@ -206,11 +231,14 @@ export function limpiarTagIslrDeNota(nota?: string | null): string {
 /**
  * Inyecta, actualiza o elimina la etiqueta `[ISLR:...]` en `nota` / `note`
  * sin tocar el resto de metadatos ni texto libre.
+ * Si se pasa `{ activo: false, explicito: true }`, guarda `[ISLR:OFF]` (oculto al usuario)
+ * para impedir que registros secundarios (requerimiento origen o cuenta espejo) resuciten la retención.
  */
 export function aplicarIslrEnNota(
   nota: string | null | undefined,
   cfg: {
     activo: boolean;
+    explicito?: boolean;
     pct?: number | null;
     codigo?: string | null;
     baseImponibleUsd?: number | null;
@@ -218,9 +246,19 @@ export function aplicarIslrEnNota(
   } | null,
 ): string {
   const limpia = limpiarTagIslrDeNota(nota);
-  if (!cfg || !cfg.activo) return limpia;
+  if (!cfg || !cfg.activo) {
+    if (cfg && cfg.explicito) {
+      return limpia ? `${limpia}\n${ISLR_OFF_TAG}` : ISLR_OFF_TAG;
+    }
+    return limpia;
+  }
   const pct = Number(cfg.pct ?? ISLR_PCT_SERVICIO_DEFAULT);
-  if (!Number.isFinite(pct) || pct <= 0) return limpia;
+  if (!Number.isFinite(pct) || pct <= 0) {
+    if (cfg.explicito) {
+      return limpia ? `${limpia}\n${ISLR_OFF_TAG}` : ISLR_OFF_TAG;
+    }
+    return limpia;
+  }
   const codigo = (cfg.codigo || CONCEPTO_ISLR_SERVICIO_DEFAULT).trim().padStart(3, '0');
   const partes = [`${pct}%`, codigo];
   if (cfg.baseImponibleUsd != null && Number.isFinite(Number(cfg.baseImponibleUsd)) && Number(cfg.baseImponibleUsd) > 0) {
@@ -231,6 +269,26 @@ export function aplicarIslrEnNota(
   }
   const tag = `[ISLR:${partes.join('|')}]`;
   return limpia ? `${limpia}\n${tag}` : tag;
+}
+
+/**
+ * Si la nota tiene una retención ISLR activa, actualiza su `BASE` y `FAC` cuando cambian
+ * los ítems o el total de la compra/servicio; si no tiene ISLR activo, devuelve la nota sin cambios.
+ */
+export function actualizarMontosIslrEnNota(
+  nota: string | null | undefined,
+  baseImponibleUsd: number,
+  totalFacturaUsd: number,
+): string {
+  const meta = leerIslrDeNota(nota);
+  if (!meta || !meta.activo) return String(nota ?? '');
+  return aplicarIslrEnNota(nota, {
+    activo: true,
+    pct: meta.pct,
+    codigo: meta.codigo,
+    baseImponibleUsd,
+    totalFacturaUsd,
+  });
 }
 
 /**

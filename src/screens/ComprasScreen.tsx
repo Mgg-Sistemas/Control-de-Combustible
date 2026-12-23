@@ -23,6 +23,7 @@ import {
   aplicarIslrEnNota,
   leerIslrDeNota,
   resolverDesgloseIslrCuenta,
+  resolverIslrEfectivoEnCadena,
 } from '../lib/islrRetencion';
 import { ListadoProveedoresPdf } from '../components/ListadoProveedoresPdf';
 import { supabase } from '../lib/supabase';
@@ -53,6 +54,7 @@ import {
   toggleChipCondicionPago,
   extraerCondicionesPago,
   inyectarCondicionesPagoEnNota,
+  inyectarIvaEnCuentaNota,
   extraerAprobacionCxp,
   inyectarAprobacionCxpEnNota,
   extraerRevisionContadoCxp,
@@ -2249,7 +2251,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     setItems(itemsPreparados);
     // Compra vieja sin IVA: alícuota 0, para que editarla no le invente IVA.
     setAlicuota(String(c.alicuota_iva ?? 0));
-    const islrCd = leerIslrDeNota(c.note);
+    const islrCd = resolverIslrEfectivoEnCadena([c.note, ctaPrev?.nota, reqOrigEdit?.observaciones]);
     setIslrCfg(
       islrCd
         ? { activo: true, codigo: islrCd.codigo, pct: String(islrCd.pct) }
@@ -2528,13 +2530,18 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     }
     const pctIslrCd = Number(String(islrCfg.pct).replace(',', '.')) || 0;
     const subCdUsd = linesTotal(clean);
-    notaGuardar = aplicarIslrEnNota(notaGuardar, islrCfg.activo && pctIslrCd > 0 ? {
-      activo: true,
-      pct: pctIslrCd,
-      codigo: islrCfg.codigo,
-      baseImponibleUsd: subCdUsd,
-      totalFacturaUsd: totalCalculado,
-    } : null) || null;
+    const cfgIslrGuardarCd = islrCfg.activo && pctIslrCd > 0
+      ? {
+          activo: true,
+          pct: pctIslrCd,
+          codigo: islrCfg.codigo,
+          baseImponibleUsd: subCdUsd,
+          totalFacturaUsd: totalCalculado,
+        }
+      : editingId
+        ? { activo: false, explicito: true }
+        : null;
+    notaGuardar = aplicarIslrEnNota(notaGuardar, cfgIslrGuardarCd) || null;
     const payload = {
       company_id: company, supplier_id: supplier, category,
       items: clean, total: totalCalculado,
@@ -2656,10 +2663,23 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
     }
 
     // 🔎 Sincronización con Cuentas por Pagar (`Pagadas — Por revisión de Chely` o `Pendiente urgente`):
-    // Registra la compra de contado/urgente con su factura, comprobante, Bs y responsables en `cuentas`.
+    // Registra/actualiza la compra de contado/urgente con su factura, comprobante, IVA, ISLR y monto en `cuentas`.
     let avisoSyncCxp: string | null = null;
-    const existenteCtaPrevia = buscarCuentaEspejoDirecta(savedCd.id);
-    if ((enviarARevisionChely || cdEstadoPagoInicial === 'pendiente') && supplier && payload.total > 0) {
+    let existenteCtaPrevia = buscarCuentaEspejoDirecta(savedCd.id);
+    if (!existenteCtaPrevia && editado) {
+      try {
+        const { data: remCta } = await supabase
+          .from('cuentas')
+          .select('*')
+          .eq('tipo', 'por_pagar')
+          .neq('estado', 'anulada')
+          .ilike('nota', `%[COMPRA_DIRECTA_ID:${savedCd.id}]%`)
+          .limit(1);
+        if (remCta && remCta.length > 0) existenteCtaPrevia = remCta[0] as Cuenta;
+      } catch {}
+    }
+    const tieneCtaActiva = Boolean(existenteCtaPrevia && existenteCtaPrevia.estado !== 'anulada');
+    if ((tieneCtaActiva || enviarARevisionChely || cdEstadoPagoInicial === 'pendiente') && supplier && payload.total > 0) {
       try {
         const ahoraSync = ahoraMetaIso;
         const hoySync = hoyMetaYmd;
@@ -2727,13 +2747,8 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         for (const ev of eventosHistorialGuardar) {
           notaCta = anexarEventoHistorial(notaCta, ev);
         }
-        notaCta = aplicarIslrEnNota(notaCta, islrCfg.activo && pctIslrCd > 0 ? {
-          activo: true,
-          pct: pctIslrCd,
-          codigo: islrCfg.codigo,
-          baseImponibleUsd: subCdUsd,
-          totalFacturaUsd: payload.total,
-        } : null);
+        notaCta = inyectarIvaEnCuentaNota(notaCta, alic) ?? '';
+        notaCta = aplicarIslrEnNota(notaCta, cfgIslrGuardarCd);
 
         const esPagadaInicial = cdEstadoPagoInicial === 'pagada';
         const destinoConcepto = [equipoDestinoLbl, metaContado.frente ? `Frente ${metaContado.frente}` : ''].filter(Boolean).join(' · ');

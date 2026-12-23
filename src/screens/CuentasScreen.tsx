@@ -2494,7 +2494,15 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     }
     setPickEqIdx(null);
     setBusqEqForm('');
-    const alicIni = c.alicuota_iva != null ? Number(c.alicuota_iva) : 16;
+    const ivaTagEdit = extraerIvaCuenta(c.nota);
+    const esVinculadaCompraOSrv = Boolean(c.servicio_id || /\[COMPRA_DIRECTA_ID:[^\]]+\]/i.test(String(c.nota || '')));
+    const alicIni = c.alicuota_iva != null
+      ? Number(c.alicuota_iva)
+      : ivaTagEdit != null
+        ? ivaTagEdit
+        : esVinculadaCompraOSrv
+          ? 0
+          : 16;
     setAlicuotaIvaForm(String(alicIni));
     setAplicaIvaForm(alicIni > 0);
     const mNum = Number(c.monto) || 0;
@@ -2820,20 +2828,25 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     }
 
     const alicuotaGuardar = aplicaIvaForm ? (Number(alicuotaIvaForm) || 0) : 0;
-    notaFinal = inyectarIvaEnCuentaNota(notaFinal, alicuotaGuardar) || '';
+    notaFinal = inyectarIvaEnCuentaNota(notaFinal, alicuotaGuardar) ?? '';
+    const pctIslrCta = Number(String(islrForm.pct).replace(',', '.')) || 0;
+    const totalCtaNum = parseNum(monto);
+    const baseCtaNum = alicuotaGuardar > 0 && totalCtaNum > 0
+      ? Math.round((totalCtaNum / (1 + alicuotaGuardar / 100)) * 100) / 100
+      : totalCtaNum;
+    const cfgIslrCta = islrForm.activo && pctIslrCta > 0
+      ? {
+          activo: true,
+          pct: pctIslrCta,
+          codigo: islrForm.codigo,
+          baseImponibleUsd: baseCtaNum,
+          totalFacturaUsd: totalCtaNum,
+        }
+      : edit
+        ? { activo: false, explicito: true }
+        : null;
     if (tipo === 'por_pagar') {
-      const pctIslrCta = Number(String(islrForm.pct).replace(',', '.')) || 0;
-      const totalCtaNum = parseNum(monto);
-      const baseCtaNum = alicuotaGuardar > 0 && totalCtaNum > 0
-        ? Math.round((totalCtaNum / (1 + alicuotaGuardar / 100)) * 100) / 100
-        : totalCtaNum;
-      notaFinal = aplicarIslrEnNota(notaFinal, islrForm.activo && pctIslrCta > 0 ? {
-        activo: true,
-        pct: pctIslrCta,
-        codigo: islrForm.codigo,
-        baseImponibleUsd: baseCtaNum,
-        totalFacturaUsd: totalCtaNum,
-      } : null);
+      notaFinal = aplicarIslrEnNota(notaFinal, cfgIslrCta);
     }
 
     // Preservar metadato de Alimentación y aplicar/quitar Descuento en Por Cobrar
@@ -3016,6 +3029,57 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         refetchRequirements();
       } catch { }
     }
+    // 🔄 Sincronización bidireccional IVA / ISLR / Total hacia Compras de Contado y Servicios
+    if (edit && tipo === 'por_pagar') {
+      const mCdId = String(edit.nota || '').match(/\[COMPRA_DIRECTA_ID:\s*([^\]]+)\]/i);
+      const cdIdTarget = mCdId?.[1]?.trim() || null;
+      if (cdIdTarget) {
+        try {
+          const { data: cdRow } = await supabase
+            .from('direct_purchases')
+            .select('id, note')
+            .eq('id', cdIdTarget)
+            .maybeSingle();
+          if (cdRow?.id) {
+            const notaCdSync = aplicarIslrEnNota((cdRow as any).note, cfgIslrCta) || null;
+            await supabase
+              .from('direct_purchases')
+              .update({
+                alicuota_iva: alicuotaGuardar,
+                total: importe,
+                note: notaCdSync,
+              })
+              .eq('id', cdIdTarget);
+            invalidateTableCache('direct_purchases');
+          }
+        } catch {}
+      }
+      if (edit.servicio_id) {
+        try {
+          const { data: srvRow } = await supabase
+            .from('servicios')
+            .select('id, note')
+            .eq('id', edit.servicio_id)
+            .maybeSingle();
+          if (srvRow?.id) {
+            let notaSrvSync = inyectarIvaEnCuentaNota((srvRow as any).note, alicuotaGuardar) ?? '';
+            notaSrvSync = aplicarIslrEnNota(notaSrvSync, cfgIslrCta);
+            await supabase
+              .from('servicios')
+              .update({
+                alicuota_iva: alicuotaGuardar,
+                total: importe,
+                note: notaSrvSync || null,
+                updated_at: nowISO(),
+              })
+              .eq('id', edit.servicio_id);
+            invalidateTableCache('servicios');
+            refetchServicios();
+          }
+        } catch {}
+      }
+    }
+
     setOpen(false); setEdit(null);
     refetch();
     toast.success(edit ? 'Cuenta actualizada.' : 'Cuenta registrada.');
