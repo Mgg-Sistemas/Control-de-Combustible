@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { View, Text, TouchableOpacity, TextInput } from 'react-native';
+import { View, Text, TouchableOpacity, TextInput, useWindowDimensions } from 'react-native';
 import { Screen, Card, SectionTitle } from '../components/ui';
 import { norm } from '../lib/text';
 import { spacing, radius } from '../theme';
@@ -1801,9 +1801,52 @@ function BlockView({ b }: { b: Block }) {
   );
 }
 
+type ManualCatKey = 'inicio' | 'flota' | 'operaciones' | 'nomina' | 'finanzas' | 'admin';
+const MANUAL_CATS: { key: ManualCatKey; icon: string; label: string }[] = [
+  { key: 'inicio', icon: '🚀', label: 'Inicio y acceso' },
+  { key: 'flota', icon: '⛽', label: 'Combustible y máquinas' },
+  { key: 'operaciones', icon: '🚛', label: 'Viajes, Patio y CDT' },
+  { key: 'nomina', icon: '👥', label: 'Nómina y Comida' },
+  { key: 'finanzas', icon: '💰', label: 'Compras, Ventas y Caja' },
+  { key: 'admin', icon: '📊', label: 'Reportes y Admin' },
+];
+
+function categoriaDeSeccion(title: string): ManualCatKey {
+  const t = norm(title);
+  if (
+    t.includes('que es este sistema') || t.includes('como entrar') || t.includes('como moverte') ||
+    t.includes('ajustes') || t.includes('notificaciones') || t.includes('todas las secciones') ||
+    t.includes('preguntas frecuentes')
+  ) return 'inicio';
+  if (
+    t.includes('tanques') || t.includes('ingresos') || t.includes('consumos') ||
+    t.includes('equipos') || t.includes('lavado') || t.includes('control de maquinaria') ||
+    t.includes('inspecciones') || t.includes('mantenimiento') || t.includes('servicio de maquinaria') ||
+    t.includes('surtir gasoil') || t.includes('traslados, autorizaciones')
+  ) return 'flota';
+  if (
+    t.includes('coordinador de patio') || t.includes('fabricacion') || t.includes('acarreo') ||
+    t.includes('registro de viajes') || t.includes('fletes') || t.includes('centro de operaciones')
+  ) return 'operaciones';
+  if (
+    t.includes('empleados') || t.includes('organigrama') || t.includes('uniformes') ||
+    t.includes('dias libres') || t.includes('pago a personal') || t.includes('asistencia') ||
+    t.includes('distribucion de comida')
+  ) return 'nomina';
+  if (
+    t.includes('control de pagos') || t.includes('ventas') || t.includes('caja') || t.includes('inventario')
+  ) return 'finanzas';
+  return 'admin';
+}
+
 export default function ManualScreen() {
   const { colors } = useTheme();
-  const [open, setOpen] = useState<Record<number, boolean>>({ 0: true });
+  const { width } = useWindowDimensions();
+  const cols = width >= 1100 ? 3 : width >= 720 ? 2 : 1;
+  // Todo plegado al entrar (ni categorías ni temas abiertos).
+  const [open, setOpen] = useState<Record<number, boolean>>({});
+  const [openCats, setOpenCats] = useState<Record<string, boolean>>({});
+  const [catFilter, setCatFilter] = useState<ManualCatKey | 'all'>('all');
   const [query, setQuery] = useState('');
   const [guideBusy, setGuideBusy] = useState<string | null>(null);
   const [guidesOpen, setGuidesOpen] = useState(false);
@@ -1816,21 +1859,43 @@ export default function ManualScreen() {
 
   const q = norm(query.trim());
   // Filtra por texto de título o de cualquier bloque (para encontrar rápido un tema).
+  const indexed = useMemo(
+    () => SECTIONS.map((s, i) => ({ s, i, cat: categoriaDeSeccion(s.title) })),
+    [],
+  );
+  const countsByCat = useMemo(() => {
+    const m: Record<string, number> = {};
+    indexed.forEach(({ cat }) => { m[cat] = (m[cat] ?? 0) + 1; });
+    return m;
+  }, [indexed]);
   const shown = useMemo(() => {
-    if (!q) return SECTIONS.map((s, i) => ({ s, i }));
-    return SECTIONS.map((s, i) => ({ s, i })).filter(({ s }) => {
+    return indexed.filter(({ s, cat }) => {
+      if (catFilter !== 'all' && cat !== catFilter) return false;
+      if (!q) return true;
       if (norm(s.title).includes(q)) return true;
       return s.blocks.some((b) =>
         b.t === 'p' || b.t === 'note' ? norm(b.text).includes(q) : b.items.some((x) => norm(x).includes(q))
       );
     });
-  }, [q]);
+  }, [indexed, catFilter, q]);
+
+  const grouped = useMemo(() => {
+    return MANUAL_CATS
+      .filter((c) => catFilter === 'all' || c.key === catFilter)
+      .map((c) => ({ ...c, items: shown.filter((x) => x.cat === c.key) }))
+      .filter((c) => c.items.length > 0);
+  }, [shown, catFilter]);
+
+  const anyOpen = Object.values(open).some(Boolean) || Object.values(openCats).some(Boolean) || guidesOpen;
+  const collapseAll = () => { setOpen({}); setOpenCats({}); setGuidesOpen(false); };
+
+  const itemWidth = cols === 3 ? '32.2%' : cols === 2 ? '48.8%' : '100%';
 
   return (
     <Screen>
       <SectionTitle>Manual / Ayuda</SectionTitle>
       <Text style={{ color: colors.muted, fontSize: 13, marginBottom: spacing.sm }}>
-        Guía paso a paso. Toca un tema para abrirlo. Si algo no aparece en tu pantalla, es porque tu usuario no tiene permiso para esa parte.
+        Guía paso a paso organizada por área. Toca una categoría y luego un tema para abrirlo. Si algo no aparece en tu pantalla, es porque tu usuario no tiene permiso para esa parte.
       </Text>
 
       <TextInput
@@ -1840,6 +1905,43 @@ export default function ManualScreen() {
         placeholderTextColor={colors.muted}
         style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, color: colors.text, marginBottom: spacing.sm }}
       />
+
+      {/* Chips de categoría (wrap cómodo en PC y teléfono) */}
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.xs, marginBottom: spacing.sm }}>
+        <TouchableOpacity
+          onPress={() => setCatFilter('all')}
+          style={{ backgroundColor: catFilter === 'all' ? colors.primary : colors.surfaceAlt, borderWidth: 1, borderColor: catFilter === 'all' ? colors.primary : colors.border, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: 5 }}
+        >
+          <Text style={{ color: catFilter === 'all' ? colors.primaryContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
+            Todas ({SECTIONS.length})
+          </Text>
+        </TouchableOpacity>
+        {MANUAL_CATS.map((c) => {
+          const on = catFilter === c.key;
+          return (
+            <TouchableOpacity
+              key={c.key}
+              onPress={() => {
+                setCatFilter(c.key);
+                setOpenCats((p) => ({ ...p, [c.key]: true }));
+              }}
+              style={{ backgroundColor: on ? colors.primary : colors.surfaceAlt, borderWidth: 1, borderColor: on ? colors.primary : colors.border, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: 5 }}
+            >
+              <Text style={{ color: on ? colors.primaryContrast : colors.text, fontWeight: '700', fontSize: 12 }}>
+                {c.icon} {c.label} ({countsByCat[c.key] ?? 0})
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+        {anyOpen ? (
+          <TouchableOpacity
+            onPress={collapseAll}
+            style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: 5 }}
+          >
+            <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>⊟ Plegar todo</Text>
+          </TouchableOpacity>
+        ) : null}
+      </View>
 
       {/* Guías rápidas descargables (PDF): una por rol, con mockups de pantalla,
           para imprimir/enviar a quien trabaja desde el teléfono. */}
@@ -1851,13 +1953,13 @@ export default function ManualScreen() {
         >
           <Text style={{ fontSize: 20 }}>📄</Text>
           <View style={{ flex: 1 }}>
-            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15 }}>Guías descargables</Text>
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15 }}>Guías descargables ({ROLE_GUIDES.length})</Text>
             <Text style={{ color: colors.muted, fontSize: 12 }}>Un PDF corto por rol, con los pasos exactos de la aplicación</Text>
           </View>
           <Text style={{ color: colors.muted, fontSize: 16 }}>{guidesOpen ? '▾' : '▸'}</Text>
         </TouchableOpacity>
         {guidesOpen ? (
-          <View style={{ marginTop: spacing.sm, paddingTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border, gap: spacing.xs }}>
+          <View style={{ marginTop: spacing.sm, paddingTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border, flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
             {ROLE_GUIDES.map((g) => {
               const busy = guideBusy === g.key;
               return (
@@ -1866,14 +1968,14 @@ export default function ManualScreen() {
                   onPress={() => downloadGuide(g)}
                   disabled={busy}
                   activeOpacity={0.7}
-                  style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, opacity: busy ? 0.6 : 1 }}
+                  style={{ width: cols >= 2 ? '48.8%' : '100%', flexDirection: 'row', alignItems: 'center', gap: spacing.sm, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, opacity: busy ? 0.6 : 1 }}
                 >
                   <Text style={{ fontSize: 20 }}>{g.icon}</Text>
                   <View style={{ flex: 1 }}>
                     <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13.5 }}>{g.label}</Text>
                     <Text style={{ color: colors.muted, fontSize: 11.5 }}>{g.desc}</Text>
                   </View>
-                  <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 12 }}>{busy ? 'Generando…' : '📄 Descargar'}</Text>
+                  <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 12 }}>{busy ? 'Generando…' : '📄 PDF'}</Text>
                 </TouchableOpacity>
               );
             })}
@@ -1881,29 +1983,64 @@ export default function ManualScreen() {
         ) : null}
       </Card>
 
-      {shown.length === 0 ? (
+      {grouped.length === 0 ? (
         <Text style={{ color: colors.muted, fontSize: 13, textAlign: 'center', marginTop: spacing.lg }}>
           No se encontró ese tema. Prueba con otra palabra.
         </Text>
       ) : (
-        shown.map(({ s, i }) => {
-          const isOpen = q ? true : !!open[i];
+        grouped.map((g) => {
+          const catIsOpen = !!q || catFilter !== 'all' || !!openCats[g.key];
           return (
-            <Card key={i}>
+            <Card key={g.key}>
               <TouchableOpacity
                 activeOpacity={0.7}
-                onPress={() => setOpen((p) => ({ ...p, [i]: !p[i] }))}
+                onPress={() => setOpenCats((p) => ({ ...p, [g.key]: !p[g.key] }))}
                 style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}
               >
-                <Text style={{ fontSize: 22 }}>{s.icon}</Text>
-                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15, flex: 1 }}>{s.title}</Text>
-                <Text style={{ color: colors.muted, fontSize: 16 }}>{isOpen ? '▾' : '▸'}</Text>
+                <Text style={{ fontSize: 22 }}>{g.icon}</Text>
+                <Text style={{ color: colors.text, fontWeight: '900', fontSize: 15.5, flex: 1 }}>
+                  {g.label}
+                </Text>
+                <Text style={{ color: colors.muted, fontWeight: '800', fontSize: 12 }}>
+                  {g.items.length} tema{g.items.length === 1 ? '' : 's'}
+                </Text>
+                <Text style={{ color: colors.muted, fontSize: 16 }}>{catIsOpen ? '▾' : '▸'}</Text>
               </TouchableOpacity>
-              {isOpen ? (
-                <View style={{ marginTop: spacing.sm, paddingTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border }}>
-                  {s.blocks.map((b, j) => (
-                    <BlockView key={j} b={b} />
-                  ))}
+              {catIsOpen ? (
+                <View style={{ marginTop: spacing.sm, paddingTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border, flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                  {g.items.map(({ s, i }) => {
+                    const isOpen = !!q || !!open[i];
+                    return (
+                      <View
+                        key={i}
+                        style={{
+                          width: isOpen ? '100%' : itemWidth,
+                          backgroundColor: colors.surfaceAlt,
+                          borderWidth: 1,
+                          borderColor: isOpen ? colors.primary : colors.border,
+                          borderRadius: radius.md,
+                          padding: spacing.sm,
+                        }}
+                      >
+                        <TouchableOpacity
+                          activeOpacity={0.7}
+                          onPress={() => setOpen((p) => ({ ...p, [i]: !p[i] }))}
+                          style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}
+                        >
+                          <Text style={{ fontSize: 18 }}>{s.icon}</Text>
+                          <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13.5, flex: 1 }}>{s.title}</Text>
+                          <Text style={{ color: colors.muted, fontSize: 14 }}>{isOpen ? '▾' : '▸'}</Text>
+                        </TouchableOpacity>
+                        {isOpen ? (
+                          <View style={{ marginTop: spacing.sm, paddingTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border }}>
+                            {s.blocks.map((b, j) => (
+                              <BlockView key={j} b={b} />
+                            ))}
+                          </View>
+                        ) : null}
+                      </View>
+                    );
+                  })}
                 </View>
               ) : null}
             </Card>
