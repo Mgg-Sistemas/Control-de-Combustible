@@ -203,6 +203,48 @@ const EXCEL = loadTs('src/lib/comidaReporteExcel.ts');
   ok('Excel sinMontos omite fila Valor total ($)', !resSinMontos.some((r) => String(r[0] ?? '').includes('Valor total')));
 }
 
+// ── 5) Desglose interactivo de botones del resumen + Hielo/Agua anclado 1 vez ─
+{
+  const precios = [
+    { id: 'p1', categoria: 'desayuno', precio: 4, desde: '2026-01-01', hasta: null, anulada_at: null, alcance_tipo: 'general', alcance_id: null },
+    { id: 'p2', categoria: 'almuerzo', precio: 6, desde: '2026-01-01', hasta: null, anulada_at: null, alcance_tipo: 'general', alcance_id: null },
+  ];
+  const empresas = [
+    { id: 'e1', company_id: 'c1', company_name: 'EMPRESA ALPHA', meal_type: 'desayuno', meal_date: '2026-12-23', delivered: 15, unit_cost: 0 },
+    { id: 'e2', company_id: 'c2', company_name: 'EMPRESA BETA', meal_type: 'desayuno', meal_date: '2026-12-23', delivered: 5, unit_cost: 0 },
+    { id: 'e3', company_id: 'c1', company_name: 'EMPRESA ALPHA', meal_type: 'almuerzo', meal_date: '2026-12-23', delivered: 10, unit_cost: 0 },
+  ];
+  const personas = [
+    { id: 'd1', employee_id: 'u1', employee_name: 'Carlos Ruiz', meal_type: 'desayuno', distribution_date: '2026-12-23', meals: 3 },
+    { id: 'd2', employee_id: 'u2', employee_name: 'Ana Silva', meal_type: 'almuerzo', distribution_date: '2026-12-23', meals: 2 },
+  ];
+
+  const desDesayuno = VISTA.calcularDesgloseHeroComida({ clave: 'desayuno', empresas, personas, precios });
+  eq('desglose turno desayuno total = 23', desDesayuno.totalComidas, 23);
+  eq('desglose turno desayuno emp=20 pers=3', [desDesayuno.porEmpresa, desDesayuno.porPersona], [20, 3]);
+  eq('desglose turno desayuno top #1 = EMPRESA ALPHA (15)', desDesayuno.top[0], { nombre: 'EMPRESA ALPHA', cantidad: 15 });
+  eq('desglose turno desayuno totalUsd = $92', desDesayuno.totalUsd, 92);
+
+  const desEmp = VISTA.calcularDesgloseHeroComida({ clave: 'empresas', empresas, personas, precios });
+  eq('desglose empresas solo cuenta empresas (30)', desEmp.totalComidas, 30);
+  eq('desglose empresas únicas = 2', desEmp.empresasUnicas, 2);
+  eq('desglose empresas porPersona = 0', desEmp.porPersona, 0);
+
+  const desPers = VISTA.calcularDesgloseHeroComida({ clave: 'personas', empresas, personas, precios });
+  eq('desglose personas solo cuenta carnet (5)', desPers.totalComidas, 5);
+  eq('desglose personas top #1 = Carlos Ruiz', desPers.top[0], { nombre: 'Carlos Ruiz', cantidad: 3 });
+
+  const desValor = VISTA.calcularDesgloseHeroComida({ clave: 'valor', empresas, personas, precios });
+  eq('desglose valor totalUsd = $164', desValor.totalUsd, 164);
+  eq('desglose valor empresas=$140 personas=$24', [desValor.usdEmpresas, desValor.usdPersonas], [140, 24]);
+  eq('desglose valor porTipo tiene desayuno y almuerzo', desValor.porTipo.map((x) => x.key), ['desayuno', 'almuerzo']);
+
+  const scrComida = fs.readFileSync(path.join(ROOT, 'src/screens/ComidaScreen.tsx'), 'utf8');
+  const vecesHieloAgua = (scrComida.match(/<ComidaHieloAguaCard\b/g) || []).length;
+  eq('ComidaHieloAguaCard aparece anclada exactamente 1 sola vez en ComidaScreen', vecesHieloAgua, 1);
+  ok('ComidaScreen conserva finales de línea LF (sin CRLF)', !scrComida.includes('\r\n'));
+}
+
 console.log(`test-comida-mejoras-ui-reportes: ${pass} pasaron, ${fail} fallaron`);
 if (fail > 0) {
   console.error(failures.join('\n'));

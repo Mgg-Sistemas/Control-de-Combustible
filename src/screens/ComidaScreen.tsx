@@ -35,7 +35,9 @@ import { useEmpresasOcultasComida } from '../lib/comidaEmpresasOcultasDb';
 import { visiblesEnCocina } from '../lib/comidaEmpresasOcultas';
 import { EmpresasOcultasCocina } from '../components/EmpresasOcultasCocina';
 import {
+  ClaveDesgloseHero,
   PestanaComida,
+  calcularDesgloseHeroComida,
   calcularValorEntregasComida,
   compararDiaComida,
   filtrarListaComidaPorTexto,
@@ -119,6 +121,8 @@ export default function ComidaScreen() {
   const [expandidosRango, setExpandidosRango] = useState<Record<string, boolean>>({});
   const [limitePersDia, setLimitePersDia] = useState(30);
   const [limitePersRango, setLimitePersRango] = useState(30);
+  const [desgloseHeroDia, setDesgloseHeroDia] = useState<ClaveDesgloseHero | null>(null);
+  const [desgloseHeroRango, setDesgloseHeroRango] = useState<ClaveDesgloseHero | null>(null);
   // ── Valor estimado del día / rango con switch de descuento (Opciones 4 y 5) ──
   const [descuentos, setDescuentos] = useState<DescuentoComida[]>([]);
   const [conDescuentosResumen, setConDescuentosResumen] = useState(true);
@@ -481,8 +485,8 @@ export default function ComidaScreen() {
     [companiesCocina, busqQrEmp],
   );
 
-  useEffect(() => { setLimitePersDia(30); }, [date, busqDia]);
-  useEffect(() => { setLimitePersRango(30); }, [from, to, busqRango]);
+  useEffect(() => { setLimitePersDia(30); setDesgloseHeroDia(null); }, [date, busqDia]);
+  useEffect(() => { setLimitePersRango(30); setDesgloseHeroRango(null); }, [from, to, busqRango]);
 
   const toggleExpDia = (k: string) => setExpandidosDia((prev) => ({ ...prev, [k]: !prev[k] }));
   const toggleExpRango = (k: string) => setExpandidosRango((prev) => ({ ...prev, [k]: !prev[k] }));
@@ -491,29 +495,23 @@ export default function ComidaScreen() {
 
   const hoyIso = caracasToday();
 
-  const kpi = (label: string, value: React.ReactNode, color: string, icon?: string, pct?: number) => {
+  const kpi = (
+    label: string,
+    value: React.ReactNode,
+    color: string,
+    icon?: string,
+    pct?: number,
+    interactivo?: { activo: boolean; onPress: () => void },
+  ) => {
     const numVal = typeof value === 'number' ? value : 1;
-    return (
-      <View
-        key={label}
-        style={{
-          flex: 1,
-          flexBasis: esPantallaAncha ? 0 : '46%',
-          minWidth: 0,
-          backgroundColor: colors.surfaceAlt,
-          borderWidth: 1,
-          borderColor: colors.border,
-          borderRadius: radius.md,
-          paddingVertical: 7,
-          paddingHorizontal: 6,
-          alignItems: 'center',
-        }}
-      >
+    const activo = !!interactivo?.activo;
+    const contenido = (
+      <>
         <Text style={{ color: numVal > 0 ? color : colors.muted, fontSize: 17, fontWeight: '900', fontVariant: ['tabular-nums'] as any }}>
           {value}
         </Text>
-        <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '700' }} numberOfLines={1}>
-          {icon ? `${icon} ${label}` : label}
+        <Text style={{ color: activo ? colors.text : colors.muted, fontSize: 10.5, fontWeight: '700' }} numberOfLines={1}>
+          {icon ? `${icon} ${label}` : label}{interactivo ? (activo ? ' ▲' : ' ▾') : ''}
         </Text>
         {typeof pct === 'number' ? (
           <View style={{ width: '100%', marginTop: 4, alignItems: 'center', gap: 2 }}>
@@ -525,6 +523,30 @@ export default function ComidaScreen() {
             </Text>
           </View>
         ) : null}
+      </>
+    );
+    const boxStyle = {
+      flex: 1,
+      flexBasis: esPantallaAncha ? 0 : ('46%' as any),
+      minWidth: 0,
+      backgroundColor: activo ? color + '1C' : colors.surfaceAlt,
+      borderWidth: activo ? 1.5 : 1,
+      borderColor: activo ? color : colors.border,
+      borderRadius: radius.md,
+      paddingVertical: 7,
+      paddingHorizontal: 6,
+      alignItems: 'center' as const,
+    };
+    if (interactivo) {
+      return (
+        <TouchableOpacity key={label} onPress={interactivo.onPress} activeOpacity={0.78} style={boxStyle}>
+          {contenido}
+        </TouchableOpacity>
+      );
+    }
+    return (
+      <View key={label} style={boxStyle}>
+        {contenido}
       </View>
     );
   };
@@ -537,11 +559,36 @@ export default function ComidaScreen() {
     etiquetaPeriodo: string;
     comparativa?: ReturnType<typeof compararDiaComida>;
     turnosProporcion?: ReturnType<typeof proporcionesTurnosComida>;
+    desgloseActivo: ClaveDesgloseHero | null;
+    setDesgloseActivo: (k: ClaveDesgloseHero | null) => void;
+    entregasEmpresa: FoodCompanyMeal[];
+    entregasPersona: FoodDistribution[];
+    onIrALista?: (vista: 'empresas' | 'personas') => void;
   }) => {
     const total = opts.totalEmp + opts.totalPers;
     const comp = opts.comparativa;
     const compColor =
       comp?.direccion === 'sube' ? colors.success : comp?.direccion === 'baja' ? colors.warning : colors.muted;
+    const alternarDesglose = (k: ClaveDesgloseHero) => {
+      opts.setDesgloseActivo(opts.desgloseActivo === k ? null : k);
+    };
+    const desglose = opts.desgloseActivo
+      ? calcularDesgloseHeroComida({
+          clave: opts.desgloseActivo,
+          empresas: opts.entregasEmpresa,
+          personas: opts.entregasPersona,
+          precios: canCobro ? precios : null,
+          platoAPrecio,
+          descuentos,
+          conDescuentos: conDescuentosResumen,
+          encargadoPorContacto,
+          encargadoPorEmpleado,
+        })
+      : null;
+    const empAct = opts.desgloseActivo === 'empresas';
+    const persAct = opts.desgloseActivo === 'personas';
+    const valAct = opts.desgloseActivo === 'valor';
+
     return (
       <Card>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: spacing.sm, flexWrap: 'wrap' }}>
@@ -564,16 +611,38 @@ export default function ComidaScreen() {
             </View>
           </View>
           <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', alignItems: 'center' }}>
-            <View style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 4 }}>
+            <TouchableOpacity
+              onPress={() => alternarDesglose('empresas')}
+              activeOpacity={0.78}
+              style={{
+                backgroundColor: empAct ? colors.brand + '22' : colors.surfaceAlt,
+                borderWidth: empAct ? 1.5 : 1,
+                borderColor: empAct ? colors.brand : colors.border,
+                borderRadius: radius.pill,
+                paddingHorizontal: spacing.sm,
+                paddingVertical: 5,
+              }}
+            >
               <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '800', fontVariant: ['tabular-nums'] as any }}>
-                🏢 {opts.totalEmp}
+                🏢 {opts.totalEmp} {empAct ? '▲' : '▾'}
               </Text>
-            </View>
-            <View style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 4 }}>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => alternarDesglose('personas')}
+              activeOpacity={0.78}
+              style={{
+                backgroundColor: persAct ? colors.brand + '22' : colors.surfaceAlt,
+                borderWidth: persAct ? 1.5 : 1,
+                borderColor: persAct ? colors.brand : colors.border,
+                borderRadius: radius.pill,
+                paddingHorizontal: spacing.sm,
+                paddingVertical: 5,
+              }}
+            >
               <Text style={{ color: colors.text, fontSize: 12, fontWeight: '800', fontVariant: ['tabular-nums'] as any }}>
-                👤 {opts.totalPers}
+                👤 {opts.totalPers} {persAct ? '▲' : '▾'}
               </Text>
-            </View>
+            </TouchableOpacity>
           </View>
         </View>
 
@@ -588,17 +657,19 @@ export default function ComidaScreen() {
           </View>
         ) : null}
 
-        {/* Opción 5: Indicador de valor estimado ($) en el resumen (solo permiso completo) */}
+        {/* Indicador interactivo de valor estimado ($) (solo permiso completo) */}
         {opts.valor ? (
-          <View
+          <TouchableOpacity
+            onPress={() => alternarDesglose('valor')}
+            activeOpacity={0.8}
             style={{
               marginTop: spacing.sm,
               paddingHorizontal: spacing.sm,
               paddingVertical: 8,
               borderRadius: radius.md,
-              backgroundColor: colors.surfaceAlt,
-              borderWidth: 1,
-              borderColor: colors.border,
+              backgroundColor: valAct ? colors.brand + '18' : colors.surfaceAlt,
+              borderWidth: valAct ? 1.5 : 1,
+              borderColor: valAct ? colors.brand : colors.border,
               flexDirection: 'row',
               justifyContent: 'space-between',
               alignItems: 'center',
@@ -608,7 +679,7 @@ export default function ComidaScreen() {
           >
             <View style={{ flex: 1, minWidth: 150 }}>
               <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800' }}>
-                VALOR ESTIMADO {conDescuentosResumen ? '(CON DESCUENTOS)' : '(PRECIO FIJO · SIN DESCUENTOS)'}
+                VALOR ESTIMADO {conDescuentosResumen ? '(CON DESCUENTOS)' : '(PRECIO FIJO · SIN DESCUENTOS)'} · {valAct ? '▲ Ocultar desglose' : '▾ Ver desglose'}
               </Text>
               <Text style={{ color: colors.brandText, fontSize: 18, fontWeight: '900', fontVariant: ['tabular-nums'] as any }}>
                 {fmtUsd(opts.valor.totalUsd)}
@@ -626,7 +697,10 @@ export default function ComidaScreen() {
             </View>
             {descuentos.length > 0 ? (
               <TouchableOpacity
-                onPress={() => setConDescuentosResumen((v) => !v)}
+                onPress={(ev) => {
+                  (ev as any)?.stopPropagation?.();
+                  setConDescuentosResumen((v) => !v);
+                }}
                 style={{
                   borderRadius: radius.pill,
                   borderWidth: 1,
@@ -641,13 +715,136 @@ export default function ComidaScreen() {
                 </Text>
               </TouchableOpacity>
             ) : null}
-          </View>
+          </TouchableOpacity>
         ) : null}
 
-        {/* 4 turnos compactos en una sola franja responsiva */}
+        {/* 4 turnos interactivos en una sola franja responsiva */}
         <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: spacing.sm, flexWrap: 'wrap' }}>
           {opts.celdasComida}
         </View>
+
+        {/* Panel de desglose resumido interactivo al tocar cualquier botón */}
+        {desglose ? (
+          <View
+            style={{
+              marginTop: spacing.sm,
+              padding: spacing.sm,
+              borderRadius: radius.md,
+              backgroundColor: colors.surfaceAlt,
+              borderWidth: 1,
+              borderColor: colors.brand + '66',
+              gap: 6,
+            }}
+          >
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.xs }}>
+              <Text style={{ color: colors.text, fontWeight: '900', fontSize: 12.5, flex: 1 }}>
+                {desglose.titulo}
+              </Text>
+              <TouchableOpacity
+                onPress={() => opts.setDesgloseActivo(null)}
+                style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}
+              >
+                <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>✕</Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Resumen rápido en chips */}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              <View style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: 9, paddingVertical: 3 }}>
+                <Text style={{ color: colors.text, fontSize: 11.5, fontWeight: '800' }}>
+                  🍽️ Total: {desglose.totalComidas}
+                </Text>
+              </View>
+              {desglose.clave !== 'personas' ? (
+                <View style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: 9, paddingVertical: 3 }}>
+                  <Text style={{ color: colors.brandText, fontSize: 11.5, fontWeight: '800' }}>
+                    🏢 Empresas: {desglose.porEmpresa} ({desglose.empresasUnicas})
+                    {desglose.usdEmpresas !== null && desglose.clave === 'valor' ? ` · ${fmtUsd(desglose.usdEmpresas)}` : ''}
+                  </Text>
+                </View>
+              ) : null}
+              {desglose.clave !== 'empresas' ? (
+                <View style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: 9, paddingVertical: 3 }}>
+                  <Text style={{ color: colors.text, fontSize: 11.5, fontWeight: '800' }}>
+                    👤 Carnet: {desglose.porPersona} ({desglose.personasUnicas})
+                    {desglose.usdPersonas !== null && desglose.clave === 'valor' ? ` · ${fmtUsd(desglose.usdPersonas)}` : ''}
+                  </Text>
+                </View>
+              ) : null}
+              {desglose.totalUsd !== null && desglose.clave !== 'valor' ? (
+                <View style={{ backgroundColor: colors.brand + '18', borderWidth: 1, borderColor: colors.brand + '55', borderRadius: radius.pill, paddingHorizontal: 9, paddingVertical: 3 }}>
+                  <Text style={{ color: colors.brandText, fontSize: 11.5, fontWeight: '900' }}>
+                    💵 {fmtUsd(desglose.totalUsd)}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+
+            {/* Desglose por tipo de comida (para Empresas, Personas y Valor estimado) */}
+            {(desglose.clave === 'empresas' || desglose.clave === 'personas' || desglose.clave === 'valor') && desglose.porTipo.length > 0 ? (
+              <View style={{ borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 6, gap: 4 }}>
+                <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800' }}>POR TIPO DE COMIDA</Text>
+                {desglose.porTipo.map((it) => (
+                  <View key={`desg-t-${it.key}`} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700' }}>{it.label}</Text>
+                    <Text style={{ color: colors.text, fontSize: 12, fontWeight: '800', fontVariant: ['tabular-nums'] as any }}>
+                      {it.cantidad} comida(s){it.usd !== null ? ` · ${fmtUsd(it.usd)}` : ''}
+                    </Text>
+                  </View>
+                ))}
+                {desglose.clave === 'valor' && desglose.descuentoAplicadoUsd > 0 ? (
+                  <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>
+                    🏷️ Descuentos aplicados en este período: -{fmtUsd(desglose.descuentoAplicadoUsd)}
+                  </Text>
+                ) : null}
+                {desglose.sinPrecio > 0 ? (
+                  <Text style={{ color: colors.warning, fontSize: 11, fontWeight: '700' }}>
+                    ⚠️ {desglose.sinPrecio} comida(s) sin precio asignado.
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+
+            {/* Top empresas / personas */}
+            {desglose.clave !== 'valor' && desglose.top.length > 0 ? (
+              <View style={{ borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 6, gap: 3 }}>
+                <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800' }}>
+                  {desglose.clave === 'personas' ? 'TOP PERSONAS / CARNET' : 'TOP EMPRESAS'}
+                </Text>
+                {desglose.top.map((item, idx) => (
+                  <View key={`top-${idx}-${item.nombre}`} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.xs }}>
+                    <Text style={{ color: colors.text, fontSize: 12, flex: 1 }} numberOfLines={1}>
+                      {idx + 1}. {item.nombre}
+                    </Text>
+                    <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '900', fontVariant: ['tabular-nums'] as any }}>
+                      {item.cantidad}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            ) : desglose.totalComidas === 0 ? (
+              <Text style={{ color: colors.muted, fontSize: 11.5 }}>Sin entregas registradas en esta selección.</Text>
+            ) : null}
+
+            {opts.onIrALista && (desglose.clave === 'empresas' || desglose.clave === 'personas') ? (
+              <TouchableOpacity
+                onPress={() => {
+                  opts.onIrALista?.(desglose.clave === 'empresas' ? 'empresas' : 'personas');
+                  opts.setDesgloseActivo(null);
+                }}
+                style={{ alignSelf: 'flex-start', marginTop: 2, paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.pill, backgroundColor: colors.brand }}
+              >
+                <Text style={{ color: colors.brandContrast, fontSize: 11, fontWeight: '800' }}>
+                  Ver listado de {desglose.clave === 'empresas' ? 'empresas' : 'personas'} abajo ↓
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : (
+          <Text style={{ color: colors.muted, fontSize: 10.5, marginTop: 6, textAlign: 'center' }}>
+            💡 Toca cualquier botón de arriba para ver su desglose resumido
+          </Text>
+        )}
       </Card>
     );
   };
@@ -900,26 +1097,23 @@ export default function ComidaScreen() {
             return renderHeroResumen({
               totalEmp: companyTotal,
               totalPers: totalMeals,
-              celdasComida: propDia.map((m) => kpi(m.label, m.cantidad, m.color, m.icon, m.pct)),
+              celdasComida: propDia.map((m) =>
+                kpi(m.label, m.cantidad, m.color, m.icon, m.pct, {
+                  activo: desgloseHeroDia === m.key,
+                  onPress: () => setDesgloseHeroDia((prev) => (prev === m.key ? null : (m.key as ClaveDesgloseHero))),
+                }),
+              ),
               valor: valorDia,
               etiquetaPeriodo: date === hoyIso ? 'Entregas de hoy' : `Entregas del ${niceDay(date)}`,
               comparativa: compDia,
               turnosProporcion: propDia,
+              desgloseActivo: desgloseHeroDia,
+              setDesgloseActivo: setDesgloseHeroDia,
+              entregasEmpresa: companyMeals,
+              entregasPersona: rows,
+              onIrALista: setVistaListaDia,
             });
           })()}
-
-          {/* Opción 2: Hielo y Agua compacto colapsable en la vista diaria */}
-          <ComidaHieloAguaCard
-            desde={date}
-            hasta={date}
-            entregasEmpresa={companyMeals}
-            entregasPersona={rows}
-            canWrite={canHieloAgua}
-            usuarioId={session?.user?.id ?? null}
-            usuarioNombre={fullName ?? null}
-            colapsable
-            abiertaPorDefecto={false}
-          />
 
           {/* Opción 3: Listados limpios por pestaña interna + buscador + tarjetas compactas */}
           {renderSelectorLista(
@@ -1105,10 +1299,18 @@ export default function ComidaScreen() {
                 return renderHeroResumen({
                   totalEmp: rangeTotals.total,
                   totalPers: rangePersonsTotal,
-                  celdasComida: MEALS.map((m) => kpi(m.label, (rangeTotals.by[m.key] || 0) + (rangePersonsByMeal[m.key] || 0), m.color, m.icon, pctPorKey[m.key])),
+                  celdasComida: MEALS.map((m) => kpi(m.label, (rangeTotals.by[m.key] || 0) + (rangePersonsByMeal[m.key] || 0), m.color, m.icon, pctPorKey[m.key], {
+                    activo: desgloseHeroRango === m.key,
+                    onPress: () => setDesgloseHeroRango((prev) => (prev === m.key ? null : (m.key as ClaveDesgloseHero))),
+                  })),
                   valor: valorRango,
                   etiquetaPeriodo: from === to ? `Resumen del ${niceDay(from)}` : `Resumen del ${from.split('-').reverse().join('/')} al ${to.split('-').reverse().join('/')}`,
                   turnosProporcion: propRango,
+                  desgloseActivo: desgloseHeroRango,
+                  setDesgloseActivo: setDesgloseHeroRango,
+                  entregasEmpresa: rangeFiltered,
+                  entregasPersona: companyFilter === 'all' ? rangePersons : [],
+                  onIrALista: companyFilter === 'all' ? setVistaListaRango : undefined,
                 });
               })()}
 
@@ -1123,20 +1325,6 @@ export default function ComidaScreen() {
                   Plantillas 1 clic · Empresas · Carnets · Grupales · Gráfico diario · Excel
                 </Text>
               </TouchableOpacity>
-
-              {!rangeError ? (
-                <ComidaHieloAguaCard
-                  desde={from}
-                  hasta={to}
-                  entregasEmpresa={rangeRows}
-                  entregasPersona={rangePersons}
-                  canWrite={canHieloAgua}
-                  usuarioId={session?.user?.id ?? null}
-                  usuarioNombre={fullName ?? null}
-                  colapsable
-                  abiertaPorDefecto={false}
-                />
-              ) : null}
 
               {canEditar ? <ComidaMovimientos desde={from} hasta={to} platos={platos} /> : null}
 

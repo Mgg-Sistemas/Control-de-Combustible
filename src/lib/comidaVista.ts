@@ -364,3 +364,196 @@ export function aplicarPlantillaReporteComida(
     },
   };
 }
+
+export type ClaveDesgloseHero =
+  | 'empresas'
+  | 'personas'
+  | 'valor'
+  | 'desayuno'
+  | 'almuerzo'
+  | 'lunch'
+  | 'cena';
+
+export type DesgloseHeroResumen = {
+  clave: ClaveDesgloseHero;
+  titulo: string;
+  totalComidas: number;
+  porEmpresa: number;
+  porPersona: number;
+  empresasUnicas: number;
+  personasUnicas: number;
+  totalUsd: number | null;
+  usdEmpresas: number | null;
+  usdPersonas: number | null;
+  descuentoAplicadoUsd: number;
+  sinPrecio: number;
+  /** Top entidades (empresas o personas) para mostrar en el desglose rápido. */
+  top: { nombre: string; cantidad: number }[];
+  /** Desglose por tipo de comida (usado en Empresas, Personas y Valor estimado). */
+  porTipo: { key: string; label: string; cantidad: number; usd: number | null }[];
+};
+
+const ETIQ_TIPO_HERO: Record<string, string> = {
+  desayuno: '🌅 Desayuno',
+  almuerzo: '🍽️ Almuerzo',
+  lunch: '🥪 Lunch',
+  cena: '🌙 Cena',
+  otros: '🧾 Otros (Hielo/Agua/etc.)',
+};
+
+const ORDEN_TIPO_HERO = ['desayuno', 'almuerzo', 'lunch', 'cena', 'otros'] as const;
+
+/**
+ * Calcula al instante el desglose resumido al tocar cualquier botón interactivo
+ * de la tarjeta principal (🏢 Empresas, 👤 Personas, Valor estimado $ o un turno).
+ */
+export function calcularDesgloseHeroComida(params: {
+  clave: ClaveDesgloseHero;
+  empresas: readonly EntregaEmpresa[];
+  personas: readonly EntregaPersona[];
+  precios?: PrecioComida[] | null;
+  platoAPrecio?: PlatoAPrecio;
+  descuentos?: readonly DescuentoComida[] | null;
+  conDescuentos?: boolean;
+  encargadoPorContacto?: Map<string, string | null> | null;
+  encargadoPorEmpleado?: Map<string, string | null> | null;
+}): DesgloseHeroResumen {
+  const {
+    clave,
+    empresas,
+    personas,
+    precios,
+    platoAPrecio,
+    descuentos,
+    conDescuentos = true,
+    encargadoPorContacto,
+    encargadoPorEmpleado,
+  } = params;
+
+  const esTurno = clave === 'desayuno' || clave === 'almuerzo' || clave === 'lunch' || clave === 'cena';
+  const emps = clave === 'personas'
+    ? []
+    : esTurno
+      ? empresas.filter((r) => String(r.meal_type ?? '') === clave)
+      : empresas;
+  const pers = clave === 'empresas'
+    ? []
+    : esTurno
+      ? personas.filter((r) => String(r.meal_type ?? '') === clave)
+      : personas;
+
+  const empMap = new Map<string, { nombre: string; cantidad: number }>();
+  const perMap = new Map<string, { nombre: string; cantidad: number }>();
+  const tipoCant: Record<string, number> = {};
+  const tipoUsd: Record<string, number> = {};
+
+  const descAct = descuentosEfectivos(descuentos, conDescuentos);
+  const opts: OptsPrecioReporte | undefined =
+    descAct.length || encargadoPorContacto?.size || encargadoPorEmpleado?.size
+      ? { descuentos: descAct, encargadoPorContacto, encargadoPorEmpleado }
+      : undefined;
+
+  let porEmpresa = 0;
+  let porPersona = 0;
+  let usdEmpresas = 0;
+  let usdPersonas = 0;
+  let sinPrecio = 0;
+
+  for (const r of emps) {
+    const qty = Math.max(0, Number(r.delivered) || 0);
+    if (!qty) continue;
+    porEmpresa += qty;
+    const k = String(r.company_id ?? r.company_name ?? 'Sin empresa');
+    const prev = empMap.get(k) ?? { nombre: String(r.company_name ?? 'Sin empresa'), cantidad: 0 };
+    prev.cantidad += qty;
+    empMap.set(k, prev);
+    const mt = String(r.meal_type || 'otros');
+    tipoCant[mt] = (tipoCant[mt] || 0) + qty;
+    if (precios) {
+      const m = montoDeEmpresa(r, precios, platoAPrecio, opts);
+      if (m.conPrecio) {
+        usdEmpresas = r2(usdEmpresas + m.monto);
+        tipoUsd[mt] = r2((tipoUsd[mt] || 0) + m.monto);
+      } else {
+        sinPrecio += Math.floor(qty);
+      }
+    }
+  }
+
+  for (const r of pers) {
+    const qty = Math.max(0, Number(r.meals) || 0);
+    if (!qty) continue;
+    porPersona += qty;
+    const k = String(r.contacto_id ?? r.employee_id ?? r.cedula ?? r.employee_name ?? 'Sin nombre');
+    const prev = perMap.get(k) ?? { nombre: String(r.employee_name ?? 'Sin nombre'), cantidad: 0 };
+    prev.cantidad += qty;
+    perMap.set(k, prev);
+    const mt = String(r.meal_type || 'otros');
+    tipoCant[mt] = (tipoCant[mt] || 0) + qty;
+    if (precios) {
+      const m = montoDePersona(r, precios, platoAPrecio, opts);
+      if (m.conPrecio) {
+        usdPersonas = r2(usdPersonas + m.monto);
+        tipoUsd[mt] = r2((tipoUsd[mt] || 0) + m.monto);
+      } else {
+        sinPrecio += Math.floor(qty);
+      }
+    }
+  }
+
+  const totalUsd = precios ? r2(usdEmpresas + usdPersonas) : null;
+  let descuentoAplicadoUsd = 0;
+  if (precios && conDescuentos && descAct.length > 0) {
+    const sinDesc = calcularValorEntregasComida({
+      empresas: emps,
+      personas: pers,
+      precios,
+      platoAPrecio,
+      descuentos,
+      conDescuentos: false,
+      encargadoPorContacto,
+      encargadoPorEmpleado,
+    });
+    descuentoAplicadoUsd = Math.max(0, r2(sinDesc.totalUsd - (totalUsd ?? 0)));
+  }
+
+  const topFuente = clave === 'personas' ? Array.from(perMap.values()) : Array.from(empMap.values());
+  const top = topFuente
+    .sort((a, b) => b.cantidad - a.cantidad || a.nombre.localeCompare(b.nombre, 'es'))
+    .slice(0, 5);
+
+  const porTipo = ORDEN_TIPO_HERO
+    .filter((k) => (tipoCant[k] || 0) > 0)
+    .map((k) => ({
+      key: k,
+      label: ETIQ_TIPO_HERO[k] ?? k,
+      cantidad: tipoCant[k] || 0,
+      usd: precios ? r2(tipoUsd[k] || 0) : null,
+    }));
+
+  const titulo =
+    clave === 'empresas'
+      ? '🏢 Desglose por Empresas (QR)'
+      : clave === 'personas'
+        ? '👤 Desglose por Carnet / Contactos'
+        : clave === 'valor'
+          ? '💵 Desglose del Valor Estimado'
+          : `Desglose de ${ETIQ_TIPO_HERO[clave] ?? clave}`;
+
+  return {
+    clave,
+    titulo,
+    totalComidas: porEmpresa + porPersona,
+    porEmpresa,
+    porPersona,
+    empresasUnicas: empMap.size,
+    personasUnicas: perMap.size,
+    totalUsd,
+    usdEmpresas: precios ? usdEmpresas : null,
+    usdPersonas: precios ? usdPersonas : null,
+    descuentoAplicadoUsd,
+    sinPrecio,
+    top,
+    porTipo,
+  };
+}
