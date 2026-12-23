@@ -259,19 +259,33 @@ function cuadroAlcance(f: FiltroComida, o: OpcionesComida, t: TotalesComida, nom
 }
 
 const CSS = `
-  h2{font-size:13px;margin:16px 0 6px;color:#16324F}
-  table{border-collapse:collapse;width:100%;font-size:11px;margin-bottom:6px}
-  th,td{border:1px solid #ccc;padding:5px 7px}
-  th{background:#16324F;color:#fff;text-align:center}
+  h2{font-size:12.5px;margin:15px 0 6px;color:#16324F;padding-bottom:3px;border-bottom:1.5px solid #E2E8F0;letter-spacing:.2px}
+  table{border-collapse:collapse;width:100%;font-size:10.5px;margin-bottom:8px}
+  th,td{border:1px solid #D8E0EA;padding:5px 7px}
+  th{background:#16324F;color:#fff;text-align:center;font-weight:700}
+  tbody tr:nth-child(even) td{background:#F8FAFC}
   td.l,th.l{text-align:left} td.r,th.r{text-align:right;font-variant-numeric:tabular-nums}
-  tr.tot td{background:#EAF1FB;font-weight:800}
-  .warn{color:#B45309}
-  ul{margin:4px 0 0 16px;padding:0;font-size:11px} li{margin-bottom:2px}
-  .kpis{font-size:12px;margin:2px 0 8px}
-  .cc{font-size:12px;border:1px solid #1E3A5F;border-radius:6px;padding:6px 9px;margin:2px 0 8px}
+  tr.tot td{background:#EAF1FB !important;font-weight:800;color:#16324F;border-top:2px solid #16324F}
+  .warn{color:#B45309;font-weight:700}
+  ul{margin:4px 0 0 16px;padding:0;font-size:10.5px;color:#334155} li{margin-bottom:2px}
+  .kpis{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 12px}
+  .kpi-card{flex:1 1 110px;border:1px solid #D8E0EA;border-radius:8px;padding:7px 10px;background:#F8FAFC}
+  .kpi-card.pri{background:#16324F;border-color:#16324F;color:#fff}
+  .kpi-lbl{font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.35px;color:#64748B}
+  .kpi-card.pri .kpi-lbl{color:#CBD5E1}
+  .kpi-val{font-size:15px;font-weight:900;color:#0F172A;margin-top:2px;font-variant-numeric:tabular-nums}
+  .kpi-card.pri .kpi-val{color:#fff}
+  .cc{font-size:11.5px;border:1px solid #1E3A5F;border-left:4px solid #16324F;border-radius:6px;padding:7px 10px;margin:2px 0 10px;background:#F8FAFC}
   .cc-aviso{margin-top:4px;color:#8a4b00}
-  .kpis b{font-size:14px}
+  .chart-box{border:1px solid #D8E0EA;border-radius:8px;padding:8px 10px;background:#FFFFFF;margin:6px 0 10px;page-break-inside:avoid}
+  .chart-cap{font-size:9.5px;color:#64748B;margin-top:4px;text-align:center}
 `;
+
+export type PuntoDiarioReporteComida = {
+  fecha: string;
+  total: number;
+  monto?: number;
+};
 
 export type DatosReporteComida = {
   filtro: FiltroComida;
@@ -295,7 +309,52 @@ export type DatosReporteComida = {
   resumenHieloAgua?: ResumenHieloAgua | null;
   conHielo?: boolean;
   conAgua?: boolean;
+  /** Serie diaria opcional para pintar gráfico de barras compacto en el PDF (Opción E). */
+  porDia?: PuntoDiarioReporteComida[];
+  conGraficoDiario?: boolean;
 };
+
+function cuadroGraficoDiario(porDia: PuntoDiarioReporteComida[] | undefined): string {
+  if (!porDia || porDia.length < 2) return '';
+  const puntos = porDia.slice(0, 35);
+  const maxVal = Math.max(1, ...puntos.map((p) => Number(p.total) || 0));
+  const W = 680;
+  const H = 148;
+  const padL = 24;
+  const padR = 16;
+  const padT = 22;
+  const padB = 28;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const slot = plotW / puntos.length;
+  const barW = Math.max(8, Math.min(34, slot * 0.62));
+  const stepLbl = puntos.length > 18 ? 2 : 1;
+
+  const barras = puntos.map((p, i) => {
+    const val = Math.max(0, Number(p.total) || 0);
+    const h = Math.max(val > 0 ? 3 : 0, Math.round((val / maxVal) * plotH));
+    const x = padL + i * slot + (slot - barW) / 2;
+    const y = padT + (plotH - h);
+    const cx = x + barW / 2;
+    const [, m, d] = String(p.fecha ?? '').split('-');
+    const lbl = d && m ? `${d}/${m}` : String(p.fecha ?? '').slice(5);
+    return `
+      <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="#2563EB"/>
+      <text x="${cx.toFixed(1)}" y="${Math.max(11, y - 4).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="700" fill="#0F172A">${val}</text>
+      ${i % stepLbl === 0 ? `<text x="${cx.toFixed(1)}" y="${H - 9}" text-anchor="middle" font-size="8.5" fill="#475569">${escapar(lbl)}</text>` : ''}
+    `;
+  }).join('');
+
+  const trunc = porDia.length > puntos.length ? ` (primeros ${puntos.length} de ${porDia.length} días)` : '';
+  return `<h2>📊 Entregas por día${trunc}</h2>
+    <div class="chart-box">
+      <svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;max-height:155px" xmlns="http://www.w3.org/2000/svg">
+        <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="#CBD5E1" stroke-width="1"/>
+        ${barras}
+      </svg>
+      <div class="chart-cap">Comidas entregadas por jornada en el rango seleccionado</div>
+    </div>`;
+}
 
 function cuadroHieloAgua(r: ResumenHieloAgua, conHielo: boolean, conAgua: boolean): string {
   if (!conHielo && !conAgua) return '';
@@ -351,11 +410,22 @@ export function cuerpoReporteComida(d: DatosReporteComida): string {
     partes.push(cuadroCuentaContacto(o.sinEncargado ? { ...d.cuentaContacto, encargado: null } : d.cuentaContacto));
   }
 
-  partes.push(`<div class="kpis">
-    Comidas entregadas: <b>${t.total}</b> ·
-    Empresas: <b>${t.empresas}</b>${d.gruposQr?.length ? ` · Carnets grupales: <b>${d.gruposQr.length}</b>` : ''} ·
-    Personas: <b>${t.personas}</b>${o.sinMontos ? '' : ` · Valor: <b>${usd(t.monto)}</b>`}
-  </div>`);
+  const kpiCards: string[] = [
+    `<div class="kpi-card pri"><div class="kpi-lbl">Comidas entregadas</div><div class="kpi-val">${t.total}</div></div>`,
+    `<div class="kpi-card"><div class="kpi-lbl">Empresas</div><div class="kpi-val">${t.empresas}</div></div>`,
+  ];
+  if (d.gruposQr?.length) {
+    kpiCards.push(`<div class="kpi-card"><div class="kpi-lbl">Carnets grupales</div><div class="kpi-val">${d.gruposQr.length}</div></div>`);
+  }
+  kpiCards.push(`<div class="kpi-card"><div class="kpi-lbl">Personas</div><div class="kpi-val">${t.personas}</div></div>`);
+  if (!o.sinMontos) {
+    kpiCards.push(`<div class="kpi-card pri"><div class="kpi-lbl">Valor total</div><div class="kpi-val">${usd(t.monto)}</div></div>`);
+  }
+  partes.push(`<div class="kpis">${kpiCards.join('')}</div>`);
+
+  if (d.conGraficoDiario && d.porDia && d.porDia.length >= 2) {
+    partes.push(cuadroGraficoDiario(d.porDia));
+  }
 
   if (!o.sinComidas) partes.push(cuadroPorComida(t, d.comidas, d.lineas, d.montoPorComida, d.precioUnitPorComida, !!d.conMontoPorComida && !o.sinMontos));
   if (d.resumenHieloAgua && (d.conHielo || d.conAgua)) {
@@ -373,13 +443,12 @@ export function cuerpoReporteComida(d: DatosReporteComida): string {
 export const CSS_REPORTE_COMIDA = CSS;
 
 /**
- * Título del membrete. El de siempre, salvo que el papel sea de UN contacto.
- *
- * ⚠️ «Cuenta de comidas» SOLO si todo lo del papel lo paga esa persona. Si parte se le
- *    cobró a su empresa, el papel se llama «Comidas de…» y el recuadro de arriba dice
- *    cuánto es de quién: un papel llamado «cuenta» es un papel con el que se cobra.
+ * Título del membrete. Respeta un título personalizado si el usuario lo escribió;
+ * en caso contrario mantiene el de siempre o el encabezado de cuenta de contacto.
  */
-export function tituloReporteComida(c?: CuentaDeContacto | null): string {
+export function tituloReporteComida(c?: CuentaDeContacto | null, tituloPersonalizado?: string | null): string {
+  const custom = String(tituloPersonalizado ?? '').replace(/\s+/g, ' ').trim();
+  if (custom) return custom;
   if (!c) return '🍽️ Control de entregas de comida';
   return c.aEmpresa.length === 0 ? `🍽️ Cuenta de comidas · ${c.nombre}` : `🍽️ Comidas de ${c.nombre}`;
 }

@@ -33,6 +33,8 @@ import { CobroComidasContactos } from './CobroComidasContactos';
 import { CobroComidasDescuentos } from './CobroComidasDescuentos';
 import { CobroComidasEncargados } from './CobroComidasEncargados';
 
+type PestanaPreciosComida = 'precios' | 'descuentos' | 'platos' | 'contactos' | 'encargados' | 'cuentas';
+
 type Props = {
   visible: boolean;
   onClose: () => void;
@@ -41,6 +43,8 @@ type Props = {
   /** Nombre de quien está usando la pantalla: queda en el contacto que cree. */
   usuarioNombre?: string | null;
   hoy: string;
+  /** Pestaña inicial al abrir el panel (ej. saltar directo a 'precios' o 'platos' desde una alerta). */
+  pestanaInicial?: PestanaPreciosComida;
   /** Se llama después de guardar algo, para que el cobro recalcule. */
   onChanged: () => void;
 };
@@ -57,9 +61,9 @@ const etiquetaCon = (platos: PlatoCatalogo[]) => (k: string) => {
   return k;
 };
 
-export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usuarioNombre, hoy, onChanged }: Props) {
+export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usuarioNombre, hoy, pestanaInicial, onChanged }: Props) {
   const { colors } = useTheme();
-  const [pestana, setPestana] = useState<'precios' | 'descuentos' | 'platos' | 'contactos' | 'encargados' | 'cuentas'>('precios');
+  const [pestana, setPestana] = useState<PestanaPreciosComida>(pestanaInicial ?? 'precios');
   const [precios, setPrecios] = useState<PrecioComida[]>([]);
   const [descuentos, setDescuentos] = useState<DescuentoComida[]>([]);
   const [sinTablaDescuentos, setSinTablaDescuentos] = useState(false);
@@ -130,8 +134,12 @@ export function CobroComidasPrecios({ visible, onClose, canEdit, usuarioId, usua
   }, []);
 
   useEffect(() => {
-    if (visible) { setAviso(null); cargar(); }
-  }, [visible, cargar]);
+    if (visible) {
+      setAviso(null);
+      if (pestanaInicial) setPestana(pestanaInicial);
+      cargar();
+    }
+  }, [visible, pestanaInicial, cargar]);
 
   const ordenados = useMemo(
     () => precios

@@ -48,6 +48,13 @@ import {
   montoPorComidaDe, precioUnitarioPorComidaDe, totalesDeGrupos,
 } from '../lib/comidaReporte';
 import { CSS_REPORTE_COMIDA, cuerpoReporteComida, nombreArchivoComida, tituloReporteComida, subtituloReporteComida } from '../lib/comidaReporteHtml';
+import { descargarReporteComidaExcel } from '../lib/comidaReporteExcel';
+import {
+  PLANTILLAS_REPORTE_COMIDA,
+  PlantillaReporteComidaId,
+  aplicarPlantillaReporteComida,
+  resumenDiarioComida,
+} from '../lib/comidaVista';
 import {
   ComidaQrGrupo, ComidaQrGrupoMiembro, EmpleadoGrupoQr,
   normalizarTextoQrGrupo, notaDespachoQrGrupal, resolverIntegrantesGrupoQr, tagCupoAdicionalGrupoQr,
@@ -126,6 +133,10 @@ export function ComidaReporteModal({
   const [conMontoPorComida, setConMontoPorComida] = useState(false);
   const [conDescuentos, setConDescuentos] = useState(true);
   const [columnasOpen, setColumnasOpen] = useState(false);
+  const [plantillaActiva, setPlantillaActiva] = useState<PlantillaReporteComidaId | null>(null);
+  const [tituloPersonalizado, setTituloPersonalizado] = useState('');
+  const [conGraficoDiario, setConGraficoDiario] = useState(true);
+  const [excelBusy, setExcelBusy] = useState(false);
   const [ajustesPrecio, setAjustesPrecio] = useState<Record<string, AjustePrecioReporte>>({});
   const [editPreciosOpen, setEditPreciosOpen] = useState(false);
   const [editCat, setEditCat] = useState<string>(MEALS[0].key);
@@ -157,6 +168,9 @@ export function ComidaReporteModal({
     setConMontoPorComida(false);
     setConDescuentos(true);
     setColumnasOpen(false);
+    setPlantillaActiva(null);
+    setTituloPersonalizado('');
+    setConGraficoDiario(true);
     setConHielo(true);
     setConAgua(true);
     setEditPreciosOpen(false);
@@ -545,66 +559,120 @@ export function ComidaReporteModal({
     });
   }, [entradasHieloAgua, entregasEmpresaActivas, entregasPersonaActivas, filtro.desde, filtro.hasta]);
 
+  const porDiaPrevio = useMemo(
+    () =>
+      resumenDiarioComida({
+        empresas: previo.e.empresas,
+        personas: previo.e.personas,
+        precios: opcionesReales.sinMontos ? null : precios,
+        platoAPrecio,
+        optsPrecio,
+      }),
+    [previo.e.empresas, previo.e.personas, opcionesReales.sinMontos, precios, platoAPrecio, optsPrecio],
+  );
+
+  const aplicarPlantilla = (id: PlantillaReporteComidaId) => {
+    const cfg = aplicarPlantillaReporteComida(id, puedeVerMontos);
+    setPlantillaActiva(id);
+    setConEmpresas(cfg.conEmpresas);
+    setConPersonas(cfg.conPersonas);
+    setConGruposQr(cfg.conGruposQr);
+    setConContactos(cfg.conContactos);
+    setConHielo(cfg.conHielo);
+    setConAgua(cfg.conAgua);
+    setConMontoPorComida(cfg.conMontoPorComida);
+    setConGraficoDiario(cfg.conGraficoDiario);
+    setOpciones(cfg.opciones);
+    setNotaCarnet(false);
+    setAviso(null);
+  };
+
+  const armarDatosExport = async () => {
+    const e = previo.e;
+    const gE = previo.gE;
+    const gP = previo.gP;
+    let cuentaContacto = previo.cuenta;
+    if (cuentaContacto) {
+      const { data: cRow } = await supabase
+        .from('comida_contactos')
+        .select('encargado_id')
+        .eq('id', cuentaContacto.contactoId)
+        .maybeSingle();
+      if (cRow?.encargado_id) {
+        const { data: eRow } = await supabase
+          .from('comida_encargados')
+          .select('name')
+          .eq('id', cRow.encargado_id)
+          .maybeSingle();
+        if (eRow?.name) cuentaContacto = { ...cuentaContacto, encargado: eRow.name };
+      }
+    }
+    const mostrarMontoComida = conMontoPorComida && !opcionesReales.sinMontos;
+    const datos = {
+      filtro,
+      opciones: opcionesReales,
+      comidas: CATALOGO_COMIDAS,
+      gruposEmpresas: gE,
+      gruposPersonas: gP,
+      gruposQr: previo.gQr,
+      cedulas: cedulasPorClave(e.personas),
+      encargados: encargadoNombrePorClave,
+      montoPorComida: mostrarMontoComida ? montoPorComidaDe(e, precios, platoAPrecio, optsPrecio) : undefined,
+      precioUnitPorComida: mostrarMontoComida ? precioUnitarioPorComidaDe(e, precios, platoAPrecio, filtro.hasta, optsPrecio) : undefined,
+      conMontoPorComida: mostrarMontoComida,
+      // Solo se arma si va a salir: con miles de entregas es lo más pesado.
+      lineas: opcionesReales.sinDetalle ? [] : lineasDetalle(e, precios, platoAPrecio, optsPrecio),
+      totales: previo.totales,
+      nombres,
+      cuentaContacto,
+      resumenHieloAgua: conHielo || conAgua ? resumenHieloAgua : null,
+      conHielo,
+      conAgua,
+      porDia: porDiaPrevio,
+      conGraficoDiario: conGraficoDiario && porDiaPrevio.length >= 2,
+      tituloPersonalizado: tituloPersonalizado.trim() || null,
+    };
+    const sufijo = `${sufijoArchivoComida(opcionesReales)}${mostrarMontoComida ? ' con monto por comida' : ''}`;
+    const nombreGrupoUnico = !previo.cuenta && !conEmpresas && !conPersonas && !conContactos && previo.gQr.length === 1
+      ? previo.gQr[0].nombre
+      : null;
+    const nombreArchivo = nombreArchivoComida(filtro, sufijo, previo.cuenta, nombreGrupoUnico);
+    return { datos, nombreArchivo };
+  };
+
   const generar = async () => {
     setOcupado(true);
     setAviso(null);
     try {
-      const e = previo.e;
-      const gE = previo.gE;
-      const gP = previo.gP;
-      let cuentaContacto = previo.cuenta;
-      if (cuentaContacto) {
-        const { data: cRow } = await supabase
-          .from('comida_contactos')
-          .select('encargado_id')
-          .eq('id', cuentaContacto.contactoId)
-          .maybeSingle();
-        if (cRow?.encargado_id) {
-          const { data: eRow } = await supabase
-            .from('comida_encargados')
-            .select('name')
-            .eq('id', cRow.encargado_id)
-            .maybeSingle();
-          if (eRow?.name) cuentaContacto = { ...cuentaContacto, encargado: eRow.name };
-        }
-      }
-      const mostrarMontoComida = conMontoPorComida && !opcionesReales.sinMontos;
-      const cuerpo = cuerpoReporteComida({
-        filtro,
-        opciones: opcionesReales,
-        comidas: CATALOGO_COMIDAS,
-        gruposEmpresas: gE,
-        gruposPersonas: gP,
-        gruposQr: previo.gQr,
-        cedulas: cedulasPorClave(e.personas),
-        encargados: encargadoNombrePorClave,
-        montoPorComida: mostrarMontoComida ? montoPorComidaDe(e, precios, platoAPrecio, optsPrecio) : undefined,
-        precioUnitPorComida: mostrarMontoComida ? precioUnitarioPorComidaDe(e, precios, platoAPrecio, filtro.hasta, optsPrecio) : undefined,
-        conMontoPorComida: mostrarMontoComida,
-        // Solo se arma si va a salir: con miles de entregas es lo más pesado.
-        lineas: opcionesReales.sinDetalle ? [] : lineasDetalle(e, precios, platoAPrecio, optsPrecio),
-        totales: previo.totales,
-        nombres,
-        cuentaContacto,
-        resumenHieloAgua: conHielo || conAgua ? resumenHieloAgua : null,
-        conHielo,
-        conAgua,
-      });
+      const { datos, nombreArchivo } = await armarDatosExport();
+      const cuerpo = cuerpoReporteComida(datos);
       const html = pdfDocument({
-        title: tituloReporteComida(previo.cuenta),
+        title: tituloReporteComida(datos.cuentaContacto, datos.tituloPersonalizado),
         subtitle: subtituloReporteComida(filtro),
         body: cuerpo,
         extraCss: CSS_REPORTE_COMIDA,
       });
-      const sufijo = `${sufijoArchivoComida(opcionesReales)}${mostrarMontoComida ? ' con monto por comida' : ''}`;
-      const nombreGrupoUnico = !previo.cuenta && !conEmpresas && !conPersonas && !conContactos && previo.gQr.length === 1
-        ? previo.gQr[0].nombre
-        : null;
-      await exportPdf(html, nombreArchivoComida(filtro, sufijo, previo.cuenta, nombreGrupoUnico));
+      await exportPdf(html, nombreArchivo);
     } catch (err: any) {
       setAviso('❌ No se pudo armar el reporte: ' + (err?.message ?? 'revisa la conexión'));
     } finally {
       setOcupado(false);
+    }
+  };
+
+  const generarExcel = async () => {
+    setExcelBusy(true);
+    setAviso(null);
+    try {
+      const { datos, nombreArchivo } = await armarDatosExport();
+      const r = descargarReporteComidaExcel(datos, nombreArchivo);
+      if (!r.ok) {
+        setAviso('⚠️ La descarga de Excel (.xlsx) está disponible desde el navegador web.');
+      }
+    } catch (err: any) {
+      setAviso('❌ No se pudo generar el Excel: ' + (err?.message ?? 'revisa la conexión'));
+    } finally {
+      setExcelBusy(false);
     }
   };
 
@@ -623,37 +691,94 @@ export function ComidaReporteModal({
     <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginTop: spacing.md, marginBottom: spacing.xs }}>{texto}</Text>
   );
 
+  const seccionCabecera = (num: string, titulo: string, sub?: string) => (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: spacing.md, marginBottom: spacing.xs, paddingBottom: 4, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+      <View style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: colors.brand, alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ color: colors.brandContrast, fontSize: 11, fontWeight: '900' }}>{num}</Text>
+      </View>
+      <View style={{ flex: 1 }}>
+        <Text style={{ color: colors.text, fontWeight: '900', fontSize: 13 }}>{titulo}</Text>
+        {sub ? <Text style={{ color: colors.muted, fontSize: 10.5 }}>{sub}</Text> : null}
+      </View>
+    </View>
+  );
+
   const sinContenido = comidaSinContenido(opcionesReales) && previo.gQr.length === 0;
   const noSePuede = sinContenido || previo.vacio || (!conEmpresas && !conPersonas && !conGruposQr && !conContactos);
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <Pressable onPress={onClose} style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
-        <Pressable onPress={() => {}} style={{ backgroundColor: colors.background, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, maxHeight: '90%', padding: spacing.lg }}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.sm }}>
-            <Text style={{ color: colors.text, fontWeight: '900', fontSize: 15, flex: 1 }} numberOfLines={2}>📄 Reporte de comidas</Text>
+        <Pressable onPress={() => {}} style={{ backgroundColor: colors.background, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, maxHeight: '92%', paddingHorizontal: spacing.lg, paddingTop: spacing.md, paddingBottom: spacing.sm }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.xs }}>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: colors.text, fontWeight: '900', fontSize: 15.5 }} numberOfLines={1}>📄 Reporte de comidas</Text>
+              <Text style={{ color: colors.muted, fontSize: 11 }}>PDF ejecutivo o Excel (.xlsx) en pocos clics</Text>
+            </View>
             <TouchableOpacity onPress={onClose} style={{ paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md }}>
               <Text style={{ color: colors.text, fontWeight: '800' }}>Cerrar ✕</Text>
             </TouchableOpacity>
           </View>
 
-          <ScrollView keyboardShouldPersistTaps="handled">
-            <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800', marginBottom: 2 }}>DESDE</Text>
-            <DateField value={desde} onChange={setDesde} maxISO={hasta && hasta <= hoy ? hasta : hoy} />
-            <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800', marginTop: spacing.sm, marginBottom: 2 }}>HASTA</Text>
-            <DateField value={hasta} onChange={setHasta} minISO={desde} maxISO={hoy} />
-            <Text style={{ color: cargandoFechas ? colors.brandText : colors.muted, fontSize: 11, marginTop: spacing.xs, fontWeight: cargandoFechas ? '700' : '400' }}>
+          <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator style={{ flexShrink: 1 }}>
+            {/* ── BLOQUE 1: FECHAS Y PLANTILLAS RÁPIDAS (1 CLIC) ── */}
+            {seccionCabecera('1', 'Fechas y plantilla rápida', 'Elige el rango o toca una plantilla para pre-llenar todo')}
+            <View style={{ flexDirection: 'row', gap: spacing.xs }}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800', marginBottom: 2 }}>DESDE</Text>
+                <DateField value={desde} onChange={setDesde} maxISO={hasta && hasta <= hoy ? hasta : hoy} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800', marginBottom: 2 }}>HASTA</Text>
+                <DateField value={hasta} onChange={setHasta} minISO={desde} maxISO={hoy} />
+              </View>
+            </View>
+            <Text style={{ color: cargandoFechas ? colors.brandText : colors.muted, fontSize: 11, marginTop: 4, fontWeight: cargandoFechas ? '700' : '400' }}>
               {cargandoFechas
                 ? '⏳ Cargando entregas del rango seleccionado…'
-                : 'Puedes elegir cualquier fecha o rango hasta hoy; el desglose se actualiza automáticamente.'}
+                : 'El desglose se actualiza automáticamente al cambiar las fechas.'}
             </Text>
 
-            {rotulo('🍽️ Qué entra')}
+            <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800', marginTop: spacing.sm, marginBottom: 4 }}>⚡ PLANTILLAS EN 1 CLIC (OPCIONAL)</Text>
+            <View style={{ gap: 6 }}>
+              {[PLANTILLAS_REPORTE_COMIDA.slice(0, 2), PLANTILLAS_REPORTE_COMIDA.slice(2, 4)].map((fila, idx) => (
+                <View key={`tpl-row-${idx}`} style={{ flexDirection: 'row', gap: 6 }}>
+                  {fila.map((tpl) => {
+                    const on = plantillaActiva === tpl.id;
+                    return (
+                      <TouchableOpacity
+                        key={tpl.id}
+                        onPress={() => aplicarPlantilla(tpl.id)}
+                        style={{
+                          flex: 1,
+                          flexBasis: 0,
+                          minWidth: 0,
+                          paddingVertical: 8,
+                          paddingHorizontal: spacing.xs,
+                          borderRadius: radius.md,
+                          borderWidth: 1.5,
+                          borderColor: on ? colors.brand : colors.border,
+                          backgroundColor: on ? colors.brand + '18' : colors.surface,
+                          alignItems: 'center',
+                        }}
+                      >
+                        <Text style={{ color: on ? colors.brandText : colors.text, fontWeight: '800', fontSize: 12 }} numberOfLines={1}>
+                          {tpl.icon} {tpl.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              ))}
+            </View>
+
+            {/* ── BLOQUE 2: QUÉ INCLUIR Y FILTROS ── */}
+            {seccionCabecera('2', 'Qué entra y filtros', 'Marca las fuentes y filtra por empresa, carnet grupal o persona')}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
-              {casilla('qr', '🏢 Entregas por empresa (QR)', conEmpresas, () => setConEmpresas((v) => !v))}
-              {casilla('carnet', '👤 Entregas por carnet', conPersonas, () => { setConPersonas((v) => !v); setNotaCarnet(false); })}
-              {casilla('grupos-qr', '👥 Carnets grupales (QR grupal)', conGruposQr, () => { setConGruposQr((v) => !v); setNotaCarnet(false); })}
-              {casilla('contactos', '📇 Contactos de cocina', conContactos, () => { setConContactos((v) => !v); setNotaCarnet(false); })}
+              {casilla('qr', '🏢 Entregas por empresa (QR)', conEmpresas, () => { setPlantillaActiva(null); setConEmpresas((v) => !v); })}
+              {casilla('carnet', '👤 Entregas por carnet', conPersonas, () => { setPlantillaActiva(null); setConPersonas((v) => !v); setNotaCarnet(false); })}
+              {casilla('grupos-qr', '👥 Carnets grupales (QR grupal)', conGruposQr, () => { setPlantillaActiva(null); setConGruposQr((v) => !v); setNotaCarnet(false); })}
+              {casilla('contactos', '📇 Contactos de cocina', conContactos, () => { setPlantillaActiva(null); setConContactos((v) => !v); setNotaCarnet(false); })}
             </View>
             {!conEmpresas && !conPersonas && !conGruposQr && !conContactos ? (
               <Text style={{ color: colors.muted, fontSize: 11.5, marginTop: spacing.xs }}>
@@ -956,8 +1081,37 @@ export function ComidaReporteModal({
               </>
             ) : null}
 
-            {/* Opción 6: Acordeón limpio para personalizar columnas/cuadros ocultos del PDF */}
-            <View style={{ marginTop: spacing.md, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface, overflow: 'hidden' }}>
+            {/* ── BLOQUE 3: OPCIONES DEL DOCUMENTO ── */}
+            {seccionCabecera('3', 'Opciones del documento', 'Título, gráfico por día, columnas ocultas, hielo/agua y montos')}
+
+            {/* Título personalizado opcional */}
+            <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800', marginBottom: 3 }}>✏️ TÍTULO PERSONALIZADO (VACÍO = AUTOMÁTICO)</Text>
+            <TextInput
+              value={tituloPersonalizado}
+              onChangeText={setTituloPersonalizado}
+              placeholder={tituloReporteComida(previo.cuenta)}
+              placeholderTextColor={colors.muted}
+              style={{
+                borderWidth: 1,
+                borderColor: colors.border,
+                borderRadius: radius.md,
+                paddingHorizontal: spacing.sm,
+                paddingVertical: 7,
+                color: colors.text,
+                backgroundColor: colors.surface,
+                fontSize: 12.5,
+                marginBottom: spacing.xs,
+              }}
+            />
+
+            {porDiaPrevio.length >= 2 ? (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.xs }}>
+                {casilla('graf-dia', `📊 Incluir gráfico de barras por día (${porDiaPrevio.length} días)`, conGraficoDiario, () => setConGraficoDiario((v) => !v))}
+              </View>
+            ) : null}
+
+            {/* Acordeón limpio para personalizar columnas/cuadros ocultos del PDF */}
+            <View style={{ marginTop: 4, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface, overflow: 'hidden' }}>
               <TouchableOpacity
                 onPress={() => setColumnasOpen((v) => !v)}
                 activeOpacity={0.75}
@@ -987,7 +1141,7 @@ export function ComidaReporteModal({
                         <TouchableOpacity
                           key={p.key}
                           disabled={forzada}
-                          onPress={() => setOpciones((o) => alternarComida(o, p.key))}
+                          onPress={() => { setPlantillaActiva(null); setOpciones((o) => alternarComida(o, p.key)); }}
                           style={{ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.warning : colors.border, backgroundColor: on ? colors.warning : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: 6, opacity: forzada ? 0.6 : 1 }}
                         >
                           <Text style={{ color: on ? '#FFFFFF' : colors.text, fontSize: 12, fontWeight: '700' }}>{p.chip}</Text>
@@ -999,7 +1153,7 @@ export function ComidaReporteModal({
               ) : null}
             </View>
 
-            {rotulo('🧊 Cuadro de Hielo y 💧 Agua en el PDF')}
+            {rotulo('🧊 Cuadro de Hielo y 💧 Agua en el PDF / Excel')}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
               {casilla('ha-hielo', '🧊 Incluir Hielo (bolsas)', conHielo, () => setConHielo((v) => !v))}
               {casilla('ha-agua', '💧 Incluir Agua (botellones)', conAgua, () => setConAgua((v) => !v))}
@@ -1010,7 +1164,7 @@ export function ComidaReporteModal({
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
                   {casilla(
                     'montos-on',
-                    opcionesReales.sinMontos ? '💲 Incluir montos ($) en el PDF' : '💲 Montos ($) incluidos',
+                    opcionesReales.sinMontos ? '💲 Incluir montos ($) en el reporte' : '💲 Montos ($) incluidos',
                     !opcionesReales.sinMontos,
                     () => setOpciones((o) => alternarComida(o, 'sinMontos')),
                   )}
@@ -1038,58 +1192,90 @@ export function ComidaReporteModal({
               </View>
             ) : null}
 
-            {/* Lo que va a salir, ANTES de generar. */}
+            {/* Detalle completo de filtros aplicados */}
             <View style={{ marginTop: spacing.md, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, backgroundColor: colors.surface }}>
-              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12, marginBottom: 2 }}>Va a salir</Text>
-              <Text style={{ color: colors.muted, fontSize: 11 }}>
-                {previo.totales.total} comida(s) · {previo.totales.empresas} empresa(s)
-                {conGruposQr ? ` · ${previo.gQr.length} carnet(s) grupal(es)` : ''}
-                {` · ${previo.totales.personas} persona(s)`}
-                {opcionesReales.sinMontos ? '' : ` · $${previo.totales.monto.toFixed(2)}`}
-              </Text>
+              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12, marginBottom: 2 }}>🔎 Alcance seleccionado</Text>
               {alcanceEnPalabras(filtro, nombres).map((l) => (
                 <Text key={l} style={{ color: colors.muted, fontSize: 11 }}>• {l}</Text>
               ))}
             </View>
 
-            {/* Sin el catálogo de platos, los de «Otros» saldrían con el costo de la
-                cocina aunque tengan precio propio: el papel no daría lo de la tarjeta. */}
+            {/* Avisos de precios/platos */}
             {puedeVerMontos && !opcionesReales.sinMontos && precios !== null && platos === null ? (
               <Text style={{ color: colors.warning, fontSize: 12, marginTop: spacing.xs }}>
                 ⚠️ No se pudo leer la lista de platos: los de «Otros» saldrían con el costo de la cocina y no con su precio. Cierra, desliza hacia abajo para recargar y vuelve a abrir.
               </Text>
             ) : null}
-            {/* Con permiso y sin precios leídos, un papel «con montos» saldría todo
-                «sin precio» y parecería que las comidas no valen nada. */}
             {puedeVerMontos && !opcionesReales.sinMontos && precios === null ? (
               <Text style={{ color: colors.warning, fontSize: 11, fontWeight: '700', marginTop: spacing.xs }}>
                 ⚠️ No se pudieron leer los precios: los montos saldrían como «sin precio». Cierra, desliza hacia abajo para recargar y vuelve a abrir, o enciende «🚫 Montos ($)».
               </Text>
             ) : null}
+            <View style={{ height: spacing.md }} />
+          </ScrollView>
+
+          {/* ── BARRA INFERIOR FIJA (STICKY FOOTER) CON VISTA PREVIA + PDF + EXCEL ── */}
+          <View style={{ borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.sm, marginTop: spacing.xs, gap: 6, backgroundColor: colors.background }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>
+              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12, fontVariant: ['tabular-nums'] as any }}>
+                📊 {previo.totales.total} comida(s) · {previo.totales.empresas} emp.{conGruposQr ? ` · ${previo.gQr.length} grupal(es)` : ''} · {previo.totales.personas} pers.
+              </Text>
+              {!opcionesReales.sinMontos ? (
+                <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 13, fontVariant: ['tabular-nums'] as any }}>
+                  ${previo.totales.monto.toFixed(2)}
+                </Text>
+              ) : null}
+            </View>
             {sinContenido ? (
-              <Text style={{ color: colors.danger, fontSize: 11, fontWeight: '700', marginTop: spacing.xs }}>
+              <Text style={{ color: colors.danger, fontSize: 11, fontWeight: '700' }}>
                 ⚠️ Así el reporte queda sin ningún cuadro y sin listado. Enciende al menos uno.
               </Text>
-            ) : null}
-            {previo.vacio ? (
-              <Text style={{ color: colors.danger, fontSize: 11, fontWeight: '700', marginTop: spacing.xs }}>
-                ⚠️ Con esos filtros no queda ni una entrega. Quita alguno.
+            ) : previo.vacio ? (
+              <Text style={{ color: colors.danger, fontSize: 11, fontWeight: '700' }}>
+                ⚠️ Con esos filtros no queda ni una entrega. Marca una fuente o ajusta el rango.
               </Text>
             ) : null}
             {aviso ? (
-              <Text style={{ color: colors.danger, fontSize: 12, fontWeight: '700', marginTop: spacing.xs }}>{aviso}</Text>
+              <Text style={{ color: colors.danger, fontSize: 11.5, fontWeight: '700' }}>{aviso}</Text>
             ) : null}
 
-            <TouchableOpacity
-              onPress={generar}
-              disabled={ocupado || noSePuede}
-              activeOpacity={0.85}
-              style={{ marginTop: spacing.lg, backgroundColor: colors.accent, borderRadius: radius.md, paddingVertical: 14, alignItems: 'center', opacity: ocupado || noSePuede ? 0.5 : 1 }}
-            >
-              <Text style={{ color: colors.accentContrast, fontWeight: '900', fontSize: 14 }}>{ocupado ? 'Generando…' : '📄 Generar reporte'}</Text>
-            </TouchableOpacity>
-            <View style={{ height: spacing.xl }} />
-          </ScrollView>
+            <View style={{ flexDirection: 'row', gap: spacing.xs }}>
+              <TouchableOpacity
+                onPress={generar}
+                disabled={ocupado || excelBusy || noSePuede}
+                activeOpacity={0.85}
+                style={{
+                  flex: 1.4,
+                  backgroundColor: colors.accent,
+                  borderRadius: radius.md,
+                  paddingVertical: 12,
+                  alignItems: 'center',
+                  opacity: ocupado || excelBusy || noSePuede ? 0.5 : 1,
+                }}
+              >
+                <Text style={{ color: colors.accentContrast, fontWeight: '900', fontSize: 13.5 }} numberOfLines={1}>
+                  {ocupado ? 'Generando PDF…' : '📄 Generar PDF'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={generarExcel}
+                disabled={ocupado || excelBusy || noSePuede}
+                activeOpacity={0.85}
+                style={{
+                  flex: 1,
+                  backgroundColor: '#15803D',
+                  borderRadius: radius.md,
+                  paddingVertical: 12,
+                  alignItems: 'center',
+                  opacity: ocupado || excelBusy || noSePuede ? 0.5 : 1,
+                }}
+              >
+                <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 13.5 }} numberOfLines={1}>
+                  {excelBusy ? 'Generando…' : '📥 Excel (.xlsx)'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
         </Pressable>
       </Pressable>
     </Modal>

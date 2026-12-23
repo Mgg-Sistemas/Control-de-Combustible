@@ -223,7 +223,7 @@ const docHtml = html.cuerpoReporteComida({
 });
 ok('HTML contiene encabezado de tabla «👥 Entregas por carnet grupal»', docHtml.includes('👥 Entregas por carnet grupal'));
 ok('HTML contiene columna «Carnet grupal»', docHtml.includes('Carnet grupal'));
-ok('HTML contiene KPI «Carnets grupales: <b>2</b>»', docHtml.includes('Carnets grupales: <b>2</b>'));
+ok('HTML contiene KPI de Carnets grupales con valor 2', docHtml.includes('Carnets grupales') && docHtml.includes('<div class="kpi-val">2</div>'));
 ok('HTML incluye ambos nombres de grupo en la tabla', docHtml.includes('BALANZA-CDT/GOLDEN TOUCH') && docHtml.includes('CHOFERES DE CAMIONES/ GOLDEN TOUCH'));
 
 // 9. nombreArchivoComida incluye el nombre cuando es un solo carnet grupal

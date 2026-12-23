@@ -8,8 +8,9 @@
 //
 // ⭐ Solo lee. No cambia cómo registra la cocina ni los conteos de la pantalla.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Modal, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Modal, Text, TextInput, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { Plegable } from './Plegable';
+import { Card } from './ui';
 import { CobroComidasPrecios } from './CobroComidasPrecios';
 import { useTheme } from '../theme/ThemeContext';
 import { spacing, radius } from '../theme';
@@ -44,7 +45,7 @@ import {
 import { cargarFacturasYPagos, emitirFactura } from '../lib/comidaFacturasDb';
 import { FacturasComidaPanel } from './FacturasComidaPanel';
 import { PagoComidaModal } from './PagoComidaModal';
-import { descuentosEfectivos } from '../lib/comidaVista';
+import { descuentosEfectivos, filtrarListaComidaPorTexto } from '../lib/comidaVista';
 
 type Props = {
   desde: string;
@@ -62,6 +63,8 @@ type Props = {
   usuarioNombre?: string | null;
   /** Si true, la tarjeta arranca expandida (útil cuando vive en su propia pestaña de Cobro). */
   abiertaPorDefecto?: boolean;
+  /** Si true, renderiza directamente en una Card limpia sin caja Plegable redundante (Opción A). */
+  sinPlegable?: boolean;
 };
 
 const usd = (n: number) => `$${Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -99,8 +102,10 @@ const contarItems = (cuentas: CuentaComida[], cond: (it: ItemCobro) => boolean) 
 };
 const resumirDetalle = (d: string[]) => (d.length > 4 ? `${d.slice(0, 4).join(', ')} y ${d.length - 4} más` : d.join(', '));
 
-export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, filtroEmpresa, canEdit, usuarioId, usuarioNombre, abiertaPorDefecto = false }: Props) {
+export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, filtroEmpresa, canEdit, usuarioId, usuarioNombre, abiertaPorDefecto = false, sinPlegable = false }: Props) {
   const { colors } = useTheme();
+  const { width: winWidth } = useWindowDimensions();
+  const esAncha = winWidth >= 680;
   const [precios, setPrecios] = useState<PrecioComida[] | null>(null);
   const [fichas, setFichas] = useState<Map<string, EmpresaDePersona> | null>(null);
   const [config, setConfig] = useState<ConfigCuenta[] | null>(null);
@@ -114,6 +119,8 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
   const [error, setError] = useState<string | null>(null);
   const [abierta, setAbierta] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
+  const [panelTabInicial, setPanelTabInicial] = useState<'precios' | 'descuentos' | 'platos' | 'contactos' | 'encargados' | 'cuentas'>('precios');
+  const [busqCuenta, setBusqCuenta] = useState('');
   const [eje, setEje] = useState<EjeCobro>('cuenta');
   // 🧾 Facturas y pagos (03-nov-2026): lo facturado se congela; acá se ve si se pagó.
   const [facturas, setFacturas] = useState<FacturaComida[]>([]);
@@ -220,40 +227,90 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
   const otrosConCostoCocina = useMemo(() => contarItems(cuentas, (it) => it.fuente === 'cocina'), [cuentas]);
   const otrosSinNada = useMemo(() => contarItems(cuentas, (it) => it.precio === null && it.categoria === CATEGORIA_OTROS), [cuentas]);
 
+  const cuentasFiltradas = useMemo(
+    () => filtrarListaComidaPorTexto(cuentas, busqCuenta, (c) => [c.nombre, ...c.detalle]),
+    [cuentas, busqCuenta],
+  );
+
+  const abrirPanelEn = (p: 'precios' | 'descuentos' | 'platos' | 'contactos' | 'encargados' | 'cuentas') => {
+    setPanelTabInicial(p);
+    setPanelOpen(true);
+  };
+
   const descargarPdf = async () => {
     const filas = cuentas.map((c) =>
-      `<tr><td>${esc(c.nombre)}</td><td class="r">${c.porQr || '—'}</td><td class="r">${c.porCarnet || '—'}</td><td class="r">${c.porContacto || '—'}</td><td class="r">${c.sinPrecio || '—'}</td><td class="r">${c.montoInterno ? usd(c.montoInterno) : '—'}</td><td class="r b">${usd(c.monto)}</td></tr>`).join('');
+      `<tr><td><b>${esc(c.nombre)}</b></td><td class="r">${c.porQr || '—'}</td><td class="r">${c.porCarnet || '—'}</td><td class="r">${c.porContacto || '—'}</td><td class="r">${c.sinPrecio ? `<span class="badge-warn">${c.sinPrecio}</span>` : '—'}</td><td class="r">${c.montoInterno ? usd(c.montoInterno) : '—'}</td><td class="r b">${usd(c.monto)}</td></tr>`).join('');
     const detalle = cuentas.map((c) => `
-      <h3>${esc(c.nombre)} — ${usd(c.monto)}${c.montoInterno ? ` · interno ${usd(c.montoInterno)}` : ''}</h3>
+      <h3>${esc(c.nombre)} — <span class="hl">${usd(c.monto)}</span>${c.montoInterno ? ` · <span class="badge-int">Interno ${usd(c.montoInterno)}</span>` : ''}${c.descuentoTotal && c.descuentoTotal > 0 ? ` · <span class="badge-desc">Desc. -${usd(c.descuentoTotal)}</span>` : ''}</h3>
       ${c.detalle.length ? `<p class="n">${esc(c.detalle.join(', '))}</p>` : ''}
-      <table><thead><tr><th>Comida</th><th class="r">Cantidad</th><th class="r">Precio</th><th class="r">Monto</th><th>Se cobra</th></tr></thead>
-      <tbody>${c.items.map((it) => `<tr><td>${esc(etiquetaItem(it))}</td><td class="r">${it.cantidad}</td><td class="r">${esc(precioItem(it))}</td><td class="r b">${it.precio === null ? '—' : usd(it.monto)}</td><td>${it.seCobra ? 'Sí' : 'No (interno)'}</td></tr>`).join('')}</tbody></table>`).join('');
+      <table><thead><tr><th>Comida</th><th class="r">Cantidad</th><th class="r">Precio</th><th class="r">Monto</th><th>Estado</th></tr></thead>
+      <tbody>${c.items.map((it) => `<tr><td>${esc(etiquetaItem(it))}</td><td class="r">${it.cantidad}</td><td class="r">${esc(precioItem(it))}</td><td class="r b">${it.precio === null ? '<span class="badge-warn">Sin precio</span>' : usd(it.monto)}</td><td>${it.seCobra ? '<span class="badge-ok">Se cobra</span>' : '<span class="badge-int">Consumo interno</span>'}</td></tr>`).join('')}</tbody></table>`).join('');
     const html = pdfDocument({
       title: 'Cobro de comidas',
       subtitle: `Del ${dmy(desde)} al ${dmy(hasta)} · ${eje === 'encargado' ? 'por encargado' : 'por cuenta'}${conDescuentos ? '' : ' · sin descuentos (precio fijo)'}`,
       extraCss: `
-        table{width:100%;border-collapse:collapse;font-size:11px;margin:4px 0 10px}
-        th,td{border:1px solid #ccc;padding:4px 7px;text-align:left}
-        th{background:#1E3A5F;color:#fff}
-        td.r,th.r{text-align:right}td.c{text-align:center}td.b{font-weight:700}
-        tfoot td{background:#1E3A5F;color:#fff;font-weight:800}
-        h3{font-size:13px;color:#1E3A5F;margin:14px 0 2px}
-        p.n{font-size:10px;color:#666;margin:0 0 4px}`,
+        .kpi-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:4px 0 12px}
+        .kpi-card{border:1px solid #D8E0EA;border-radius:8px;padding:8px 10px;background:#F8FAFC}
+        .kpi-card.pri{background:#16324F;border-color:#16324F;color:#fff}
+        .kpi-lbl{font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.35px;color:#64748B}
+        .kpi-card.pri .kpi-lbl{color:#CBD5E1}
+        .kpi-val{font-size:15px;font-weight:900;color:#0F172A;margin-top:2px;font-variant-numeric:tabular-nums}
+        .kpi-card.pri .kpi-val{color:#fff}
+        .kpi-sub{font-size:9px;color:#475569;margin-top:1px}
+        .kpi-card.pri .kpi-sub{color:#E2E8F0}
+        table{width:100%;border-collapse:collapse;font-size:10.5px;margin:4px 0 10px}
+        th,td{border:1px solid #D8E0EA;padding:5px 7px;text-align:left}
+        th{background:#16324F;color:#fff;font-weight:700}
+        tbody tr:nth-child(even) td{background:#F8FAFC}
+        td.r,th.r{text-align:right;font-variant-numeric:tabular-nums}td.c{text-align:center}td.b{font-weight:700}
+        tfoot td{background:#EAF1FB;color:#16324F;font-weight:800;border-top:2px solid #16324F}
+        h3{font-size:12.5px;color:#16324F;margin:14px 0 3px;padding-bottom:2px;border-bottom:1px solid #E2E8F0}
+        .hl{color:#15803D;font-weight:900}
+        p.n{font-size:10px;color:#64748B;margin:0 0 4px}
+        .badge-ok{display:inline-block;padding:1px 6px;border-radius:999px;background:#DCFCE7;color:#166534;font-size:9.5px;font-weight:700}
+        .badge-int{display:inline-block;padding:1px 6px;border-radius:999px;background:#E2E8F0;color:#334155;font-size:9.5px;font-weight:700}
+        .badge-desc{display:inline-block;padding:1px 6px;border-radius:999px;background:#DBEAFE;color:#1E40AF;font-size:9.5px;font-weight:700}
+        .badge-warn{display:inline-block;padding:1px 6px;border-radius:999px;background:#FEF3C7;color:#92400E;font-size:9.5px;font-weight:700}`,
       body: `
+        <div class="kpi-grid">
+          <div class="kpi-card pri">
+            <div class="kpi-lbl">Total a cobrar</div>
+            <div class="kpi-val">${usd(tot.monto)}</div>
+            <div class="kpi-sub">${tot.cobradas} comida(s) cobradas</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">${eje === 'encargado' ? 'Encargados' : 'Cuentas'}</div>
+            <div class="kpi-val">${cuentas.length}</div>
+            <div class="kpi-sub">${conDescuentos ? 'Tarifa con descuentos' : 'Precio fijo sin desc.'}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">Consumo interno</div>
+            <div class="kpi-val">${usd(tot.montoInterno)}</div>
+            <div class="kpi-sub">${tot.comidasInternas} comida(s) no cobradas</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">Sin precio</div>
+            <div class="kpi-val">${tot.sinPrecio}</div>
+            <div class="kpi-sub">${tot.sinPrecio > 0 ? 'Revisar tarifas' : 'Todo valorizado'}</div>
+          </div>
+        </div>
         <table><thead><tr><th>${eje === 'encargado' ? 'Encargado' : 'Cuenta'}</th><th class="r">Por QR</th><th class="r">Por carnet</th><th class="r">Contactos</th><th class="r">Sin precio</th><th class="r">Consumo interno</th><th class="r">A cobrar</th></tr></thead>
         <tbody>${filas || '<tr><td colspan="7" class="c">Sin comidas en el rango</td></tr>'}</tbody>
-        <tfoot><tr><td>TOTAL</td><td></td><td></td><td></td><td class="r">${tot.sinPrecio}</td><td class="r">${usd(tot.montoInterno)}</td><td class="r">${usd(tot.monto)}</td></tr></tfoot></table>
+        <tfoot><tr><td>TOTAL</td><td class="r">${cuentas.reduce((a, c) => a + c.porQr, 0)}</td><td class="r">${cuentas.reduce((a, c) => a + c.porCarnet, 0)}</td><td class="r">${cuentas.reduce((a, c) => a + c.porContacto, 0)}</td><td class="r">${tot.sinPrecio}</td><td class="r">${usd(tot.montoInterno)}</td><td class="r">${usd(tot.monto)}</td></tr></tfoot></table>
         ${detalle}`,
     });
     await exportPdf(html, `Cobro de comidas ${dmy(desde)} a ${dmy(hasta)}${conDescuentos ? '' : ' sin descuentos'}`);
   };
 
-  const boton = (label: string, onPress: () => void, principal = false, disabled = false) => (
-    <TouchableOpacity key={label} disabled={disabled} onPress={onPress}
-      style={{ flexGrow: 1, padding: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: principal ? colors.brand : colors.surfaceAlt, borderWidth: 1, borderColor: principal ? colors.brand : colors.border, opacity: disabled ? 0.5 : 1 }}>
-      <Text style={{ color: principal ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 13 }}>{label}</Text>
-    </TouchableOpacity>
-  );
+  const accionesCobro = [
+    { key: 'precios', label: '💲 Precios y cuentas', onPress: () => abrirPanelEn('precios'), principal: false, disabled: false },
+    { key: 'refresh', label: cargando ? 'Actualizando…' : '↻ Actualizar', onPress: cargar, principal: false, disabled: cargando },
+    { key: 'pdf', label: '📄 PDF del cobro', onPress: descargarPdf, principal: true, disabled: !!error || !cuentas.length },
+    { key: 'facturas', label: '🧾 Facturas y pagos', onPress: () => setFacturasOpen(true), principal: false, disabled: false },
+  ];
+  const filasAcciones = esAncha
+    ? [accionesCobro]
+    : [accionesCobro.slice(0, 2), accionesCobro.slice(2, 4)];
   const chipEje = (key: EjeCobro, label: string) => {
     const on = eje === key;
     return (
@@ -264,185 +321,284 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
     );
   };
 
-  return (
+  const contenido = (
     <>
-      <Plegable
-        titulo="💵 Cobro de comidas"
-        resumen={error ? '⚠️ no se pudo leer' : `${usd(tot.monto)} a cobrar${conDescuentos ? '' : ' (sin desc.)'}${tot.montoInterno ? ` · interno ${usd(tot.montoInterno)}` : ''} · ${dmy(desde)} al ${dmy(hasta)}`}
-        alerta={!!error || tot.sinPrecio > 0 || otrosConCostoCocina.n > 0}
-        abiertaPorDefecto={abiertaPorDefecto}
-      >
-        <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.sm }}>
-          Lo entregado en el rango seleccionado con el precio vigente de cada comida. El consumo interno se muestra aparte y no suma al total a cobrar.
-        </Text>
-
-        <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginBottom: spacing.xs, alignItems: 'center' }}>
-          <Text style={{ color: colors.muted, fontSize: 12 }}>Agrupar:</Text>
-          {chipEje('cuenta', '🏢 Cuenta')}
-          {chipEje('encargado', '👤 Encargado')}
-        </View>
-
-        <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginBottom: spacing.sm, alignItems: 'center' }}>
-          <Text style={{ color: colors.muted, fontSize: 12 }}>Tarifa:</Text>
-          <TouchableOpacity
-            onPress={() => setConDescuentos(true)}
-            style={{
-              paddingHorizontal: spacing.md,
-              paddingVertical: spacing.xs,
-              borderRadius: radius.pill,
-              borderWidth: 1,
-              borderColor: conDescuentos ? colors.brand : colors.border,
-              backgroundColor: conDescuentos ? colors.brand : colors.surface,
-            }}
-          >
-            <Text style={{ color: conDescuentos ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>
-              🏷️ Con descuentos
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => setConDescuentos(false)}
-            style={{
-              paddingHorizontal: spacing.md,
-              paddingVertical: spacing.xs,
-              borderRadius: radius.pill,
-              borderWidth: 1,
-              borderColor: !conDescuentos ? colors.brand : colors.border,
-              backgroundColor: !conDescuentos ? colors.brand : colors.surface,
-            }}
-          >
-            <Text style={{ color: !conDescuentos ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>
-              💲 Sin descuentos (precio fijo)
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' }}>
-          {boton('💲 Precios y cuentas', () => setPanelOpen(true))}
-          {boton(cargando ? 'Actualizando…' : '↻ Actualizar', cargar, false, cargando)}
-          {boton('📄 PDF del cobro', descargarPdf, true, !!error || !cuentas.length)}
-          {boton('🧾 Facturas y pagos', () => setFacturasOpen(true))}
-        </View>
-        {sinTablaFact ? (
-          <Text style={{ color: colors.warning, fontSize: 12, marginTop: spacing.xs }}>
-            ⚠️ Las facturas y pagos todavía no están activos: falta crear sus tablas (SQL pendiente).
+      {sinPlegable ? (
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.xs }}>
+          <Text style={{ color: colors.text, fontWeight: '900', fontSize: 15 }}>💵 Cobro de comidas</Text>
+          <Text style={{ color: colors.muted, fontSize: 11.5, fontWeight: '700' }}>
+            {dmy(desde)} al {dmy(hasta)}
           </Text>
-        ) : null}
-        {avisoFactura ? (
-          <Text style={{ color: avisoFactura.startsWith('✅') ? colors.success : colors.danger, fontWeight: '800', fontSize: 13, marginTop: spacing.xs }}>{avisoFactura}</Text>
-        ) : null}
+        </View>
+      ) : null}
+      <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.sm }}>
+        Lo entregado en el rango seleccionado con el precio vigente de cada comida. El consumo interno se muestra aparte y no suma al total a cobrar.
+      </Text>
 
-        {error ? (
-          <View style={{ marginTop: spacing.sm, borderWidth: 1, borderColor: colors.danger, backgroundColor: colors.dangerSoftBg, borderRadius: radius.md, padding: spacing.sm }}>
-            <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 13 }}>⚠️ {error}</Text>
+      <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginBottom: spacing.xs, alignItems: 'center' }}>
+        <Text style={{ color: colors.muted, fontSize: 12 }}>Agrupar:</Text>
+        {chipEje('cuenta', '🏢 Cuenta')}
+        {chipEje('encargado', '👤 Encargado')}
+      </View>
+
+      <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginBottom: spacing.sm, alignItems: 'center' }}>
+        <Text style={{ color: colors.muted, fontSize: 12 }}>Tarifa:</Text>
+        <TouchableOpacity
+          onPress={() => setConDescuentos(true)}
+          style={{
+            paddingHorizontal: spacing.md,
+            paddingVertical: spacing.xs,
+            borderRadius: radius.pill,
+            borderWidth: 1,
+            borderColor: conDescuentos ? colors.brand : colors.border,
+            backgroundColor: conDescuentos ? colors.brand : colors.surface,
+          }}
+        >
+          <Text style={{ color: conDescuentos ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>
+            🏷️ Con descuentos
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => setConDescuentos(false)}
+          style={{
+            paddingHorizontal: spacing.md,
+            paddingVertical: spacing.xs,
+            borderRadius: radius.pill,
+            borderWidth: 1,
+            borderColor: !conDescuentos ? colors.brand : colors.border,
+            backgroundColor: !conDescuentos ? colors.brand : colors.surface,
+          }}
+        >
+          <Text style={{ color: !conDescuentos ? colors.brandContrast : colors.text, fontWeight: '700', fontSize: 12 }}>
+            💲 Sin descuentos (precio fijo)
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Rejilla simétrica 2×2 en teléfono / 4 iguales en PC */}
+      <View style={{ gap: spacing.xs }}>
+        {filasAcciones.map((fila, idx) => (
+          <View key={`acc-row-${idx}`} style={{ flexDirection: 'row', gap: spacing.xs }}>
+            {fila.map((b) => (
+              <TouchableOpacity
+                key={b.key}
+                disabled={b.disabled}
+                onPress={b.onPress}
+                style={{
+                  flex: 1,
+                  flexBasis: 0,
+                  minWidth: 0,
+                  paddingVertical: spacing.sm,
+                  paddingHorizontal: spacing.xs,
+                  borderRadius: radius.md,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: b.principal ? colors.brand : colors.surfaceAlt,
+                  borderWidth: 1,
+                  borderColor: b.principal ? colors.brand : colors.border,
+                  opacity: b.disabled ? 0.5 : 1,
+                }}
+              >
+                <Text style={{ color: b.principal ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 12.5 }} numberOfLines={1}>
+                  {b.label}
+                </Text>
+              </TouchableOpacity>
+            ))}
           </View>
-        ) : (
-          <View style={{ marginTop: spacing.sm, borderRadius: radius.md, backgroundColor: colors.brand, padding: spacing.sm }}>
-            <Text style={{ color: colors.brandContrast, opacity: 0.85, fontSize: 11, fontWeight: '800' }}>TOTAL A COBRAR</Text>
-            <Text style={{ color: colors.brandContrast, fontWeight: '900', fontSize: 20, fontVariant: ['tabular-nums'] as any }}>{usd(tot.monto)}</Text>
-            <Text style={{ color: colors.brandContrast, fontSize: 12 }}>
-              {tot.cobradas} comida(s) a cobrar{tot.sinPrecio ? ` · ⚠️ ${tot.sinPrecio} sin precio` : ''}
+        ))}
+      </View>
+      {sinTablaFact ? (
+        <Text style={{ color: colors.warning, fontSize: 12, marginTop: spacing.xs }}>
+          ⚠️ Las facturas y pagos todavía no están activos: falta crear sus tablas (SQL pendiente).
+        </Text>
+      ) : null}
+      {avisoFactura ? (
+        <Text style={{ color: avisoFactura.startsWith('✅') ? colors.success : colors.danger, fontWeight: '800', fontSize: 13, marginTop: spacing.xs }}>{avisoFactura}</Text>
+      ) : null}
+
+      {error ? (
+        <View style={{ marginTop: spacing.sm, borderWidth: 1, borderColor: colors.danger, backgroundColor: colors.dangerSoftBg, borderRadius: radius.md, padding: spacing.sm }}>
+          <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 13 }}>⚠️ {error}</Text>
+        </View>
+      ) : (
+        <View style={{ marginTop: spacing.sm, borderRadius: radius.md, backgroundColor: colors.brand, padding: spacing.sm }}>
+          <Text style={{ color: colors.brandContrast, opacity: 0.85, fontSize: 11, fontWeight: '800' }}>TOTAL A COBRAR</Text>
+          <Text style={{ color: colors.brandContrast, fontWeight: '900', fontSize: 20, fontVariant: ['tabular-nums'] as any }}>{usd(tot.monto)}</Text>
+          <Text style={{ color: colors.brandContrast, fontSize: 12 }}>
+            {tot.cobradas} comida(s) a cobrar{tot.sinPrecio ? ` · ⚠️ ${tot.sinPrecio} sin precio` : ''}
+          </Text>
+          {tot.comidasInternas ? (
+            <Text style={{ color: colors.brandContrast, fontSize: 12, marginTop: 2 }}>
+              🏠 Consumo interno (no se cobra): {usd(tot.montoInterno)} · {tot.comidasInternas} comida(s)
             </Text>
-            {tot.comidasInternas ? (
-              <Text style={{ color: colors.brandContrast, fontSize: 12, marginTop: 2 }}>
-                🏠 Consumo interno (no se cobra): {usd(tot.montoInterno)} · {tot.comidasInternas} comida(s)
+          ) : null}
+        </View>
+      )}
+
+      {/* Alertas accionables: tocas y saltas directo a configurar el precio o plato faltante */}
+      {sinPrecioFijas > 0 && !error ? (
+        <TouchableOpacity
+          onPress={() => abrirPanelEn('precios')}
+          activeOpacity={0.8}
+          style={{ marginTop: spacing.xs, borderWidth: 1, borderColor: colors.warning, backgroundColor: colors.warning + '15', borderRadius: radius.md, padding: spacing.xs, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.xs }}
+        >
+          <Text style={{ color: colors.warning, fontSize: 12, fontWeight: '700', flex: 1 }}>
+            ⚠️ {sinPrecioFijas} comida(s) sin precio para su fecha (no suman).
+          </Text>
+          <Text style={{ color: colors.warning, fontSize: 11.5, fontWeight: '900' }}>Configurar →</Text>
+        </TouchableOpacity>
+      ) : null}
+      {otrosSinNada.n > 0 && !error ? (
+        <TouchableOpacity
+          onPress={() => abrirPanelEn('platos')}
+          activeOpacity={0.8}
+          style={{ marginTop: spacing.xs, borderWidth: 1, borderColor: colors.warning, backgroundColor: colors.warning + '15', borderRadius: radius.md, padding: spacing.xs, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.xs }}
+        >
+          <Text style={{ color: colors.warning, fontSize: 12, fontWeight: '700', flex: 1 }}>
+            ⚠️ {otrosSinNada.n} plato(s) de «Otros» sin precio{otrosSinNada.platos.length ? ` (${otrosSinNada.platos.join(', ')})` : ''}.
+          </Text>
+          <Text style={{ color: colors.warning, fontSize: 11.5, fontWeight: '900' }}>Ir a Platos →</Text>
+        </TouchableOpacity>
+      ) : null}
+      {otrosConCostoCocina.n > 0 && !error ? (
+        <TouchableOpacity
+          onPress={() => abrirPanelEn('platos')}
+          activeOpacity={0.8}
+          style={{ marginTop: spacing.xs, borderWidth: 1, borderColor: colors.warning, backgroundColor: colors.warning + '12', borderRadius: radius.md, padding: spacing.xs, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.xs }}
+        >
+          <Text style={{ color: colors.warning, fontSize: 12, fontWeight: '700', flex: 1 }}>
+            ℹ️ {otrosConCostoCocina.n} plato(s) de «Otros» sin precio propio se están cobrando con el costo de la cocina{otrosConCostoCocina.platos.length ? ` (${otrosConCostoCocina.platos.join(', ')})` : ''}.
+          </Text>
+          <Text style={{ color: colors.warning, fontSize: 11.5, fontWeight: '900' }}>Fijar precio →</Text>
+        </TouchableOpacity>
+      ) : null}
+
+      {/* Buscador rápido de cuentas / encargados */}
+      {cuentas.length > 4 ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginTop: spacing.sm }}>
+          <TextInput
+            value={busqCuenta}
+            onChangeText={setBusqCuenta}
+            placeholder={eje === 'encargado' ? '🔎 Buscar encargado…' : '🔎 Buscar empresa, contacto o cuenta…'}
+            placeholderTextColor={colors.muted}
+            style={{
+              flex: 1,
+              borderWidth: 1,
+              borderColor: colors.border,
+              borderRadius: radius.md,
+              paddingHorizontal: spacing.sm,
+              paddingVertical: 7,
+              color: colors.text,
+              backgroundColor: colors.surfaceAlt,
+              fontSize: 13,
+            }}
+          />
+          {busqCuenta.trim() ? (
+            <TouchableOpacity
+              onPress={() => setBusqCuenta('')}
+              style={{ paddingHorizontal: spacing.sm, paddingVertical: 7, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceAlt }}
+            >
+              <Text style={{ color: colors.muted, fontWeight: '800', fontSize: 12 }}>✕</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      ) : null}
+
+      {cuentasFiltradas.length === 0 && busqCuenta.trim() ? (
+        <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, textAlign: 'center' }}>
+          Sin cuentas que coincidan con «{busqCuenta.trim()}».
+        </Text>
+      ) : null}
+
+      {cuentasFiltradas.map((c) => {
+        const open = abierta === c.clave;
+        return (
+          <View key={c.clave} style={{ marginTop: spacing.sm }}>
+            <TouchableOpacity onPress={() => setAbierta(open ? null : c.clave)}
+              style={{ borderWidth: 1, borderColor: c.sinPrecio ? colors.warning : colors.border, borderRadius: radius.md, padding: spacing.sm, backgroundColor: colors.surface }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={{ color: colors.text, fontWeight: '800', flex: 1 }}>{eje === 'encargado' ? '👤' : c.clase === 'contacto' ? '📇' : '🏢'} {c.nombre}</Text>
+                <Text style={{ color: colors.brandText, fontWeight: '900', fontVariant: ['tabular-nums'] as any }}>{usd(c.monto)}</Text>
+              </View>
+              <Text style={{ color: colors.muted, fontSize: 12 }}>
+                {c.comidas} comida(s){c.porQr ? ` · ${c.porQr} por QR` : ''}{c.porCarnet ? ` · ${c.porCarnet} por carnet` : ''}{c.porContacto ? ` · ${c.porContacto} a contactos` : ''}
+                {c.comidasInternas ? ` · 🏠 interno ${usd(c.montoInterno)}` : ''}
+                {c.descuentoTotal && c.descuentoTotal > 0 ? ` · 🏷️ desc. -${usd(c.descuentoTotal)}` : ''}
+                {c.sinPrecio ? ` · ⚠️ ${c.sinPrecio} sin precio` : ''} · {open ? '▲ ocultar' : '▼ ver detalle'}
               </Text>
+              {(eje === 'encargado' || c.detalle.length > 1) && c.detalle.length ? (
+                <Text style={{ color: colors.muted, fontSize: 11 }}>{resumirDetalle(c.detalle)}</Text>
+              ) : null}
+            </TouchableOpacity>
+            {eje === 'cuenta' && !sinTablaFact ? (() => {
+              const toca = facturasQueTocan(facturas, c.clave, desde, hasta);
+              if (!toca.length) {
+                if (!sePuedeFacturar(c)) return null;
+                return (
+                  <TouchableOpacity onPress={() => { setPorFacturar(c); setNotaFactura(''); setAvisoFactura(null); }}
+                    style={{ marginTop: 4, borderWidth: 1, borderStyle: 'dashed', borderColor: colors.brand, borderRadius: radius.md, padding: spacing.sm, alignItems: 'center' }}>
+                    <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>🧾 Facturar {periodoTexto(desde, hasta)} · {usd(c.monto)}</Text>
+                  </TouchableOpacity>
+                );
+              }
+              return toca.map((f) => {
+                const e = estadoFactura(f, pagosF);
+                const ui = ESTADO_FACTURA[e.estado];
+                const dif = diferenciaDesdeFactura(f, desde, hasta, c.monto);
+                return (
+                  <View key={f.id} style={{ marginTop: 4, borderWidth: 1, borderColor: ui.color, borderRadius: radius.md, padding: spacing.sm }}>
+                    <Text style={{ color: ui.color, fontWeight: '900', fontSize: 13 }}>
+                      {ui.icon} {ui.texto}{e.falta > 0 ? ` · faltan ${usd(e.falta)}` : ''} · {numeroFactura(f.numero)} {periodoTexto(f.desde, f.hasta)} · {usd(f.monto_usd)}
+                    </Text>
+                    {dif !== 0 ? (
+                      <Text style={{ color: colors.warning, fontSize: 12, marginTop: 2 }}>
+                        ⚠️ Desde que se facturó, lo entregado en estos días {dif > 0 ? 'subió' : 'bajó'} {usd(Math.abs(dif))} (hoy da {usd(c.monto)}). La factura sigue en {usd(f.monto_usd)}.
+                      </Text>
+                    ) : null}
+                    {e.estado === 'pendiente' || e.estado === 'parcial' ? (
+                      <TouchableOpacity onPress={() => setPagandoF(f)} style={{ marginTop: 6, backgroundColor: colors.success, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
+                        <Text style={{ color: '#fff', fontWeight: '900' }}>💵 Ya pagó · registrar pago</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                );
+              });
+            })() : null}
+            {open ? (
+              <View style={{ borderWidth: 1, borderTopWidth: 0, borderColor: colors.border, borderBottomLeftRadius: radius.md, borderBottomRightRadius: radius.md, padding: spacing.sm }}>
+                {c.detalle.length > 4 ? <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>{c.detalle.join(', ')}</Text> : null}
+                {c.items.map((it) => (
+                  <View key={`${it.categoria}|${it.plato ?? ''}|${it.precio}|${it.seCobra}`} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3 }}>
+                    <Text style={{ color: colors.text, fontSize: 13, flex: 1 }}>
+                      {etiquetaItem(it)} · {it.cantidad} × {precioItem(it)}{it.seCobra ? '' : '  · 🏠 interno'}
+                    </Text>
+                    <Text style={{ color: it.precio === null ? colors.warning : it.seCobra ? colors.text : colors.muted, fontWeight: '800', fontVariant: ['tabular-nums'] as any }}>
+                      {it.precio === null ? '—' : usd(it.monto)}
+                    </Text>
+                  </View>
+                ))}
+              </View>
             ) : null}
           </View>
-        )}
+        );
+      })}
+    </>
+  );
 
-        {sinPrecioFijas > 0 && !error ? (
-          <Text style={{ color: colors.warning, fontSize: 12, marginTop: spacing.xs }}>
-            Hay {sinPrecioFijas} comida(s) sin precio para su fecha: no suman. Ponles precio en «💲 Precios y cuentas».
-          </Text>
-        ) : null}
-        {otrosSinNada.n > 0 && !error ? (
-          <Text style={{ color: colors.warning, fontSize: 12, marginTop: spacing.xs }}>
-            Hay {otrosSinNada.n} plato(s) de «Otros» sin precio ni costo de la cocina: no suman
-            {otrosSinNada.platos.length ? ` (${otrosSinNada.platos.join(', ')})` : ''}. Ponles precio en «💲 Precios y cuentas» →
-            «🧾 Platos».
-          </Text>
-        ) : null}
-        {otrosConCostoCocina.n > 0 && !error ? (
-          <Text style={{ color: colors.warning, fontSize: 12, marginTop: spacing.xs }}>
-            {otrosConCostoCocina.n} plato(s) de «Otros» sin precio propio se están cobrando con el costo que escribió la
-            cocina{otrosConCostoCocina.platos.length ? ` (${otrosConCostoCocina.platos.join(', ')})` : ''}. Ponles precio en
-            «💲 Precios y cuentas» → «🧾 Platos».
-          </Text>
-        ) : null}
-
-        {cuentas.map((c) => {
-          const open = abierta === c.clave;
-          return (
-            <View key={c.clave} style={{ marginTop: spacing.sm }}>
-              <TouchableOpacity onPress={() => setAbierta(open ? null : c.clave)}
-                style={{ borderWidth: 1, borderColor: c.sinPrecio ? colors.warning : colors.border, borderRadius: radius.md, padding: spacing.sm, backgroundColor: colors.surface }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Text style={{ color: colors.text, fontWeight: '800', flex: 1 }}>{eje === 'encargado' ? '👤' : c.clase === 'contacto' ? '📇' : '🏢'} {c.nombre}</Text>
-                  <Text style={{ color: colors.brandText, fontWeight: '900', fontVariant: ['tabular-nums'] as any }}>{usd(c.monto)}</Text>
-                </View>
-                <Text style={{ color: colors.muted, fontSize: 12 }}>
-                  {c.comidas} comida(s){c.porQr ? ` · ${c.porQr} por QR` : ''}{c.porCarnet ? ` · ${c.porCarnet} por carnet` : ''}{c.porContacto ? ` · ${c.porContacto} a contactos` : ''}
-                  {c.comidasInternas ? ` · 🏠 interno ${usd(c.montoInterno)}` : ''}
-                  {c.descuentoTotal && c.descuentoTotal > 0 ? ` · 🏷️ desc. -${usd(c.descuentoTotal)}` : ''}
-                  {c.sinPrecio ? ` · ⚠️ ${c.sinPrecio} sin precio` : ''} · {open ? '▲ ocultar' : '▼ ver detalle'}
-                </Text>
-                {(eje === 'encargado' || c.detalle.length > 1) && c.detalle.length ? (
-                  <Text style={{ color: colors.muted, fontSize: 11 }}>{resumirDetalle(c.detalle)}</Text>
-                ) : null}
-              </TouchableOpacity>
-              {eje === 'cuenta' && !sinTablaFact ? (() => {
-                const toca = facturasQueTocan(facturas, c.clave, desde, hasta);
-                if (!toca.length) {
-                  if (!sePuedeFacturar(c)) return null;
-                  return (
-                    <TouchableOpacity onPress={() => { setPorFacturar(c); setNotaFactura(''); setAvisoFactura(null); }}
-                      style={{ marginTop: 4, borderWidth: 1, borderStyle: 'dashed', borderColor: colors.brand, borderRadius: radius.md, padding: spacing.sm, alignItems: 'center' }}>
-                      <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>🧾 Facturar {periodoTexto(desde, hasta)} · {usd(c.monto)}</Text>
-                    </TouchableOpacity>
-                  );
-                }
-                return toca.map((f) => {
-                  const e = estadoFactura(f, pagosF);
-                  const ui = ESTADO_FACTURA[e.estado];
-                  const dif = diferenciaDesdeFactura(f, desde, hasta, c.monto);
-                  return (
-                    <View key={f.id} style={{ marginTop: 4, borderWidth: 1, borderColor: ui.color, borderRadius: radius.md, padding: spacing.sm }}>
-                      <Text style={{ color: ui.color, fontWeight: '900', fontSize: 13 }}>
-                        {ui.icon} {ui.texto}{e.falta > 0 ? ` · faltan ${usd(e.falta)}` : ''} · {numeroFactura(f.numero)} {periodoTexto(f.desde, f.hasta)} · {usd(f.monto_usd)}
-                      </Text>
-                      {dif !== 0 ? (
-                        <Text style={{ color: colors.warning, fontSize: 12, marginTop: 2 }}>
-                          ⚠️ Desde que se facturó, lo entregado en estos días {dif > 0 ? 'subió' : 'bajó'} {usd(Math.abs(dif))} (hoy da {usd(c.monto)}). La factura sigue en {usd(f.monto_usd)}.
-                        </Text>
-                      ) : null}
-                      {e.estado === 'pendiente' || e.estado === 'parcial' ? (
-                        <TouchableOpacity onPress={() => setPagandoF(f)} style={{ marginTop: 6, backgroundColor: colors.success, borderRadius: radius.md, paddingVertical: spacing.sm, alignItems: 'center' }}>
-                          <Text style={{ color: '#fff', fontWeight: '900' }}>💵 Ya pagó · registrar pago</Text>
-                        </TouchableOpacity>
-                      ) : null}
-                    </View>
-                  );
-                });
-              })() : null}
-              {open ? (
-                <View style={{ borderWidth: 1, borderTopWidth: 0, borderColor: colors.border, borderBottomLeftRadius: radius.md, borderBottomRightRadius: radius.md, padding: spacing.sm }}>
-                  {c.detalle.length > 4 ? <Text style={{ color: colors.muted, fontSize: 11, marginBottom: 4 }}>{c.detalle.join(', ')}</Text> : null}
-                  {c.items.map((it) => (
-                    <View key={`${it.categoria}|${it.plato ?? ''}|${it.precio}|${it.seCobra}`} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3 }}>
-                      <Text style={{ color: colors.text, fontSize: 13, flex: 1 }}>
-                        {etiquetaItem(it)} · {it.cantidad} × {precioItem(it)}{it.seCobra ? '' : '  · 🏠 interno'}
-                      </Text>
-                      <Text style={{ color: it.precio === null ? colors.warning : it.seCobra ? colors.text : colors.muted, fontWeight: '800', fontVariant: ['tabular-nums'] as any }}>
-                        {it.precio === null ? '—' : usd(it.monto)}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              ) : null}
-            </View>
-          );
-        })}
-      </Plegable>
+  return (
+    <>
+      {sinPlegable ? (
+        <Card>{contenido}</Card>
+      ) : (
+        <Plegable
+          titulo="💵 Cobro de comidas"
+          resumen={error ? '⚠️ no se pudo leer' : `${usd(tot.monto)} a cobrar${conDescuentos ? '' : ' (sin desc.)'}${tot.montoInterno ? ` · interno ${usd(tot.montoInterno)}` : ''} · ${dmy(desde)} al ${dmy(hasta)}`}
+          alerta={!!error || tot.sinPrecio > 0 || otrosConCostoCocina.n > 0}
+          abiertaPorDefecto={abiertaPorDefecto}
+        >
+          {contenido}
+        </Plegable>
+      )}
 
       <CobroComidasPrecios
         visible={panelOpen}
@@ -451,6 +607,7 @@ export function CobroComidasResumen({ desde, hasta, hoy, empresas, personas, fil
         usuarioId={usuarioId}
         usuarioNombre={usuarioNombre}
         hoy={hoy}
+        pestanaInicial={panelTabInicial}
         onChanged={cargar}
       />
 

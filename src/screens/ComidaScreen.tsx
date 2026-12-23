@@ -37,8 +37,10 @@ import { EmpresasOcultasCocina } from '../components/EmpresasOcultasCocina';
 import {
   PestanaComida,
   calcularValorEntregasComida,
+  compararDiaComida,
   filtrarListaComidaPorTexto,
   pestanasComidaDisponibles,
+  proporcionesTurnosComida,
 } from '../lib/comidaVista';
 
 const CARACAS_TZ = 'America/Caracas';
@@ -92,6 +94,7 @@ export default function ComidaScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [rows, setRows] = useState<FoodDistribution[]>([]);
   const [companyMeals, setCompanyMeals] = useState<FoodCompanyMeal[]>([]);
+  const [ayerTotal, setAyerTotal] = useState<number | null>(null);
   const [companies, setCompanies] = useState<{ id: string; name: string }[]>([]);
   // 🙈 Las ocultas SOLO en cocina (03-nov-2026): no se ofrecen para entregas nuevas;
   //    lo ya entregado sigue saliendo en reportes y cobro (eso sale de las entregas).
@@ -145,14 +148,25 @@ export default function ComidaScreen() {
   const load = useCallback(async (silencioso = false) => {
     if (!silencioso) setLoading(true);
     try {
-      const [rr, cm, { data: comps }] = await Promise.all([
+      const diaAnterior = addDaysISO(date, -1);
+      const [rr, cm, { data: comps }, prevPers, prevComp] = await Promise.all([
         listFoodByDate(date),
         listCompanyMealsByDate(date),
         // Solo empresas ACTIVAS (las ocultas/desactivadas, p. ej. HBS, no generan QR).
         supabase.from('companies').select('id, name, hidden').order('name', { ascending: true }),
+        listFoodByDate(diaAnterior).catch(() => null),
+        listCompanyMealsByDate(diaAnterior).catch(() => null),
       ]);
       setRows(rr);
       setCompanyMeals(cm);
+      if (prevPers !== null && prevComp !== null) {
+        const totPrev =
+          prevPers.reduce((a, r) => a + (Number(r.meals) || 0), 0) +
+          prevComp.reduce((a, c) => a + (Number(c.delivered) || 0), 0);
+        setAyerTotal(totPrev);
+      } else {
+        setAyerTotal(null);
+      }
       setCompanies(((comps ?? []) as any[]).filter((c) => !c.hidden).map((c) => ({ id: c.id, name: c.name })));
       setLoadError(null);
     } catch (e: any) {
@@ -477,7 +491,7 @@ export default function ComidaScreen() {
 
   const hoyIso = caracasToday();
 
-  const kpi = (label: string, value: React.ReactNode, color: string, icon?: string) => {
+  const kpi = (label: string, value: React.ReactNode, color: string, icon?: string, pct?: number) => {
     const numVal = typeof value === 'number' ? value : 1;
     return (
       <View
@@ -501,6 +515,16 @@ export default function ComidaScreen() {
         <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '700' }} numberOfLines={1}>
           {icon ? `${icon} ${label}` : label}
         </Text>
+        {typeof pct === 'number' ? (
+          <View style={{ width: '100%', marginTop: 4, alignItems: 'center', gap: 2 }}>
+            <View style={{ width: '100%', height: 4, borderRadius: 99, backgroundColor: colors.border, overflow: 'hidden' }}>
+              <View style={{ width: `${Math.min(100, Math.max(0, pct))}%`, height: '100%', backgroundColor: numVal > 0 ? color : 'transparent', borderRadius: 99 }} />
+            </View>
+            <Text style={{ color: colors.muted, fontSize: 9.5, fontWeight: '700', fontVariant: ['tabular-nums'] as any }}>
+              {pct}%
+            </Text>
+          </View>
+        ) : null}
       </View>
     );
   };
@@ -511,8 +535,13 @@ export default function ComidaScreen() {
     celdasComida: React.ReactNode;
     valor: { totalUsd: number; sinPrecio: number; descuentoAplicadoUsd: number } | null;
     etiquetaPeriodo: string;
+    comparativa?: ReturnType<typeof compararDiaComida>;
+    turnosProporcion?: ReturnType<typeof proporcionesTurnosComida>;
   }) => {
     const total = opts.totalEmp + opts.totalPers;
+    const comp = opts.comparativa;
+    const compColor =
+      comp?.direccion === 'sube' ? colors.success : comp?.direccion === 'baja' ? colors.warning : colors.muted;
     return (
       <Card>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: spacing.sm, flexWrap: 'wrap' }}>
@@ -520,11 +549,18 @@ export default function ComidaScreen() {
             <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.4 }}>
               {opts.etiquetaPeriodo}
             </Text>
-            <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6, marginTop: 2 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6, marginTop: 2, flexWrap: 'wrap' }}>
               <Text style={{ color: colors.success, fontSize: 30, fontWeight: '900', fontVariant: ['tabular-nums'] as any }}>
                 {total}
               </Text>
               <Text style={{ color: colors.muted, fontSize: 13, fontWeight: '700' }}>comida(s)</Text>
+              {comp ? (
+                <View style={{ backgroundColor: compColor + '18', borderWidth: 1, borderColor: compColor + '55', borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}>
+                  <Text style={{ color: compColor, fontSize: 10.5, fontWeight: '800', fontVariant: ['tabular-nums'] as any }}>
+                    {comp.texto}
+                  </Text>
+                </View>
+              ) : null}
             </View>
           </View>
           <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -540,6 +576,17 @@ export default function ComidaScreen() {
             </View>
           </View>
         </View>
+
+        {/* Barra de proporción visual por turnos */}
+        {opts.turnosProporcion && total > 0 ? (
+          <View style={{ flexDirection: 'row', height: 6, borderRadius: 99, overflow: 'hidden', backgroundColor: colors.surfaceAlt, marginTop: spacing.sm, gap: 2 }}>
+            {opts.turnosProporcion
+              .filter((t) => t.cantidad > 0)
+              .map((t) => (
+                <View key={`bar-${t.key}`} style={{ flex: t.cantidad, backgroundColor: t.color, borderRadius: 99 }} />
+              ))}
+          </View>
+        ) : null}
 
         {/* Opción 5: Indicador de valor estimado ($) en el resumen (solo permiso completo) */}
         {opts.valor ? (
@@ -847,13 +894,19 @@ export default function ComidaScreen() {
             </View>
           </Card>
 
-          {renderHeroResumen({
-            totalEmp: companyTotal,
-            totalPers: totalMeals,
-            celdasComida: MEALS.map((m) => kpi(m.label, dayByMeal[m.key] || 0, m.color, m.icon)),
-            valor: valorDia,
-            etiquetaPeriodo: date === hoyIso ? 'Entregas de hoy' : `Entregas del ${niceDay(date)}`,
-          })}
+          {(() => {
+            const propDia = proporcionesTurnosComida(dayByMeal, MEALS);
+            const compDia = compararDiaComida(companyTotal + totalMeals, ayerTotal);
+            return renderHeroResumen({
+              totalEmp: companyTotal,
+              totalPers: totalMeals,
+              celdasComida: propDia.map((m) => kpi(m.label, m.cantidad, m.color, m.icon, m.pct)),
+              valor: valorDia,
+              etiquetaPeriodo: date === hoyIso ? 'Entregas de hoy' : `Entregas del ${niceDay(date)}`,
+              comparativa: compDia,
+              turnosProporcion: propDia,
+            });
+          })()}
 
           {/* Opción 2: Hielo y Agua compacto colapsable en la vista diaria */}
           <ComidaHieloAguaCard
@@ -1023,6 +1076,7 @@ export default function ComidaScreen() {
                   usuarioId={session?.user?.id ?? null}
                   usuarioNombre={fullName ?? null}
                   abiertaPorDefecto
+                  sinPlegable
                 />
               ) : null}
             </>
@@ -1042,23 +1096,31 @@ export default function ComidaScreen() {
             <EmptyState title="Sin entregas en este rango" subtitle="No hay comidas registradas (por empresa ni por persona) en las fechas elegidas." />
           ) : (
             <>
-              {renderHeroResumen({
-                totalEmp: rangeTotals.total,
-                totalPers: rangePersonsTotal,
-                celdasComida: MEALS.map((m) => kpi(m.label, (rangeTotals.by[m.key] || 0) + (rangePersonsByMeal[m.key] || 0), m.color, m.icon)),
-                valor: valorRango,
-                etiquetaPeriodo: from === to ? `Resumen del ${niceDay(from)}` : `Resumen del ${from.split('-').reverse().join('/')} al ${to.split('-').reverse().join('/')}`,
-              })}
+              {(() => {
+                const rangoByMeal: Record<string, number> = {};
+                MEALS.forEach((m) => { rangoByMeal[m.key] = (rangeTotals.by[m.key] || 0) + (rangePersonsByMeal[m.key] || 0); });
+                const propRango = proporcionesTurnosComida(rangoByMeal, MEALS);
+                const pctPorKey: Record<string, number> = {};
+                propRango.forEach((p) => { pctPorKey[p.key] = p.pct; });
+                return renderHeroResumen({
+                  totalEmp: rangeTotals.total,
+                  totalPers: rangePersonsTotal,
+                  celdasComida: MEALS.map((m) => kpi(m.label, (rangeTotals.by[m.key] || 0) + (rangePersonsByMeal[m.key] || 0), m.color, m.icon, pctPorKey[m.key])),
+                  valor: valorRango,
+                  etiquetaPeriodo: from === to ? `Resumen del ${niceDay(from)}` : `Resumen del ${from.split('-').reverse().join('/')} al ${to.split('-').reverse().join('/')}`,
+                  turnosProporcion: propRango,
+                });
+              })()}
 
-              {/* Botón principal de Reporte PDF personalizado */}
+              {/* Botón principal de Reporte PDF / Excel personalizado */}
               <TouchableOpacity
                 onPress={abrirReporte}
                 disabled={!!rangeError}
                 style={{ backgroundColor: colors.accent, borderRadius: radius.md, padding: spacing.md, alignItems: 'center', opacity: rangeError ? 0.5 : 1 }}
               >
-                <Text style={{ color: colors.accentContrast, fontWeight: '900', fontSize: 14 }}>📄 Reporte PDF personalizado</Text>
+                <Text style={{ color: colors.accentContrast, fontWeight: '900', fontSize: 14 }}>📄 Reporte PDF / 📥 Excel personalizado</Text>
                 <Text style={{ color: colors.accentContrast, opacity: 0.9, fontSize: 11, marginTop: 2 }}>
-                  Empresas · Carnets · Carnets grupales · Contactos · Con o sin monto / descuento
+                  Plantillas 1 clic · Empresas · Carnets · Grupales · Gráfico diario · Excel
                 </Text>
               </TouchableOpacity>
 
@@ -1281,7 +1343,7 @@ export default function ComidaScreen() {
             })()}
           </Plegable>
 
-          {/* Registro directo de llegadas de Hielo y Agua */}
+          {/* Registro directo de llegadas de Hielo y Agua (colapsable uniforme) */}
           <ComidaHieloAguaCard
             desde={date}
             hasta={date}
@@ -1290,6 +1352,8 @@ export default function ComidaScreen() {
             canWrite={canHieloAgua}
             usuarioId={session?.user?.id ?? null}
             usuarioNombre={fullName ?? null}
+            colapsable
+            abiertaPorDefecto={false}
           />
 
           {/* Agregar o corregir entregas del día */}

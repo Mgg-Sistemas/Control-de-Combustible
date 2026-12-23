@@ -99,6 +99,8 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre, fecha, 
 
   const [grupoAbiertoId, setGrupoAbiertoId] = useState<string | null>(null);
   const [busqEmp, setBusqEmp] = useState('');
+  const [busqGrupo, setBusqGrupo] = useState('');
+  const [opcionesGrupoId, setOpcionesGrupoId] = useState<string | null>(null);
 
   const cargar = useCallback(async () => {
     setCargando(true);
@@ -539,12 +541,39 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre, fecha, 
             </View>
           ) : null}
 
+          {grupos.length > 4 ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginBottom: spacing.xs }}>
+              <TextInput
+                value={busqGrupo}
+                onChangeText={setBusqGrupo}
+                placeholder="🔎 Buscar carnet grupal…"
+                placeholderTextColor={colors.muted}
+                style={[input, { flex: 1 }]}
+              />
+              {busqGrupo.trim() ? (
+                <TouchableOpacity
+                  onPress={() => setBusqGrupo('')}
+                  style={{ paddingHorizontal: spacing.sm, paddingVertical: 8, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceAlt }}
+                >
+                  <Text style={{ color: colors.muted, fontWeight: '800', fontSize: 12 }}>✕</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          ) : null}
+
           {cargando && grupos.length === 0 ? (
             <Text style={{ color: colors.muted, fontSize: 12 }}>Cargando grupos…</Text>
           ) : grupos.length === 0 ? (
             <Text style={{ color: colors.muted, fontSize: 12 }}>Aún no hay QR grupales creados.</Text>
-          ) : (
-            grupos.map((g) => {
+          ) : (() => {
+            const qGrp = normalizarTextoQrGrupo(busqGrupo);
+            const gruposVisibles = qGrp
+              ? grupos.filter((g) => normalizarTextoQrGrupo(g.nombre).includes(qGrp))
+              : grupos;
+            if (gruposVisibles.length === 0) {
+              return <Text style={{ color: colors.muted, fontSize: 12 }}>Sin carnets grupales que coincidan con «{busqGrupo.trim()}».</Text>;
+            }
+            return gruposVisibles.map((g) => {
               const integrantes = resolverIntegrantesGrupoQr(g, empleados, miembros, gruposApartados);
               const limiteComidas = obtenerLimiteComidasGrupoQr(g);
               const cupoTotal = cupoEfectivoGrupoQr(g, integrantes.length);
@@ -554,6 +583,7 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre, fecha, 
               );
               const excluidosIds = miembros.filter((m) => m.grupo_id === g.id && m.tipo === 'excluir').map((m) => m.employee_id);
               const abierto = grupoAbiertoId === g.id;
+              const opcionesOpen = opcionesGrupoId === g.id || editGrupoId === g.id || confirmEliminarId === g.id;
               const qEmp = normalizarTextoQrGrupo(busqEmp);
               const idsYa = new Set(integrantes.map((x) => x.id));
               const candidatos = abierto && qEmp
@@ -604,7 +634,7 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre, fecha, 
                         </Text>
                       ) : null}
                     </View>
-                    <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' }}>
+                    <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', alignItems: 'center' }}>
                       {g.active ? (
                         <TouchableOpacity
                           onPress={() => descargarQrGrupo(g, integrantes.length)}
@@ -637,35 +667,47 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre, fecha, 
                             style={chip(limiteEditGrupoId === g.id || Boolean(limiteComidas))}
                           >
                             <Text style={chipTxt(limiteEditGrupoId === g.id || Boolean(limiteComidas))}>
-                              {limiteComidas ? `🍽️ Límite: ${limiteComidas}` : '🍽️ Límite comidas'}
+                              {limiteComidas ? `🍽️ Límite: ${limiteComidas}` : '🍽️ Límite'}
                             </Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity disabled={ocupado} onPress={() => abrirEdicionGrupo(g)} style={chip(editGrupoId === g.id)}>
-                            <Text style={chipTxt(editGrupoId === g.id)}>✏️ Editar</Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity disabled={ocupado} onPress={() => toggleActivo(g)} style={chip(false)}>
-                            <Text style={chipTxt(false)}>{g.active ? '🚫 Desactivar' : '↩️ Reactivar'}</Text>
                           </TouchableOpacity>
                           <TouchableOpacity
                             disabled={ocupado}
-                            onPress={() => eliminarGrupo(g)}
-                            style={{
-                              paddingHorizontal: spacing.md,
-                              paddingVertical: spacing.xs,
-                              borderRadius: radius.pill,
-                              borderWidth: 1,
-                              borderColor: colors.danger,
-                              backgroundColor: confirmEliminarId === g.id ? colors.danger : colors.surface,
-                            }}
+                            onPress={() => setOpcionesGrupoId(opcionesOpen ? null : g.id)}
+                            style={chip(opcionesOpen)}
                           >
-                            <Text style={{ color: confirmEliminarId === g.id ? '#fff' : colors.danger, fontWeight: '800', fontSize: 12 }}>
-                              {confirmEliminarId === g.id ? '⚠️ Confirmar eliminar' : '🗑️ Eliminar'}
-                            </Text>
+                            <Text style={chipTxt(opcionesOpen)}>{opcionesOpen ? '⚙️ Opciones ▲' : '⚙️ Opciones ▾'}</Text>
                           </TouchableOpacity>
                         </>
                       ) : null}
                     </View>
                   </View>
+
+                  {opcionesOpen && canEdit ? (
+                    <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', padding: spacing.xs, borderRadius: radius.md, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}>
+                      <TouchableOpacity disabled={ocupado} onPress={() => abrirEdicionGrupo(g)} style={chip(editGrupoId === g.id)}>
+                        <Text style={chipTxt(editGrupoId === g.id)}>✏️ Editar</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity disabled={ocupado} onPress={() => toggleActivo(g)} style={chip(false)}>
+                        <Text style={chipTxt(false)}>{g.active ? '🚫 Desactivar' : '↩️ Reactivar'}</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        disabled={ocupado}
+                        onPress={() => eliminarGrupo(g)}
+                        style={{
+                          paddingHorizontal: spacing.md,
+                          paddingVertical: spacing.xs,
+                          borderRadius: radius.pill,
+                          borderWidth: 1,
+                          borderColor: colors.danger,
+                          backgroundColor: confirmEliminarId === g.id ? colors.danger : colors.surface,
+                        }}
+                      >
+                        <Text style={{ color: confirmEliminarId === g.id ? '#fff' : colors.danger, fontWeight: '800', fontSize: 12 }}>
+                          {confirmEliminarId === g.id ? '⚠️ Confirmar eliminar' : '🗑️ Eliminar'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : null}
 
                   {limiteEditGrupoId === g.id && canEdit ? (
                     <View style={{ padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.accent, backgroundColor: colors.surfaceAlt, gap: 6 }}>
@@ -880,8 +922,8 @@ export function ComidaQrGruposPanel({ canEdit, usuarioId, usuarioNombre, fecha, 
                   ) : null}
                 </View>
               );
-            })
-          )}
+            });
+          })()}
         </Card>
       ) : null}
     </View>

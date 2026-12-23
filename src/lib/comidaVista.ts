@@ -11,6 +11,11 @@ import {
   montoDeEmpresa,
   montoDePersona,
 } from './comidaReporte';
+import {
+  OPCIONES_COMIDA_COMO_ANTES,
+  OPCIONES_COMIDA_COMPLETO,
+  OpcionesComida,
+} from './comidaReporteOpciones';
 
 export type PestanaComida = 'hoy' | 'cobro' | 'reportes' | 'gestion';
 
@@ -137,5 +142,225 @@ export function calcularValorEntregasComida(params: {
     totalUsd: res.totalUsd,
     sinPrecio: res.sinPrecio,
     descuentoAplicadoUsd,
+  };
+}
+
+/** Compara las entregas totales de un día con el día anterior (Opción C). */
+export function compararDiaComida(
+  hoyTotal: number,
+  ayerTotal: number | null | undefined,
+): {
+  delta: number;
+  pct: number | null;
+  direccion: 'sube' | 'baja' | 'igual';
+  texto: string;
+} | null {
+  if (ayerTotal === null || ayerTotal === undefined || !Number.isFinite(ayerTotal)) return null;
+  const h = Math.max(0, Math.round(Number(hoyTotal) || 0));
+  const a = Math.max(0, Math.round(Number(ayerTotal) || 0));
+  if (h === 0 && a === 0) return null;
+  const delta = h - a;
+  const pct = a > 0 ? Math.round((delta / a) * 100) : null;
+  if (delta === 0) {
+    return { delta: 0, pct: 0, direccion: 'igual', texto: '➖ Igual que ayer' };
+  }
+  if (delta > 0) {
+    return {
+      delta,
+      pct,
+      direccion: 'sube',
+      texto: `📈 +${delta} vs. ayer${pct !== null ? ` (+${pct}%)` : ''}`,
+    };
+  }
+  return {
+    delta,
+    pct,
+    direccion: 'baja',
+    texto: `📉 ${delta} vs. ayer${pct !== null ? ` (${pct}%)` : ''}`,
+  };
+}
+
+/** Calcula la proporción (%) de cada turno de comida para las barras visuales (Opción C). */
+export function proporcionesTurnosComida<T extends { key: string; label: string; color: string; icon: string }>(
+  porTurno: Record<string, number>,
+  turnos: readonly T[],
+): (T & { cantidad: number; pct: number })[] {
+  const suma = turnos.reduce((acc, t) => acc + Math.max(0, Number(porTurno[t.key]) || 0), 0);
+  return turnos.map((t) => {
+    const cantidad = Math.max(0, Number(porTurno[t.key]) || 0);
+    const pct = suma > 0 ? Math.round((cantidad / suma) * 100) : 0;
+    return { ...t, cantidad, pct };
+  });
+}
+
+/** Agrupa entregas filtradas por fecha ISO ascendente para el gráfico diario del PDF (Opción E). */
+export function resumenDiarioComida(params: {
+  empresas: readonly EntregaEmpresa[];
+  personas: readonly EntregaPersona[];
+  precios?: PrecioComida[] | null;
+  platoAPrecio?: PlatoAPrecio;
+  optsPrecio?: OptsPrecioReporte;
+}): { fecha: string; total: number; empresas: number; personas: number; monto: number }[] {
+  const m = new Map<string, { fecha: string; total: number; empresas: number; personas: number; monto: number }>();
+  const get = (iso: string) => {
+    let cur = m.get(iso);
+    if (!cur) {
+      cur = { fecha: iso, total: 0, empresas: 0, personas: 0, monto: 0 };
+      m.set(iso, cur);
+    }
+    return cur;
+  };
+  for (const r of params.empresas) {
+    const f = String(r.meal_date ?? '').slice(0, 10);
+    if (!f) continue;
+    const qty = Number(r.delivered) || 0;
+    if (!qty) continue;
+    const cur = get(f);
+    cur.empresas += qty;
+    cur.total += qty;
+    if (params.precios) {
+      const mm = montoDeEmpresa(r, params.precios, params.platoAPrecio, params.optsPrecio);
+      if (mm.conPrecio) cur.monto = r2(cur.monto + mm.monto);
+    }
+  }
+  for (const r of params.personas) {
+    const f = String(r.distribution_date ?? '').slice(0, 10);
+    if (!f) continue;
+    const qty = Number(r.meals) || 0;
+    if (!qty) continue;
+    const cur = get(f);
+    cur.personas += qty;
+    cur.total += qty;
+    if (params.precios) {
+      const mm = montoDePersona(r, params.precios, params.platoAPrecio, params.optsPrecio);
+      if (mm.conPrecio) cur.monto = r2(cur.monto + mm.monto);
+    }
+  }
+  return Array.from(m.values()).sort((a, b) => (a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : 0));
+}
+
+export type PlantillaReporteComidaId = 'empresas' | 'grupos_qr' | 'carnet' | 'auditoria';
+
+export type PlantillaReporteComidaMeta = {
+  id: PlantillaReporteComidaId;
+  icon: string;
+  label: string;
+  descripcion: string;
+};
+
+export const PLANTILLAS_REPORTE_COMIDA: readonly PlantillaReporteComidaMeta[] = [
+  {
+    id: 'empresas',
+    icon: '🏢',
+    label: 'Cierre Empresas',
+    descripcion: 'Solo empresas (QR) con resumen limpio y montos si aplica',
+  },
+  {
+    id: 'grupos_qr',
+    icon: '👥',
+    label: 'Carnets Grupales',
+    descripcion: 'Resumen enfocado en carnets grupales (QR grupal)',
+  },
+  {
+    id: 'carnet',
+    icon: '👤',
+    label: 'Control Carnet',
+    descripcion: 'Entregas individuales por carnet con cédula y encargado',
+  },
+  {
+    id: 'auditoria',
+    icon: '🧾',
+    label: 'Auditoría Total',
+    descripcion: 'Todo incluido + detalle entrega por entrega, hora y hielo/agua',
+  },
+];
+
+export type ConfigPlantillaReporteComida = {
+  conEmpresas: boolean;
+  conPersonas: boolean;
+  conGruposQr: boolean;
+  conContactos: boolean;
+  conHielo: boolean;
+  conAgua: boolean;
+  conMontoPorComida: boolean;
+  conGraficoDiario: boolean;
+  opciones: OpcionesComida;
+};
+
+/** Devuelve la configuración completa de una plantilla de 1 clic (Opción D). */
+export function aplicarPlantillaReporteComida(
+  id: PlantillaReporteComidaId,
+  puedeVerMontos: boolean,
+): ConfigPlantillaReporteComida {
+  if (id === 'empresas') {
+    return {
+      conEmpresas: true,
+      conPersonas: false,
+      conGruposQr: false,
+      conContactos: false,
+      conHielo: false,
+      conAgua: false,
+      conMontoPorComida: puedeVerMontos,
+      conGraficoDiario: true,
+      opciones: {
+        ...OPCIONES_COMIDA_COMPLETO,
+        sinMontos: !puedeVerMontos,
+        sinPersonas: true,
+        sinDetalle: true,
+        sinQuien: true,
+        sinHora: true,
+        sinNotas: true,
+      },
+    };
+  }
+  if (id === 'grupos_qr') {
+    return {
+      conEmpresas: false,
+      conPersonas: false,
+      conGruposQr: true,
+      conContactos: false,
+      conHielo: false,
+      conAgua: false,
+      conMontoPorComida: false,
+      conGraficoDiario: false,
+      opciones: {
+        ...OPCIONES_COMIDA_COMO_ANTES,
+        sinEmpresas: true,
+        sinPersonas: true,
+      },
+    };
+  }
+  if (id === 'carnet') {
+    return {
+      conEmpresas: false,
+      conPersonas: true,
+      conGruposQr: false,
+      conContactos: false,
+      conHielo: false,
+      conAgua: false,
+      conMontoPorComida: false,
+      conGraficoDiario: false,
+      opciones: {
+        ...OPCIONES_COMIDA_COMO_ANTES,
+        sinEmpresas: true,
+        sinCedula: false,
+        sinEncargado: false,
+      },
+    };
+  }
+  // auditoria
+  return {
+    conEmpresas: true,
+    conPersonas: true,
+    conGruposQr: true,
+    conContactos: true,
+    conHielo: true,
+    conAgua: true,
+    conMontoPorComida: puedeVerMontos,
+    conGraficoDiario: true,
+    opciones: {
+      ...OPCIONES_COMIDA_COMPLETO,
+      sinMontos: !puedeVerMontos,
+    },
   };
 }
