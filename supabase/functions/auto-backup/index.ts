@@ -394,6 +394,52 @@ Deno.serve(async (req) => {
       return json({ ok: true, deletedId: runIdDel });
     }
 
+    // Acción: disparar el respaldo completo en GitHub Actions (evita HTTP 546 en Edge Functions)
+    if (action === 'run_now') {
+      const ghToken = (Deno.env.get('GH_BACKUP_TOKEN') ?? '').trim();
+      const ghRepo = (Deno.env.get('GH_BACKUP_REPO') ?? 'Mgg-Sistemas/Control-de-Combustible').trim();
+      const ghWorkflow = (Deno.env.get('GH_BACKUP_WORKFLOW') ?? 'auto-backup.yml').trim();
+      if (!ghToken) {
+        return json(
+          {
+            error:
+              'Falta configurar el secreto GH_BACKUP_TOKEN en Supabase (Edge Functions → Secrets) para lanzar el respaldo desde este botón.',
+          },
+          400,
+        );
+      }
+      const dispRes = await fetch(
+        `https://api.github.com/repos/${ghRepo}/actions/workflows/${ghWorkflow}/dispatches`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${ghToken}`,
+            Accept: 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2022-11-28',
+            'User-Agent': 'sos-la-guaira-auto-backup',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ ref: 'main', inputs: { force: 'true' } }),
+        },
+      );
+      if (!dispRes.ok) {
+        const errTxt = (await dispRes.text().catch(() => '')).slice(0, 220);
+        return json(
+          {
+            error: `GitHub rechazó iniciar el respaldo (HTTP ${dispRes.status}). Revisa que GH_BACKUP_TOKEN tenga permiso Actions: Read and write.${errTxt ? ` Detalle: ${errTxt}` : ''}`,
+          },
+          502,
+        );
+      }
+      return json({
+        ok: true,
+        dispatched: true,
+        emailSent: false,
+        emailNote:
+          '🚀 Respaldo iniciado en segundo plano. Tardará ~2-3 minutos en completarse, guardarse en la bóveda privada y enviarse al correo configurado.',
+      });
+    }
+
     // Limpiar ejecuciones colgadas ('running' de hace más de 4 minutos) para no bloquear ni confundir
     const corteColgado = new Date(Date.now() - 4 * 60 * 1000).toISOString();
     await admin

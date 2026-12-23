@@ -171,7 +171,7 @@ export default function AjustesScreen() {
       return;
     }
     setAutoRunning(true);
-    setAutoStatusMsg('⏳ Generando respaldo completo comprimido en el servidor… (puede tardar 1-2 minutos)');
+    setAutoStatusMsg('⏳ Iniciando respaldo completo en el servidor…');
     try {
       const { data, error } = await supabase.functions.invoke('auto-backup', {
         body: {
@@ -183,7 +183,7 @@ export default function AjustesScreen() {
         let detalle = error.message || 'No se pudo ejecutar el respaldo en el servidor.';
         const ctx: any = (error as any)?.context;
         if (ctx && typeof ctx.status === 'number' && ctx.status === 546) {
-          detalle = 'El servidor se quedó sin memoria o CPU (HTTP 546) al armar el respaldo. Despliega la versión actualizada de auto-backup (con compresión en streaming) o usa el respaldo manual de arriba.';
+          detalle = 'El servidor se quedó sin memoria o CPU (HTTP 546) al armar el respaldo. Usa el respaldo manual de arriba o verifica el secreto GH_BACKUP_TOKEN en Supabase.';
         } else if (ctx && typeof ctx.text === 'function') {
           try {
             const raw = await ctx.text();
@@ -205,11 +205,14 @@ export default function AjustesScreen() {
 
       const msg = data?.emailNote
         ? String(data.emailNote)
-        : data?.emailSent
-          ? `✅ Respaldo generado y enviado a ${validos.join(', ')}.`
-          : '📦 Respaldo generado y guardado en la bóveda privada.';
+        : data?.dispatched
+          ? '🚀 Respaldo iniciado en segundo plano. Tardará ~2-3 minutos y llegará al correo configurado.'
+          : data?.emailSent
+            ? `✅ Respaldo generado y enviado a ${validos.join(', ')}.`
+            : '📦 Respaldo generado y guardado en la bóveda privada.';
       setAutoStatusMsg(msg);
-      if (data?.emailSent) toast.success('Respaldo enviado al correo.');
+      if (data?.dispatched) toast.success('Respaldo iniciado. Llegará al correo en ~2-3 min.');
+      else if (data?.emailSent) toast.success('Respaldo enviado al correo.');
       else toast.success('Respaldo guardado en bóveda privada.');
       await cargarAutoRespaldo();
     } catch (e: any) {
