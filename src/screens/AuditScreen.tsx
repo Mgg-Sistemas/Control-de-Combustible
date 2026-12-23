@@ -8,7 +8,7 @@ import { DateField } from '../components/DateField';
 import { supabase } from '../lib/supabase';
 import { pdfDocument, exportPdf } from '../lib/pdf';
 import { norm, cmpText } from '../lib/text';
-import { fieldLabel, changesSummary, formatAuditTextValue } from '../lib/auditLabels';
+import { fieldLabel, changesSummary, formatAuditTextValue, formatAuditRowLabel, parseStructuredAuditLabel } from '../lib/auditLabels';
 // Los MÓDULOS son las SECCIONES DE LA APP (Control, Inspecciones, Nómina…), no las
 // tablas de la base. La regla vive en su librería para poder probarla; ver el archivo.
 import { MODULOS_AUDITORIA, etiquetaModulo, etiquetaPastilla, filaEnModulos } from '../lib/auditModulos';
@@ -75,7 +75,7 @@ function fmtVal(x: any): string {
     // Fecha simple sin hora (ej. round_date, dispatch_date) → DD/MM/AAAA, SIN pasar
     // por Date/zona horaria (evita que un "09" se corra a "08" por el huso horario).
     if (/^\d{4}-\d{2}-\d{2}$/.test(x)) return dmy(x);
-    return formatAuditTextValue(x);
+    return formatAuditRowLabel(x);
   }
   if (typeof x === 'object') { try { return JSON.stringify(x); } catch { return String(x); } }
   return String(x);
@@ -346,7 +346,7 @@ const AuditRowCard = React.memo(function AuditRowCard({ r, colors, onPress }: { 
                 ? (r.detail ? <Text style={{ fontWeight: '700' }}> {r.detail}</Text> : null)
                 : <Text style={{ fontWeight: '700' }}> {tableLabel(r.table_name)}</Text>}
               {/* Para creó/modificó/eliminó, mostrar CUÁL registro (código de máquina, etc.). */}
-              {!EVENT_ACTIONS.has(r.action) && (r.row_label || r.detail) ? <Text style={{ color: colors.muted, fontWeight: '700' }}> · {r.row_label || r.detail}</Text> : null}
+              {!EVENT_ACTIONS.has(r.action) && (r.row_label || r.detail) ? <Text style={{ color: colors.muted, fontWeight: '700' }}> · {formatAuditRowLabel(r.row_label || r.detail)}</Text> : null}
               {r.action === 'UPDATE' && r.changes ? <Text style={{ color: colors.muted, fontSize: 12 }}> ({Object.keys(r.changes).length} cambio{Object.keys(r.changes).length === 1 ? '' : 's'})</Text> : null}
             </Text>
             {/* Estado de la máquina, en grande: es lo que se viene a buscar acá. */}
@@ -956,7 +956,11 @@ export default function AuditScreen() {
     // Registro afectado, en texto legible: nombre/código (row_label) si existe, si no
     // el detalle, si no un ID corto como último recurso (sin consultar la BD por fila:
     // con miles de filas sería demasiado lento para un PDF).
-    const targetTxt = (r: AuditLog) => r.row_label || r.detail || (r.row_id ? `ID ${r.row_id.slice(0, 8)}…` : '—');
+    const targetTxt = (r: AuditLog) => {
+      const raw = r.row_label || r.detail;
+      if (raw) return formatAuditRowLabel(raw);
+      return r.row_id ? `ID ${r.row_id.slice(0, 8)}…` : '—';
+    };
 
     // Cambio de ESTADO de la máquina, con su color: en el papel es lo primero que se
     // busca ("¿quién la retiró?"), así que va ANTES del desglose campo por campo.
@@ -1425,7 +1429,7 @@ export default function AuditScreen() {
                   </View>
                   <Row k="Quién" v={detail.user_name || 'Sin usuario (registro antiguo)'} />
                   <Row k="Qué hizo" v={EVENT_ACTIONS.has(detail.action) ? a.label.toUpperCase() : `${a.label.toUpperCase()} · ${tableLabel(detail.table_name)}`} />
-                  <Row k={EVENT_ACTIONS.has(detail.action) ? 'Máquina / detalle' : 'A qué registro'} v={detail.detail ?? detail.row_label ?? (targetLoading ? 'Buscando…' : (targetName ?? (detail.row_id ? `ID ${detail.row_id}` : '—')))} />
+                  <Row k={EVENT_ACTIONS.has(detail.action) ? 'Máquina / detalle' : 'A qué registro'} v={detail.detail ?? detail.row_label ? formatAuditRowLabel(detail.detail ?? detail.row_label) : (targetLoading ? 'Buscando…' : (targetName ?? (detail.row_id ? `ID ${detail.row_id}` : '—')))} />
                   <Row k="Cuándo" v={caracasDT(detail.at)} />
                   {detail.device ? <Row k="Dispositivo" v={detail.device} /> : null}
                   {detail.row_id ? <Row k="ID interno" v={detail.row_id} /> : null}
@@ -1563,6 +1567,29 @@ export default function AuditScreen() {
                       </View>
                     );
                   })() : null}
+
+                  {/* Desglose legible si `row_label`/`detail` trae JSON tipo __nomina_habilidades__:{...} */}
+                  {(() => {
+                    const estructurado = parseStructuredAuditLabel(detail.row_label || detail.detail);
+                    if (!estructurado || estructurado.items.length === 0) return null;
+                    return (
+                      <View style={{ marginTop: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.sm }}>
+                        <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700', marginBottom: spacing.xs }}>
+                          {estructurado.titulo} ({estructurado.items.length})
+                        </Text>
+                        <ScrollView style={{ maxHeight: 200 }} nestedScrollEnabled>
+                          {estructurado.items.map((it) => (
+                            <View key={it.key} style={{ marginBottom: 4, flexDirection: 'row', gap: spacing.xs }}>
+                              <Text style={{ color: colors.brandText, fontSize: 11.5, fontWeight: '700', minWidth: 90 }}>
+                                {it.key.length > 20 ? `${it.key.slice(0, 8)}…` : it.key}
+                              </Text>
+                              <Text style={{ color: colors.text, fontSize: 11.5, flex: 1 }}>{it.value}</Text>
+                            </View>
+                          ))}
+                        </ScrollView>
+                      </View>
+                    );
+                  })()}
 
                   {/* CAMBIOS: UPDATE muestra campo + (de → a); INSERT/DELETE muestra la fila.
                       En modo liviano se cargan bajo demanda al abrir este modal. */}

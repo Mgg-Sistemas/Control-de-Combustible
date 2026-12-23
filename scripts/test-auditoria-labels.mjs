@@ -25,7 +25,7 @@ const js = ts.transpileModule(src, {
 }).outputText;
 const mod = { exports: {} };
 new Function('exports', 'module', js)(mod.exports, mod);
-const { fieldLabel, changesSummary, formatAuditTextValue, RESUMEN_MAX_CAMPOS } = mod.exports;
+const { fieldLabel, changesSummary, formatAuditTextValue, formatAuditRowLabel, parseStructuredAuditLabel, RESUMEN_MAX_CAMPOS } = mod.exports;
 
 // Formateador equivalente al fmtVal de AuditScreen para lo que se prueba acá
 // (booleano → sí/no, vacío → ∅). El de la pantalla además formatea fechas, pero
@@ -240,6 +240,29 @@ console.log('AUDITORÍA — etiquetas legibles y resumen de cambios\n');
     ev.titulo.includes('eliminado') &&
     ev.detalle && ev.detalle.includes('987654')
   ));
+}
+
+// ── 10) PREFIJOS __...__ CON JSON CRUDO (payroll_companies, etc.) ───────────
+{
+  const rawHab = '__nomina_habilidades__:{"9c3e21eb-b085-4a08-8bde-11f1f8658715":["DECORACIONES","MANICURISTA"],"e8c71763-8f0a-4215-9e40-924c4a54ed9b":["OPERADOR DE MAQUINARIA"]}';
+  ok('formatAuditRowLabel traduce __nomina_habilidades__ con conteo',
+    formatAuditRowLabel(rawHab) === 'Habilidades de nómina (2 empleados)',
+    formatAuditRowLabel(rawHab));
+  ok('formatAuditRowLabel traduce __nomina_grupos__',
+    formatAuditRowLabel('__nomina_grupos__:{"a":"Grupo 1"}') === 'Grupos de nómina (1 registro)');
+  ok('formatAuditRowLabel traduce __carga_familiar__',
+    formatAuditRowLabel('__carga_familiar__:{"emp1":[1,2]}') === 'Carga familiar (1 empleado)');
+  ok('formatAuditRowLabel traduce __expediente_rrhh__',
+    formatAuditRowLabel('__expediente_rrhh__:{"emp1":{"foto":"ok"}}') === 'Expediente RRHH (1 empleado)');
+  ok('formatAuditRowLabel no rompe con JSON truncado',
+    formatAuditRowLabel('__nomina_habilidades__:{"9c3e21eb":') === 'Habilidades de nómina (configuración actualizada)');
+  ok('formatAuditRowLabel humaniza cualquier __prefijo_nuevo__ futuro',
+    formatAuditRowLabel('__mi_nuevo_ajuste__:{"a":1,"b":2}') === 'Mi nuevo ajuste (2 registros)');
+  ok('formatAuditRowLabel deja intacto un nombre normal',
+    formatAuditRowLabel('LISSETH CABALLERO') === 'LISSETH CABALLERO');
+  const parsed = parseStructuredAuditLabel(rawHab);
+  ok('parseStructuredAuditLabel devuelve lista legible para el modal',
+    parsed !== null && parsed.titulo === 'Habilidades de nómina' && parsed.items.length === 2 && parsed.items[0].value === 'DECORACIONES, MANICURISTA');
 }
 
 if (fail) {

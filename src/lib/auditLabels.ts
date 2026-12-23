@@ -68,6 +68,96 @@ export const FIELD_LABEL: Record<string, string> = {
 
 export const fieldLabel = (k: string) => FIELD_LABEL[k] ?? k;
 
+const PREFIX_LABEL: Record<string, string> = {
+  nomina_habilidades: 'Habilidades de nómina',
+  nomina_grupos: 'Grupos de nómina',
+  carga_familiar: 'Carga familiar',
+  expediente_rrhh: 'Expediente RRHH',
+};
+
+function humanizarPrefijo(slug: string): string {
+  const key = slug.toLowerCase();
+  if (PREFIX_LABEL[key]) return PREFIX_LABEL[key];
+  const limpio = key.replace(/_/g, ' ').trim();
+  return limpio ? limpio.charAt(0).toUpperCase() + limpio.slice(1) : 'Configuración';
+}
+
+function resumirValorJson(val: unknown): string {
+  if (Array.isArray(val)) return val.map((x) => String(x)).join(', ');
+  if (val && typeof val === 'object') {
+    const obj = val as Record<string, unknown>;
+    const pares = Object.entries(obj)
+      .filter(([, v]) => v !== null && v !== undefined && v !== '')
+      .slice(0, 4)
+      .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : String(v)}`);
+    return pares.join(' · ') || '—';
+  }
+  return val == null || val === '' ? '—' : String(val);
+}
+
+/**
+ * Detecta etiquetas técnicas tipo `__nomina_habilidades__:{...}` y devuelve
+ * un resumen corto y entendible para la tarjeta y el PDF.
+ */
+export function formatAuditRowLabel(raw: string | null | undefined): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const m = raw.match(/^__([a-zA-Z0-9_]+)__\s*:\s*([\s\S]*)$/);
+  if (!m) {
+    return formatAuditTextValue(raw);
+  }
+  const titulo = humanizarPrefijo(m[1]);
+  const payload = m[2].trim();
+  if (!payload) return titulo;
+  try {
+    const parsed = JSON.parse(payload);
+    if (Array.isArray(parsed)) {
+      return `${titulo} (${parsed.length} ${parsed.length === 1 ? 'registro' : 'registros'})`;
+    }
+    if (parsed && typeof parsed === 'object') {
+      const n = Object.keys(parsed as Record<string, unknown>).length;
+      const esPersona = ['nomina_habilidades', 'carga_familiar', 'expediente_rrhh'].includes(m[1].toLowerCase());
+      const sust = esPersona ? (n === 1 ? 'empleado' : 'empleados') : (n === 1 ? 'registro' : 'registros');
+      return `${titulo} (${n} ${sust})`;
+    }
+  } catch {
+    // Si viene truncado o no es JSON válido, igual mostramos el título legible.
+  }
+  return `${titulo} (configuración actualizada)`;
+}
+
+/**
+ * Desglose estructurado de un texto `__prefijo__:{...}` para mostrarlo acomodado
+ * en el modal de detalle (una fila por empleado/elemento en vez de JSON crudo).
+ */
+export function parseStructuredAuditLabel(
+  raw: string | null | undefined,
+): { titulo: string; items: { key: string; value: string }[] } | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const m = raw.match(/^__([a-zA-Z0-9_]+)__\s*:\s*([\s\S]*)$/);
+  if (!m) return null;
+  const titulo = humanizarPrefijo(m[1]);
+  const payload = m[2].trim();
+  try {
+    const parsed = JSON.parse(payload);
+    if (Array.isArray(parsed)) {
+      return {
+        titulo,
+        items: parsed.map((v, i) => ({ key: `#${i + 1}`, value: resumirValorJson(v) })),
+      };
+    }
+    if (parsed && typeof parsed === 'object') {
+      const entries = Object.entries(parsed as Record<string, unknown>);
+      return {
+        titulo,
+        items: entries.map(([k, v]) => ({ key: k, value: resumirValorJson(v) })),
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 /**
  * Convierte el contenido crudo de `nota` u `observaciones` (que puede traer bloques
  * codificados `[[HISTORIAL_COMPRA:...]]`, `[RECIBO_PAGO:...]`, `[EMPRESA:...]`, etc.)
