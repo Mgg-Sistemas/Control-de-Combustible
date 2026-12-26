@@ -53,6 +53,8 @@ export const AYUDAS_CONSOLIDADO = {
     'Solo cambia el papel (PDF): imprime únicamente el encabezado, el Resumen Ejecutivo y los cuadros superiores activos, ocultando los desgloses largos máquina por máquina.',
   costoOperativoTon:
     'Solo cambia el papel (PDF): muestra la columna $/t (monto ÷ toneladas) por equipo, en la fila total y en la tarjeta de costo operativo real.',
+  costoOperativoTonSoloMaquinaria:
+    'Solo cambia el cálculo de la columna «Costo Operativo Toneladas» ($/t): divide únicamente el costo de maquinaria entre las toneladas sin sumar ni prorratear el acarreo de camiones, manteniendo intactos el Acarreo y el Total del reporte.',
   participacionPorcentual:
     'Solo cambia el papel (PDF): muestra la columna Participación Porcentual (%) en empresas, cuadros resumen, tabla diaria y detalle por equipo.',
   desgloseTurnosGrupo:

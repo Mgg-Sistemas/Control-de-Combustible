@@ -64,7 +64,7 @@ import {
   type ViajeToneladas, type DiaCrudoConsolidado, MAX_DIAS_GRAFICO_CONSOLIDADO,
   indiceFrentesConsolidado, camionesConPeso, filasElegidas, esFilaCamionAcarreo,
   resolverHorasConsolidadoDia, diasDelPeriodo, metricasTurnosFila, resumenTurnosLista, tons,
-  costoPorTonelada, totalFila, pctParticipacion,
+  costoPorTonelada, totalFila, montoMaquinariaFila, pctParticipacion,
   MATERIALES_CONSOLIDADO_META, MATERIALES_CONSOLIDADO_ORDEN, clasificarMaterialViaje,
   pasaFiltroMaterialViaje, pasaFiltroAcarreoViaje, formatoTicketDeViajeConsolidado, sentidoDeViajeConsolidado,
   operacionDeViajeConsolidado, etiquetaVisualFormatoConsolidado, SIN_OPERACION_CONSOLIDADO,
@@ -2178,7 +2178,10 @@ export function ReporteConsolidadoCard() {
                     const mt = metricasTurnosFila(f, opFull, ctxTurnosVivo);
                     const esCam = esFilaCamionAcarreo(f);
                     const montoEq = totalFila(f, opFull);
-                    const costoTonEq = !op.sinPagos && tonEfectivasVivo > 0 ? Math.round((montoEq / tonEfectivasVivo) * 100) / 100 : null;
+                    const baseTonEq = op.costoOperativoTonSoloMaquinaria ? montoMaquinariaFila(f, opFull) : montoEq;
+                    const costoTonEq = !op.sinPagos && tonEfectivasVivo > 0 && (!op.costoOperativoTonSoloMaquinaria || baseTonEq > 0)
+                      ? Math.round((baseTonEq / tonEfectivasVivo) * 100) / 100
+                      : null;
                     const partEq = op.sinPagos
                       ? pctParticipacion(mt.horasTotal, resumenTurnosVivo.horasTotal)
                       : pctParticipacion(montoEq, t.total);
@@ -2916,6 +2919,18 @@ export function ReporteConsolidadoCard() {
           onPress={() => setOp((p) => ({ ...p, sinCostoOperativoTon: !p.sinCostoOperativoTon }))}
         />
       </WithHelpTip>
+      {!op.sinCostoOperativoTon && !op.sinPagos ? (
+        <View style={{ paddingLeft: spacing.md }}>
+          <WithHelpTip texto={AYUDAS_CONSOLIDADO.costoOperativoTonSoloMaquinaria}>
+            <Toggle
+              on={!!op.costoOperativoTonSoloMaquinaria}
+              label="🚜 Solo maquinaria en Costo Operativo Toneladas (sin prorratear acarreo de camiones en $/t)"
+              ayuda="Calcula $/t en filas, subtotales, total general, empresas y frentes usando solo el costo de maquinaria, manteniendo intactos el Acarreo y el Total del reporte."
+              onPress={() => setOp((p) => ({ ...p, costoOperativoTonSoloMaquinaria: !p.costoOperativoTonSoloMaquinaria }))}
+            />
+          </WithHelpTip>
+        </View>
+      ) : null}
       <WithHelpTip texto={AYUDAS_CONSOLIDADO.participacionPorcentual}>
         <Toggle
           on={!op.sinParticipacionPorcentual}

@@ -549,6 +549,8 @@ export type OpcionesConsolidado = {
   promedioEquipo?: boolean;
   /** ⚖️ Oculta la columna «Costo Operativo Toneladas» ($/t por equipo y total) y su tarjeta ejecutiva (14-dic-2026). Nace apagada (visible por defecto). */
   sinCostoOperativoTon?: boolean;
+  /** 🚜 Calcula «Costo Operativo Toneladas» ($/t en filas, subtotales, total general, empresas y frentes) usando SOLO maquinaria, sin sumar ni prorratear el acarreo de camiones aunque Acarreo siga activo en el reporte (26-dic-2026). Nace apagada. */
+  costoOperativoTonSoloMaquinaria?: boolean;
   /** 📊 Oculta la columna «Participación Porcentual (%)» en empresas, cuadros y detalle (14-dic-2026). Nace apagada (visible por defecto). */
   sinParticipacionPorcentual?: boolean;
   /** 🧱🪨 Qué material de operación entra al reporte: 'escombros' (por defecto, sin ligar
@@ -655,6 +657,7 @@ export const OPCIONES_CONSOLIDADO_POR_DEFECTO: OpcionesConsolidado = {
   desgloseTurnos: false,
   promedioEquipo: false,
   sinCostoOperativoTon: false,
+  costoOperativoTonSoloMaquinaria: false,
   sinParticipacionPorcentual: false,
   tipoMaterial: 'escombros',
   unificarHorasSinIconos: false,
@@ -1283,6 +1286,18 @@ export const totalFila = (f: FilaConsolidada, op: OpcionesConsolidado): number =
   r2(fuentesQueSuman(op).reduce((s, k) => s + (f.montos[k] ?? 0), 0));
 
 /**
+ * Monto de SOLO maquinaria que suma una fila (jornadas + horómetros activos en 'suma').
+ * Los camiones de acarreo aportan $0 para no prorratear acarreo dentro del Costo Operativo Toneladas.
+ */
+export const montoMaquinariaFila = (f: FilaConsolidada, op: OpcionesConsolidado): number => {
+  if (esFilaCamionAcarreo(f)) return 0;
+  return r2(
+    (op.fuentes.jornadas === 'suma' ? (f.montos.jornadas ?? 0) : 0)
+    + (op.fuentes.horometros === 'suma' ? (f.montos.horometros ?? 0) : 0),
+  );
+};
+
+/**
  * Respaldo total de la fila (horas de maquinaria si las hay, o viajes / toneladas).
  */
 export function cantTotalFila(f: FilaConsolidada, op: OpcionesConsolidado): string {
@@ -1497,7 +1512,7 @@ export function resumenPorFrenteConsolidado(
   const usaHorometrosH = fuentesCant.includes('horometros');
   const idsUnicos = new Set<string>();
 
-  const filasPrelim: Omit<FilaResumenFrenteConsolidado, 'participacionPct'>[] = [];
+  const filasPrelim: (Omit<FilaResumenFrenteConsolidado, 'participacionPct'> & { montoMaq: number })[] = [];
   for (const b of bloques.values()) {
     for (const f of b.lista) idsUnicos.add(f.id);
     const horasJornada = usaJornadasH
@@ -1515,7 +1530,11 @@ export function resumenPorFrenteConsolidado(
       ? 0
       : (tonViajes > 0 ? tonViajes : tonFilas);
     const monto = r2(b.lista.reduce((s, f) => s + totalFila(f, op), 0));
-    const costoPorTon = !op.sinPagos && toneladas > 0 ? r2(monto / toneladas) : null;
+    const montoMaq = r2(b.lista.reduce((s, f) => s + montoMaquinariaFila(f, op), 0));
+    const baseCostoTon = op.costoOperativoTonSoloMaquinaria ? montoMaq : monto;
+    const costoPorTon = !op.sinPagos && toneladas > 0 && (!op.costoOperativoTonSoloMaquinaria || baseCostoTon > 0)
+      ? r2(baseCostoTon / toneladas)
+      : null;
     if (b.lista.length === 0 && toneladas <= 0 && monto === 0 && horas === 0) continue;
     filasPrelim.push({
       clave: b.clave,
@@ -1526,6 +1545,7 @@ export function resumenPorFrenteConsolidado(
       horasHorometro,
       toneladas,
       monto,
+      montoMaq,
       costoPorTon,
     });
   }
@@ -1542,10 +1562,14 @@ export function resumenPorFrenteConsolidado(
   const totalHoras = r2(totalHorasJornada + totalHorasHorometro);
   const totalToneladas = r2(filasPrelim.reduce((s, x) => s + x.toneladas, 0));
   const totalMonto = r2(filasPrelim.reduce((s, x) => s + x.monto, 0));
-  const costoPorTonTotal = !op.sinPagos && totalToneladas > 0 ? r2(totalMonto / totalToneladas) : null;
+  const totalMontoMaq = r2(filasPrelim.reduce((s, x) => s + x.montoMaq, 0));
+  const baseCostoTonTot = op.costoOperativoTonSoloMaquinaria ? totalMontoMaq : totalMonto;
+  const costoPorTonTotal = !op.sinPagos && totalToneladas > 0 && (!op.costoOperativoTonSoloMaquinaria || baseCostoTonTot > 0)
+    ? r2(baseCostoTonTot / totalToneladas)
+    : null;
   const denomPct = op.sinPagos ? totalHoras : totalMonto;
 
-  const filas: FilaResumenFrenteConsolidado[] = filasPrelim.map((x) => ({
+  const filas: FilaResumenFrenteConsolidado[] = filasPrelim.map(({ montoMaq: _m, ...x }) => ({
     ...x,
     participacionPct: pctParticipacion(op.sinPagos ? x.horas : x.monto, denomPct),
   }));
@@ -2108,12 +2132,14 @@ export function resumenConsolidado(d: {
         nota: `${usd(ct.costo)} de maquinaria (por máquina: horómetro si lo hay, si no jornada — nunca la suma) ÷ ${tons(ct.toneladas)} movidas por el acarreo en ${ct.viajes} viaje(s)${ct.sinPeso > 0 ? ` (${ct.sinPeso} sin pesar, suman 0 t)` : ''}${ct.camionesJornada > 0 ? ` · ${ct.camionesJornada} camión(es) a jornada (${usd(ct.acarreoJornada)}) van del lado del ACARREO, no de la maquinaria` : ''}${ct.usdPorTon == null ? ' · sin toneladas en el rango: no hay división' : ''}${filtroSoloCosto ? ' · ⚠️ papel filtrado: el costo es solo de lo elegido; las toneladas son de todos los viajes del rango (solo el filtro de frentes las corta)' : ''}`,
       });
       if (!op.sinCostoOperativoTon) {
-        const costoOpRealTon = ct.toneladas > 0 ? r2(t.total / ct.toneladas) : null;
+        const soloMaqOp = !!op.costoOperativoTonSoloMaquinaria;
+        const baseOpReal = soloMaqOp ? ct.costo : t.total;
+        const costoOpRealTon = ct.toneladas > 0 ? r2(baseOpReal / ct.toneladas) : null;
         tarjetas.push({
           k: 'costo_operativo_ton',
-          titulo: '⚖️ Costo operativo real por tonelada',
+          titulo: soloMaqOp ? '⚖️ Costo operativo por tonelada (solo maquinaria)' : '⚖️ Costo operativo real por tonelada',
           valor: costoOpRealTon != null ? `${usd(costoOpRealTon)} /t` : '—',
-          nota: `${usd(t.total)} costo operativo total equipos (maquinaria + acarreo) ÷ ${tons(ct.toneladas)} movidas en ${ct.viajes} viaje(s)${ct.sinPeso > 0 ? ` (${ct.sinPeso} sin pesar, suman 0 t)` : ''}${costoOpRealTon == null ? ' · sin toneladas en el rango: no hay división' : ''}${filtroSoloCosto ? ' · ⚠️ papel filtrado: el costo es solo de lo elegido; las toneladas son de todos los viajes del rango (solo el filtro de frentes las corta)' : ''}`,
+          nota: `${usd(baseOpReal)} ${soloMaqOp ? 'costo operativo solo maquinaria (sin prorratear acarreo de camiones)' : 'costo operativo total equipos (maquinaria + acarreo)'} ÷ ${tons(ct.toneladas)} movidas en ${ct.viajes} viaje(s)${ct.sinPeso > 0 ? ` (${ct.sinPeso} sin pesar, suman 0 t)` : ''}${costoOpRealTon == null ? ' · sin toneladas en el rango: no hay división' : ''}${filtroSoloCosto ? ' · ⚠️ papel filtrado: el costo es solo de lo elegido; las toneladas son de todos los viajes del rango (solo el filtro de frentes las corta)' : ''}`,
         });
       }
       // El cuadro por frente lleva SOLO los frentes donde la división existe
@@ -2882,6 +2908,12 @@ export function cuerpoConsolidado(d: {
         const sQEmp = sumaRec(empresas, (e) => e.cantPorFuente);
         const totTonEmp = r2(empresas.reduce((s, e) => s + tonDeEmpresa(e.empresa, e.cantPorFuente), 0));
         const conCostoTonEmp = !op.sinPagos && !op.sinCostoOperativoTon;
+        const soloMaqTonEmp = !!op.costoOperativoTonSoloMaquinaria;
+        const maqDePorFuente = (pf: MontosF): number => r2(
+          (op.fuentes.jornadas === 'suma' ? (pf?.jornadas ?? 0) : 0)
+          + (op.fuentes.horometros === 'suma' ? (pf?.horometros ?? 0) : 0),
+        );
+        const totBaseTonEmp = soloMaqTonEmp ? maqDePorFuente(sMEmp) : t.total;
         if (op.sinPagos) {
           const totHGen = r2(empresas.reduce((s, e) => s + (e.cantPorFuente.jornadas ?? 0) + (e.cantPorFuente.horometros ?? 0), 0));
           const thTonEmp = conCant ? '<th class="r">Toneladas</th>' : '';
@@ -2919,7 +2951,7 @@ export function cuerpoConsolidado(d: {
             ? `<td class="r">${celdaHorasResumen(sQEmp.jornadas ?? 0, sQEmp.horometros ?? 0)}</td><td class="r">${totTonEmp > 0 ? tons(totTonEmp) : '—'}</td>`
             : '';
           const tdCostoTonTot = conCostoTonEmp
-            ? `<td class="r">${totTonEmp > 0 ? `${usd(r2(t.total / totTonEmp))} /t` : '—'}</td>`
+            ? `<td class="r">${totTonEmp > 0 && (!soloMaqTonEmp || totBaseTonEmp > 0) ? `${usd(r2(totBaseTonEmp / totTonEmp))} /t` : '—'}</td>`
             : '';
           const filaTotEmp = `<tr class="tot"><td>TOTAL</td><td class="r">${totMaqEmp}</td>${tdHorasTonTot}${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, sMEmp, sQEmp, conCant, true, false, op)}</td>`).join('')}${tdCostoTonTot}<td class="r b">${usd(t.total)}</td><td class="r b">${signoPref}${usd(cxcAj.totalCxc)}</td><td class="r b">${usd(cxcAj.totalFinal)}</td>${conParticipacion ? `<td class="r">${t.total > 0 ? '100,00%' : '—'}</td>` : ''}</tr>`;
           html += `<h3>${esc(c.titulo)}</h3><table><thead><tr><th>Empresa</th><th class="r">Máquinas</th>${thHorasTon}${colsP.map((col) => `<th class="r">${col.th}</th>`).join('')}${thCostoTon}<th class="r">SUBTOTAL OP.</th>${thCxc}${thPctEmp}</tr></thead><tbody>${empresasConExtras.map((e) => {
@@ -2927,11 +2959,12 @@ export function cuerpoConsolidado(d: {
             const netoEmp = r2(e.total + cxcAj.signo * cxcEmp);
             const txtCxc = cxcEmp > 0 ? `${signoPref}${usd(cxcEmp)}` : usd(0);
             const eTon = tonDeEmpresa(e.empresa, e.cantPorFuente);
+            const eBaseTon = soloMaqTonEmp ? maqDePorFuente(e.porFuente) : e.total;
             const tdHorasTon = conCant
               ? `<td class="r">${celdaHorasResumen(e.cantPorFuente.jornadas ?? 0, e.cantPorFuente.horometros ?? 0)}</td><td class="r">${eTon > 0 ? tons(eTon) : '—'}</td>`
               : '';
             const tdCostoTon = conCostoTonEmp
-              ? `<td class="r">${eTon > 0 ? `${usd(r2(e.total / eTon))} /t` : '—'}</td>`
+              ? `<td class="r">${eTon > 0 && (!soloMaqTonEmp || eBaseTon > 0) ? `${usd(r2(eBaseTon / eTon))} /t` : '—'}</td>`
               : '';
             return `<tr><td>${esc(e.empresa)}</td><td class="r">${e.maquinas}</td>${tdHorasTon}${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, e.porFuente, e.cantPorFuente, conCant, false, false, op)}</td>`).join('')}${tdCostoTon}<td class="r b">${usd(e.total)}</td><td class="r">${txtCxc}</td><td class="r b">${usd(netoEmp)}</td>${conParticipacion ? `<td class="r">${pctParticipacion(e.total, t.total)}</td>` : ''}</tr>`;
           }).join('')}${filaTotEmp}</tbody></table>`;
@@ -2943,16 +2976,17 @@ export function cuerpoConsolidado(d: {
             ? `<td class="r">${celdaHorasResumen(sQEmp.jornadas ?? 0, sQEmp.horometros ?? 0)}</td><td class="r">${totTonEmp > 0 ? tons(totTonEmp) : '—'}</td>`
             : '';
           const tdCostoTonTot = conCostoTonEmp
-            ? `<td class="r">${totTonEmp > 0 ? `${usd(r2(t.total / totTonEmp))} /t` : '—'}</td>`
+            ? `<td class="r">${totTonEmp > 0 && (!soloMaqTonEmp || totBaseTonEmp > 0) ? `${usd(r2(totBaseTonEmp / totTonEmp))} /t` : '—'}</td>`
             : '';
           const filaTotEmp = `<tr class="tot"><td>TOTAL</td><td class="r">${totMaqEmp}</td>${tdHorasTonTot}${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, sMEmp, sQEmp, conCant, true, false, op)}</td>`).join('')}${tdCostoTonTot}<td class="r b">${usd(t.total)}</td>${conParticipacion ? `<td class="r">${t.total > 0 ? '100,00%' : '—'}</td>` : ''}</tr>`;
           html += `<h3>${esc(c.titulo)}</h3><table><thead><tr><th>Empresa</th><th class="r">Máquinas</th>${thHorasTon}${colsP.map((col) => `<th class="r">${col.th}</th>`).join('')}${thCostoTon}<th class="r">TOTAL</th>${thPctEmp}</tr></thead><tbody>${empresas.map((e) => {
             const eTon = tonDeEmpresa(e.empresa, e.cantPorFuente);
+            const eBaseTon = soloMaqTonEmp ? maqDePorFuente(e.porFuente) : e.total;
             const tdHorasTon = conCant
               ? `<td class="r">${celdaHorasResumen(e.cantPorFuente.jornadas ?? 0, e.cantPorFuente.horometros ?? 0)}</td><td class="r">${eTon > 0 ? tons(eTon) : '—'}</td>`
               : '';
             const tdCostoTon = conCostoTonEmp
-              ? `<td class="r">${eTon > 0 ? `${usd(r2(e.total / eTon))} /t` : '—'}</td>`
+              ? `<td class="r">${eTon > 0 && (!soloMaqTonEmp || eBaseTon > 0) ? `${usd(r2(eBaseTon / eTon))} /t` : '—'}</td>`
               : '';
             return `<tr><td>${esc(e.empresa)}</td><td class="r">${e.maquinas}</td>${tdHorasTon}${colsP.map((col) => `<td class="${clsCol(col)}">${celdaColumna(col, e.porFuente, e.cantPorFuente, conCant, false, false, op)}</td>`).join('')}${tdCostoTon}<td class="r b">${usd(e.total)}</td>${conParticipacion ? `<td class="r">${pctParticipacion(e.total, t.total)}</td>` : ''}</tr>`;
           }).join('')}${filaTotEmp}</tbody></table>`;
@@ -3122,6 +3156,7 @@ export function cuerpoConsolidado(d: {
   const conTurnos = !!op.desgloseTurnos;
   const conPromedio = !!op.promedioEquipo;
   const conCostoOpTon = !sinPagos && !op.sinCostoOperativoTon;
+  const soloMaqCostoOpTon = !!op.costoOperativoTonSoloMaquinaria;
   const diasP = Math.max(1, diasDelPeriodo(d.desde, d.hasta) || 1);
   const idxFrentesRef = indiceFrentesConsolidado(elegidas, d.viajesTon, op);
   const tonPorFrenteMap = new Map<string, number>();
@@ -3175,9 +3210,12 @@ export function cuerpoConsolidado(d: {
     const celdas = colsP.map((c) => `<td class="${clsCol(c)}">${celdaColumna(c, f.montos, f.cant, conCant, false, sinPagos, op)}</td>`).join('');
     const warn = solapeIds.has(f.id) && op.solapes && !sinPagos;
     const mFila = totalFila(f, op);
+    const mCostoTon = soloMaqCostoOpTon ? montoMaquinariaFila(f, op) : mFila;
     const hFila = horasDeFila(f);
     const totVal = sinPagos ? cantTotalFila(f, op) : usd(mFila);
-    const tdCostoOp = conCostoOpTon ? `<td class="r">${tonRef > 0 ? usd(r2(mFila / tonRef)) : '—'}</td>` : '';
+    const tdCostoOp = conCostoOpTon
+      ? `<td class="r">${tonRef > 0 && (!soloMaqCostoOpTon || mCostoTon > 0) ? usd(r2(mCostoTon / tonRef)) : '—'}</td>`
+      : '';
     const tdPart = conParticipacion ? `<td class="r">${pctParticipacion(sinPagos ? hFila : mFila, denomTotal)}</td>` : '';
     return `<tr><td>${warn ? '⚠️ ' : ''}${esc(f.code)}${f.sinPrecio && !sinPagos ? '<div class="q">💲 sin precio en Control</div>' : ''}${f.sinTarifaAcarreo && !sinPagos ? '<div class="q">💲 sin tarifa de acarreo</div>' : ''}</td>${op.sinPlaca ? '' : `<td>${esc(f.placa || '—')}</td>`}${op.sinMarcaModelo ? '' : `<td>${esc([f.marca, f.modelo].filter(Boolean).join(' ') || '—')}</td>`}${op.sinEmpresas || op.agruparPor === 'empresa' ? '' : `<td>${esc(f.empresa)}</td>`}${celdasTurnosFila(f)}${celdas}<td class="r b">${totVal}</td>${tdCostoOp}${tdPart}</tr>`;
   };
@@ -3205,7 +3243,12 @@ export function cuerpoConsolidado(d: {
       return `<tr class="${clase}"><td colspan="${cols}">${esc(etiqueta)}</td>${tdTurnosPie}${porF}<td class="r">${totH > 0 ? `${totH.toLocaleString('es-VE', { maximumFractionDigits: 2 })} h` : '—'}</td>${tdPartTot}</tr>`;
     }
     const tot = r2(lista.reduce((s, f) => s + totalFila(f, op), 0));
-    const tdCostoOpTot = conCostoOpTon ? `<td class="r">${tonRef > 0 ? usd(r2(tot / tonRef)) : '—'}</td>` : '';
+    const totCostoTon = soloMaqCostoOpTon
+      ? r2(lista.reduce((s, f) => s + montoMaquinariaFila(f, op), 0))
+      : tot;
+    const tdCostoOpTot = conCostoOpTon
+      ? `<td class="r">${tonRef > 0 && (!soloMaqCostoOpTon || totCostoTon > 0) ? usd(r2(totCostoTon / tonRef)) : '—'}</td>`
+      : '';
     const tdPartTot = conParticipacion
       ? `<td class="r">${esTotalGeneral ? (denomTotal > 0 ? '100,00%' : '—') : pctParticipacion(tot, denomTotal)}</td>`
       : '';
@@ -3504,6 +3547,7 @@ export function sufijoArchivoConsolidado(op: OpcionesConsolidado): string {
   if (op.sinCantidades) partes.push('sin cantidades');
   if (op.unificarHorasSinIconos) partes.push('horas sumadas sin iconos');
   if (op.sinCostoOperativoTon) partes.push('sin costo operativo por tonelada');
+  else if (op.costoOperativoTonSoloMaquinaria && !op.sinPagos) partes.push('costo por ton solo maquinaria');
   if (op.sinParticipacionPorcentual) partes.push('sin participación porcentual');
   if (op.desgloseTurnos && op.promedioEquipo) partes.push('con día-noche y promedio');
   else if (op.desgloseTurnos) partes.push('con día-noche');
