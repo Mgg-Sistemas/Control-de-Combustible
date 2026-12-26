@@ -60,6 +60,20 @@ export type ResumenToneladasExcel = {
   error?: string | null;
 };
 
+export type CuadroCostoResumenExcel = {
+  tituloEmpresa: string;
+  costoMaquinaria: number;
+  pctMaquinaria: string;
+  ratioMaquinaria: number | null;
+  costoAcarreo: number;
+  pctAcarreo: string;
+  ratioAcarreo: number | null;
+  totalPagar: number;
+  pctTotal: string;
+  toneladas: number;
+  costoPorTon: number | null;
+};
+
 export type ExportControlMaquinariaExcelInput = {
   titulo: string;
   subtitulo?: string;
@@ -70,6 +84,7 @@ export type ExportControlMaquinariaExcelInput = {
   nombreArchivo: string;
   detalleHorometros?: Record<string, DetalleHorometroTurno> | null;
   resumenToneladas?: ResumenToneladasExcel | null;
+  cuadroCostoResumen?: CuadroCostoResumenExcel | null;
 };
 
 const borderThin = {
@@ -248,6 +263,25 @@ function buildResumen(input: ExportControlMaquinariaExcelInput): XLSX.WorkSheet 
   });
   aoa.push(['TOTAL', '', '', num(totDia), num(totNoche), num(totGeneral), '', '', num(totMonto)]);
 
+  const tr = aoa.length - 1;
+  const cc = input.cuadroCostoResumen;
+  let ccStartRow = -1;
+  if (cc) {
+    aoa.push([]);
+    aoa.push([]);
+    ccStartRow = aoa.length;
+    aoa.push(['', '', '', '', '', 'COSTO', '', '', '']);
+    aoa.push(['', '', '', '', '', cc.tituloEmpresa, '', '', '']);
+    aoa.push(['', '', '', '', '', 'Costo Operativo Maquinaria', '', num(cc.costoMaquinaria), cc.ratioMaquinaria != null ? cc.ratioMaquinaria : '—']);
+    aoa.push(['', '', '', '', '', 'Costo acarreo', '', num(cc.costoAcarreo), cc.ratioAcarreo != null ? cc.ratioAcarreo : '—']);
+    aoa.push(['', '', '', '', '', 'Total a Pagar', '', num(cc.totalPagar), cc.totalPagar > 0 ? 1 : '—']);
+    aoa.push(['', '', '', '', '', 'costo $/ton', '', cc.costoPorTon != null ? num(cc.costoPorTon) : '—', '']);
+    if (cc.toneladas > 0) {
+      const tonFmt = `${num(cc.toneladas).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} t`;
+      aoa.push(['', '', '', '', '', `Base acarreo: ${tonFmt}`, '', '', '']);
+    }
+  }
+
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!merges'] = [
     { s: { r: 0, c: 0 }, e: { r: 0, c: 8 } },
@@ -256,17 +290,75 @@ function buildResumen(input: ExportControlMaquinariaExcelInput): XLSX.WorkSheet 
   setCell(ws, 0, 0, aoa[0][0], stTitle);
   setCell(ws, 2, 0, aoa[2][0], { ...stTitle, font: { bold: true, sz: 11, color: { rgb: '1F4E78' } } });
   for (let c = 0; c < 9; c++) setCell(ws, 3, c, aoa[3][c], stHeader);
-  for (let r = 4; r < aoa.length - 1; r++) {
+  for (let r = 4; r < tr; r++) {
     for (let c = 0; c < 9; c++) {
       const v = aoa[r][c];
       const style = c <= 2 ? stCell : (c >= 6 ? stMoney : stNum);
       setCell(ws, r, c, v === '' ? '' : v, v === '' ? stCenter : style);
     }
   }
-  const tr = aoa.length - 1;
   for (let c = 0; c < 9; c++) {
     const v = aoa[tr][c];
     setCell(ws, tr, c, v, c <= 2 ? stTotalLabel : (c >= 6 ? { ...stTotal, numFmt: '$#,##0.00' } : stTotal));
+  }
+
+  if (cc && ccStartRow >= 0) {
+    const stCostoHd = {
+      font: { bold: true, sz: 10, color: { rgb: 'FFFFFF' } },
+      fill: { patternType: 'solid', fgColor: { rgb: '1F4E78' } },
+      alignment: { horizontal: 'center', vertical: 'center' },
+      border: borderThin,
+    };
+    const stCostoSub = {
+      font: { bold: true, sz: 9, color: { rgb: '1F2937' } },
+      fill: { patternType: 'solid', fgColor: { rgb: 'DCE6F1' } },
+      alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+      border: borderThin,
+    };
+    const stPct = { ...stCell, alignment: { horizontal: 'right', vertical: 'center' }, numFmt: '0.00%' };
+    const stTotMoney = { ...stTotal, numFmt: '$#,##0.00' };
+    const stTotPct = { ...stTotal, numFmt: '0.00%' };
+    const stBoldMoney = { ...stMoney, font: { bold: true, sz: 9, color: { rgb: '111111' } } };
+    const stNota = { font: { italic: true, sz: 8, color: { rgb: '555555' } }, alignment: { horizontal: 'right', vertical: 'center' } };
+
+    ws['!merges'].push(
+      { s: { r: ccStartRow, c: 5 }, e: { r: ccStartRow, c: 8 } },
+      { s: { r: ccStartRow + 1, c: 5 }, e: { r: ccStartRow + 1, c: 8 } },
+      { s: { r: ccStartRow + 2, c: 5 }, e: { r: ccStartRow + 2, c: 6 } },
+      { s: { r: ccStartRow + 3, c: 5 }, e: { r: ccStartRow + 3, c: 6 } },
+      { s: { r: ccStartRow + 4, c: 5 }, e: { r: ccStartRow + 4, c: 6 } },
+      { s: { r: ccStartRow + 5, c: 5 }, e: { r: ccStartRow + 5, c: 6 } },
+    );
+
+    for (let c = 5; c <= 8; c++) {
+      setCell(ws, ccStartRow, c, c === 5 ? 'COSTO' : '', stCostoHd);
+      setCell(ws, ccStartRow + 1, c, c === 5 ? cc.tituloEmpresa : '', stCostoSub);
+    }
+    // Fila Maquinaria
+    setCell(ws, ccStartRow + 2, 5, 'Costo Operativo Maquinaria', stCell);
+    setCell(ws, ccStartRow + 2, 6, '', stCell);
+    setCell(ws, ccStartRow + 2, 7, num(cc.costoMaquinaria), stMoney);
+    setCell(ws, ccStartRow + 2, 8, cc.ratioMaquinaria != null ? cc.ratioMaquinaria : '—', cc.ratioMaquinaria != null ? stPct : stCenter);
+    // Fila Acarreo
+    setCell(ws, ccStartRow + 3, 5, 'Costo acarreo', stCell);
+    setCell(ws, ccStartRow + 3, 6, '', stCell);
+    setCell(ws, ccStartRow + 3, 7, num(cc.costoAcarreo), stMoney);
+    setCell(ws, ccStartRow + 3, 8, cc.ratioAcarreo != null ? cc.ratioAcarreo : '—', cc.ratioAcarreo != null ? stPct : stCenter);
+    // Fila Total a Pagar
+    setCell(ws, ccStartRow + 4, 5, 'Total a Pagar', stTotalLabel);
+    setCell(ws, ccStartRow + 4, 6, '', stTotalLabel);
+    setCell(ws, ccStartRow + 4, 7, num(cc.totalPagar), stTotMoney);
+    setCell(ws, ccStartRow + 4, 8, cc.totalPagar > 0 ? 1 : '—', cc.totalPagar > 0 ? stTotPct : stTotal);
+    // Fila costo $/ton
+    setCell(ws, ccStartRow + 5, 5, 'costo $/ton', stCell);
+    setCell(ws, ccStartRow + 5, 6, '', stCell);
+    setCell(ws, ccStartRow + 5, 7, cc.costoPorTon != null ? num(cc.costoPorTon) : '—', cc.costoPorTon != null ? stBoldMoney : stCenter);
+    setCell(ws, ccStartRow + 5, 8, '', stCell);
+
+    if (cc.toneladas > 0) {
+      ws['!merges'].push({ s: { r: ccStartRow + 6, c: 5 }, e: { r: ccStartRow + 6, c: 8 } });
+      setCell(ws, ccStartRow + 6, 5, aoa[ccStartRow + 6][5], stNota);
+    }
   }
   ws['!cols'] = [{ wch: 28 }, { wch: 20 }, { wch: 22 }, { wch: 14 }, { wch: 18 }, { wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 16 }];
   ws['!freeze'] = { xSplit: 3, ySplit: 4 };

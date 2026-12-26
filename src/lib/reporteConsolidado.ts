@@ -571,6 +571,8 @@ export type OpcionesConsolidado = {
   cuadroResumenFrentes?: boolean;
   /** 📋 Imprime únicamente el encabezado, el Resumen Ejecutivo y los cuadros resumen superiores activos, omitiendo el detalle largo máquina por máquina / frente por frente (15-dic-2026). Nace apagada. */
   soloResumenEjecutivo?: boolean;
+  /** 💵 Cuadro resumen compacto de 4 filas (COSTO · Empresa · Costo Operativo Maquinaria % · Costo acarreo % · Total a Pagar · costo $/ton) para PDF y Excel oficial (26-dic-2026). Nace apagada. */
+  cuadroCostoResumen?: boolean;
 };
 
 export type ModoCxcConsolidado = 'sumar' | 'descontar';
@@ -658,6 +660,7 @@ export const OPCIONES_CONSOLIDADO_POR_DEFECTO: OpcionesConsolidado = {
   unificarHorasSinIconos: false,
   cuadroResumenFrentes: false,
   soloResumenEjecutivo: false,
+  cuadroCostoResumen: false,
 };
 
 export const usd = (n: number) => `$${Number(n || 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -2374,6 +2377,14 @@ export const CSS_CONSOLIDADO = `
   .cj .nota{font-size:9.5px;color:#555;margin:4px 0 8px}
   .cj tr.cxc-row td{background:#FFFBEB;color:#78350F}
   .cj tr.cxc-neto td{background:#0F2942;color:#fff;font-weight:800}
+  .cj .costo-box-wrap{margin:10px 0 12px;break-inside:avoid;page-break-inside:avoid}
+  .cj .costo-box{width:100%;border-collapse:collapse;font-size:10px;margin:0}
+  .cj .costo-box th,.cj .costo-box td{border:1px solid #c9d2dc;padding:4px 6px}
+  .cj .costo-box thead th{background:#16324F;color:#fff;font-size:8.5px;letter-spacing:.3px}
+  .cj .costo-box tr.cb-sub td{background:#E8EEF5;color:#16324F;font-weight:800}
+  .cj .costo-box tr.cb-tot td{background:#16324F;color:#fff;font-weight:800}
+  .cj .costo-box tr.cb-ton td{background:#FAFBFD;color:#16324F;font-weight:800}
+  .cj .costo-box-nota{font-size:8.5px;color:#6B7280;margin-top:3px}
 `;
 
 /**
@@ -2583,6 +2594,99 @@ export function resumenToneladasSinCamionesConsolidado(
     porMaterial,
     viajesPesados,
     error: null,
+  };
+}
+
+export type CuadroCostoResumenConsolidado = {
+  tituloEmpresa: string;
+  costoMaquinaria: number;
+  pctMaquinaria: string;
+  ratioMaquinaria: number | null;
+  costoAcarreo: number;
+  pctAcarreo: string;
+  ratioAcarreo: number | null;
+  totalPagar: number;
+  pctTotal: string;
+  toneladas: number;
+  costoPorTon: number | null;
+};
+
+/**
+ * 💵 Cuadro resumen compacto de 4 filas (COSTO · Empresa · Costo Operativo Maquinaria % ·
+ * Costo acarreo % · Total a Pagar · costo $/ton) compartido por el PDF y el Excel oficial.
+ * Respeta todos los filtros activos, la selección automática, `sinEmpresas` y el
+ * divisor de toneladas efectivas del rango.
+ */
+export function calcularCuadroCostoResumen(
+  d: {
+    filas: readonly FilaConsolidada[];
+    viajesTon?: readonly ViajeToneladas[] | null;
+    dias?: readonly DiaCrudoConsolidado[] | null;
+    resumenToneladas?: ResumenToneladasSinCamiones | null;
+  },
+  op: OpcionesConsolidado,
+): CuadroCostoResumenConsolidado {
+  const t = totalesConsolidado(d.filas, op, d.dias);
+  const elegidas = filasElegidas(d.filas, op, d.dias);
+  const costoMaquinaria = r2(
+    (op.fuentes.jornadas === 'suma' ? (t.porFuente.jornadas ?? 0) : 0)
+    + (op.fuentes.horometros === 'suma' ? (t.porFuente.horometros ?? 0) : 0),
+  );
+  const costoAcarreo = r2(
+    (op.fuentes.viajes === 'suma' ? (t.porFuente.viajes ?? 0) : 0)
+    + (op.fuentes.peso === 'suma' ? (t.porFuente.peso ?? 0) : 0),
+  );
+  const totalPagar = r2(costoMaquinaria + costoAcarreo);
+  const ratioMaquinaria = totalPagar > 0 ? costoMaquinaria / totalPagar : null;
+  const ratioAcarreo = totalPagar > 0 ? costoAcarreo / totalPagar : null;
+  const pctMaquinaria = pctParticipacion(costoMaquinaria, totalPagar);
+  const pctAcarreo = pctParticipacion(costoAcarreo, totalPagar);
+  const pctTotal = totalPagar > 0 ? '100,00%' : '—';
+
+  const ct = costoPorTonelada(d.filas, op, d.viajesTon ?? [], d.dias);
+  let toneladas = 0;
+  if (ct.toneladas > 0) {
+    toneladas = ct.toneladas;
+  } else if (op.incluirResumenToneladas && (d.resumenToneladas?.totalToneladas ?? 0) > 0) {
+    toneladas = r2(d.resumenToneladas!.totalToneladas);
+  } else if (op.fuentes.peso !== 'oculta' && (t.cantPorFuente.peso ?? 0) > 0) {
+    toneladas = r2((t.cantPorFuente.peso ?? 0) / 1000);
+  }
+  const costoPorTon = toneladas > 0 ? r2(totalPagar / toneladas) : null;
+
+  let tituloEmpresa = 'RESUMEN DE COSTO';
+  if (!op.sinEmpresas) {
+    const soloEmps = (op.soloEmpresas ?? []).map((e) => e.trim()).filter(Boolean);
+    if (soloEmps.length === 1) {
+      tituloEmpresa = soloEmps[0].toUpperCase();
+    } else if (soloEmps.length > 1) {
+      tituloEmpresa = `CONSOLIDADO GENERAL (${soloEmps.length} EMPRESAS)`;
+    } else {
+      const empresasUnicas = new Map<string, string>();
+      for (const f of elegidas) {
+        const nom = String(f.empresa ?? '').trim();
+        if (nom && !empresasUnicas.has(norm(nom))) empresasUnicas.set(norm(nom), nom);
+      }
+      if (empresasUnicas.size === 1) {
+        tituloEmpresa = Array.from(empresasUnicas.values())[0].toUpperCase();
+      } else {
+        tituloEmpresa = 'CONSOLIDADO GENERAL';
+      }
+    }
+  }
+
+  return {
+    tituloEmpresa,
+    costoMaquinaria,
+    pctMaquinaria,
+    ratioMaquinaria,
+    costoAcarreo,
+    pctAcarreo,
+    ratioAcarreo,
+    totalPagar,
+    pctTotal,
+    toneladas,
+    costoPorTon,
   };
 }
 
@@ -2882,6 +2986,25 @@ export function cuerpoConsolidado(d: {
         html += `<h3>${esc(c.titulo)}</h3><table><tbody>${c.filas.map((f, i) => `<tr${ultimaEsTotal && i === c.filas.length - 1 ? ' class="tot"' : ''}><td>${esc(f.clave)}</td><td class="r b">${op.sinPagos && c.k === 'top5' ? `${Number(f.n).toLocaleString('es-VE', { maximumFractionDigits: 2 })} h` : usd(f.n)}</td></tr>`).join('')}</tbody></table>`;
       }
     }
+  }
+
+  if (op.cuadroCostoResumen && !op.sinPagos) {
+    const cc = calcularCuadroCostoResumen(d, op);
+    const baseTonTxt = cc.toneladas > 0
+      ? `sobre ${tons(cc.toneladas)} acarreadas`
+      : 'sin toneladas en el rango';
+    html += `<div class="costo-box-wrap">`
+      + `<h3>💵 Resumen de costo — ${esc(cc.tituloEmpresa)}</h3>`
+      + `<table class="costo-box"><thead>`
+      + `<tr><th>Concepto</th><th class="r">Monto ($)</th><th class="r">Participación Porcentual (%)</th></tr>`
+      + `</thead><tbody>`
+      + `<tr><td>Costo Operativo Maquinaria</td><td class="r">${usd(cc.costoMaquinaria)}</td><td class="r">${cc.pctMaquinaria}</td></tr>`
+      + `<tr><td>Costo acarreo</td><td class="r">${usd(cc.costoAcarreo)}</td><td class="r">${cc.pctAcarreo}</td></tr>`
+      + `<tr class="cb-tot"><td>Total a Pagar</td><td class="r">${usd(cc.totalPagar)}</td><td class="r">${cc.pctTotal}</td></tr>`
+      + `<tr class="cb-sub"><td>Costo $/ton <span class="q">(${esc(baseTonTxt)})</span></td><td class="r">${cc.costoPorTon != null ? `${usd(cc.costoPorTon)} /t` : '—'}</td><td class="r">—</td></tr>`
+      + `</tbody></table>`
+      + (hayCxc ? `<div class="costo-box-nota">Nota: las Cuentas por Cobrar de servicios se reflejan aparte en el total neto del reporte.</div>` : '')
+      + `</div>`;
   }
 
   if (op.soloResumenEjecutivo) {
@@ -3365,6 +3488,7 @@ export function sufijoArchivoConsolidado(op: OpcionesConsolidado): string {
   if (op.seleccionAutomatica && op.rellenoAutomaticoDia) partes.push('con relleno automático por día');
   if (!op.avisoHuecosHorometro) partes.push('sin aviso de huecos');
   if (op.cuadroResumenFrentes) partes.push('con resumen por frente');
+  if (op.cuadroCostoResumen && !op.sinPagos) partes.push('con cuadro resumen de costo');
   if (op.incluirResumenToneladas) partes.push(`resumen toneladas (${op.resumenToneladasMaterial ?? 'ambos'})`);
   if (op.soloResumenEjecutivo) partes.push('solo resumen ejecutivo');
   if (!op.resumen && !op.soloResumenEjecutivo) partes.push('sin resumen');

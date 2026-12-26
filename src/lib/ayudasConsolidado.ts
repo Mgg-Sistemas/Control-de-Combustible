@@ -33,6 +33,8 @@ export const AYUDAS_CONSOLIDADO = {
     'Solo cambia el papel (PDF): muestra el cuadro «Cuánto se le paga a cada empresa» con Máquinas, Horas, Toneladas, Maquinaria, Acarreo, Total, $/t y fila TOTAL.',
   cuadroResumenFrentes:
     'Solo cambia el papel (PDF): agrega arriba del todo un cuadro resumen por frente con Máquinas, Horas, Toneladas, Monto ($), Costo/Ton ($/t) y Participación (%).',
+  cuadroCostoResumen:
+    'Cambia el PDF y el Excel oficial: agrega el cuadro ejecutivo compacto de 4 filas (COSTO · Empresa · Costo Operativo Maquinaria % · Costo acarreo % · Total a Pagar · costo $/ton = (Maquinaria + Acarreo) ÷ Toneladas). Nace apagado.',
   top5:
     'Solo cambia el papel (PDF): muestra la lista de las 5 máquinas con mayor monto en el período.',
   solapes:

@@ -72,6 +72,7 @@ import {
   calcularAjusteCxcConsolidado, type CuentaPorCobrarConsolidado, type ModoCxcConsolidado,
   columnasPapel, montoColumna, cantColumna,
   resumenToneladasSinCamionesConsolidado, type ResumenToneladasSinCamiones, type ViajeResumenTonSinCamiones,
+  calcularCuadroCostoResumen,
 } from '../lib/reporteConsolidado';
 import { norm } from '../lib/text';
 import { EDICION_RESUMEN_VACIA, edicionAlCambiarDeDia, type EdicionResumen, type TarjetaPropia } from '../lib/frentesReporte';
@@ -1319,15 +1320,23 @@ export function ReporteConsolidadoCard() {
             : await cargarResumenTonSinCamiones(d1, d2, matResTon))
         : null;
       const sufTonExcel = op.incluirResumenToneladas ? ` resumen toneladas (${matResTon})` : '';
+      const cuadroCostoExcel = op.cuadroCostoResumen && !op.sinPagos
+        ? calcularCuadroCostoResumen(
+            { filas, viajesTon, dias: porDia, resumenToneladas: resTonExcel },
+            opFull,
+          )
+        : null;
+      const sufCostoExcel = cuadroCostoExcel ? ' con cuadro costo' : '';
       const ok = await exportControlMaquinariaExcel({
         titulo: 'Consolidado de maquinaria (horómetro + jornada)',
         rangoLabel: rng,
         corteLabel: `CONSOLIDADO ${rng}${op.rellenoAutomaticoDia ? ' (con relleno jornada)' : ''}${sufMatExcel}${sufTonExcel}`,
         filas: rows,
         fechas,
-        nombreArchivo: `Consolidado Maquinaria ${rng}${op.rellenoAutomaticoDia ? ' con relleno jornada' : ''}${sufMatExcel}${sufTonExcel}`,
+        nombreArchivo: `Consolidado Maquinaria ${rng}${op.rellenoAutomaticoDia ? ' con relleno jornada' : ''}${sufMatExcel}${sufTonExcel}${sufCostoExcel}`,
         detalleHorometros,
         resumenToneladas: resTonExcel,
+        cuadroCostoResumen: cuadroCostoExcel,
       });
       if (!ok) toast.error('La exportación a Excel está disponible en la versión web.');
     } catch (e: any) {
@@ -2889,6 +2898,14 @@ export function ReporteConsolidadoCard() {
             soloResumenEjecutivo: !p.soloResumenEjecutivo,
             ...(!p.soloResumenEjecutivo && !p.resumen ? { resumen: true } : {}),
           }))}
+        />
+      </WithHelpTip>
+      <WithHelpTip texto={AYUDAS_CONSOLIDADO.cuadroCostoResumen}>
+        <Toggle
+          on={!!op.cuadroCostoResumen && !op.sinPagos}
+          label="💵 Cuadro resumen de costo (Maquinaria % · Acarreo % · Total a Pagar · $/ton)"
+          ayuda="Agrega en el PDF y en el Excel oficial el cuadrito ejecutivo de 4 filas con Costo Operativo Maquinaria (%), Costo acarreo (%), Total a Pagar (100,00%) y costo $/ton."
+          onPress={() => setOp((p) => ({ ...p, cuadroCostoResumen: !p.cuadroCostoResumen }))}
         />
       </WithHelpTip>
       <WithHelpTip texto={AYUDAS_CONSOLIDADO.costoOperativoTon}>
