@@ -241,8 +241,26 @@ const EXCEL = loadTs('src/lib/comidaReporteExcel.ts');
 
   const scrComida = fs.readFileSync(path.join(ROOT, 'src/screens/ComidaScreen.tsx'), 'utf8');
   const vecesHieloAgua = (scrComida.match(/<ComidaHieloAguaCard\b/g) || []).length;
-  eq('ComidaHieloAguaCard aparece anclada exactamente 1 sola vez en ComidaScreen', vecesHieloAgua, 1);
+  eq('ComidaHieloAguaCard no se repite embebida en ComidaScreen (ahora vive en su pestaña dedicada)', vecesHieloAgua, 0);
+  ok('ComidaScreen renderiza ComidaHieloAguaPanel en la pestaña hielo_agua', scrComida.includes("tab === 'hielo_agua'") && scrComida.includes('<ComidaHieloAguaPanel'));
   ok('ComidaScreen conserva finales de línea LF (sin CRLF)', !scrComida.includes('\r\n'));
+
+  const HA_EXP = loadTs('src/lib/comidaHieloAguaExport.ts');
+  const HA = loadTs('src/lib/comidaHieloAgua.ts');
+  const dExport = {
+    desde: '2026-12-20',
+    hasta: '2026-12-26',
+    resumen: HA.calcularResumenHieloAgua({ entradas: [], entregasEmpresa: [], entregasPersona: [], consumosIndividuales: [] }),
+    porCarnet: [],
+    historicoDiario: [],
+    movimientos: [],
+  };
+  const pdfHa = HA_EXP.cuerpoPdfHieloAgua(dExport);
+  ok('PDF independiente Hielo/Agua pinta tarjetas KPI', pdfHa.includes('Hielo despachado') && pdfHa.includes('Agua despachada'));
+  const wbHa = HA_EXP.construirLibroHieloAguaExcel(dExport);
+  eq('Excel Hielo/Agua crea 4 hojas', wbHa.SheetNames, ['Resumen', 'Por Carnet', 'Histórico Diario', 'Movimientos']);
+  const bytesHa = HA_EXP.generarBytesHieloAguaExcel(dExport);
+  ok('Excel Hielo/Agua genera ZIP válido (PK)', bytesHa.length > 500 && bytesHa[0] === 0x50 && bytesHa[1] === 0x4b);
 }
 
 console.log(`test-comida-mejoras-ui-reportes: ${pass} pasaron, ${fail} fallaron`);

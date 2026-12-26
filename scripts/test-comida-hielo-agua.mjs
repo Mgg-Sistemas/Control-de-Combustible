@@ -102,5 +102,43 @@ check('PDF solo Hielo incluye Hielo y omite Agua', pdfSoloHielo.includes('Bolsas
 const pdfNinguno = htmlLib.cuerpoReporteComida({ ...baseDatosPdf, conHielo: false, conAgua: false });
 check('PDF sin ninguno omite el cuadro de Hielo y Agua', !pdfNinguno.includes('Control de Hielo'));
 
+// 6. Consumo individual por persona (carnet), agrupación, histórico diario, bitácora y PDF/Excel (26-dic-2026)
+const consumosInd = [
+  { id: 'c1', employee_id: 'emp-1', employee_name: 'Carlos Pérez', cedula: 'V-1111', company_name: 'GOLDEN TOUCH', tipo: 'agua', cantidad: 2, fecha: '2026-12-08', delivered_at: '2026-12-08T13:00:00Z', nota: 'Frente A', created_by_nombre: 'Cocina 1' },
+  { id: 'c2', employee_id: 'emp-1', employee_name: 'Carlos Pérez', cedula: 'V-1111', company_name: 'GOLDEN TOUCH', tipo: 'hielo', cantidad: 1, fecha: '2026-12-08', delivered_at: '2026-12-08T14:00:00Z', nota: '', created_by_nombre: 'Cocina 1' },
+  { id: 'c3', employee_id: 'emp-2', employee_name: 'Ana Gómez', cedula: 'V-2222', company_name: 'LA CANTERA', tipo: 'agua', cantidad: 3, fecha: '2026-12-07', delivered_at: '2026-12-07T15:00:00Z', nota: '', created_by_nombre: 'Cocina 2' },
+  { id: 'c4', employee_id: 'emp-2', employee_name: 'Ana Gómez', cedula: 'V-2222', company_name: 'LA CANTERA', tipo: 'hielo', cantidad: 5, fecha: '2026-12-08', anulada_at: '2026-12-08T16:00:00Z', anulada_motivo: 'Error de dedo' },
+];
+
+const resConInd = ha.calcularResumenHieloAgua({
+  entradas,
+  entregasEmpresa,
+  entregasPersona,
+  consumosIndividuales: consumosInd,
+  fecha: '2026-12-08',
+});
+check('Resumen día incluye carnet activo e ignora anulado (hielo carnet=1, total=16, saldo=+24)', resConInd.hielo.despachadoCarnet === 1 && resConInd.hielo.despachado === 16 && resConInd.hielo.saldo === 24, JSON.stringify(resConInd.hielo));
+check('Resumen día incluye agua carnet=2 (total=9, saldo=-4)', resConInd.agua.despachadoCarnet === 2 && resConInd.agua.despachado === 9 && resConInd.agua.saldo === -4, JSON.stringify(resConInd.agua));
+
+check('validarConsumoIndividualHieloAgua rechaza sin persona', Boolean(ha.validarConsumoIndividualHieloAgua({ employeeName: '', tipo: 'agua', cantidad: '1', fecha: '2026-12-08' })));
+check('validarConsumoIndividualHieloAgua rechaza cantidad 0', Boolean(ha.validarConsumoIndividualHieloAgua({ employeeName: 'Carlos', tipo: 'agua', cantidad: '0', fecha: '2026-12-08' })));
+check('validarConsumoIndividualHieloAgua acepta válido', ha.validarConsumoIndividualHieloAgua({ employeeName: 'Carlos', tipo: 'hielo', cantidad: '2', fecha: '2026-12-08' }) === null);
+
+const porCarnet = ha.agruparConsumoPorCarnet({ consumos: consumosInd, entregasPersona: [], incluirContactos: false });
+check('agruparConsumoPorCarnet agrupa 2 empleados activos', porCarnet.length === 2, JSON.stringify(porCarnet));
+const carlos = porCarnet.find((g) => g.employeeId === 'emp-1');
+check('Carlos suma 2 agua + 1 hielo = 3 total en 1 día', Boolean(carlos && carlos.agua === 2 && carlos.hielo === 1 && carlos.total === 3 && carlos.dias === 1));
+
+const soloAguaCarnet = ha.agruparConsumoPorCarnet({ consumos: consumosInd, tipo: 'agua', busqueda: 'ana' });
+check('agruparConsumoPorCarnet filtra por tipo y búsqueda insensible a tildes', soloAguaCarnet.length === 1 && soloAguaCarnet[0].employeeId === 'emp-2');
+
+const hist = ha.construirHistoricoDiarioHieloAgua({ entradas, entregasEmpresa, entregasPersona, consumosIndividuales: consumosInd });
+check('construirHistoricoDiarioHieloAgua devuelve 2 días ordenados desc', hist.length === 2 && hist[0].fecha === '2026-12-08' && hist[1].fecha === '2026-12-07', JSON.stringify(hist));
+
+const movsCarnet = ha.construirMovimientosHieloAgua({ entradas, entregasEmpresa, entregasPersona, consumosIndividuales: consumosInd, origen: 'carnet', verAnuladas: false });
+check('construirMovimientosHieloAgua filtra solo carnet activos (3 registros)', movsCarnet.length === 3, JSON.stringify(movsCarnet));
+const movsConAnul = ha.construirMovimientosHieloAgua({ entradas, entregasEmpresa, entregasPersona, consumosIndividuales: consumosInd, origen: 'carnet', verAnuladas: true });
+check('construirMovimientosHieloAgua con verAnuladas incluye el anulado (4 registros)', movsConAnul.length === 4);
+
 console.log(`test-comida-hielo-agua: ${ok} ok, ${fail} fail`);
 if (fail > 0) process.exit(1);

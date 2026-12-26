@@ -33,8 +33,8 @@ import { COMPANY_MEALS, MEALS } from '../lib/foodCompanyMeals';
 import { FoodCompanyMeal, FoodDistribution } from '../types/database';
 import { DescuentoComida, PrecioComida, precioComidaEn } from '../lib/cobroComidas';
 import { cargarDescuentosComida } from '../lib/cobroComidasDb';
-import { EntradaHieloAgua, calcularResumenHieloAgua } from '../lib/comidaHieloAgua';
-import { cargarEntradasHieloAgua } from '../lib/comidaHieloAguaDb';
+import { ConsumoIndividualHieloAgua, EntradaHieloAgua, calcularResumenHieloAgua } from '../lib/comidaHieloAgua';
+import { cargarConsumosHieloAgua, cargarEntradasHieloAgua } from '../lib/comidaHieloAguaDb';
 import { PlatoCatalogo, categoriaDePlato, ordenarPlatos, platoActivo, resolverPlatos } from '../lib/comidaPlatos';
 import { onlyDecimal } from '../lib/text';
 import {
@@ -123,6 +123,7 @@ export function ComidaReporteModal({
   const [encargadoPorEmpleado, setEncargadoPorEmpleado] = useState<Map<string, string>>(new Map());
   const [descuentos, setDescuentos] = useState<DescuentoComida[]>([]);
   const [entradasHieloAgua, setEntradasHieloAgua] = useState<EntradaHieloAgua[]>([]);
+  const [consumosHieloAgua, setConsumosHieloAgua] = useState<ConsumoIndividualHieloAgua[]>([]);
   const [conHielo, setConHielo] = useState(true);
   const [conAgua, setConAgua] = useState(true);
   const [encargadosSel, setEncargadosSel] = useState<Set<string>>(new Set());
@@ -196,11 +197,12 @@ export function ComidaReporteModal({
       cargarDescuentosComida().catch(() => ({ descuentos: [] as DescuentoComida[], sinTabla: false })),
       cargarAsignacionesEncargadoEmpleados().catch(() => ({ asignaciones: [], sinTabla: false })),
       cargarEntradasHieloAgua(desdeInicial, hastaInicial).catch(() => ({ entradas: [] as EntradaHieloAgua[], sinTabla: false })),
+      cargarConsumosHieloAgua(desdeInicial, hastaInicial).catch(() => ({ consumos: [] as ConsumoIndividualHieloAgua[], sinTabla: false })),
       cargarGruposQrComida().catch(() => ({ grupos: [] as ComidaQrGrupo[], miembros: [] as ComidaQrGrupoMiembro[], sinTabla: false })),
       selectAllRows('employees', 'id, first_name, last_name, cedula, cargo, department, status, payroll_company_id').catch(() => [] as any[]),
       selectAllRows('payroll_companies', 'id, name').catch(() => [] as any[]),
       leerGruposApartados().catch(() => DEFAULT_GRUPOS_APARTADOS),
-    ]).then(([encs, cRes, dRes, asigRes, haRes, gRes, empRows, payCos, grpsAp]) => {
+    ]).then(([encs, cRes, dRes, asigRes, haRes, haConRes, gRes, empRows, payCos, grpsAp]) => {
       setEncargados(encs);
       const m = new Map<string, string | null>();
       ((cRes.data as any[] | null) ?? []).forEach((r) => m.set(String(r.id), r.encargado_id ? String(r.encargado_id) : null));
@@ -208,6 +210,7 @@ export function ComidaReporteModal({
       setDescuentos(dRes.descuentos);
       setEncargadoPorEmpleado(mapaEncargadoPorEmpleado(asigRes.asignaciones));
       setEntradasHieloAgua(haRes.entradas);
+      setConsumosHieloAgua(haConRes.consumos);
       setGruposQr(gRes.grupos);
       setMiembrosQr(gRes.miembros);
       const payCoById = new Map<string, string>(
@@ -243,8 +246,9 @@ export function ComidaReporteModal({
       selectAllRows('food_company_meals', '*', (q) => q.gte('meal_date', d1).lte('meal_date', d2)),
       selectAllRows('food_distributions', '*', (q) => q.gte('distribution_date', d1).lte('distribution_date', d2)),
       cargarEntradasHieloAgua(d1, d2).catch(() => ({ entradas: [] as EntradaHieloAgua[], sinTabla: false })),
+      cargarConsumosHieloAgua(d1, d2).catch(() => ({ consumos: [] as ConsumoIndividualHieloAgua[], sinTabla: false })),
     ])
-      .then(([emps, pers, haRes]) => {
+      .then(([emps, pers, haRes, haConRes]) => {
         if (cancelado) return;
         setRangoExtra({
           desde: d1,
@@ -253,6 +257,7 @@ export function ComidaReporteModal({
           personas: pers as FoodDistribution[],
         });
         setEntradasHieloAgua(haRes.entradas);
+        setConsumosHieloAgua(haConRes.consumos);
       })
       .catch(() => {})
       .finally(() => {
@@ -552,12 +557,17 @@ export function ComidaReporteModal({
       const f = String(e.fecha ?? '').slice(0, 10);
       return (!d1 || f >= d1) && (!d2 || f <= d2);
     });
+    const conRango = consumosHieloAgua.filter((c) => {
+      const f = String(c.fecha ?? '').slice(0, 10);
+      return (!d1 || f >= d1) && (!d2 || f <= d2);
+    });
     return calcularResumenHieloAgua({
       entradas: entRango,
       entregasEmpresa: empRango,
       entregasPersona: perRango,
+      consumosIndividuales: conRango,
     });
-  }, [entradasHieloAgua, entregasEmpresaActivas, entregasPersonaActivas, filtro.desde, filtro.hasta]);
+  }, [entradasHieloAgua, consumosHieloAgua, entregasEmpresaActivas, entregasPersonaActivas, filtro.desde, filtro.hasta]);
 
   const porDiaPrevio = useMemo(
     () =>

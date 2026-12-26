@@ -17,7 +17,7 @@ import {
   OpcionesComida,
 } from './comidaReporteOpciones';
 
-export type PestanaComida = 'hoy' | 'cobro' | 'reportes' | 'gestion';
+export type PestanaComida = 'hoy' | 'cobro' | 'reportes' | 'hielo_agua' | 'gestion';
 
 export type DefinicionPestanaComida = {
   key: PestanaComida;
@@ -35,6 +35,7 @@ export function pestanasComidaDisponibles(opts: { canCobro: boolean }): Definici
   }
   base.push(
     { key: 'reportes', icon: '📊', label: 'Reportes' },
+    { key: 'hielo_agua', icon: '🧊', label: 'Hielo y agua' },
     { key: 'gestion', icon: '🛠️', label: 'Gestión y QR' },
   );
   return base;

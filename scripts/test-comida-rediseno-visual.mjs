@@ -59,14 +59,14 @@ const ok = (name, cond) => eq(name, !!cond, true);
 
 // 1. Pestañas según permiso
 eq(
-  'Usuario con permiso completo ve las 4 pestañas: hoy, cobro, reportes, gestion',
+  'Usuario con permiso completo ve las 5 pestañas: hoy, cobro, reportes, hielo_agua, gestion',
   vista.pestanasComidaDisponibles({ canCobro: true }).map((t) => t.key),
-  ['hoy', 'cobro', 'reportes', 'gestion'],
+  ['hoy', 'cobro', 'reportes', 'hielo_agua', 'gestion'],
 );
 eq(
-  'Usuario sin permiso de cobro ve 3 pestañas: hoy, reportes, gestion (sin cobro)',
+  'Usuario sin permiso de cobro ve 4 pestañas: hoy, reportes, hielo_agua, gestion (sin cobro)',
   vista.pestanasComidaDisponibles({ canCobro: false }).map((t) => t.key),
-  ['hoy', 'reportes', 'gestion'],
+  ['hoy', 'reportes', 'hielo_agua', 'gestion'],
 );
 
 // 2. Búsqueda rápida insensible a tildes y mayúsculas

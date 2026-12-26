@@ -21,7 +21,7 @@ import { useAuth } from '../context/AuthContext';
 import { levelMeets } from '../lib/permissions';
 import { CobroComidasResumen } from '../components/CobroComidasResumen';
 import { ComidaEditor } from '../components/ComidaEditor';
-import { ComidaHieloAguaCard } from '../components/ComidaHieloAguaCard';
+import { ComidaHieloAguaPanel } from '../components/ComidaHieloAguaPanel';
 import { ComidaQrGruposPanel } from '../components/ComidaQrGruposPanel';
 import { ComidaMovimientos } from '../components/ComidaMovimientos';
 import { ComidaReporteModal } from '../components/ComidaReporteModal';
@@ -94,6 +94,7 @@ export default function ComidaScreen() {
   const [date, setDate] = useState(caracasToday());
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [hieloAguaRefreshKey, setHieloAguaRefreshKey] = useState(0);
   const [rows, setRows] = useState<FoodDistribution[]>([]);
   const [companyMeals, setCompanyMeals] = useState<FoodCompanyMeal[]>([]);
   const [ayerTotal, setAyerTotal] = useState<number | null>(null);
@@ -252,9 +253,10 @@ export default function ComidaScreen() {
     if (usaRango) loadRange(true);
   });
 
-  // Pull-to-refresh: recarga el día actual y, si está en rango/cobro, también el rango.
+  // Pull-to-refresh: recarga el día actual y, si está en rango/cobro/hielo_agua, también su pestaña.
   const onRefresh = async () => {
     setRefreshing(true);
+    if (tab === 'hielo_agua') setHieloAguaRefreshKey((k) => k + 1);
     await Promise.all([load(), usaRango ? loadRange() : Promise.resolve(), cargarPrecios(), cargarPlatosCatalogo()]);
     setRefreshing(false);
   };
@@ -1453,12 +1455,22 @@ export default function ComidaScreen() {
         </>
       ) : null}
 
-      {/* ═══════════════════ PESTAÑA 4: 🛠️ GESTIÓN Y QR ═══════════════════ */}
+      {/* ═══════════════════ PESTAÑA 4: 🧊 HIELO Y AGUA ═══════════════════ */}
+      {tab === 'hielo_agua' ? (
+        <ComidaHieloAguaPanel
+          canWrite={canHieloAgua}
+          usuarioId={session?.user?.id ?? null}
+          usuarioNombre={fullName ?? null}
+          refreshKey={hieloAguaRefreshKey}
+        />
+      ) : null}
+
+      {/* ═══════════════════ PESTAÑA 5: 🛠️ GESTIÓN Y QR ═══════════════════ */}
       {tab === 'gestion' ? (
         <>
           <Card>
             <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700', marginBottom: 4 }}>
-              FECHA ACTIVA PARA EDICIONES, HIELO/AGUA Y CUPOS GRUPALES
+              FECHA ACTIVA PARA EDICIONES Y CUPOS GRUPALES
             </Text>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
               <TouchableOpacity onPress={() => shiftDay(-1)} style={{ paddingHorizontal: spacing.md, paddingVertical: 8, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md }}>
@@ -1530,19 +1542,6 @@ export default function ComidaScreen() {
                 : companiesCocina.map((c) => filaQr(c));
             })()}
           </Plegable>
-
-          {/* Registro directo de llegadas de Hielo y Agua (colapsable uniforme) */}
-          <ComidaHieloAguaCard
-            desde={date}
-            hasta={date}
-            entregasEmpresa={companyMeals}
-            entregasPersona={rows}
-            canWrite={canHieloAgua}
-            usuarioId={session?.user?.id ?? null}
-            usuarioNombre={fullName ?? null}
-            colapsable
-            abiertaPorDefecto={false}
-          />
 
           {/* Agregar o corregir entregas del día */}
           {canEditar ? (

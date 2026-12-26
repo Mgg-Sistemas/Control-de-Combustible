@@ -33,6 +33,17 @@ import { useRealtimeRefresh } from '../hooks/useRealtime';
 import { useEmpresasOcultasComida } from '../lib/comidaEmpresasOcultasDb';
 import { visiblesEnCocina } from '../lib/comidaEmpresasOcultas';
 import { FacturasComidaPanel } from '../components/FacturasComidaPanel';
+import {
+  ConsumoIndividualHieloAgua,
+  TipoHieloAgua,
+  etiquetaCortaHieloAgua,
+  validarConsumoIndividualHieloAgua,
+} from '../lib/comidaHieloAgua';
+import {
+  anularConsumoHieloAgua,
+  cargarConsumosHieloAguaPersonaDia,
+  registrarConsumoHieloAgua,
+} from '../lib/comidaHieloAguaDb';
 
 // Solo el personal de cocina/alimentación puede ingresar cantidades. Se valida por
 // el CARGO en nómina (ayudante de cocina, alimentación, cocinero, cocina, …).
@@ -156,6 +167,11 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
   const [cedulaNoHallada, setCedulaNoHallada] = useState('');
   // Cuántas comidas pide el contacto de una. Los de nómina siguen siendo 1 por día.
   const [cantidad, setCantidad] = useState('1');
+  // 🧊💧 Consumo individual de Hielo y Agua por persona (carnet, 26-dic-2026)
+  const [haHoyPersona, setHaHoyPersona] = useState<ConsumoIndividualHieloAgua[]>([]);
+  const [haCant, setHaCant] = useState('1');
+  const [haNota, setHaNota] = useState('');
+  const [haGuardando, setHaGuardando] = useState<TipoHieloAgua | null>(null);
   // ── «OTROS» PARA CONTACTOS (22-sep-2026) ─────────────────────────────────
   // El catálogo de platos (bolsa de hielo, vasos…) de la pestaña «🧾 Platos». A un
   // contacto se le cobran por el precio del catálogo; a la nómina NO se le ofrecen.
@@ -278,7 +294,7 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
   // TIEMPO REAL: al registrar/borrar una comida (este u otro dispositivo), suben
   // las tarjetas de conteo del día; y si tengo una persona abierta, su lista de hoy
   // también se actualiza sola.
-  useRealtimeRefresh(['food_distributions'], () => {
+  useRealtimeRefresh(['food_distributions', 'comida_hielo_agua_consumos'], () => {
     loadDayCounts();
     // ⚠️ Un contacto se busca por SU columna. Con `listForEmployeeDay` la lista del
     //    contacto abierto se vaciaba sola al llegar cualquier cambio de otro equipo,
@@ -288,6 +304,9 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
       ? listForContactoDay(person.contactoId, today)
       : listForEmployeeDay(person.id, today);
     leer.then(setTodayList);
+    if (!person.contactoId) {
+      cargarConsumosHieloAguaPersonaDia(person.id, today).then((r) => setHaHoyPersona(r.consumos));
+    }
   });
 
   const openPerson = async (employeeId: string) => {
@@ -312,9 +331,16 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
     //    botones puestos es invitar a que alguien le dé igual «Almuerzo» y se
     //    quede esperando un error que llega tres toques después.
     const bloqueo = mensajeBloqueo(p.name, p.status);
-    if (bloqueo) { setPerson(null); setTodayList([]); setNotice(bloqueo); return; }
+    if (bloqueo) { setPerson(null); setTodayList([]); setHaHoyPersona([]); setNotice(bloqueo); return; }
     setPerson(p);
-    setTodayList(await listForEmployeeDay(p.id, today));
+    setHaCant('1');
+    setHaNota('');
+    const [mealsHoy, haRes] = await Promise.all([
+      listForEmployeeDay(p.id, today),
+      cargarConsumosHieloAguaPersonaDia(p.id, today),
+    ]);
+    setTodayList(mealsHoy);
+    setHaHoyPersona(haRes.consumos);
   };
 
   // Si llegó por el carnet físico (?empleado=) tras iniciar sesión como Cocina:
@@ -345,6 +371,7 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
       companyId: c.company_id ?? null,
     };
     setPerson(p);
+    setHaHoyPersona([]);
     setTodayList(await listForContactoDay(c.id, today));
     if (!contactoActivo(c)) {
       setNotice(`⚠️ ${p.name} está quitado de la lista. Se le puede entregar igual, pero devuélvelo a la lista desde Distribución de comida.`);
@@ -407,8 +434,14 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
     setPerson(p);
     setExtraAutorizada(false);
     setMotivoExtraInd('');
-    const list = await listForEmployeeDay(p.id, today);
+    setHaCant('1');
+    setHaNota('');
+    const [list, haRes] = await Promise.all([
+      listForEmployeeDay(p.id, today),
+      cargarConsumosHieloAguaPersonaDia(p.id, today),
+    ]);
     setTodayList(list);
+    setHaHoyPersona(haRes.consumos);
     // ¿Ya pasó por esta comida hoy? No se registra de nuevo.
     const already = list.find((d) => d.meal_type === serving);
     if (already) {
@@ -533,6 +566,59 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
     setTodayList((prev) => prev.filter((d) => d.id !== id));
   };
 
+  const registrarHieloAguaPersona = async (tipo: TipoHieloAgua) => {
+    if (!cook) { setNotice('❌ Primero verifícate escaneando tu carnet de cocina.'); return; }
+    if (!person || person.contactoId) return;
+    if (!puedeRecibirComida(person.status)) {
+      setNotice(mensajeBloqueo(person.name, person.status));
+      setPerson(null); setTodayList([]); setHaHoyPersona([]);
+      return;
+    }
+    const errVal = validarConsumoIndividualHieloAgua({
+      employeeName: person.name,
+      tipo,
+      cantidad: haCant,
+      fecha: today,
+    });
+    if (errVal) { setNotice(`❌ ${errVal}`); return; }
+    const cantNum = Number(String(haCant).replace(',', '.'));
+    setHaGuardando(tipo);
+    setNotice(null);
+    const res = await registrarConsumoHieloAgua({
+      employeeId: person.id,
+      employeeName: person.name,
+      cedula: person.cedula,
+      companyName: person.companyName !== 'Sin empresa' ? person.companyName : null,
+      tipo,
+      cantidad: cantNum,
+      fecha: today,
+      nota: haNota,
+      usuarioId: uid || null,
+      usuarioNombre: cook?.name || myName || null,
+    });
+    setHaGuardando(null);
+    if (res.error || !res.data) {
+      setNotice(`❌ ${res.error ?? 'No se pudo registrar el consumo.'}`);
+      return;
+    }
+    setHaHoyPersona((prev) => [res.data!, ...prev]);
+    setHaCant('1');
+    setHaNota('');
+    setNotice(`✅ ${cantNum} ${etiquetaCortaHieloAgua(tipo)} registrado(s) para ${person.name} · ${caracasClock(res.data.delivered_at ?? new Date().toISOString())}.`);
+  };
+
+  const anularHieloAguaPersona = async (id: string) => {
+    const res = await anularConsumoHieloAgua({
+      id,
+      motivo: 'Anulado desde mostrador de cocina',
+      usuarioId: uid || null,
+      usuarioNombre: cook?.name || myName || null,
+    });
+    if (res.error) { setNotice(`❌ ${res.error}`); return; }
+    setHaHoyPersona((prev) => prev.filter((x) => x.id !== id));
+    setNotice('✅ Registro de hielo/agua anulado.');
+  };
+
   const input = { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, color: colors.text } as const;
   if (loading) return <Screen><ConfigBanner /><SkeletonList /></Screen>;
 
@@ -561,7 +647,7 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
               <Text style={{ fontSize: 22 }}>📋</Text>
               <View style={{ flex: 1 }}>
                 <Text style={{ fontWeight: '800', color: colors.text, fontSize: 14 }}>Distribución de comida</Text>
-                <Text style={{ color: colors.muted, fontSize: 11 }}>Ver lo repartido por día y por persona</Text>
+                <Text style={{ color: colors.muted, fontSize: 11 }}>Ver comidas, hielo y agua por día, carnet e histórico</Text>
               </View>
               <Text style={{ color: colors.primary, fontSize: 20, fontWeight: '800' }}>›</Text>
             </View>
@@ -877,7 +963,62 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
                   </TouchableOpacity>
                 )}
               </View>
-            ) : null}
+            ) : (
+              /* 🧊💧 CONSUMO INDIVIDUAL DE HIELO Y AGUA POR PERSONA (CARNET, 26-dic-2026) */
+              <View style={{ marginTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.sm, gap: spacing.xs }}>
+                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13.5 }}>
+                  🧊💧 Consumo individual de Agua y Hielo (por carnet)
+                </Text>
+                <View style={{ flexDirection: 'row', gap: spacing.xs, alignItems: 'center' }}>
+                  <TouchableOpacity
+                    onPress={() => setHaCant((v) => String(Math.max(1, (Number(v) || 1) - 1)))}
+                    style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: 6 }}
+                  >
+                    <Text style={{ color: colors.text, fontWeight: '900', fontSize: 16 }}>−</Text>
+                  </TouchableOpacity>
+                  <TextInput
+                    value={haCant}
+                    onChangeText={(t) => setHaCant(t.replace(/[^0-9]/g, ''))}
+                    keyboardType="number-pad"
+                    inputMode="numeric"
+                    style={[input, { width: 64, textAlign: 'center', fontWeight: '900', fontSize: 16, paddingVertical: 6 }]}
+                  />
+                  <TouchableOpacity
+                    onPress={() => setHaCant((v) => String((Number(v) || 0) + 1))}
+                    style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: 6 }}
+                  >
+                    <Text style={{ color: colors.text, fontWeight: '900', fontSize: 16 }}>+</Text>
+                  </TouchableOpacity>
+                  <TextInput
+                    value={haNota}
+                    onChangeText={setHaNota}
+                    placeholder="Nota (opcional)…"
+                    placeholderTextColor={colors.muted}
+                    style={[input, { flex: 1, fontSize: 12, paddingVertical: 7 }]}
+                  />
+                </View>
+                <View style={{ flexDirection: 'row', gap: spacing.xs }}>
+                  <TouchableOpacity
+                    onPress={() => registrarHieloAguaPersona('agua')}
+                    disabled={!!haGuardando}
+                    style={{ flex: 1, borderRadius: radius.md, paddingVertical: 11, alignItems: 'center', backgroundColor: '#2563EB', opacity: haGuardando ? 0.6 : 1 }}
+                  >
+                    <Text style={{ color: '#fff', fontWeight: '900', fontSize: 13.5 }}>
+                      {haGuardando === 'agua' ? 'Guardando…' : `💧 Agua (+${Number(haCant) || 1})`}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => registrarHieloAguaPersona('hielo')}
+                    disabled={!!haGuardando}
+                    style={{ flex: 1, borderRadius: radius.md, paddingVertical: 11, alignItems: 'center', backgroundColor: '#0284C7', opacity: haGuardando ? 0.6 : 1 }}
+                  >
+                    <Text style={{ color: '#fff', fontWeight: '900', fontSize: 13.5 }}>
+                      {haGuardando === 'hielo' ? 'Guardando…' : `🧊 Hielo (+${Number(haCant) || 1})`}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
           </Card>
 
           <Card>
@@ -885,15 +1026,25 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
               <Text style={{ color: colors.text, fontWeight: '800' }}>Hoy a {person.name.split(' ')[0]}</Text>
               <Text style={{ color: colors.primary, fontWeight: '900' }}>{totalHoy} comida(s)</Text>
             </View>
-            {todayList.length === 0 ? (
-              <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.xs }}>Aún no se le ha entregado comida hoy.</Text>
+            {todayList.length === 0 && haHoyPersona.length === 0 ? (
+              <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.xs }}>Aún no se le ha entregado comida, agua ni hielo hoy.</Text>
             ) : (
-              todayList.map((d) => (
-                <View key={d.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6, borderTopWidth: 1, borderTopColor: colors.border }}>
-                  <Text style={{ color: colors.text, fontSize: 13 }}>{d.meal_type === 'otros' ? '🧾' : '🍽️'} {Number(d.meals) > 1 ? `${d.meals} × ` : ''}{d.meal_type === 'otros' ? (d.item_label || 'Otros') : d.meal_type ? mealLabel(d.meal_type) : `${d.meals} comida(s)`} · {caracasClock(d.delivered_at)}{d.note ? ` · ${d.note}` : ''}</Text>
-                  <TouchableOpacity onPress={() => borrar(d.id)}><Text style={{ color: colors.danger, fontWeight: '800', fontSize: 12 }}>🗑</Text></TouchableOpacity>
-                </View>
-              ))
+              <>
+                {todayList.map((d) => (
+                  <View key={d.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6, borderTopWidth: 1, borderTopColor: colors.border }}>
+                    <Text style={{ color: colors.text, fontSize: 13 }}>{d.meal_type === 'otros' ? '🧾' : '🍽️'} {Number(d.meals) > 1 ? `${d.meals} × ` : ''}{d.meal_type === 'otros' ? (d.item_label || 'Otros') : d.meal_type ? mealLabel(d.meal_type) : `${d.meals} comida(s)`} · {caracasClock(d.delivered_at)}{d.note ? ` · ${d.note}` : ''}</Text>
+                    <TouchableOpacity onPress={() => borrar(d.id)}><Text style={{ color: colors.danger, fontWeight: '800', fontSize: 12 }}>🗑</Text></TouchableOpacity>
+                  </View>
+                ))}
+                {haHoyPersona.map((h) => (
+                  <View key={h.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6, borderTopWidth: 1, borderTopColor: colors.border }}>
+                    <Text style={{ color: colors.text, fontSize: 13 }}>
+                      {etiquetaCortaHieloAgua(h.tipo)} × {h.cantidad} · {caracasClock(h.delivered_at ?? h.created_at ?? new Date().toISOString())}{h.nota ? ` · ${h.nota}` : ''}
+                    </Text>
+                    <TouchableOpacity onPress={() => anularHieloAguaPersona(h.id)}><Text style={{ color: colors.danger, fontWeight: '800', fontSize: 12 }}>🚫</Text></TouchableOpacity>
+                  </View>
+                ))}
+              </>
             )}
             {(() => {
               if (person.contactoId || serving === 'otros') return null;
