@@ -273,6 +273,25 @@ export function inyectarAprobacionCxpEnNota(
 }
 
 /**
+ * Devuelve el nombre del autorizador SOLO cuando el estado es realmente `aprobado`.
+ * Evita mostrar como «Autorizó: X» a quien creó, editó o reabrió una cuenta pendiente.
+ */
+export function autorAprobadoCxp(info: AprobacionCxpInfo | null | undefined): string | null {
+  if (!info || info.estado !== 'aprobado') return null;
+  const nombre = String(info.aprobadoPor ?? '').trim();
+  return nombre || null;
+}
+
+/**
+ * Devuelve la fecha de aprobación SOLO cuando el estado es realmente `aprobado`.
+ */
+export function fechaAprobadaCxp(info: AprobacionCxpInfo | null | undefined): string | null {
+  if (!info || info.estado !== 'aprobado') return null;
+  const f = String(info.fecha ?? '').trim();
+  return f || null;
+}
+
+/**
  * Extrae el estado de revisión post-pago de compras de contado («Pagadas — Por revisión de Chely»).
  */
 export function extraerRevisionContadoCxp(texto?: string | null): RevisionContadoCxpInfo | null {

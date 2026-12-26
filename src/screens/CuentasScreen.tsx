@@ -168,6 +168,8 @@ import {
   inyectarFacturaEnCuentaNota,
   extraerAprobacionCxp,
   inyectarAprobacionCxpEnNota,
+  autorAprobadoCxp,
+  fechaAprobadaCxp,
   extraerRevisionContadoCxp,
   esCuentaEspejoCompraContado,
   inyectarRevisionContadoCxpEnNota,
@@ -3822,13 +3824,13 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       c.aprobacionInfo?.estado === 'aprobado' ||
       c.revisionContadoInfo?.estado === 'revisado';
     if (!estaAprobada) return null;
-    const por = String(c.aprobacionInfo?.aprobadoPor || c.revisionContadoInfo?.revisadoPor || '').trim();
+    const por = String(autorAprobadoCxp(c.aprobacionInfo) || (c.revisionContadoInfo?.estado === 'revisado' ? c.revisionContadoInfo?.revisadoPor : '') || '').trim();
     const fRes = resolverFirmanteCompra(por) ?? FIRMA_CHELY_INFO;
     return {
       imgDataUri: fRes.img,
       cargoLabel: fRes.label,
       nombreFirmante: resolverFirmanteCompra(por) ? por : (por ? `${por} · JESÚS LOZADA` : 'JESÚS LOZADA'),
-      fechaTexto: fmtFechaAprobacionLegible(c.aprobacionInfo?.fecha || c.revisionContadoInfo?.fecha),
+      fechaTexto: fmtFechaAprobacionLegible(fechaAprobadaCxp(c.aprobacionInfo) || (c.revisionContadoInfo?.estado === 'revisado' ? c.revisionContadoInfo?.fecha : null)),
       flip: fRes.flip,
     };
   };
@@ -4497,7 +4499,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         return partes.length > 0 ? partes.join(' · ') : null;
       })(),
       analista: extraerResponsableCompras(req?.observaciones) || t?.enviadoPorPagarPor || null,
-      autorizo: t?.aprobadoGerenciaPor || c.aprobacionInfo?.aprobadoPor || (c as any).aprobado_por_nombre || t?.autorizadoPor || null,
+      autorizo: t?.aprobadoGerenciaPor || autorAprobadoCxp(c.aprobacionInfo) || (c as any).aprobado_por_nombre || t?.autorizadoPor || null,
       condiciones: c.condicionesPago || c.infoPago?.condicionesPago || null,
       totalUsd: monto,
       saldoUsd: c.saldo,
@@ -4530,9 +4532,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       fecha: t?.fechaEnvioSoloDia || t?.fechaSolicitudSoloDia || c.fecha_emision || null,
       notaEspera: notaEspActiva?.texto || null,
       fechaAprobacion: fmtFechaAprobacionLegible(
-        c.aprobacionInfo?.estado === 'aprobado' && c.aprobacionInfo?.fecha
-          ? c.aprobacionInfo.fecha
-          : (t as any)?.aprobadoGerenciaEl ?? (t?.reqVinculado as any)?.approved_at ?? null
+        fechaAprobadaCxp(c.aprobacionInfo)
+          ?? (t as any)?.aprobadoGerenciaEl ?? (t?.reqVinculado as any)?.approved_at ?? null
       ),
       aprobacionEstado: c.aprobacionEstado,
       firmaAutorizacion: firmaAutorizacionDeCuenta(c),
@@ -6362,8 +6363,8 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                         >
                           <Text style={{ color: colors.infoSoftText, fontSize: 11, fontWeight: '900', flexShrink: 1 }}>
                             ⏳ Esperando Pago
-                            {c.aprobacionInfo?.aprobadoPor ? ` · ✅ Autorizado por ${c.aprobacionInfo.aprobadoPor}` : ''}
-                            {c.aprobacionInfo?.fecha ? ` · 📅 ${fmtFechaAprobacionLegible(c.aprobacionInfo.fecha)}` : ''}
+                            {autorAprobadoCxp(c.aprobacionInfo) ? ` · ✅ Autorizado por ${autorAprobadoCxp(c.aprobacionInfo)}` : ''}
+                            {fechaAprobadaCxp(c.aprobacionInfo) ? ` · 📅 ${fmtFechaAprobacionLegible(fechaAprobadaCxp(c.aprobacionInfo))}` : ''}
                           </Text>
                         </View>
                       )}

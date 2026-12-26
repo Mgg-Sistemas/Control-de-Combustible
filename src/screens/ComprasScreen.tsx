@@ -2724,8 +2724,8 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
             ? revPrevio
             : {
                 estado: yaRevisada ? 'revisado' : 'pendiente',
-                revisadoPor: autorCd,
-                revisadoPorId: session?.user?.id ?? null,
+                revisadoPor: yaRevisada ? autorCd : null,
+                revisadoPorId: yaRevisada ? (session?.user?.id ?? null) : null,
                 fecha: ahoraSync,
                 observacion: `Compra de contado ${savedCd.code || ''}`.trim(),
               },
@@ -2736,8 +2736,8 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
             ? apPrevia
             : {
                 estado: yaRevisada ? 'aprobado' : 'pendiente',
-                aprobadoPor: autorCd,
-                aprobadoPorId: session?.user?.id ?? null,
+                aprobadoPor: yaRevisada ? autorCd : null,
+                aprobadoPorId: yaRevisada ? (session?.user?.id ?? null) : null,
                 fecha: ahoraSync,
               },
         ) || notaCta;
