@@ -34,6 +34,25 @@ import { montosBsCuenta, tasaDeNotaCuenta } from '../lib/cuentasBs';
 import { esEntregaDirecta, tieneReciboPagoReq } from '../lib/requerimientoFlujo';
 import { extraerResponsableCompras } from '../lib/comprasRolesYTiempo';
 import { esCompraDirectaAnulada } from '../lib/comprasDirectas';
+import { LOGO_DATA_URI as SOS_LOGO_DATA_URI } from '../lib/logoData';
+import { GOLDEN_TOUCH_LOGO_DATA_URI } from '../lib/logoGoldenTouchData';
+import { BCV_LOGO_DATA_URI } from '../lib/logoBcvData';
+import { RENACE_LOGO_DATA_URI } from '../lib/logoRenaceData';
+import { JHENZAEN_LOGO_DATA_URI } from '../lib/logoJhenzaenData';
+import {
+  construirFilasResumenOcSv,
+  filtrarResumenOcSv,
+  resumirTotalesOcSv,
+  generarResumenOcSvHtml,
+  fmtFechaCortaDmy,
+  fmtMontoResumen,
+  etiquetaFacturaResumen,
+  type FilaResumenOcSv,
+  type EstadoFacturaOcSv,
+  type FiltrosResumenOcSv,
+} from '../lib/resumenOcSv';
+import { descargarResumenOcSvExcel } from '../lib/resumenOcSvExcel';
+import { useToast } from './ToastProvider';
 import type { Company, Supplier, Machinery, PurchaseOrder } from '../types/database';
 
 interface Props {
@@ -46,7 +65,22 @@ interface Props {
 
 export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fechaFinDefecto, empresaDefectoId }: Props) {
   const { colors } = useTheme();
+  const toast = useToast();
   const bcv = useBcvRate();
+
+  // Selector de modo dentro del modal: Reporte Ejecutivo (actual) vs. Resumen OC / SV (Facturas)
+  const [modoModal, setModoModal] = useState<'ejecutivo' | 'oc_sv'>('ejecutivo');
+
+  // Filtros exclusivos de Resumen OC / SV
+  const [ocSvTipo, setOcSvTipo] = useState<FiltrosResumenOcSv['tipoFiltro']>('todas');
+  const [ocSvStatus, setOcSvStatus] = useState<FiltrosResumenOcSv['statusFiltro']>('todos');
+  const [ocSvFactura, setOcSvFactura] = useState<'todas' | EstadoFacturaOcSv>('todas');
+  const [ocSvBusqueda, setOcSvBusqueda] = useState<string>('');
+  // Por defecto SOLO monto: los materiales y Bs se añaden con check opcional
+  const [ocSvIncluirMateriales, setOcSvIncluirMateriales] = useState<boolean>(false);
+  const [ocSvIncluirBs, setOcSvIncluirBs] = useState<boolean>(false);
+  const [generandoExcel, setGenerandoExcel] = useState<boolean>(false);
+  const [filasOcSvCargadas, setFilasOcSvCargadas] = useState<FilaResumenOcSv[]>([]);
 
   // Estados de Filtros
   const [periodoAtajo, setPeriodoAtajo] = useState<'todas' | 'mes' | 'semana' | 'hoy' | 'libre'>('todas');
@@ -133,6 +167,7 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
           abonosRes,
           reqRes,
           dirRes,
+          srvRes,
           supRes,
           compRes,
           machRes,
@@ -141,7 +176,7 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
           // 1. Cuentas por pagar (Fuente primaria de lo comprado y pagado en SOS)
           supabase
             .from('cuentas')
-            .select('id, tipo, estado, concepto, documento, monto, moneda, company_id, supplier_id, order_id, inventory_requirement_id, fecha_emision, fecha_vencimiento, settled_at, settled_by, created_at, nota, alicuota_iva')
+            .select('id, tipo, estado, concepto, documento, factura_url, servicio_id, contraparte, monto, moneda, company_id, supplier_id, order_id, inventory_requirement_id, fecha_emision, fecha_vencimiento, settled_at, settled_by, created_at, nota, alicuota_iva')
             .eq('tipo', 'por_pagar')
             .neq('estado', 'anulada'),
 
@@ -159,18 +194,23 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
           // 4. Compras directas (caja chica / contado)
           supabase
             .from('direct_purchases')
-            .select('id, code, created_at, company_id, supplier_id, category, items, total, alicuota_iva, note'),
+            .select('id, code, created_at, company_id, supplier_id, category, items, total, alicuota_iva, factura_url, note'),
 
-          // 5. Catálogo de Proveedores
+          // 5. Servicios y mano de obra (SV) — lectura directa para incluir también los que no han pasado a CXP
+          supabase
+            .from('servicios')
+            .select('id, code, service_date, company_id, supplier_id, items, total, numero_factura, alicuota_iva, factura_url, note, estado_flujo, created_at'),
+
+          // 6. Catálogo de Proveedores
           supabase.from('suppliers').select('id, name, rif'),
 
-          // 6. Catálogo de Empresas
+          // 7. Catálogo de Empresas
           supabase.from('companies').select('id, name, rif'),
 
-          // 7. Catálogo de Maquinaria (para regla de oro: PLACA obligatoria)
+          // 8. Catálogo de Maquinaria (para regla de oro: PLACA obligatoria)
           supabase.from('machinery').select('id, code, plate, name'),
 
-          // 8. Órdenes de compra (para cruces de trazabilidad)
+          // 9. Órdenes de compra (para cruces de trazabilidad)
           supabase.from('purchase_orders').select('id, code, company_id, supplier_id, created_at'),
         ]);
 
@@ -184,6 +224,7 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
         const requerimientos = (reqRes.data || []) as any[];
         const cuentas = (cuentasRes.data || []) as any[];
         const directPurchases = (dirRes.data || []) as any[];
+        const servicios = (srvRes.data || []) as any[];
 
         setEmpresasCatalogo(companies);
 
@@ -410,6 +451,38 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
         resultado.sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
 
         setComprasCargadas(resultado);
+
+        // Construir lista unificada para Resumen OC / SV (sin duplicados y con estado de factura)
+        const tasaResumenRef = bcv.rate || Number(tasaManual) || 0;
+        const cuentasConAbono = cuentas.map((c) => ({
+          ...c,
+          _abonado: abonosMap.get(c.id) || 0,
+        }));
+        const filasOcSv = construirFilasResumenOcSv({
+          cuentas: cuentasConAbono,
+          servicios,
+          requerimientos,
+          comprasDirectas: directPurchases,
+          suppliers,
+          companies,
+          tasaBcv: tasaResumenRef,
+          resolverEmpresaCuenta: (c) => resolverEmpresaDeCuenta(c, { companies, requirements: requerimientos, orders }),
+          esCompraDirectaAnuladaFn: (cd) => esCompraDirectaAnulada(cd),
+          calcularBsCuentaFn: (c, req) => {
+            const m = Number(c.monto) || 0;
+            const s = Math.max(0, m - (Number(c._abonado) || 0));
+            const mBs = montosBsCuenta(
+              { monto: m, saldo: s, nota: c.nota, alicuota_iva: c.alicuota_iva },
+              req,
+              tasaResumenRef,
+              { actualizarATasaDelDia: false },
+            );
+            return mBs.tieneTasaEseDia && (mBs.montoBsEseDia ?? 0) > 0
+              ? (mBs.montoBsEseDia ?? 0)
+              : null;
+          },
+        });
+        setFilasOcSvCargadas(filasOcSv);
       } catch (err: any) {
         if (!cancelado) setErrorMsg(err?.message || 'Error al consultar compras en la base.');
       } finally {
@@ -470,6 +543,83 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
     const total = comprasFiltradas.reduce((acc, c) => acc + c.totalUsd, 0);
     return { count: comprasFiltradas.length, total };
   }, [comprasFiltradas]);
+
+  // Filtrado y totales del Resumen OC / SV
+  const ocSvFiltradas = useMemo(
+    () =>
+      filtrarResumenOcSv(filasOcSvCargadas, {
+        desde,
+        hasta,
+        empresaId: empresaSelId,
+        tipoFiltro: ocSvTipo,
+        statusFiltro: ocSvStatus,
+        facturaFiltro: ocSvFactura,
+        busqueda: ocSvBusqueda,
+      }),
+    [filasOcSvCargadas, desde, hasta, empresaSelId, ocSvTipo, ocSvStatus, ocSvFactura, ocSvBusqueda],
+  );
+  const ocSvTotales = useMemo(() => resumirTotalesOcSv(ocSvFiltradas), [ocSvFiltradas]);
+
+  const logoDataUriResuelto = useMemo(() => {
+    if (logoSel === 'ninguno') return null;
+    if (logoSel === 'golden') return GOLDEN_TOUCH_LOGO_DATA_URI;
+    if (logoSel === 'bcv') return BCV_LOGO_DATA_URI;
+    if (logoSel === 'renace') return RENACE_LOGO_DATA_URI;
+    if (logoSel === 'jhenzaen') return JHENZAEN_LOGO_DATA_URI;
+    return SOS_LOGO_DATA_URI;
+  }, [logoSel]);
+
+  const opcionesOcSvSalida = () => {
+    const periodoTexto = desde && hasta ? `${desde} al ${hasta}` : (desde ? `Desde ${desde}` : hasta ? `Hasta ${hasta}` : 'Histórico completo');
+    const empresaObj = empresasCatalogo.find((co) => co.id === empresaSelId);
+    const empresaLabel = empresaSelId === 'todas' ? 'Todas las empresas' : (empresaObj?.name || 'Empresa seleccionada');
+    const partesFiltro: string[] = [];
+    if (ocSvTipo === 'oc') partesFiltro.push('Solo OC / REQ / CD');
+    if (ocSvTipo === 'sv') partesFiltro.push('Solo Servicios (SV)');
+    if (ocSvStatus !== 'todos') partesFiltro.push(`Status: ${ocSvStatus}`);
+    if (ocSvFactura === 'con_factura') partesFiltro.push('Con factura');
+    if (ocSvFactura === 'sin_factura') partesFiltro.push('Sin factura');
+    if (ocSvFactura === 'justificada') partesFiltro.push('Sin factura justificada');
+    if (ocSvBusqueda.trim()) partesFiltro.push(`Búsqueda: ${ocSvBusqueda.trim()}`);
+    return {
+      incluirMateriales: ocSvIncluirMateriales,
+      incluirBs: ocSvIncluirBs,
+      periodoLabel: periodoTexto,
+      empresaLabel,
+      filtrosTexto: partesFiltro.join(' · '),
+      tasaBcv: Number(tasaManual) || bcv.rate || null,
+      logoDataUri: logoDataUriResuelto,
+    };
+  };
+
+  const handleExportarOcSvPdf = async () => {
+    if (ocSvFiltradas.length === 0) return;
+    setGenerandoPdf(true);
+    try {
+      const html = generarResumenOcSvHtml(ocSvFiltradas, opcionesOcSvSalida());
+      const fechaDoc = (desde || new Date().toISOString().slice(0, 10)).replace(/-/g, '');
+      await exportPdf(html, `resumen-oc-sv-${fechaDoc}.pdf`);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Error al generar el PDF de Resumen OC / SV.');
+    } finally {
+      setGenerandoPdf(false);
+    }
+  };
+
+  const handleExportarOcSvExcel = () => {
+    if (ocSvFiltradas.length === 0) return;
+    setGenerandoExcel(true);
+    try {
+      const fechaDoc = (desde || new Date().toISOString().slice(0, 10)).replace(/-/g, '');
+      const res = descargarResumenOcSvExcel(ocSvFiltradas, opcionesOcSvSalida(), `Resumen_OC_SV_${fechaDoc}`);
+      if (res.ok) toast.success(`📥 Excel descargado: ${res.fileName}`);
+      else toast.info('La descarga directa de Excel está disponible en el navegador web.');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Error al generar el Excel de Resumen OC / SV.');
+    } finally {
+      setGenerandoExcel(false);
+    }
+  };
 
   // Generar y Exportar PDF
   const handleExportar = async () => {
@@ -538,7 +688,7 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
       }}>
         <View style={{
           width: '100%',
-          maxWidth: 620,
+          maxWidth: modoModal === 'oc_sv' ? 860 : 620,
           maxHeight: '94%',
           backgroundColor: colors.surface,
           borderRadius: radius.lg,
@@ -584,6 +734,43 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
             >
               <Text style={{ fontSize: 16, color: '#ffffff', fontWeight: 'bold' }}>✕</Text>
             </TouchableOpacity>
+          </View>
+
+          {/* Selector de modo: Reporte Ejecutivo vs. Resumen OC / SV (Facturas) */}
+          <View style={{
+            flexDirection: 'row',
+            flexWrap: 'wrap',
+            gap: 6,
+            paddingHorizontal: spacing.md,
+            paddingVertical: spacing.xs,
+            backgroundColor: colors.surfaceAlt,
+            borderBottomWidth: 1,
+            borderColor: colors.border,
+          }}>
+            {([
+              ['ejecutivo', '📊 Reporte Ejecutivo'],
+              ['oc_sv', '📑 Resumen OC / SV (Facturas)'],
+            ] as const).map(([k, lbl]) => {
+              const on = modoModal === k;
+              return (
+                <TouchableOpacity
+                  key={k}
+                  onPress={() => setModoModal(k)}
+                  style={{
+                    flexGrow: 1,
+                    paddingHorizontal: spacing.sm,
+                    paddingVertical: 7,
+                    borderRadius: radius.pill,
+                    backgroundColor: on ? '#0284C7' : colors.surface,
+                    borderWidth: 1,
+                    borderColor: on ? '#0284C7' : colors.border,
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text style={{ color: on ? '#ffffff' : colors.text, fontSize: 12, fontWeight: '800' }}>{lbl}</Text>
+                </TouchableOpacity>
+              );
+            })}
           </View>
 
           {/* Contenido scrolleable */}
@@ -827,6 +1014,280 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
               )}
             </View>
 
+            {modoModal === 'oc_sv' ? (
+              <>
+                {/* 3. Tipo, Status, Factura y Buscador */}
+                <View style={{ gap: spacing.sm }}>
+                  <View>
+                    <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '800', marginBottom: 6 }}>
+                      3. TIPO DE REGISTRO
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                      {([
+                        ['todas', '📑 Todas (OC + SV)'],
+                        ['oc', '🛒 Solo OC / REQ / CD'],
+                        ['sv', '🧰 Solo Servicios (SV)'],
+                      ] as const).map(([k, lbl]) => {
+                        const on = ocSvTipo === k;
+                        return (
+                          <TouchableOpacity
+                            key={k}
+                            onPress={() => setOcSvTipo(k)}
+                            style={{
+                              paddingHorizontal: spacing.sm,
+                              paddingVertical: 6,
+                              borderRadius: radius.pill,
+                              backgroundColor: on ? '#0A2540' : colors.surfaceAlt,
+                              borderWidth: 1,
+                              borderColor: on ? '#0A2540' : colors.border,
+                            }}
+                          >
+                            <Text style={{ color: on ? '#ffffff' : colors.text, fontSize: 11.5, fontWeight: '700' }}>{lbl}</Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+
+                  <View>
+                    <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '800', marginBottom: 6 }}>
+                      4. STATUS
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                      {([
+                        ['todos', 'Todos'],
+                        ['pagadas', '✅ Pagadas'],
+                        ['por_pagar', '💸 Por pagar / Abonadas'],
+                        ['aprobadas', '☑️ Aprobadas / Recibidas'],
+                        ['en_revision', '⏳ En revisión / Cotización'],
+                      ] as const).map(([k, lbl]) => {
+                        const on = ocSvStatus === k;
+                        return (
+                          <TouchableOpacity
+                            key={k}
+                            onPress={() => setOcSvStatus(k)}
+                            style={{
+                              paddingHorizontal: spacing.sm,
+                              paddingVertical: 6,
+                              borderRadius: radius.pill,
+                              backgroundColor: on ? '#0284C7' : colors.surfaceAlt,
+                              borderWidth: 1,
+                              borderColor: on ? '#0284C7' : colors.border,
+                            }}
+                          >
+                            <Text style={{ color: on ? '#ffffff' : colors.text, fontSize: 11.5, fontWeight: '700' }}>{lbl}</Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+
+                  <View>
+                    <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '800', marginBottom: 6 }}>
+                      5. ¿TIENE FACTURA?
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                      {([
+                        ['todas', 'Todas'],
+                        ['con_factura', '✅ Con factura'],
+                        ['sin_factura', '⚠️ Sin factura'],
+                        ['justificada', '🚫 Justificada'],
+                      ] as const).map(([k, lbl]) => {
+                        const on = ocSvFactura === k;
+                        return (
+                          <TouchableOpacity
+                            key={k}
+                            onPress={() => setOcSvFactura(k)}
+                            style={{
+                              paddingHorizontal: spacing.sm,
+                              paddingVertical: 6,
+                              borderRadius: radius.pill,
+                              backgroundColor: on ? (k === 'sin_factura' ? '#DC2626' : k === 'con_factura' ? '#15803D' : k === 'justificada' ? '#B45309' : '#0A2540') : colors.surfaceAlt,
+                              borderWidth: 1,
+                              borderColor: on ? 'transparent' : colors.border,
+                            }}
+                          >
+                            <Text style={{ color: on ? '#ffffff' : colors.text, fontSize: 11.5, fontWeight: '700' }}>{lbl}</Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+
+                  <View>
+                    <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '800', marginBottom: 4 }}>
+                      6. BUSCAR (CÓDIGO, PROVEEDOR, RIF, N° FACTURA O MATERIAL)
+                    </Text>
+                    <TextInput
+                      value={ocSvBusqueda}
+                      onChangeText={setOcSvBusqueda}
+                      placeholder="Ej. SRV-0120, REQ-0570, Chuto Diesel, filtro..."
+                      placeholderTextColor={colors.muted}
+                      style={{
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        borderRadius: radius.md,
+                        paddingHorizontal: spacing.sm,
+                        paddingVertical: 7,
+                        color: colors.text,
+                        backgroundColor: colors.surfaceAlt,
+                        fontSize: 13,
+                      }}
+                    />
+                  </View>
+
+                  {/* Checkboxes opcionales: por defecto SOLO monto */}
+                  <View>
+                    <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '800', marginBottom: 6 }}>
+                      7. OPCIONES DE LA TABLA (POR DEFECTO SOLO MONTO)
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                      <TouchableOpacity
+                        onPress={() => setOcSvIncluirMateriales((v) => !v)}
+                        style={{
+                          paddingHorizontal: spacing.sm,
+                          paddingVertical: 7,
+                          borderRadius: radius.md,
+                          borderWidth: 1.5,
+                          borderColor: ocSvIncluirMateriales ? '#0284C7' : colors.border,
+                          backgroundColor: ocSvIncluirMateriales ? 'rgba(2, 132, 199, 0.14)' : colors.surfaceAlt,
+                        }}
+                      >
+                        <Text style={{ color: ocSvIncluirMateriales ? '#0284C7' : colors.text, fontSize: 12, fontWeight: '800' }}>
+                          {ocSvIncluirMateriales ? '☑️ Incluir materiales / detalle' : '☐ Incluir materiales / detalle'}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => setOcSvIncluirBs((v) => !v)}
+                        style={{
+                          paddingHorizontal: spacing.sm,
+                          paddingVertical: 7,
+                          borderRadius: radius.md,
+                          borderWidth: 1.5,
+                          borderColor: ocSvIncluirBs ? '#0284C7' : colors.border,
+                          backgroundColor: ocSvIncluirBs ? 'rgba(2, 132, 199, 0.14)' : colors.surfaceAlt,
+                        }}
+                      >
+                        <Text style={{ color: ocSvIncluirBs ? '#0284C7' : colors.text, fontSize: 12, fontWeight: '800' }}>
+                          {ocSvIncluirBs ? '☑️ Incluir monto en Bs (BCV)' : '☐ Incluir monto en Bs (BCV)'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+
+                  {/* KPIs en vivo */}
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                    {[
+                      { lbl: 'TOTAL', val: `${ocSvTotales.total}`, sub: `$ ${fmtMontoResumen(ocSvTotales.totalUsd)}`, border: '#0284C7' },
+                      { lbl: 'OC / REQ / CD', val: `${ocSvTotales.ocCount}`, sub: `$ ${fmtMontoResumen(ocSvTotales.ocUsd)}`, border: '#0A2540' },
+                      { lbl: 'SERVICIOS (SV)', val: `${ocSvTotales.svCount}`, sub: `$ ${fmtMontoResumen(ocSvTotales.svUsd)}`, border: '#7C3AED' },
+                      { lbl: 'CON FACTURA', val: `${ocSvTotales.conFacturaCount}`, sub: `$ ${fmtMontoResumen(ocSvTotales.conFacturaUsd)}`, border: '#15803D' },
+                      { lbl: 'SIN FACTURA', val: `${ocSvTotales.sinFacturaCount}`, sub: `$ ${fmtMontoResumen(ocSvTotales.sinFacturaUsd)}${ocSvTotales.justificadaCount > 0 ? ` · ${ocSvTotales.justificadaCount} just.` : ''}`, border: '#DC2626' },
+                    ].map((k) => (
+                      <View
+                        key={k.lbl}
+                        style={{
+                          flexGrow: 1,
+                          minWidth: 118,
+                          backgroundColor: colors.surfaceAlt,
+                          borderRadius: radius.md,
+                          borderWidth: 1,
+                          borderColor: colors.border,
+                          borderTopWidth: 3,
+                          borderTopColor: k.border,
+                          padding: spacing.xs,
+                        }}
+                      >
+                        <Text style={{ color: colors.muted, fontSize: 9.5, fontWeight: '800' }}>{k.lbl}</Text>
+                        <Text style={{ color: colors.text, fontSize: 15, fontWeight: '900' }}>{cargando ? '...' : k.val}</Text>
+                        <Text style={{ color: colors.muted, fontSize: 10 }}>{cargando ? '...' : k.sub}</Text>
+                      </View>
+                    ))}
+                  </View>
+
+                  {/* Vista previa en pantalla (primeras 40 filas) */}
+                  <View style={{
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    borderRadius: radius.md,
+                    overflow: 'hidden',
+                    backgroundColor: colors.surface,
+                  }}>
+                    <View style={{
+                      backgroundColor: '#0A2540',
+                      paddingHorizontal: spacing.sm,
+                      paddingVertical: 6,
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                    }}>
+                      <Text style={{ color: '#ffffff', fontSize: 11, fontWeight: '800' }}>
+                        VISTA PREVIA ({ocSvFiltradas.length > 40 ? `Primeras 40 de ${ocSvFiltradas.length}` : `${ocSvFiltradas.length} registros`})
+                      </Text>
+                      <Text style={{ color: '#bae6fd', fontSize: 10.5, fontWeight: '700' }}>
+                        {ocSvIncluirMateriales ? 'Con materiales' : 'Solo monto'}
+                      </Text>
+                    </View>
+                    {cargando ? (
+                      <View style={{ padding: spacing.md, alignItems: 'center' }}>
+                        <ActivityIndicator color="#0284C7" />
+                      </View>
+                    ) : ocSvFiltradas.length === 0 ? (
+                      <Text style={{ color: colors.muted, fontSize: 12, textAlign: 'center', padding: spacing.md }}>
+                        No hay órdenes ni servicios con esos filtros.
+                      </Text>
+                    ) : (
+                      ocSvFiltradas.slice(0, 40).map((f, idx) => (
+                        <View
+                          key={f.id}
+                          style={{
+                            paddingHorizontal: spacing.sm,
+                            paddingVertical: 7,
+                            borderTopWidth: idx === 0 ? 0 : 1,
+                            borderTopColor: colors.border,
+                            backgroundColor: idx % 2 === 1 ? colors.surfaceAlt : colors.surface,
+                            gap: 2,
+                          }}
+                        >
+                          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12, flexShrink: 1 }}>
+                              [{f.tipo}] {f.codigo} · {f.proveedor}
+                            </Text>
+                            <Text style={{ color: '#0284C7', fontWeight: '900', fontSize: 12.5 }}>
+                              $ {fmtMontoResumen(f.montoUsd)}
+                              {ocSvIncluirBs && f.montoBs ? ` · Bs ${fmtMontoResumen(f.montoBs)}` : ''}
+                            </Text>
+                          </View>
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                            <Text style={{ color: colors.muted, fontSize: 10.5 }}>📅 {fmtFechaCortaDmy(f.fecha)}</Text>
+                            <Text style={{ color: colors.text, fontSize: 10.5, fontWeight: '700' }}>• {f.statusLabel}</Text>
+                            <Text style={{
+                              fontSize: 10.5,
+                              fontWeight: '800',
+                              color: f.estadoFactura === 'con_factura' ? '#15803D' : f.estadoFactura === 'justificada' ? '#B45309' : '#DC2626',
+                            }}>
+                              {f.estadoFactura === 'con_factura' ? `✅ Factura: ${etiquetaFacturaResumen(f)}` : f.estadoFactura === 'justificada' ? '🚫 Sin factura (just.)' : '⚠️ Sin factura'}
+                            </Text>
+                          </View>
+                          {ocSvIncluirMateriales && f.materiales.length > 0 ? (
+                            <Text style={{ color: colors.muted, fontSize: 10.5, marginTop: 2 }} numberOfLines={3}>
+                              📦 {f.materiales.map((m) => `${m.cantidad} ${m.unidad || 'u.'} ${m.nombre}`).join(' · ')}
+                            </Text>
+                          ) : null}
+                        </View>
+                      ))
+                    )}
+                  </View>
+
+                  {errorMsg ? (
+                    <View style={{ backgroundColor: '#fee2e2', borderRadius: radius.md, padding: spacing.sm, borderWidth: 1, borderColor: '#fca5a5' }}>
+                      <Text style={{ color: '#b91c1c', fontSize: 12 }}>⚠️ {errorMsg}</Text>
+                    </View>
+                  ) : null}
+                </View>
+              </>
+            ) : (
+            <>
             {/* 3. Filtro por Estado (Lo que se compró / pagó) */}
             <View>
               <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '800', marginBottom: 6 }}>
@@ -1035,6 +1496,8 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
                 </Text>
               </View>
             </View>
+            </>
+            )}
 
           </ScrollView>
 
@@ -1045,12 +1508,14 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
             borderTopWidth: 1,
             borderColor: colors.border,
             flexDirection: 'row',
+            flexWrap: 'wrap',
             gap: spacing.sm,
           }}>
             <TouchableOpacity
               onPress={onClose}
               style={{
-                flex: 1,
+                flexGrow: 1,
+                minWidth: 90,
                 paddingVertical: spacing.md,
                 borderRadius: radius.md,
                 borderWidth: 1,
@@ -1059,33 +1524,83 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
                 alignItems: 'center',
               }}
             >
-              <Text style={{ color: colors.text, fontWeight: '700' }}>Cancelar</Text>
+              <Text style={{ color: colors.text, fontWeight: '700' }}>Cerrar</Text>
             </TouchableOpacity>
 
-            <TouchableOpacity
-              onPress={handleExportar}
-              disabled={cargando || generandoPdf || comprasFiltradas.length === 0}
-              style={{
-                flex: 2,
-                paddingVertical: spacing.md,
-                borderRadius: radius.md,
-                backgroundColor: '#0284C7',
-                alignItems: 'center',
-                opacity: (cargando || generandoPdf || comprasFiltradas.length === 0) ? 0.6 : 1,
-                flexDirection: 'row',
-                justifyContent: 'center',
-                gap: spacing.xs,
-              }}
-            >
-              {generandoPdf ? (
-                <>
-                  <ActivityIndicator color="#ffffff" size="small" />
-                  <Text style={{ color: '#ffffff', fontWeight: '800' }}>Generando PDF...</Text>
-                </>
-              ) : (
-                <Text style={{ color: '#ffffff', fontWeight: '800' }}>📄 DESCARGAR PDF</Text>
-              )}
-            </TouchableOpacity>
+            {modoModal === 'oc_sv' ? (
+              <>
+                <TouchableOpacity
+                  onPress={handleExportarOcSvExcel}
+                  disabled={cargando || generandoExcel || ocSvFiltradas.length === 0}
+                  style={{
+                    flexGrow: 1.5,
+                    minWidth: 130,
+                    paddingVertical: spacing.md,
+                    borderRadius: radius.md,
+                    backgroundColor: '#15803D',
+                    alignItems: 'center',
+                    opacity: (cargando || generandoExcel || ocSvFiltradas.length === 0) ? 0.6 : 1,
+                    flexDirection: 'row',
+                    justifyContent: 'center',
+                    gap: spacing.xs,
+                  }}
+                >
+                  <Text style={{ color: '#ffffff', fontWeight: '800' }}>
+                    {generandoExcel ? 'Generando...' : '📥 EXCEL (.xlsx)'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={handleExportarOcSvPdf}
+                  disabled={cargando || generandoPdf || ocSvFiltradas.length === 0}
+                  style={{
+                    flexGrow: 1.5,
+                    minWidth: 130,
+                    paddingVertical: spacing.md,
+                    borderRadius: radius.md,
+                    backgroundColor: '#0284C7',
+                    alignItems: 'center',
+                    opacity: (cargando || generandoPdf || ocSvFiltradas.length === 0) ? 0.6 : 1,
+                    flexDirection: 'row',
+                    justifyContent: 'center',
+                    gap: spacing.xs,
+                  }}
+                >
+                  {generandoPdf ? (
+                    <>
+                      <ActivityIndicator color="#ffffff" size="small" />
+                      <Text style={{ color: '#ffffff', fontWeight: '800' }}>Generando...</Text>
+                    </>
+                  ) : (
+                    <Text style={{ color: '#ffffff', fontWeight: '800' }}>📄 PDF OC / SV</Text>
+                  )}
+                </TouchableOpacity>
+              </>
+            ) : (
+              <TouchableOpacity
+                onPress={handleExportar}
+                disabled={cargando || generandoPdf || comprasFiltradas.length === 0}
+                style={{
+                  flex: 2,
+                  paddingVertical: spacing.md,
+                  borderRadius: radius.md,
+                  backgroundColor: '#0284C7',
+                  alignItems: 'center',
+                  opacity: (cargando || generandoPdf || comprasFiltradas.length === 0) ? 0.6 : 1,
+                  flexDirection: 'row',
+                  justifyContent: 'center',
+                  gap: spacing.xs,
+                }}
+              >
+                {generandoPdf ? (
+                  <>
+                    <ActivityIndicator color="#ffffff" size="small" />
+                    <Text style={{ color: '#ffffff', fontWeight: '800' }}>Generando PDF...</Text>
+                  </>
+                ) : (
+                  <Text style={{ color: '#ffffff', fontWeight: '800' }}>📄 DESCARGAR PDF</Text>
+                )}
+              </TouchableOpacity>
+            )}
           </View>
 
         </View>
