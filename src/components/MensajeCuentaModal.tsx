@@ -16,10 +16,12 @@ import {
   OPCIONES_MENSAJE_DEFECTO,
   normalizarOpcionesMensaje,
   construirMensajeCuentas,
+  construirMensajeCuentasCorto,
   planParaMensaje,
   mensajeCuentasHtml,
   urlWhatsappMensaje,
   ModoMensajeCuenta,
+  VersionMensajeFicha,
   MotivoDecisionPago,
   DecisionCuentaPago,
   ETIQUETA_MOTIVO_DECISION,
@@ -66,6 +68,7 @@ export function MensajeCuentaModal({
   datos,
   usuarioId,
   modoInicial,
+  versionInicial,
   desde,
   hasta,
   empresaTexto,
@@ -78,6 +81,7 @@ export function MensajeCuentaModal({
   datos: DatosMensajeCuenta[];
   usuarioId?: string | null;
   modoInicial?: ModoMensajeCuenta;
+  versionInicial?: VersionMensajeFicha;
   desde?: string | null;
   hasta?: string | null;
   empresaTexto?: string | null;
@@ -88,6 +92,7 @@ export function MensajeCuentaModal({
 }) {
   const { colors } = useTheme();
   const [modo, setModo] = useState<ModoMensajeCuenta>(modoInicial ?? 'ficha');
+  const [versionFicha, setVersionFicha] = useState<VersionMensajeFicha>(versionInicial ?? 'larga');
   const [op, setOp] = useState<OpcionesMensajeCuenta>(OPCIONES_MENSAJE_DEFECTO);
   const [opTes, setOpTes] = useState<OpcionesListaTesoreria>({
     ...OPCIONES_TESORERIA_DEFECTO,
@@ -188,6 +193,10 @@ export function MensajeCuentaModal({
   useEffect(() => {
     if (modoInicial) setModo(modoInicial);
   }, [modoInicial]);
+
+  useEffect(() => {
+    if (versionInicial) setVersionFicha(versionInicial);
+  }, [versionInicial]);
 
   useEffect(() => {
     let vivo = true;
@@ -305,8 +314,10 @@ export function MensajeCuentaModal({
         incluirEmpresa: op.empresa,
       });
     }
-    return construirMensajeCuentas(datosEfectivos, op);
-  }, [modo, datosEfectivos, op, opTes, decisiones, desde, hasta, empresaTexto]);
+    return versionFicha === 'corta'
+      ? construirMensajeCuentasCorto(datosEfectivos, op)
+      : construirMensajeCuentas(datosEfectivos, op);
+  }, [modo, versionFicha, datosEfectivos, op, opTes, decisiones, desde, hasta, empresaTexto]);
 
   const abrirWhatsapp = async () => {
     const url = urlWhatsappMensaje(texto);
@@ -329,8 +340,11 @@ export function MensajeCuentaModal({
         const nombre = `Resumen Decision Pagos (${datosEfectivos.length})`;
         await exportPdf(resumenDecisionCuentasHtml(datosEfectivos, decisiones, op), nombre);
       } else {
-        const nombre = datosEfectivos.length === 1 ? `Pago ${datosEfectivos[0].orden} - ${datosEfectivos[0].proveedor}` : `Pagos pendientes (${datosEfectivos.length})`;
-        await exportPdf(mensajeCuentasHtml(datosEfectivos, op), nombre);
+        const sufijo = versionFicha === 'corta' ? ' (corto)' : '';
+        const nombre = datosEfectivos.length === 1
+          ? `Pago ${datosEfectivos[0].orden} - ${datosEfectivos[0].proveedor}${sufijo}`
+          : `Pagos pendientes (${datosEfectivos.length})${sufijo}`;
+        await exportPdf(mensajeCuentasHtml(datosEfectivos, op, versionFicha), nombre);
       }
     } finally {
       setGenerando(false);
@@ -398,6 +412,47 @@ export function MensajeCuentaModal({
               );
             })}
           </View>
+
+          {/* ── Selector rápido: 📄 Versión larga (completa) / ⚡ Versión corta ── */}
+          {modo === 'ficha' ? (
+            <View style={{ marginTop: spacing.xs, gap: 4 }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {(
+                  [
+                    ['larga', '📄 Versión larga (completa)'],
+                    ['corta', '⚡ Versión corta'],
+                  ] as const
+                ).map(([k, lbl]) => {
+                  const on = versionFicha === k;
+                  return (
+                    <TouchableOpacity
+                      key={k}
+                      onPress={() => setVersionFicha(k)}
+                      style={{
+                        flexGrow: 1,
+                        borderRadius: radius.pill,
+                        borderWidth: 1.5,
+                        borderColor: on ? '#F59E0B' : colors.border,
+                        backgroundColor: on ? '#F59E0B' : colors.surfaceAlt,
+                        paddingHorizontal: spacing.sm,
+                        paddingVertical: 7,
+                        alignItems: 'center',
+                      }}
+                    >
+                      <Text style={{ color: on ? '#111827' : colors.text, fontWeight: '900', fontSize: 12 }}>
+                        {lbl}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              <Text style={{ color: colors.muted, fontSize: 11 }}>
+                {versionFicha === 'corta'
+                  ? 'Resumen rápido para pagar: solicitud, orden, quién solicitó y autorizó, prioridad, nota, total en $ y Bs y datos bancarios.'
+                  : 'Incluye todo el detalle: proveedor, productos, nota, personas, condiciones, desglose y datos bancarios.'}
+              </Text>
+            </View>
+          ) : null}
 
           {/* 26-nov-2026: si no hay tasa de hoy, no inventamos: se dice en palabras simples. */}
           {faltaTasaHoyConPlan ? (

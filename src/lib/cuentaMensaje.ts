@@ -48,6 +48,8 @@ export type DesgloseProveedorMensaje = {
 
 export type DatosMensajeCuenta = {
   id?: string;
+  /** Código de solicitud separado (ej. SP-2026-0814) si difiere de `orden`. */
+  solicitud?: string | null;
   orden: string;
   prioridad?: PrioridadCuenta;
   proveedor: string;
@@ -118,6 +120,9 @@ export function planParaMensaje(
 }
 
 export type ModoMensajeCuenta = 'ficha' | 'tesoreria' | 'decision';
+
+/** Selector rápido en la ficha de pago: mensaje completo vs. resumen corto para pagar. */
+export type VersionMensajeFicha = 'larga' | 'corta';
 
 export type MotivoDecisionPago = 'si' | 'sin_fondos' | 'esperando_jefe' | 'otro';
 
@@ -537,6 +542,153 @@ function cuerpoCuenta(d: DatosMensajeCuenta, op: OpcionesMensajeCuenta): string[
   return L;
 }
 
+/**
+ * ⚡ Versión corta de una cuenta (para enviar rápido a pagar por WhatsApp):
+ * Solicitud (si difiere de orden), Orden, Solicitado por, Autorizado por,
+ * Requerimiento (prioridad), Nota, Total, Monto en Bs (o ISLR / Plan de pago)
+ * y datos de pago — sin el desglose largo de productos, analista ni condiciones.
+ */
+function cuerpoCuentaCorto(d: DatosMensajeCuenta, op: OpcionesMensajeCuenta): string[] {
+  const L: string[] = [];
+  const pr = prioridadTexto(d.prioridad);
+  const des = (d.desgloseProveedores ?? []).filter(Boolean);
+  const multiProv = des.length > 1;
+  const sol = txt(d.solicitud);
+  const ord = txt(d.orden);
+
+  L.push('💸 *ORDEN PARA PAGAR*');
+  L.push('');
+  if (sol && sol.toUpperCase() !== ord.toUpperCase()) {
+    L.push(`📄 *Solicitud:* ${sol}`);
+  }
+  L.push(`🔹 *ORDEN:* ${ord}`);
+  if (op.personas) {
+    if (txt(d.solicita)) L.push(`👤 *Solicitado por:* ${txt(d.solicita)}`);
+    if (txt(d.autorizo)) L.push(`✅ *Autorizado por:* ${txt(d.autorizo)}`);
+  }
+  L.push(`${pr.icono} *Requerimiento:* ${pr.texto}`);
+  if (op.nota && txt(d.nota)) L.push(`📌 *Nota:* ${txt(d.nota)}`);
+
+  const total = Number(d.totalUsd) || 0;
+  const saldo = d.saldoUsd != null ? Number(d.saldoUsd) || 0 : total;
+  const islrAct = d.islr?.activo ? d.islr : null;
+  const objetivo = islrAct ? islrAct.netoTransferirUsd : total;
+  const parcial = saldo > 0 && saldo < objetivo - 0.005;
+  const factorSaldo = parcial && objetivo > 0 ? saldo / objetivo : 1;
+  const retQuien = esEmpresaGoldenTouch(d.empresa) ? 'Golden Touch' : (txt(d.empresa) || 'Golden Touch');
+  const tienePlan = !!(d.plan && d.plan.partes.length > 0);
+  const modOrden = detectarModalidadCondiciones(d.condiciones);
+  const mostrarBs = op.bs && (tienePlan || !modOrden.soloDivisas);
+
+  L.push('');
+  if (islrAct) {
+    L.push(`💵 *Total Factura:* $${montoEs(islrAct.totalFacturaUsd)}`);
+    L.push(`🧾 *Menos Retención ISLR (${islrAct.pct}%):* -$${montoEs(islrAct.retencionUsd)} (retenido por ${retQuien})`);
+    const bsNeto = islrAct.netoTransferirBs && islrAct.netoTransferirBs > 0
+      ? islrAct.netoTransferirBs
+      : (Number(d.tasaBs) > 0 ? Math.round(islrAct.netoTransferirUsd * Number(d.tasaBs) * 100) / 100 : 0);
+    const bsNetoTxt = mostrarBs && bsNeto > 0 ? ` (Bs ${montoEs(bsNeto)})` : '';
+    L.push(`✅ *Neto a transferir:* $${montoEs(islrAct.netoTransferirUsd)}${bsNetoTxt}`);
+  } else {
+    L.push(`💵 *Total:* $${montoEs(total)}`);
+  }
+  if (parcial) L.push(`⏳ *Falta por pagar:* $${montoEs(saldo)}`);
+
+  if (d.plan && d.plan.partes.length > 0) {
+    L.push('💳 *Forma de pago:*');
+    d.plan.partes.forEach((p, i) => {
+      const est = d.plan?.estados?.find((e) => e.parte.id === p.id) ?? null;
+      L.push(`${i + 1}) ${lineaParte(p, d.plan?.alicuotaIva, est)}`);
+    });
+  } else if (mostrarBs && !islrAct) {
+    const bs = parcial ? Number(d.saldoBs) || 0 : Number(d.totalBs) || 0;
+    if (bs > 0) {
+      const tasa = Number(d.tasaBs) || 0;
+      const como = tasa > 0 ? ` (tasa BCV ${montoEs(tasa)})` : '';
+      L.push(`💱 *${parcial ? 'Falta en Bs' : 'Monto en Bs'}:* Bs ${montoEs(bs)}${como}`);
+    }
+  }
+
+  if (multiProv) {
+    L.push('');
+    L.push(`💳 *Pagos por proveedor (${des.length}):*`);
+    des.forEach((g, idx) => {
+      const gUsd = Math.round((Number(g.totalUsd) || 0) * factorSaldo * 100) / 100;
+      const tasaCuenta = Number(d.tasaBs) || 0;
+      const gBsBase = Number(g.totalBs) > 0 ? Number(g.totalBs) : tasaCuenta > 0 ? (Number(g.totalUsd) || 0) * tasaCuenta : 0;
+      const gBs = Math.round(gBsBase * factorSaldo * 100) / 100;
+      const condProv = txt(g.pago) || d.condiciones;
+      const modProv = detectarModalidadCondiciones(condProv);
+      const mostrarBsProv = op.bs && !modProv.soloDivisas && !modOrden.soloDivisas;
+      const bsTxt = mostrarBsProv && gBs > 0 ? ` · Bs ${montoEs(gBs)}` : '';
+      L.push(`${idx + 1}) *${txt(g.proveedor)}* — *$${montoEs(gUsd)}*${bsTxt}`);
+      if (op.banco) {
+        const bLineas = lineasBanco(g.banco, null, condProv);
+        if (bLineas.length > 0) {
+          for (const b of bLineas) {
+            L.push(`   ${b.titulo}: ${b.lineas.join(' · ')}`);
+          }
+        } else {
+          const resMetodo = resumenBancoEnLinea(g.banco, g.pago, d.condiciones, true);
+          L.push(`   💳 ${resMetodo || 'Sin datos bancarios registrados'}`);
+        }
+      }
+    });
+  } else if (op.banco) {
+    const bancoEfectivo = d.banco || des[0]?.banco;
+    const bLineas = lineasBanco(bancoEfectivo, d.plan, d.condiciones);
+    const tieneTitular = bLineas.some((b) => b.lineas.some((x) => x.startsWith('Titular:')));
+    if (bLineas.length > 0) {
+      L.push('');
+      if (!tieneTitular) {
+        L.push(`🏭 *Proveedor:* ${nombreProveedorResuelto(d)}`);
+      }
+      for (const b of bLineas) {
+        L.push(`${b.titulo}:`);
+        for (const x of b.lineas) L.push(`• ${x}`);
+      }
+    } else {
+      L.push('');
+      L.push(`🏭 *Proveedor:* ${nombreProveedorResuelto(d)}`);
+      const pagoTxt = txt(des[0]?.pago);
+      if (pagoTxt && (!modOrden.soloDivisas || !instruccionEsSoloBancoBs(pagoTxt))) {
+        L.push(`💳 *Método de pago:* ${pagoTxt}`);
+      }
+    }
+  } else {
+    L.push('');
+    L.push(`🏭 *Proveedor:* ${nombreProveedorResuelto(d)}`);
+  }
+
+  return L;
+}
+
+/** Mensaje corto de WhatsApp para una o varias cuentas. */
+export function construirMensajeCuentasCorto(lista: DatosMensajeCuenta[], op: OpcionesMensajeCuenta): string {
+  const cuentas = (lista || []).filter(Boolean);
+  if (cuentas.length === 0) return '';
+  const empresas = Array.from(new Set(cuentas.map((d) => txt(d.empresa)).filter(Boolean)));
+  if (cuentas.length === 1) {
+    const L = cuerpoCuentaCorto(cuentas[0], op);
+    if (op.empresa && empresas[0]) {
+      L.push('');
+      L.push(`🏢 *${empresas[0]}*`);
+    }
+    return L.join('\n');
+  }
+  const totalUsd = cuentas.reduce((s, d) => s + (d.saldoUsd != null ? Number(d.saldoUsd) || 0 : Number(d.totalUsd) || 0), 0);
+  const L: string[] = [`💸 *ÓRDENES PARA PAGAR (${cuentas.length})* · Total: $${montoEs(totalUsd)}`, ''];
+  cuentas.forEach((d, i) => {
+    const bloque = cuerpoCuentaCorto(d, op).slice(2); // omite encabezado individual repetido
+    L.push(`*${i + 1}.*`);
+    L.push(...bloque);
+    if (op.empresa && empresas.length > 1 && txt(d.empresa)) L.push(`🏢 ${txt(d.empresa)}`);
+    L.push('');
+  });
+  if (op.empresa && empresas.length === 1) L.push(`🏢 *${empresas[0]}*`);
+  return L.join('\n').trim();
+}
+
 /** Mensaje de WhatsApp para una o varias cuentas. */
 export function construirMensajeCuentas(lista: DatosMensajeCuenta[], op: OpcionesMensajeCuenta): string {
   const cuentas = (lista || []).filter(Boolean);
@@ -570,7 +722,12 @@ export function urlWhatsappMensaje(texto: string): string {
 const esc = (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /** PDF con el mismo contenido del mensaje (una o varias cuentas). */
-export function mensajeCuentasHtml(lista: DatosMensajeCuenta[], op: OpcionesMensajeCuenta): string {
+export function mensajeCuentasHtml(
+  lista: DatosMensajeCuenta[],
+  op: OpcionesMensajeCuenta,
+  version: VersionMensajeFicha = 'larga',
+): string {
+  const esCorta = version === 'corta';
   const cuentas = (lista || []).filter(Boolean);
   const fila = (k: string, v: string) => `<tr><td class="k">${esc(k)}</td><td>${esc(v)}</td></tr>`;
   const bloque = (d: DatosMensajeCuenta) => {
@@ -587,18 +744,30 @@ export function mensajeCuentasHtml(lista: DatosMensajeCuenta[], op: OpcionesMens
     const mostrarBsHtml = op.bs && (tienePlanHtml || !modHtml.soloDivisas);
     const des = (d.desgloseProveedores ?? []).filter(Boolean);
     const multiProv = des.length > 1;
+    const sol = txt(d.solicitud);
+    const ord = txt(d.orden);
     const filas: string[] = [];
-    filas.push(fila('Prioridad', pr.texto));
-    filas.push(fila(multiProv ? `Proveedores (${des.length})` : 'Proveedor', nombreProveedorResuelto(d)));
-    if (txt(d.detalle)) filas.push(fila('Detalle', txt(d.detalle)));
-    if (op.nota && txt(d.nota)) filas.push(fila('Nota', txt(d.nota)));
-    if (op.personas) {
-      if (txt(d.solicita)) filas.push(fila('Solicitante', txt(d.solicita)));
-      if (txt(d.analista)) filas.push(fila('Compras (Analista / Jefa)', txt(d.analista)));
-      if (txt(d.autorizo)) filas.push(fila('Autorizó', txt(d.autorizo)));
+    if (esCorta) {
+      if (sol && sol.toUpperCase() !== ord.toUpperCase()) filas.push(fila('Solicitud', sol));
+      if (op.personas) {
+        if (txt(d.solicita)) filas.push(fila('Solicitado por', txt(d.solicita)));
+        if (txt(d.autorizo)) filas.push(fila('Autorizado por', txt(d.autorizo)));
+      }
+      filas.push(fila('Requerimiento', pr.texto));
+      if (op.nota && txt(d.nota)) filas.push(fila('Nota', txt(d.nota)));
+    } else {
+      filas.push(fila('Prioridad', pr.texto));
+      filas.push(fila(multiProv ? `Proveedores (${des.length})` : 'Proveedor', nombreProveedorResuelto(d)));
+      if (txt(d.detalle)) filas.push(fila('Detalle', txt(d.detalle)));
+      if (op.nota && txt(d.nota)) filas.push(fila('Nota', txt(d.nota)));
+      if (op.personas) {
+        if (txt(d.solicita)) filas.push(fila('Solicitante', txt(d.solicita)));
+        if (txt(d.analista)) filas.push(fila('Compras (Analista / Jefa)', txt(d.analista)));
+        if (txt(d.autorizo)) filas.push(fila('Autorizó', txt(d.autorizo)));
+      }
+      if (txt(d.fechaAprobacion)) filas.push(fila('Fecha de aprobación', txt(d.fechaAprobacion)));
+      if (op.condiciones && txt(d.condiciones)) filas.push(fila('Condiciones', txt(d.condiciones)));
     }
-    if (txt(d.fechaAprobacion)) filas.push(fila('Fecha de aprobación', txt(d.fechaAprobacion)));
-    if (op.condiciones && txt(d.condiciones)) filas.push(fila('Condiciones', txt(d.condiciones)));
     if (islrAct) {
       filas.push(fila('Total Factura', `$${montoEs(islrAct.totalFacturaUsd)}`));
       filas.push(fila(`Menos Retención ISLR (${islrAct.pct}%)`, `-$${montoEs(islrAct.retencionUsd)} (retenido por ${retQuien})`));
@@ -624,13 +793,13 @@ export function mensajeCuentasHtml(lista: DatosMensajeCuenta[], op: OpcionesMens
     if (op.empresa && txt(d.empresa)) filas.push(fila('Empresa', txt(d.empresa)));
 
     let desgloseHtml = '';
-    if (des.length > 0) {
+    if (des.length > 0 && (!esCorta || multiProv)) {
       const rowsProv = des.map((g, idx) => {
         const gUsd = Math.round((Number(g.totalUsd) || 0) * factorSaldo * 100) / 100;
         const tasaCuenta = Number(d.tasaBs) || 0;
         const gBsBase = Number(g.totalBs) > 0 ? Number(g.totalBs) : tasaCuenta > 0 ? (Number(g.totalUsd) || 0) * tasaCuenta : 0;
         const gBs = Math.round(gBsBase * factorSaldo * 100) / 100;
-        const itemsHtml = Array.isArray(g.items) && g.items.length > 0
+        const itemsHtml = !esCorta && Array.isArray(g.items) && g.items.length > 0
           ? `<div style="font-size:10px;color:#475569;margin-top:2px">${g.items.map((it) => `• ${esc(txt(it.name))} (${esc(montoEs(it.qty))} ${esc(txt(it.unit) || 'und')} × $${esc(montoEs(it.uUsd))} = $${esc(montoEs(it.lineUsd))})`).join('<br/>')}</div>`
           : '';
         const metHtml = op.banco
@@ -643,17 +812,24 @@ export function mensajeCuentasHtml(lista: DatosMensajeCuenta[], op: OpcionesMens
           ${mostrarBsHtml ? `<td style="text-align:right;white-space:nowrap">${gBs > 0 ? `Bs ${esc(montoEs(gBs))}` : '—'}</td>` : ''}
         </tr>`;
       }).join('');
+      const colTitulo = esCorta ? 'Proveedor / Método de pago' : 'Proveedor / Productos / Método de pago';
       desgloseHtml = `<div style="margin-top:8px">
-        <div style="font-size:11px;font-weight:800;color:#16324F;margin-bottom:4px">💳 Desglose de pago por proveedor (${des.length}) y métodos de pago:</div>
+        <div style="font-size:11px;font-weight:800;color:#16324F;margin-bottom:4px">💳 ${esCorta ? 'Pagos por proveedor' : 'Desglose de pago por proveedor'} (${des.length})${esCorta ? ':' : ' y métodos de pago:'}</div>
         <table class="t" style="border:1px solid #cbd5e1">
-          <thead><tr style="background:#16324F;color:#fff"><th style="padding:4px 6px;text-align:center">#</th><th style="padding:4px 6px;text-align:left">Proveedor / Productos / Método de pago</th><th style="padding:4px 6px;text-align:right">A pagar (USD)</th>${mostrarBsHtml ? '<th style="padding:4px 6px;text-align:right">En Bs</th>' : ''}</tr></thead>
+          <thead><tr style="background:#16324F;color:#fff"><th style="padding:4px 6px;text-align:center">#</th><th style="padding:4px 6px;text-align:left">${colTitulo}</th><th style="padding:4px 6px;text-align:right">A pagar (USD)</th>${mostrarBsHtml ? '<th style="padding:4px 6px;text-align:right">En Bs</th>' : ''}</tr></thead>
           <tbody>${rowsProv}</tbody>
         </table>
       </div>`;
     }
 
+    const bLineasSingle = !multiProv ? lineasBanco(d.banco || des[0]?.banco, d.plan, d.condiciones) : [];
+    const tieneTitularSingle = bLineasSingle.some((b) => b.lineas.some((x) => x.startsWith('Titular:')));
+    if (esCorta && !multiProv && (!op.banco || !tieneTitularSingle)) {
+      filas.unshift(fila('Proveedor', nombreProveedorResuelto(d)));
+    }
+
     const banco = op.banco && !multiProv
-      ? lineasBanco(d.banco || des[0]?.banco, d.plan, d.condiciones).map((b) => `<div class="bq"><b>${esc(b.titulo)}</b>${b.lineas.map((x) => `<div>${esc(x)}</div>`).join('')}</div>`).join('')
+      ? bLineasSingle.map((b) => `<div class="bq"><b>${esc(b.titulo)}</b>${b.lineas.map((x) => `<div>${esc(x)}</div>`).join('')}</div>`).join('')
       : '';
     const firmaIndividual =
       cuentas.length === 1 && d.firmaAutorizacion && d.firmaAutorizacion.imgDataUri
@@ -685,7 +861,7 @@ export function mensajeCuentasHtml(lista: DatosMensajeCuenta[], op: OpcionesMens
     .cm-sig .cap{font-size:10px;font-weight:700;color:#334155;margin-top:2px}
   `;
   return pdfDocument({
-    title: cuentas.length > 1 ? 'PAGOS PENDIENTES' : 'SOLICITUD DE PAGO',
+    title: cuentas.length > 1 ? 'PAGOS PENDIENTES' : esCorta ? 'ORDEN PARA PAGAR' : 'SOLICITUD DE PAGO',
     subtitle: cuentas.length === 1 ? `${esc(txt(cuentas[0].proveedor))} · ${esc(txt(cuentas[0].orden))}` : `${cuentas.length} cuentas por pagar`,
     extraCss: css,
     body: resumen + cuentas.map(bloque).join('') + firmaLote,

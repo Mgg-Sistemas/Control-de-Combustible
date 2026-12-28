@@ -81,6 +81,9 @@ import {
 } from '../lib/serviciosFacturas';
 import { ComprasViewToggle, useComprasVista } from '../components/compras/ComprasViewToggle';
 import { PlanPagoModal } from '../components/PlanPagoModal';
+import { MensajeCuentaModal } from '../components/MensajeCuentaModal';
+import { DatosMensajeCuenta } from '../lib/cuentaMensaje';
+import { lastStoredRate } from '../lib/bcv';
 import { PLAN_PAGO_ACTIVO, PlanPago, normalizarPlan, lineaParte } from '../lib/planPago';
 import { ComprasListaTable } from '../components/compras/ComprasListaTable';
 import { exportPdf, pdfDocument } from '../lib/pdf';
@@ -210,6 +213,8 @@ export function ServiciosTab({
   const [flujoModal, setFlujoModal] = useState<{ srv: ServicioRecord; tipo: 'observar' | 'anular' } | null>(null);
   const [flujoMotivo, setFlujoMotivo] = useState('');
   const [guardandoFlujo, setGuardandoFlujo] = useState(false);
+  const [mensajeSrv, setMensajeSrv] = useState<ServicioRecord | null>(null);
+  const [tasaBcvSrv, setTasaBcvSrv] = useState<number | null>(null);
   const [modoVista, setModoVista] = useComprasVista('servicios', session?.user?.id, ['actual', 'lista']);
   const [qSrv, setQSrv] = useState('');
   const [filtroRubro, setFiltroRubro] = useState<'todos' | 'pendientes_revision' | 'maquinaria' | 'vehiculo' | 'obra' | 'aires' | 'pendientes_cxp'>('todos');
@@ -338,6 +343,137 @@ export function ServiciosTab({
 
   const companyName = (id: string | null) => (id ? companies.find((c) => c.id === id)?.name ?? 'Empresa' : 'Sin empresa');
   const supplierName = (id: string | null) => (id ? suppliers.find((s) => s.id === id)?.name ?? '—' : '—');
+
+  const abrirMensajeServicio = async (s: ServicioRecord) => {
+    setMensajeSrv(s);
+    if (!(Number(tasaBcvSrv) > 0)) {
+      try {
+        const r = await lastStoredRate();
+        if (r?.rate && Number(r.rate) > 0) setTasaBcvSrv(Number(r.rate));
+      } catch { /* sin tasa cargada: el mensaje omite Bs o usa la guardada */ }
+    }
+  };
+
+  const copiarTextoPortapapeles = async (texto: string, msgExito = '📋 Mensaje copiado al portapapeles.') => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(texto);
+        toast.success(msgExito);
+        return;
+      }
+      if (typeof document !== 'undefined') {
+        const ta = document.createElement('textarea');
+        ta.value = texto;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        toast.success(msgExito);
+        return;
+      }
+      toast.success(msgExito);
+    } catch {
+      toast.error('No se pudo copiar automáticamente.');
+    }
+  };
+
+  const datosMensajeDeServicio = useMemo<DatosMensajeCuenta | null>(() => {
+    if (!mensajeSrv) return null;
+    const s = mensajeSrv;
+    const cta = buscarCuentaDeServicio(s);
+    const sup = s.supplier_id ? suppliers.find((x) => x.id === s.supplier_id) ?? null : null;
+    const condSrv = extraerCondicionesPago(s.note) || (cta ? extraerCondicionesPago(cta.nota) : '') || null;
+    const notaSrv = limpiarTagsInternosNotaSrv(s.note) || null;
+    const apSrv = extraerAprobacionCxp(cta?.nota) ?? extraerAprobacionCxp(s.note);
+    const estaAprobada = apSrv?.estado === 'aprobado' && cta?.estado !== 'anulada';
+    const abonadoCta = cta ? abonosPorCuenta.get(cta.id) ?? 0 : 0;
+    const totalUsd = Number(cta?.monto ?? s.total) || 0;
+    const saldoUsd = cta
+      ? cta.estado === 'pagada' || cta.estado === 'anulada'
+        ? 0
+        : Math.max(0, Math.round((totalUsd - abonadoCta) * 100) / 100)
+      : totalUsd;
+    const tasaHoy = Number(tasaBcvSrv) > 0 ? Number(tasaBcvSrv) : null;
+    const islr = resolverDesgloseIslrCuenta({
+      nota: cta?.nota ?? s.note,
+      montoCuentaUsd: totalUsd,
+      alicuotaIva: Number(s.alicuota_iva) || null,
+    });
+    const objetivo = islr?.activo ? islr.netoTransferirUsd : totalUsd;
+    const totalBsHoy = tasaHoy ? Math.round(objetivo * tasaHoy * 100) / 100 : null;
+    const saldoBsHoy = tasaHoy ? Math.round(saldoUsd * tasaHoy * 100) / 100 : null;
+    const banco = sup
+      ? {
+          titular: sup.account_holder || null,
+          rifTitular: sup.account_id_doc || sup.rif || null,
+          banco: sup.bank_name || null,
+          numeroCuenta: sup.account_number || null,
+          tipoCuenta: sup.account_type || null,
+          pagoMovilBanco: sup.pago_movil_bank || null,
+          pagoMovilTelefono: sup.pago_movil_phone || null,
+          pagoMovilCedulaRif: sup.pago_movil_id || null,
+          binanceId: sup.binance_id || null,
+          instruccionesPago: sup.payment_notes || sup.notas || null,
+        }
+      : null;
+    const itemsDetalle = (s.items || []).map((l) => {
+      const qty = Number(l.qty) || 1;
+      const uUsd = Number(l.price) || 0;
+      const nombreBase = l.detalle || l.item_name || `${l.sistema || l.categoria}${l.tipo ? ` · ${l.tipo}` : ''}`;
+      return {
+        name: l.machine_label ? `${nombreBase} (${l.machine_label})` : nombreBase,
+        qty,
+        unit: l.tipo_gasto === 'repuesto' ? 'und' : 'serv',
+        uUsd,
+        lineUsd: Math.round(qty * uUsd * 100) / 100,
+      };
+    });
+    const detalleTxt = construirConceptoCxpDeServicio(s.code || 'SRV', s.items || [], s.numero_factura);
+    const planCta = normalizarPlan((cta as any)?.plan_pago ?? null);
+    return {
+      id: cta?.id ?? s.id,
+      orden: s.code || 'SRV',
+      proveedor: sup?.name || 'Proveedor',
+      detalle: detalleTxt || null,
+      nota: notaSrv,
+      solicita: s.solicitado_por_nombre || null,
+      autorizo: estaAprobada ? (apSrv?.aprobadoPor || null) : null,
+      condiciones: condSrv,
+      totalUsd,
+      saldoUsd,
+      islr: islr
+        ? {
+            ...islr,
+            netoTransferirBs: tasaHoy ? Math.round(islr.netoTransferirUsd * tasaHoy * 100) / 100 : null,
+          }
+        : null,
+      totalBs: totalBsHoy,
+      saldoBs: saldoBsHoy,
+      tasaBs: tasaHoy,
+      bsFijos: false,
+      totalBsHoy,
+      saldoBsHoy,
+      tasaBsHoy: tasaHoy,
+      banco,
+      desgloseProveedores: sup
+        ? [
+            {
+              proveedor: sup.name,
+              totalUsd,
+              totalBs: totalBsHoy ?? undefined,
+              pago: condSrv,
+              banco,
+              items: itemsDetalle,
+            },
+          ]
+        : null,
+      empresa: companyName(s.company_id),
+      fecha: String(s.service_date || s.created_at || '').slice(0, 10) || null,
+      fechaAprobacion: estaAprobada ? fmtFechaAprobacionLegible(apSrv?.fecha ?? null) : null,
+      plan: planCta ? { partes: planCta.partes, alicuotaIva: Number(s.alicuota_iva) || null } : null,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mensajeSrv, cuentas, suppliers, abonosPorCuenta, tasaBcvSrv, companies]);
 
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -2011,6 +2147,12 @@ export function ServiciosTab({
                     >
                       <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>🖨️ PDF Orden / Desglose</Text>
                     </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => void abrirMensajeServicio(s)}
+                      style={{ flexGrow: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: '#16A34A', borderRadius: radius.md, paddingVertical: spacing.sm, paddingHorizontal: spacing.md, alignItems: 'center' }}
+                    >
+                      <Text style={{ color: '#15803D', fontWeight: '800', fontSize: 13 }}>📲 Mensaje / PDF de pago</Text>
+                    </TouchableOpacity>
                     {docsFactura.map((df, dIdx) => (
                       <TouchableOpacity
                         key={`${df.url}-${dIdx}`}
@@ -3465,6 +3607,18 @@ export function ServiciosTab({
           </View>
         </View>
       </Modal>
+
+      {mensajeSrv && datosMensajeDeServicio ? (
+        <MensajeCuentaModal
+          visible
+          datos={[datosMensajeDeServicio]}
+          usuarioId={session?.user?.id}
+          modoInicial="ficha"
+          empresaTexto={companyName(mensajeSrv.company_id)}
+          onClose={() => setMensajeSrv(null)}
+          copiar={copiarTextoPortapapeles}
+        />
+      ) : null}
     </Contenedor>
   );
 }
