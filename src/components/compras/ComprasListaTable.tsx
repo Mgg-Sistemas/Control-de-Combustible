@@ -93,7 +93,14 @@ const ListaRowInner = <T,>({
                 {selected ? <Text style={{ color: colors.primaryContrast, fontSize: 12, fontWeight: '900' }}>✓</Text> : null}
               </TouchableOpacity>
             ) : null}
-            <Text style={{ color: colors.text, fontWeight: '900', fontSize: 13 }}>{item.codigo}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+              <Text style={{ color: colors.text, fontWeight: '900', fontSize: 13 }}>{item.codigo}</Text>
+              {item.codigoSecundario ? (
+                <Text style={{ color: colors.muted, fontWeight: '700', fontSize: 10.5 }}>
+                  Ref: {item.codigoSecundario}
+                </Text>
+              ) : null}
+            </View>
             {item.esUrgente ? (
               <View style={{ backgroundColor: colors.dangerSoftBg, borderWidth: 1, borderColor: colors.dangerSoftBorder, borderRadius: radius.pill, paddingHorizontal: 6, paddingVertical: 1 }}>
                 <Text style={{ color: colors.dangerSoftText, fontSize: 9.5, fontWeight: '900' }}>🔥 URGENTE</Text>
@@ -190,6 +197,11 @@ const ListaRowInner = <T,>({
             </View>
           ) : null}
         </View>
+        {item.codigoSecundario ? (
+          <Text style={{ color: colors.muted, fontSize: 10, fontWeight: '700' }}>
+            Ref: {item.codigoSecundario}
+          </Text>
+        ) : null}
         <Text style={{ color: colors.muted, fontSize: 11 }}>{item.fechaCorta}</Text>
       </View>
 

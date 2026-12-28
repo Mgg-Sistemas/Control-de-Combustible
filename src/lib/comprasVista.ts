@@ -264,6 +264,8 @@ export interface OrdenVistaItem<T = any> {
   id: string;
   origen: ContextoVistaCompras;
   codigo: string;
+  /** Código de origen / referencia (p. ej. REQ-0575 cuando el código principal ya es OC-2026-0304). */
+  codigoSecundario?: string | null;
   titulo: string;
   empresaNombre: string;
   solicitanteNombre: string;
@@ -348,6 +350,80 @@ export function construirColumnasKanban<T>(
   };
 
   return { columnas, resumen };
+}
+
+export interface OrdenCompraRef {
+  id?: string | null;
+  code?: string | null;
+  status?: string | null;
+  inventory_requirement_id?: string | null;
+}
+
+export interface IndiceCodigosOc {
+  porOrderId: Map<string, string>;
+  porReqId: Map<string, string>;
+}
+
+/** Indexa correlativos oficiales OC-YYYY-#### (ignora vacíos y órdenes anuladas).
+ *  Si un requerimiento tiene más de una orden con código, prioriza `recibida`. */
+export function indexarCodigosOc(orders: readonly OrdenCompraRef[] | null | undefined): IndiceCodigosOc {
+  const porOrderId = new Map<string, string>();
+  const porReqId = new Map<string, string>();
+  const statusPorReqId = new Map<string, string>();
+  for (const o of orders || []) {
+    const code = String(o?.code ?? '').trim();
+    if (!code) continue;
+    const st = String(o?.status ?? '').trim().toLowerCase();
+    if (st === 'anulada') continue;
+    if (o?.id) porOrderId.set(o.id, code);
+    const reqId = o?.inventory_requirement_id;
+    if (reqId) {
+      const prevSt = statusPorReqId.get(reqId);
+      if (!porReqId.has(reqId) || (st === 'recibida' && prevSt !== 'recibida')) {
+        porReqId.set(reqId, code);
+        statusPorReqId.set(reqId, st);
+      }
+    }
+  }
+  return { porOrderId, porReqId };
+}
+
+/** Resuelve el código oficial OC-YYYY-#### de una cuenta por su order_id o inventory_requirement_id. */
+export function resolverCodigoOcDeCuenta(params: {
+  orderId?: string | null;
+  reqId?: string | null;
+  indice: IndiceCodigosOc;
+}): string | null {
+  if (params.orderId) {
+    const byOrder = params.indice.porOrderId.get(params.orderId);
+    if (byOrder) return byOrder;
+  }
+  if (params.reqId) {
+    const byReq = params.indice.porReqId.get(params.reqId);
+    if (byReq) return byReq;
+  }
+  return null;
+}
+
+/** Devuelve el código principal a mostrar (OC-YYYY-#### si existe) y el REQ-#### como referencia. */
+export function formatearCodigosCompra(params: {
+  ocCode?: string | null;
+  reqCode?: string | null;
+  fallbackDoc?: string | null;
+  fallback?: string;
+}): { codigoPrincipal: string; codigoOrigen: string | null } {
+  const oc = String(params.ocCode ?? '').trim();
+  const req = String(params.reqCode ?? '').trim();
+  const doc = String(params.fallbackDoc ?? '').trim();
+  const fb = params.fallback ?? 'CTA';
+  if (oc) {
+    const origen = req && req.toUpperCase() !== oc.toUpperCase() ? req : null;
+    return { codigoPrincipal: oc, codigoOrigen: origen };
+  }
+  return {
+    codigoPrincipal: req || doc || fb,
+    codigoOrigen: null,
+  };
 }
 
 export function construirFilasLista<T>(

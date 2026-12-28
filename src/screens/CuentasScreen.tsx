@@ -143,6 +143,9 @@ import {
   construirColumnasKanban,
   construirFilasLista,
   esOrdenUrgente,
+  formatearCodigosCompra,
+  indexarCodigosOc,
+  resolverCodigoOcDeCuenta,
   resolverColumnaPorPagar,
 } from '../lib/comprasVista';
 import { montosBsCuenta } from '../lib/cuentasBs';
@@ -413,6 +416,7 @@ type CuentaCalc = Cuenta & {
   requiereAprobacionPendiente?: boolean;
   esMayorAMil: boolean;
   traza: TrazabilidadPorPagar;
+  ocCode?: string | null;
   infoPago: InfoMetodoPagoPorPagar;
   desgloseIva: DesgloseIvaCuenta;
   desgloseIslr?: DesgloseIslr | null;
@@ -1143,7 +1147,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         usuarioNombre: autorNombre,
         usuarioId: uid,
         origen: 'por_pagar' as const,
-        titulo: `Modificación de ítems en Por Pagar (${editItemsCuenta.traza.reqCode || editItemsCuenta.documento || 'CXP'})`,
+        titulo: `Modificación de ítems en Por Pagar (${editItemsCuenta.ocCode || editItemsCuenta.traza.reqCode || editItemsCuenta.documento || 'CXP'})`,
         detalle: detalleHist,
         montoAntes: Number(editItemsCuenta.monto) || diff.montoAntes,
         montoDespues: nuevoMontoTotal,
@@ -4068,6 +4072,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
 
     const exigirTodos = Boolean(configAprobacion.exigirEnTodos || Number(configAprobacion.montoLimiteUSD) === 0);
     const limiteRegla = exigirTodos ? 0 : Number(configAprobacion.montoLimiteUSD) || 1000;
+    const indiceOc = tipo === 'por_pagar' ? indexarCodigosOc(orders) : null;
 
     const calc = todas
       .filter((c) => c.tipo === tipo && !(tipo === 'por_pagar' && esCuentaEspejoCompraContado(c)))
@@ -4188,8 +4193,17 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         const sinFacturaJustificada: SinFacturaJustificadaInfo | null = tieneFacturaSubida
           ? null
           : extraerSinFacturaJustificada(c.nota);
+        const ocCode =
+          tipo === 'por_pagar' && indiceOc
+            ? resolverCodigoOcDeCuenta({
+                orderId: c.order_id,
+                reqId: c.inventory_requirement_id || baseCalc.traza.reqVinculado?.id || null,
+                indice: indiceOc,
+              })
+            : null;
         return {
           ...baseCalc,
+          ocCode,
           desgloseProveedores,
           pagoResuelto,
           equipoGrupo,
@@ -4284,6 +4298,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           c.equipoGrupo,
           ...(c.desgloseEquipos || []).map((d) => `${d.equipoLabel} ${d.sistema || ''} ${d.detalle || ''}`),
           c.traza.areaTexto,
+          c.ocCode,
           c.traza.reqCode,
           c.infoPago.resumenCopiable
         )
@@ -4364,10 +4379,17 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       const sitInfo = SIT_INFO[c.situacion];
       const maq = c.equipoGrupo || (c.traza?.destinoTexto ? `${c.traza.destinoTexto}` : null);
       const almacenTag = c.traza?.almacenTexto ? ` · ${c.traza.almacenTexto}` : '';
+      const codsVista = formatearCodigosCompra({
+        ocCode: c.ocCode,
+        reqCode: c.traza?.reqCode,
+        fallbackDoc: c.documento,
+        fallback: 'CTA',
+      });
       return {
         id: c.id,
         origen: 'por_pagar',
-        codigo: c.traza?.reqCode || c.documento || 'CTA',
+        codigo: codsVista.codigoPrincipal,
+        codigoSecundario: codsVista.codigoOrigen,
         titulo: `${c.concepto || 'Orden / Cuenta'}${almacenTag}`,
         empresaNombre: c.empresaNombre || 'General',
         solicitanteNombre: c.traza?.solicitadoPor || '',
@@ -4484,7 +4506,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         : (!provRaw || provRaw.toUpperCase() === 'PROVEEDOR') && desglose.length > 1
           ? `${desglose.length} PROVEEDORES (${desglose.map((d) => d.proveedor).join(' / ')})`
           : provRaw || 'PROVEEDOR';
-    const poCode = c.order_id ? (orders.find((o) => o.id === c.order_id)?.code?.trim() || null) : null;
+    const poCode = c.ocCode || (c.order_id ? (orders.find((o) => o.id === c.order_id)?.code?.trim() || null) : null);
     return {
       id: c.id,
       solicitud: poCode && t?.reqCode && t.reqCode !== poCode ? t.reqCode : null,
@@ -5899,7 +5921,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         <TextInput
           value={qInput}
           onChangeText={setQInput}
-          placeholder="Buscar por contraparte, concepto, solicitante, máquina/placa, factura o nota…"
+          placeholder="Buscar por código OC / REQ, contraparte, concepto, solicitante, máquina/placa, factura o nota…"
           placeholderTextColor={colors.muted}
           style={[inputStyle, { flex: 1 }]}
         />
@@ -6408,6 +6430,24 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                         🏢 {c.empresaNombre}
                       </Text>
                     </View>
+                    {tipo === 'por_pagar' && (c.ocCode || c.traza?.reqCode) ? (
+                      <>
+                        {c.ocCode ? (
+                          <View style={{ backgroundColor: colors.infoSoftBg, borderWidth: 1, borderColor: colors.infoSoftBorder, borderRadius: radius.sm, paddingHorizontal: 6, paddingVertical: 1 }}>
+                            <Text style={{ color: colors.infoSoftText, fontSize: 10, fontWeight: '900' }}>
+                              🧾 {c.ocCode}
+                            </Text>
+                          </View>
+                        ) : null}
+                        {c.traza?.reqCode && c.traza.reqCode.toUpperCase() !== (c.ocCode || '').toUpperCase() ? (
+                          <View style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 6, paddingVertical: 1 }}>
+                            <Text style={{ color: colors.muted, fontSize: 10, fontWeight: '700' }}>
+                              {c.ocCode ? `Ref: ${c.traza.reqCode}` : `🔗 ${c.traza.reqCode}`}
+                            </Text>
+                          </View>
+                        ) : null}
+                      </>
+                    ) : null}
                     {aplicaCotCxp ? (
                       <PillEstadoCotizaciones
                         cotizaciones={cotsCuentaCard}
@@ -6673,7 +6713,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                     >
                       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, width: '100%', maxWidth: '100%', minWidth: 0 }}>
                         <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '900', flexShrink: 1 }}>
-                          📋 TRAZABILIDAD DE LA SOLICITUD{c.traza.reqCode ? ` · ${c.traza.reqCode}` : ''}
+                          📋 TRAZABILIDAD DE LA SOLICITUD{c.ocCode ? ` · ${c.ocCode}` : ''}{c.traza.reqCode ? ` · ${c.ocCode ? 'Ref: ' : ''}${c.traza.reqCode}` : ''}
                         </Text>
                         {c.traza.fechaHoraEnviadoPorPagarTexto || c.traza.enviadoPorPagarPor ? (
                           <View
@@ -7368,12 +7408,9 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                   <Text style={{ color: colors.muted, fontSize: 13 }}>Abonado: {usd(c.abonado)}</Text>
                   <Text style={{ color: colors.brandText, fontSize: 14, fontWeight: '800', marginTop: 2, fontVariant: ['tabular-nums'] as any }}>Saldo: {usd(c.saldo)}</Text>
                   <Text style={{ color: colors.muted, fontSize: 12, marginTop: 4 }}>Emitida: {fmtFecha(c.fecha_emision)}</Text>
-                  {c.order_id ? (
+                  {c.order_id || c.ocCode ? (
                     <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>
-                      🧾 {(() => {
-                        const ocCode = orders.find((o) => o.id === c.order_id)?.code?.trim();
-                        return ocCode ? `Orden de compra: ${ocCode}` : 'Atada a una orden de compra';
-                      })()}
+                      🧾 {c.ocCode ? `Orden de compra: ${c.ocCode}` : 'Atada a una orden de compra'}
                     </Text>
                   ) : null}
                   {c.traza?.almacenTexto ? (
@@ -7869,8 +7906,24 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
             )}
             <ComprasDetalleModal
               visible={Boolean(detalleCta)}
-              titulo={detalleCta ? `${detalleCta.contraparte}${detalleCta.traza?.reqCode ? ` · ${detalleCta.traza.reqCode}` : ''}` : ''}
-              subtitulo={detalleCta ? `${detalleCta.empresaNombre} · ${detalleCta.concepto || 'Cuenta'}` : null}
+              titulo={detalleCta ? (() => {
+                const codsDet = formatearCodigosCompra({
+                  ocCode: detalleCta.ocCode,
+                  reqCode: detalleCta.traza?.reqCode,
+                  fallbackDoc: detalleCta.documento,
+                  fallback: '',
+                });
+                return `${detalleCta.contraparte}${codsDet.codigoPrincipal ? ` · ${codsDet.codigoPrincipal}` : ''}`;
+              })() : ''}
+              subtitulo={detalleCta ? (() => {
+                const codsDet = formatearCodigosCompra({
+                  ocCode: detalleCta.ocCode,
+                  reqCode: detalleCta.traza?.reqCode,
+                  fallbackDoc: detalleCta.documento,
+                  fallback: '',
+                });
+                return `${codsDet.codigoOrigen ? `Ref: ${codsDet.codigoOrigen} · ` : ''}${detalleCta.empresaNombre} · ${detalleCta.concepto || 'Cuenta'}`;
+              })() : null}
               onClose={() => setDetalleModalId(null)}
             >
               {detalleCta ? renderTarjetaCuenta(detalleCta, true) : null}
@@ -9628,9 +9681,19 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                     <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 15, flex: 1 }}>
                       {editItemsCuenta.contraparte}
                     </Text>
-                    {editItemsCuenta.traza.reqCode ? (
-                      <Pill label={`🔗 ${editItemsCuenta.traza.reqCode}`} {...toneSoft(colors, 'info')} />
-                    ) : null}
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
+                      {editItemsCuenta.ocCode ? (
+                        <Pill label={`🧾 ${editItemsCuenta.ocCode}`} {...toneSoft(colors, 'info')} />
+                      ) : null}
+                      {editItemsCuenta.traza.reqCode ? (
+                        <Pill
+                          label={`${editItemsCuenta.ocCode ? 'Ref: ' : '🔗 '}${editItemsCuenta.traza.reqCode}`}
+                          {...(editItemsCuenta.ocCode
+                            ? { bg: colors.surfaceAlt, border: colors.border, text: colors.muted }
+                            : toneSoft(colors, 'info'))}
+                        />
+                      ) : null}
+                    </View>
                   </View>
                   <Text style={{ color: colors.muted, fontSize: 12, marginTop: 4 }}>
                     Todo ítem que quites, agregues o modifiques aquí se actualiza inmediatamente en el Requerimiento de Compra y en esta cuenta Por Pagar, quedando registrado en el 📜 Histórico.
@@ -11248,7 +11311,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       {planDe ? (
         <PlanPagoModal
           visible
-          titulo={planDe.traza?.reqCode || planDe.documento || planDe.contraparte}
+          titulo={planDe.ocCode || planDe.traza?.reqCode || planDe.documento || planDe.contraparte}
           totalUsd={planDe.desgloseIslr?.activo ? planDe.desgloseIslr.netoTransferirUsd : (Number(planDe.monto) || 0)}
           alicuotaIva={alicuotaDe(planDe)}
           planInicial={planDeCuenta(planDe)?.plan ?? null}
@@ -11375,7 +11438,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           visible
           onClose={() => setCotizacionesCuentaCxp(null)}
           title="Cotizaciones Comparativas de Compra"
-          requirementCode={cotizacionesCuentaCxp.traza?.reqCode || cotizacionesCuentaCxp.documento || null}
+          requirementCode={cotizacionesCuentaCxp.ocCode || cotizacionesCuentaCxp.traza?.reqCode || cotizacionesCuentaCxp.documento || null}
           requirementItems={
             cotizacionesCuentaCxp.traza?.reqVinculado?.items ||
             cotizacionesCuentaCxp.traza?.items ||

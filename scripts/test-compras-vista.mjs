@@ -48,6 +48,9 @@ const {
   resolverColumnaPorPagar,
   construirColumnasKanban,
   construirFilasLista,
+  indexarCodigosOc,
+  resolverCodigoOcDeCuenta,
+  formatearCodigosCompra,
 } = vistaMod;
 
 let pass = 0;
@@ -187,6 +190,31 @@ guardarVistaPreferidaCompras('requerimientos', 'kanban', 'u1', mockStorage);
 ok('Guarda kanban para requerimientos de u1', obtenerVistaPreferidaCompras('requerimientos', 'u1', mockStorage) === 'kanban');
 ok('No contamina solicitudes de u1', obtenerVistaPreferidaCompras('solicitudes', 'u1', mockStorage) === 'actual');
 ok('No contamina requerimientos de otro usuario u2', obtenerVistaPreferidaCompras('requerimientos', 'u2', mockStorage) === 'actual');
+
+// 7. Correlativos oficiales OC-YYYY-#### y código de origen REQ-####
+const mockOrders = [
+  { id: 'po-draft', code: null, status: 'borrador', inventory_requirement_id: 'req-1' },
+  { id: 'po-anulada', code: 'OC-2026-0999', status: 'anulada', inventory_requirement_id: 'req-2' },
+  { id: 'po-aprobada', code: 'OC-2026-0303', status: 'aprobada', inventory_requirement_id: 'req-2' },
+  { id: 'po-recibida', code: 'OC-2026-0304', status: 'recibida', inventory_requirement_id: 'req-2' },
+  { id: 'po-directa', code: 'OC-2026-0200', status: 'recibida', inventory_requirement_id: null },
+];
+const idxOc = indexarCodigosOc(mockOrders);
+ok('Ignora borradores sin código', !idxOc.porOrderId.has('po-draft') && !idxOc.porReqId.has('req-1'));
+ok('Ignora órdenes anuladas aunque tengan código', !idxOc.porOrderId.has('po-anulada'));
+ok('Prioriza orden recibida sobre aprobada para el mismo REQ', idxOc.porReqId.get('req-2') === 'OC-2026-0304');
+ok('Resuelve OC por order_id directo', resolverCodigoOcDeCuenta({ orderId: 'po-directa', reqId: null, indice: idxOc }) === 'OC-2026-0200');
+ok('Resuelve OC por inventory_requirement_id cuando order_id falta', resolverCodigoOcDeCuenta({ orderId: null, reqId: 'req-2', indice: idxOc }) === 'OC-2026-0304');
+ok('No resuelve OC si orden es anulada y no hay otra', resolverCodigoOcDeCuenta({ orderId: 'po-anulada', reqId: 'req-1', indice: idxOc }) === null);
+
+const codOcYReq = formatearCodigosCompra({ ocCode: 'OC-2026-0304', reqCode: 'REQ-0575', fallbackDoc: 'DOC-1' });
+ok('Con OC y REQ muestra OC principal y REQ como referencia', codOcYReq.codigoPrincipal === 'OC-2026-0304' && codOcYReq.codigoOrigen === 'REQ-0575');
+const codSoloReq = formatearCodigosCompra({ ocCode: null, reqCode: 'REQ-0304', fallbackDoc: 'DOC-1' });
+ok('Sin OC mantiene REQ como código principal sin referencia duplicada', codSoloReq.codigoPrincipal === 'REQ-0304' && codSoloReq.codigoOrigen === null);
+const codFallback = formatearCodigosCompra({ ocCode: '', reqCode: null, fallbackDoc: 'FACT-88' });
+ok('Sin OC ni REQ usa documento como fallback', codFallback.codigoPrincipal === 'FACT-88' && codFallback.codigoOrigen === null);
+const codIgual = formatearCodigosCompra({ ocCode: 'OC-2026-0304', reqCode: 'oc-2026-0304' });
+ok('Si OC y REQ coinciden no duplica referencia', codIgual.codigoPrincipal === 'OC-2026-0304' && codIgual.codigoOrigen === null);
 
 fs.rmSync(TMP, { recursive: true, force: true });
 console.log(`\nResultado: ${pass} OK · ${fail} FALLO(S)\n`);

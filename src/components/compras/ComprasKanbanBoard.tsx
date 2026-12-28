@@ -116,9 +116,16 @@ const KanbanCardInner = <T,>({
               ) : null}
             </TouchableOpacity>
           ) : null}
-          <Text style={{ color: colors.text, fontWeight: '900', fontSize: 12.5 }}>
-            {item.codigo}
-          </Text>
+          <View style={{ gap: 1 }}>
+            <Text style={{ color: colors.text, fontWeight: '900', fontSize: 12.5 }}>
+              {item.codigo}
+            </Text>
+            {item.codigoSecundario ? (
+              <Text style={{ color: colors.muted, fontWeight: '700', fontSize: 10 }}>
+                Ref: {item.codigoSecundario}
+              </Text>
+            ) : null}
+          </View>
           {item.esUrgente ? (
             <View
               style={{

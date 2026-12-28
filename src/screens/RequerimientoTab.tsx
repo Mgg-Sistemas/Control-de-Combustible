@@ -39,7 +39,7 @@ import { DevolverARequerimientoModal } from '../components/DevolverARequerimient
 import { PASOS_SIN_MIGRACION, quitarColumnas } from '../lib/salidaVehiculo';
 import { invalidateTableCache } from '../lib/tableCache';
 import { rawCaseField } from '../lib/fonts';
-import { InventoryRequirement, RequirementLine, InventoryLevel, Company, Supplier, RequirementStatus, Machinery, Vehicle, Employee, Cuenta, AuditLog } from '../types/database';
+import { InventoryRequirement, RequirementLine, InventoryLevel, Company, Supplier, RequirementStatus, Machinery, Vehicle, Employee, Cuenta, AuditLog, PurchaseOrder } from '../types/database';
 import { exportPdf, urlToDataUri } from '../lib/pdf';
 import { pickAndUploadRequirementFile, captureAndUploadPhoto, pickAndUploadDocFile, pickAndUploadRequirementFiles, pickAndUploadDocFiles, optimizarAssetParaSubir } from '../lib/photo';
 import {
@@ -132,6 +132,8 @@ import {
   construirColumnasKanban,
   construirFilasLista,
   esOrdenUrgente,
+  formatearCodigosCompra,
+  indexarCodigosOc,
   resolverColumnaRequerimiento,
   tonoDeEstadoReq,
 } from '../lib/comprasVista';
@@ -578,6 +580,16 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     orderBy: 'created_at',
     ascending: false,
   });
+  // Correlativos oficiales OC-YYYY-#### (asignados al aprobar/recibir en purchase_orders)
+  const { data: purchaseOrdersData } = useTable<Pick<PurchaseOrder, 'id' | 'code' | 'inventory_requirement_id' | 'status'>>('purchase_orders', {
+    select: 'id, code, inventory_requirement_id, status',
+    orderBy: 'created_at',
+    ascending: false,
+  });
+  const ocCodePorReqId = useMemo(
+    () => indexarCodigosOc(purchaseOrdersData).porReqId,
+    [purchaseOrdersData],
+  );
   const syncCxpPorReqId = useMemo(
     () => indexarSincronizacionCxpPorRequerimiento(allReqs, cuentasData),
     [allReqs, cuentasData],
@@ -5732,7 +5744,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       <TextInput
         value={listQuery}
         onChangeText={setListQuery}
-        placeholder="🔎 Buscar: código, título, nota, solicitante, empresa, producto…"
+        placeholder="🔎 Buscar: código OC / REQ, título, nota, solicitante, empresa, producto…"
         placeholderTextColor={colors.muted}
         style={{ ...inp, marginBottom: spacing.xs }}
       />
@@ -5790,7 +5802,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
           .filter((r) => {
             if (!nq) return true;
             const empInfo = resolverEmpresaRequerimiento(r, companies);
-            const haystack = [r.code, r.title, r.note, r.requested_by_name, r.decided_by_name, companyName(r.company_id), empInfo.name, ...r.items.map((it) => it.name)]
+            const haystack = [r.code, ocCodePorReqId.get(r.id), r.title, r.note, r.requested_by_name, r.decided_by_name, companyName(r.company_id), empInfo.name, ...r.items.map((it) => it.name)]
               .filter(Boolean).join(' ');
             return norm(haystack).includes(nq);
           });
@@ -5869,10 +5881,16 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                       const fechaIso = r.created_at || '';
                       const fechaCorta = fechaIso ? `${fechaIso.slice(8, 10)}/${fechaIso.slice(5, 7)}` : '—';
                       const totalUsd = Number(estDin.totalUSD) || 0;
+                      const codsReq = formatearCodigosCompra({
+                        ocCode: ocCodePorReqId.get(r.id),
+                        reqCode: r.code,
+                        fallback: 'REQ',
+                      });
                       return {
                         id: r.id,
                         origen: 'requerimientos',
-                        codigo: r.code ?? 'REQ',
+                        codigo: codsReq.codigoPrincipal,
+                        codigoSecundario: codsReq.codigoOrigen,
                         titulo: r.title || (Array.isArray(r.items) && r.items[0]?.name) || `${r.items?.length ?? 0} ítem(s)`,
                         empresaNombre: empInfo.name,
                         solicitanteNombre: (r as any).solicitante_nombre || r.requested_by_name || '',
@@ -5925,7 +5943,22 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                             <View>
                               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs }}>
                                 <View style={{ flex: 1, minWidth: 150 }}>
-                                  <Text style={{ fontWeight: '800', fontSize: 14, color: colors.text }} numberOfLines={1}>{r.code ?? 'REQ'} · {r.title || `${r.items.length} ítem(s)`}</Text>
+                                  {(() => {
+                                    const ocCodeReq = ocCodePorReqId.get(r.id) ?? null;
+                                    return ocCodeReq ? (
+                                      <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 2 }}>
+                                        <Pill label={`🧾 ${ocCodeReq}`} color={colors.brandText} />
+                                        {r.code ? (
+                                          <Text style={{ fontWeight: '700', fontSize: 11.5, color: colors.muted }}>
+                                            Ref: {r.code}
+                                          </Text>
+                                        ) : null}
+                                      </View>
+                                    ) : null;
+                                  })()}
+                                  <Text style={{ fontWeight: '800', fontSize: 14, color: colors.text }} numberOfLines={1}>
+                                    {ocCodePorReqId.get(r.id) ? (r.title || `${r.items.length} ítem(s)`) : `${r.code ?? 'REQ'} · ${r.title || `${r.items.length} ítem(s)`}`}
+                                  </Text>
                                   {/* Productos a solicitar visibles de una vez en la tarjeta */}
                                   {Array.isArray(r.items) && r.items.length > 0 ? (
                                     <View style={{ marginTop: 2 }}>
@@ -7165,8 +7198,8 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                   )}
                   <ComprasDetalleModal
                     visible={Boolean(detalleReqObj)}
-                    titulo={detalleReqObj ? `${detalleReqObj.code ?? 'REQ'} · ${detalleReqObj.title || 'Requerimiento'}` : ''}
-                    subtitulo={detalleReqObj ? resolverEmpresaRequerimiento(detalleReqObj, companies).name : null}
+                    titulo={detalleReqObj ? `${ocCodePorReqId.get(detalleReqObj.id) || detalleReqObj.code || 'REQ'} · ${detalleReqObj.title || 'Requerimiento'}` : ''}
+                    subtitulo={detalleReqObj ? `${ocCodePorReqId.get(detalleReqObj.id) && detalleReqObj.code ? `Ref: ${detalleReqObj.code} · ` : ''}${resolverEmpresaRequerimiento(detalleReqObj, companies).name}` : null}
                     onClose={() => setDetalleModalId(null)}
                   >
                     {detalleReqObj ? renderTarjetaReq(detalleReqObj, true) : null}
