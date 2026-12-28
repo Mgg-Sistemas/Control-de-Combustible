@@ -17,8 +17,9 @@
 // tiene rol y no pasa ninguna puerta. Ofrecerla como asignable era ofrecer a
 // alguien que no puede hacer el trabajo.
 
-import { supabase } from './supabase';
+import { supabase, selectAllRows } from './supabase';
 import { soloEnUso, faltaColumnaArchivo } from './cicloVidaUsuario';
+import type { EmpleadoInspectorEstadoMin, PerfilInspectorEstadoMin } from './checkMaquinaResumen';
 
 /** Los roles que pueden recibir una asignación de máquina o de guardia. */
 export const ROLES_ASIGNABLES = ['supervisor', 'coordinador_patio'] as const;
@@ -58,4 +59,41 @@ export async function personalAsignable(campos = 'id, full_name, role', roles: r
   }
   if (error) throw error;
   return soloEnUso((data ?? []) as unknown as PersonaAsignable[]);
+}
+
+/**
+ * Carga el estado real de cuentas (`profiles`) y fichas (`employees`) para que
+ * CHECK MÁQUINA pueda identificar y ocultar inspectores inactivos o desincorporados
+ * tanto en «📋 Resumen» como en «👮 Asignar». Tolerante si falta `archivado_en`.
+ */
+export async function cargarEstadoInspectoresParaCheck(): Promise<{
+  perfiles: PerfilInspectorEstadoMin[];
+  empleados: EmpleadoInspectorEstadoMin[];
+}> {
+  const pedirPerfiles = async (): Promise<PerfilInspectorEstadoMin[]> => {
+    try {
+      let { data, error } = await supabase
+        .from('profiles')
+        .select('id, full_name, active, cedula, archivado_en');
+      if (error && faltaColumnaArchivo(error.message)) {
+        ({ data, error } = await supabase
+          .from('profiles')
+          .select('id, full_name, active, cedula'));
+      }
+      if (error) return [];
+      return (data ?? []) as unknown as PerfilInspectorEstadoMin[];
+    } catch {
+      return [];
+    }
+  };
+  const pedirEmpleados = async (): Promise<EmpleadoInspectorEstadoMin[]> => {
+    try {
+      const rows = await selectAllRows('employees', 'first_name, last_name, cedula, status');
+      return (rows ?? []) as unknown as EmpleadoInspectorEstadoMin[];
+    } catch {
+      return [];
+    }
+  };
+  const [perfiles, empleados] = await Promise.all([pedirPerfiles(), pedirEmpleados()]);
+  return { perfiles, empleados };
 }

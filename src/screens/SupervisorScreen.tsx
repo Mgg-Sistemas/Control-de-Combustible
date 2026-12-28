@@ -6,17 +6,26 @@ import { BiometricToggle } from '../components/BiometricToggle';
 import { ConfigBanner } from '../components/ConfigBanner';
 import { useAuth } from '../context/AuthContext';
 import { supabase, selectAllRows } from '../lib/supabase';
-import { personalAsignable, ROLES_ASIGNABLES_MAQUINAS } from '../lib/personalAsignable';
+import {
+  cargarEstadoInspectoresParaCheck,
+  personalAsignable,
+  ROLES_ASIGNABLES_MAQUINAS,
+} from '../lib/personalAsignable';
 import { norm, cmpText } from '../lib/text';
 import { machinePlacaSerial } from '../lib/machineLabel';
 import {
   agruparResumenPorInspector,
   estadoCheckMaquina,
+  etiquetaMotivoInactivo,
+  filtrarInspectoresPorActividad,
   filtrarMaquinasCheck,
   necesitaInspectorCheck,
+  resolverInspectoresInactivos,
   resumenInspectorLista,
   textoDesgloseEstados,
+  type EmpleadoInspectorEstadoMin,
   type EstadoCheckFiltro,
+  type PerfilInspectorEstadoMin,
 } from '../lib/checkMaquinaResumen';
 import { EstadoMaquinaBadge } from '../components/EstadoMaquinaBadge';
 import { horasVivasTurno } from '../lib/hours';
@@ -347,6 +356,9 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
   // SOLO ADMIN: asigna máquinas a un INSPECTOR (no a sí mismo). Lista de inspectores
   // y el inspector elegido en el modal del CHECK.
   const [inspectors, setInspectors] = useState<{ id: string; name: string; role: string | null }[]>([]);
+  const [perfilesEstado, setPerfilesEstado] = useState<PerfilInspectorEstadoMin[]>([]);
+  const [empleadosEstado, setEmpleadosEstado] = useState<EmpleadoInspectorEstadoMin[]>([]);
+  const [ocultarInactivos, setOcultarInactivos] = useState(true);
   const [checkInspector, setCheckInspector] = useState<{ id: string; name: string } | null>(null);
   const [inspQuery, setInspQuery] = useState('');
   // CHECK máquina: pestaña Asignar vs Resumen (colapsado por inspector + pendientes).
@@ -780,13 +792,18 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
     // sus máquinas salen en la gráfica de eficiencia igual que las de un inspector);
     // nadie más se puede asignar.
     if (puedeCoordinar) {
-      const insp = await personalAsignable('id, full_name, role', ROLES_ASIGNABLES_MAQUINAS).catch(() => []);
+      const [insp, estInsp] = await Promise.all([
+        personalAsignable('id, full_name, role', ROLES_ASIGNABLES_MAQUINAS).catch(() => []),
+        cargarEstadoInspectoresParaCheck().catch(() => ({ perfiles: [] as PerfilInspectorEstadoMin[], empleados: [] as EmpleadoInspectorEstadoMin[] })),
+      ]);
       // El placeholder "MÁQUINAS FALTANTES" y el inspector REAL "SOS LA GUAIRA" solo los
       // puede ASIGNAR un ADMIN — pedido del cliente 11-ago-2026: coordinadores/analistas
       // pueden REASIGNAR (quitarle a SOS una máquina y dársela a otro) libremente, pero
       // no pueden cargarle máquinas nuevas sin que sea decisión de un admin.
       const rows = ((insp ?? []) as any[]).filter((p) => (p.full_name || '').trim() && (isAdmin || !soloAdminPuedeAsignar(p)));
       setInspectors(rows.map((p) => ({ id: p.id as string, name: p.full_name as string, role: (p.role ?? null) as string | null })));
+      setPerfilesEstado(estInsp.perfiles);
+      setEmpleadosEstado(estInsp.empleados);
     }
     setLoading(false);
   };
@@ -1134,10 +1151,33 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
   );
   // 📋 RESUMEN (21-dic-2026): incluye TODAS las máquinas realmente asignadas (activas,
   // averiadas, inactivas y en espera de instrucciones) para coincidir con el total real.
-  const resumenInspectores = useMemo(
+  const resumenInspectoresTodos = useMemo(
     () => agruparResumenPorInspector(machines, assignMap),
     [machines, assignMap],
   );
+  // 28-dic-2026: Detecta inspectores con cuenta inactiva/archivada o desincorporados en Nómina.
+  const inactivosInspectoresMap = useMemo(() => {
+    const candidatos = [
+      ...resumenInspectoresTodos.map((g) => ({ id: g.id, name: g.name })),
+      ...inspectors.map((p) => ({ id: p.id, name: p.name })),
+    ];
+    return resolverInspectoresInactivos({
+      inspectores: candidatos,
+      perfiles: perfilesEstado,
+      empleados: empleadosEstado,
+      placeholderId: PLACEHOLDER_INSPECTOR_ID,
+    });
+  }, [resumenInspectoresTodos, inspectors, perfilesEstado, empleadosEstado]);
+  const resumenFiltro = useMemo(
+    () => filtrarInspectoresPorActividad(resumenInspectoresTodos, ocultarInactivos, inactivosInspectoresMap),
+    [resumenInspectoresTodos, ocultarInactivos, inactivosInspectoresMap],
+  );
+  const resumenInspectores = resumenFiltro.visibles;
+  const asignarFiltro = useMemo(
+    () => filtrarInspectoresPorActividad(inspectors, ocultarInactivos, inactivosInspectoresMap),
+    [inspectors, ocultarInactivos, inactivosInspectoresMap],
+  );
+  const inspectorsVisibles = asignarFiltro.visibles;
   const toggleExp = (k: string) => setExpanded((s) => { const n = new Set(s); n.has(k) ? n.delete(k) : n.add(k); return n; });
 
   // Turno ACTUAL según la hora del sistema (Caracas): 7am–7pm = ☀️ día · 7pm–7am = 🌙
@@ -3683,16 +3723,65 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
             // ── 📋 RESUMEN: colapsado por inspector + grupo "faltan por asignar" ──
             <>
               <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.xs }}>Máquinas asignadas por inspector (toca para desplegar) y las que faltan por asignar.</Text>
+              <TouchableOpacity
+                onPress={() => setOcultarInactivos((v) => !v)}
+                activeOpacity={0.8}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: spacing.sm,
+                  paddingHorizontal: spacing.md,
+                  paddingVertical: spacing.xs + 2,
+                  borderRadius: radius.md,
+                  borderWidth: 1,
+                  borderColor: ocultarInactivos ? colors.primary : colors.border,
+                  backgroundColor: colors.surface,
+                  marginBottom: spacing.xs,
+                }}
+              >
+                <View
+                  style={{
+                    width: 20,
+                    height: 20,
+                    borderRadius: 5,
+                    borderWidth: 2,
+                    borderColor: ocultarInactivos ? colors.primary : colors.border,
+                    backgroundColor: ocultarInactivos ? colors.primary : 'transparent',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  {ocultarInactivos ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 12 }}>✓</Text> : null}
+                </View>
+                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12.5, flex: 1 }}>
+                  Ocultar inspectores inactivos / desincorporados
+                </Text>
+                {resumenFiltro.totalInactivos > 0 ? (
+                  <Text style={{ color: ocultarInactivos ? colors.primary : colors.warning, fontWeight: '800', fontSize: 11.5 }}>
+                    {ocultarInactivos
+                      ? `${resumenFiltro.ocultos} oculto(s)`
+                      : `${resumenFiltro.totalInactivos} inactivo(s)`}
+                  </Text>
+                ) : null}
+              </TouchableOpacity>
               <ScrollView style={{ marginTop: spacing.xs }} keyboardShouldPersistTaps="handled">
                 {resumenInspectores.map((g) => {
                   const open = expanded.has(g.id);
                   const desglose = textoDesgloseEstados(g.estados);
+                  const tagInactivo = etiquetaMotivoInactivo(inactivosInspectoresMap.get(g.id));
                   return (
-                    <View key={g.id} style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface, marginBottom: spacing.xs, overflow: 'hidden' }}>
+                    <View key={g.id} style={{ borderWidth: 1, borderColor: tagInactivo ? colors.danger : colors.border, borderRadius: radius.md, backgroundColor: colors.surface, marginBottom: spacing.xs, overflow: 'hidden' }}>
                       <TouchableOpacity onPress={() => toggleExp(g.id)} style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, padding: spacing.md }}>
                         <Text style={{ fontSize: 18 }}>👮</Text>
                         <View style={{ flex: 1, minWidth: 0 }}>
-                          <Text numberOfLines={1} style={{ color: colors.text, fontWeight: '800' }}>{g.name}</Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <Text numberOfLines={1} style={{ color: colors.text, fontWeight: '800', flexShrink: 1 }}>{g.name}</Text>
+                            {tagInactivo ? (
+                              <View style={{ backgroundColor: colors.danger + '22', borderWidth: 1, borderColor: colors.danger, borderRadius: radius.pill, paddingHorizontal: 7, paddingVertical: 1 }}>
+                                <Text style={{ color: colors.danger, fontSize: 10, fontWeight: '800' }}>{tagInactivo}</Text>
+                              </View>
+                            ) : null}
+                          </View>
                           <Text style={{ color: colors.muted, fontSize: 11 }}>
                             ☀️ {g.day.length} día · 🌙 {g.night.length} noche{desglose ? ` · ${desglose}` : ''}
                           </Text>
@@ -3883,23 +3972,72 @@ export default function SupervisorScreen({ initialMachineId, onConsumed, onSiste
                 </View>
                 <Text style={{ color: colors.warning, fontWeight: '900', fontSize: 16 }}>{pendientesCount > 0 ? pendientesCount : '✓'}</Text>
               </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setOcultarInactivos((v) => !v)}
+                activeOpacity={0.8}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: spacing.sm,
+                  paddingHorizontal: spacing.md,
+                  paddingVertical: spacing.xs + 2,
+                  borderRadius: radius.md,
+                  borderWidth: 1,
+                  borderColor: ocultarInactivos ? colors.primary : colors.border,
+                  backgroundColor: colors.surface,
+                  marginBottom: spacing.xs,
+                }}
+              >
+                <View
+                  style={{
+                    width: 20,
+                    height: 20,
+                    borderRadius: 5,
+                    borderWidth: 2,
+                    borderColor: ocultarInactivos ? colors.primary : colors.border,
+                    backgroundColor: ocultarInactivos ? colors.primary : 'transparent',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  {ocultarInactivos ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 12 }}>✓</Text> : null}
+                </View>
+                <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12.5, flex: 1 }}>
+                  Ocultar inspectores inactivos / desincorporados
+                </Text>
+                {asignarFiltro.totalInactivos > 0 ? (
+                  <Text style={{ color: ocultarInactivos ? colors.primary : colors.warning, fontWeight: '800', fontSize: 11.5 }}>
+                    {ocultarInactivos
+                      ? `${asignarFiltro.ocultos} oculto(s)`
+                      : `${asignarFiltro.totalInactivos} inactivo(s)`}
+                  </Text>
+                ) : null}
+              </TouchableOpacity>
               <TextInput value={inspQuery} onChangeText={setInspQuery} placeholder="🔎 Buscar inspector (nombre, rol, o cualquier dato de sus máquinas)…" placeholderTextColor={colors.muted} style={input} />
               <ScrollView style={{ marginTop: spacing.xs }} keyboardShouldPersistTaps="handled">
-                {inspectors.filter((p) => matchInsp(p, inspQuery)).map((p) => {
+                {inspectorsVisibles.filter((p) => matchInsp(p, inspQuery)).map((p) => {
                   const resP = resumenInspectorLista(machines, assignMap, p.id);
                   const desglose = textoDesgloseEstados(resP);
+                  const tagInactivo = etiquetaMotivoInactivo(inactivosInspectoresMap.get(p.id));
                   return (
-                    <TouchableOpacity key={p.id} onPress={() => { setCheckInspector({ id: p.id, name: p.name }); setCheckQuery(''); setCheckFilter('mine'); setEstadoFilter('todas'); }} style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, padding: spacing.md, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, marginBottom: spacing.xs }}>
+                    <TouchableOpacity key={p.id} onPress={() => { setCheckInspector({ id: p.id, name: p.name }); setCheckQuery(''); setCheckFilter('mine'); setEstadoFilter('todas'); }} style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, padding: spacing.md, borderRadius: radius.md, borderWidth: 1, borderColor: tagInactivo ? colors.danger : colors.border, backgroundColor: colors.surface, marginBottom: spacing.xs }}>
                       <Text style={{ fontSize: 20 }}>👮</Text>
                       <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text numberOfLines={1} style={{ color: colors.text, fontWeight: '800' }}>{p.name}</Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <Text numberOfLines={1} style={{ color: colors.text, fontWeight: '800', flexShrink: 1 }}>{p.name}</Text>
+                          {tagInactivo ? (
+                            <View style={{ backgroundColor: colors.danger + '22', borderWidth: 1, borderColor: colors.danger, borderRadius: radius.pill, paddingHorizontal: 7, paddingVertical: 1 }}>
+                              <Text style={{ color: colors.danger, fontSize: 10, fontWeight: '800' }}>{tagInactivo}</Text>
+                            </View>
+                          ) : null}
+                        </View>
                         <Text style={{ color: colors.muted, fontSize: 11 }}>{p.role || 'inspector'}{resP.total > 0 ? ` · ${resP.total} máquina(s)` : ''}{desglose ? ` (${desglose})` : ''}</Text>
                       </View>
                       <Text style={{ color: colors.primary, fontWeight: '800', fontSize: 18 }}>›</Text>
                     </TouchableOpacity>
                   );
                 })}
-                {inspectors.length === 0 ? <EmptyState title="Sin inspectores" subtitle="No hay usuarios (no-admin) para asignar." /> : null}
+                {inspectorsVisibles.length === 0 ? <EmptyState title="Sin inspectores" subtitle="No hay usuarios (no-admin) para asignar." /> : null}
                 <View style={{ height: spacing.xl }} />
               </ScrollView>
             </>

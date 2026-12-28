@@ -18,7 +18,8 @@
 //     (active !== false && operational !== false && !en_espera) para no
 //     asignar por error máquinas fuera de servicio.
 // ============================================================================
-import { cmpText } from './text';
+import { cmpText, norm } from './text';
+import { esDesincorporado } from './staffPayEstado';
 
 export type EstadoCheckKey = 'activa' | 'averiada' | 'inactiva' | 'en_espera';
 export type EstadoCheckFiltro = 'todas' | EstadoCheckKey;
@@ -198,4 +199,142 @@ export function agruparResumenPorInspector<T extends MaquinaEstadoMin>(
       };
     })
     .sort((a, b) => cmpText(a.name, b.name));
+}
+
+export type MotivoInspectorInactivo = 'usuario_inactivo' | 'desincorporado';
+
+export type PerfilInspectorEstadoMin = {
+  id: string;
+  full_name?: string | null;
+  active?: boolean | null;
+  archivado_en?: string | null;
+  cedula?: string | null;
+};
+
+export type EmpleadoInspectorEstadoMin = {
+  first_name?: string | null;
+  last_name?: string | null;
+  cedula?: string | null;
+  status?: string | null;
+};
+
+const soloDigitos = (v?: string | null) => String(v ?? '').replace(/\D+/g, '');
+
+const nombreEmpleadoNorm = (e: EmpleadoInspectorEstadoMin) =>
+  norm(`${e.first_name ?? ''} ${e.last_name ?? ''}`.trim());
+
+/**
+ * Identifica qué inspectores (por `inspector_id`) están INACTIVOS o DESINCORPORADOS:
+ *  1) Cuenta desactivada (`profiles.active === false`), archivada (`archivado_en != null`)
+ *     o eliminada de `profiles` → `'usuario_inactivo'`.
+ *  2) Ficha en `employees` con `status` desincorporado (`'inactivo'` o `'suspendido'`),
+ *     cruzando primero por cédula (solo dígitos) y como respaldo por nombre completo
+ *     normalizado (solo si no existe otro empleado activo con el mismo nombre) → `'desincorporado'`.
+ *
+ * El placeholder del sistema (`placeholderId`, p. ej. `🤖 MAQUINAS FALTANTES`) NUNCA se
+ * marca como inactivo/desincorporado.
+ */
+export function resolverInspectoresInactivos(opts: {
+  inspectores: readonly { id: string; name?: string | null }[];
+  perfiles: readonly PerfilInspectorEstadoMin[];
+  empleados: readonly EmpleadoInspectorEstadoMin[];
+  placeholderId?: string | null;
+}): Map<string, MotivoInspectorInactivo> {
+  const { inspectores, perfiles, empleados, placeholderId } = opts;
+  const out = new Map<string, MotivoInspectorInactivo>();
+  if (!inspectores.length) return out;
+  // Si todavía no llegó ni un solo perfil ni empleado, no ocultamos a nadie a ciegas.
+  if (perfiles.length === 0 && empleados.length === 0) return out;
+
+  const perfilById = new Map<string, PerfilInspectorEstadoMin>();
+  for (const p of perfiles) {
+    if (p?.id) perfilById.set(p.id, p);
+  }
+
+  // Índices de empleados por cédula y por nombre completo normalizado.
+  // Si existe un empleado ACTIVO con la misma cédula o nombre, prevalece sobre un registro viejo inactivo.
+  const empByCed = new Map<string, { activo: boolean; desinc: boolean }>();
+  const empByName = new Map<string, { activo: boolean; desinc: boolean }>();
+  for (const e of empleados) {
+    const st = String(e?.status ?? '').trim().toLowerCase();
+    const desinc = esDesincorporado(st);
+    const activo = st === 'activo';
+    const ced = soloDigitos(e?.cedula);
+    if (ced) {
+      const cur = empByCed.get(ced) ?? { activo: false, desinc: false };
+      if (activo) cur.activo = true;
+      if (desinc) cur.desinc = true;
+      empByCed.set(ced, cur);
+    }
+    const nm = nombreEmpleadoNorm(e);
+    if (nm) {
+      const cur = empByName.get(nm) ?? { activo: false, desinc: false };
+      if (activo) cur.activo = true;
+      if (desinc) cur.desinc = true;
+      empByName.set(nm, cur);
+    }
+  }
+
+  for (const insp of inspectores) {
+    const id = insp?.id;
+    if (!id || (placeholderId && id === placeholderId)) continue;
+
+    if (perfiles.length > 0) {
+      const perf = perfilById.get(id);
+      if (!perf || perf.active === false || !!perf.archivado_en) {
+        out.set(id, 'usuario_inactivo');
+        continue;
+      }
+      const ced = soloDigitos(perf.cedula);
+      if (ced && empByCed.has(ced)) {
+        const stCed = empByCed.get(ced)!;
+        if (stCed.desinc && !stCed.activo) {
+          out.set(id, 'desincorporado');
+          continue;
+        }
+        // Si tiene cédula y está activo en nómina, no hacemos fallback ambiguo por nombre.
+        if (stCed.activo) continue;
+      }
+      const nm = norm(perf.full_name || insp.name || '');
+      if (nm && empByName.has(nm)) {
+        const stNm = empByName.get(nm)!;
+        if (stNm.desinc && !stNm.activo) {
+          out.set(id, 'desincorporado');
+        }
+      }
+    } else if (empleados.length > 0) {
+      const nm = norm(insp.name || '');
+      if (nm && empByName.has(nm)) {
+        const stNm = empByName.get(nm)!;
+        if (stNm.desinc && !stNm.activo) {
+          out.set(id, 'desincorporado');
+        }
+      }
+    }
+  }
+
+  return out;
+}
+
+/** Filtra una lista de inspectores o grupos de Resumen ocultando inactivos/desincorporados si el check está activo. */
+export function filtrarInspectoresPorActividad<T extends { id: string }>(
+  lista: readonly T[],
+  ocultarInactivos: boolean,
+  inactivosMap: ReadonlyMap<string, MotivoInspectorInactivo>,
+): { visibles: T[]; ocultos: number; totalInactivos: number } {
+  let totalInactivos = 0;
+  for (const item of lista) {
+    if (inactivosMap.has(item.id)) totalInactivos++;
+  }
+  if (!ocultarInactivos) {
+    return { visibles: [...lista], ocultos: 0, totalInactivos };
+  }
+  const visibles = lista.filter((item) => !inactivosMap.has(item.id));
+  return { visibles, ocultos: lista.length - visibles.length, totalInactivos };
+}
+
+export function etiquetaMotivoInactivo(motivo?: MotivoInspectorInactivo | null): string | null {
+  if (motivo === 'desincorporado') return '🚫 Desincorporado';
+  if (motivo === 'usuario_inactivo') return '⛔ Inactivo';
+  return null;
 }
