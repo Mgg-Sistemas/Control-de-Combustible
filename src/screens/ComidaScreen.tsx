@@ -12,7 +12,15 @@ import { supabase } from '../lib/supabase';
 import { cmpText } from '../lib/text';
 import { comidaQrUrl, qrPngDataUri } from '../lib/qr';
 // Solo la imagen del QR: el PDF ahora lo arma <ComidaReporteModal>.
-import { exportCardImage } from '../lib/pdf';
+import { exportCardImage, exportPdf, pdfDocument } from '../lib/pdf';
+import {
+  CSS_INFORME_HOY_COMIDA,
+  ModoInformeHoyComida,
+  cuerpoInformeHoyComida,
+  nombreArchivoInformeHoyComida,
+  subtituloInformeHoyComida,
+  tituloInformeHoyComida,
+} from '../lib/comidaHoyPdf';
 import { LOGO_DATA_URI } from '../lib/logoData';
 import { useRealtimeRefresh } from '../hooks/useRealtime';
 import { useTheme } from '../theme/ThemeContext';
@@ -95,6 +103,7 @@ export default function ComidaScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [hieloAguaRefreshKey, setHieloAguaRefreshKey] = useState(0);
+  const [pdfHoyBusy, setPdfHoyBusy] = useState<ModoInformeHoyComida | null>(null);
   const [rows, setRows] = useState<FoodDistribution[]>([]);
   const [companyMeals, setCompanyMeals] = useState<FoodCompanyMeal[]>([]);
   const [ayerTotal, setAyerTotal] = useState<number | null>(null);
@@ -492,6 +501,36 @@ export default function ComidaScreen() {
 
   const toggleExpDia = (k: string) => setExpandidosDia((prev) => ({ ...prev, [k]: !prev[k] }));
   const toggleExpRango = (k: string) => setExpandidosRango((prev) => ({ ...prev, [k]: !prev[k] }));
+
+  const generarPdfHoy = async (modo: ModoInformeHoyComida) => {
+    if (pdfHoyBusy) return;
+    setPdfHoyBusy(modo);
+    try {
+      const body = cuerpoInformeHoyComida({
+        fecha: date,
+        modo,
+        entregasEmpresa: companyMeals,
+        entregasPersona: rows,
+        ayerTotal,
+        puedeVerMontos: canCobro,
+        precios,
+        platoAPrecio,
+        descuentos,
+        conDescuentos: conDescuentosResumen,
+        encargadoPorContacto,
+        encargadoPorEmpleado,
+      });
+      const html = pdfDocument({
+        title: tituloInformeHoyComida(modo),
+        subtitle: subtituloInformeHoyComida(date, modo),
+        body,
+        extraCss: CSS_INFORME_HOY_COMIDA,
+      });
+      await exportPdf(html, nombreArchivoInformeHoyComida(date, modo));
+    } finally {
+      setPdfHoyBusy(null);
+    }
+  };
 
   if (loading) return <Screen><ConfigBanner /><SkeletonList /></Screen>;
 
@@ -1116,6 +1155,56 @@ export default function ComidaScreen() {
               onIrALista: setVistaListaDia,
             });
           })()}
+
+          {/* Botones directos de Informe PDF del día: Resumido y Detallado */}
+          <View style={{ flexDirection: 'row', gap: spacing.xs, marginBottom: spacing.xs }}>
+            <TouchableOpacity
+              onPress={() => generarPdfHoy('resumido')}
+              disabled={!!pdfHoyBusy || (companyTotal + totalMeals === 0)}
+              style={{
+                flex: 1,
+                flexBasis: 0,
+                minWidth: 0,
+                backgroundColor: colors.brand,
+                borderRadius: radius.md,
+                paddingVertical: spacing.sm + 2,
+                paddingHorizontal: spacing.sm,
+                alignItems: 'center',
+                justifyContent: 'center',
+                opacity: !!pdfHoyBusy || (companyTotal + totalMeals === 0) ? 0.5 : 1,
+              }}
+            >
+              <Text style={{ color: colors.brandContrast, fontWeight: '900', fontSize: 13 }} numberOfLines={1}>
+                {pdfHoyBusy === 'resumido' ? 'Generando…' : '📄 PDF Resumido'}
+              </Text>
+              <Text style={{ color: colors.brandContrast, opacity: 0.9, fontSize: 10.5, marginTop: 2, textAlign: 'center' }} numberOfLines={1}>
+                KPIs · Turnos · Empresas ({companyGroups.length})
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => generarPdfHoy('detallado')}
+              disabled={!!pdfHoyBusy || (companyTotal + totalMeals === 0)}
+              style={{
+                flex: 1,
+                flexBasis: 0,
+                minWidth: 0,
+                backgroundColor: colors.accent,
+                borderRadius: radius.md,
+                paddingVertical: spacing.sm + 2,
+                paddingHorizontal: spacing.sm,
+                alignItems: 'center',
+                justifyContent: 'center',
+                opacity: !!pdfHoyBusy || (companyTotal + totalMeals === 0) ? 0.5 : 1,
+              }}
+            >
+              <Text style={{ color: colors.accentContrast, fontWeight: '900', fontSize: 13 }} numberOfLines={1}>
+                {pdfHoyBusy === 'detallado' ? 'Generando…' : '📑 PDF Detallado'}
+              </Text>
+              <Text style={{ color: colors.accentContrast, opacity: 0.9, fontSize: 10.5, marginTop: 2, textAlign: 'center' }} numberOfLines={1}>
+                Todo + Personas ({byPerson.length})
+              </Text>
+            </TouchableOpacity>
+          </View>
 
           {/* Opción 3: Listados limpios por pestaña interna + buscador + tarjetas compactas */}
           {renderSelectorLista(
