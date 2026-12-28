@@ -255,25 +255,32 @@ ok('Total General Bs === Total Neto Bs + Total Impuestos Bs',
   Math.abs(tot.totalBs - (tot.totalNetoBs + tot.totalIvaBs)) < 0.05);
 ok('Total con retención cuenta 1', tot.conRetencionCount === 1);
 
-// 8. HTML PDF: en Bolívares, impuestos en general, Total General arriba, sin materiales ni USD por defecto
+// 8. HTML PDF: orden por defecto (Status al final después de Factura), Monto Bruto / Monto Neto, Total General arriba
 const htmlDef = M.generarResumenOcSvHtml(filas, {
   incluirMateriales: false,
   incluirUsd: false,
   periodoLabel: 'Histórico',
   empresaLabel: 'Todas',
 });
-ok('PDF incluye Total General superior con impuestos incluidos', htmlDef.includes('TOTAL GENERAL (CON IMPUESTOS INCLUIDOS)'));
-ok('PDF usa columnas Código OC - SV, Fecha de pago, Status, Nombre proveedor, RIF - CI, Monto Neto (Bs), Impuestos (Bs), Total c/Imp. (Bs), Retención, Factura',
+ok('PDF incluye Total General superior como Monto Neto con impuestos incluidos',
+  htmlDef.includes('TOTAL GENERAL — MONTO NETO (CON IMPUESTOS INCLUIDOS)') &&
+  htmlDef.includes('Monto Bruto (sin imp.):'));
+ok('PDF usa columnas Código OC - SV, Fecha de pago, Nombre proveedor, RIF - CI, Monto Bruto (Bs), Impuestos (Bs), Monto Neto (Bs), Retención, Factura, Status',
   htmlDef.includes('Código OC - SV') &&
   htmlDef.includes('Fecha de pago') &&
   htmlDef.includes('Nombre proveedor') &&
   htmlDef.includes('RIF - CI') &&
-  htmlDef.includes('Monto Neto (Bs)') &&
+  htmlDef.includes('Monto Bruto (Bs)') &&
   htmlDef.includes('Impuestos (Bs)') &&
-  htmlDef.includes('Total c/Imp. (Bs)') &&
+  htmlDef.includes('Monto Neto (Bs)') &&
   htmlDef.includes('Retención') &&
-  htmlDef.includes('Factura'));
-ok('PDF por defecto omite Materiales y USD', !htmlDef.includes('Materiales / Detalle') && !htmlDef.includes('PALANCA PITMAN ASTRA') && !htmlDef.includes('Neto ($)'));
+  htmlDef.includes('Factura') &&
+  htmlDef.includes('Status'));
+ok('PDF no usa encabezado antiguo Total c/Imp. (Bs)', !htmlDef.includes('Total c/Imp. (Bs)'));
+ok('PDF deja Status al final (después de Factura)',
+  htmlDef.indexOf('<th class="ctr" style="width:74px">Factura</th>') <
+  htmlDef.indexOf('<th class="ctr" style="width:112px">Status</th>'));
+ok('PDF por defecto omite Materiales y USD', !htmlDef.includes('Materiales / Detalle') && !htmlDef.includes('PALANCA PITMAN ASTRA') && !htmlDef.includes('Monto Bruto ($)'));
 
 const htmlFull = M.generarResumenOcSvHtml(filas, {
   incluirMateriales: true,
@@ -281,7 +288,90 @@ const htmlFull = M.generarResumenOcSvHtml(filas, {
   periodoLabel: 'Histórico',
   empresaLabel: 'Todas',
 });
-ok('PDF con checks incluye Materiales y USD', htmlFull.includes('Materiales / Detalle') && htmlFull.includes('PALANCA PITMAN ASTRA') && htmlFull.includes('Neto ($)'));
+ok('PDF con checks incluye Materiales y Monto Bruto / Neto ($)',
+  htmlFull.includes('Materiales / Detalle') &&
+  htmlFull.includes('PALANCA PITMAN ASTRA') &&
+  htmlFull.includes('Monto Bruto ($)') &&
+  htmlFull.includes('Monto Neto ($)'));
+
+// 9. Reordenamiento de columnas (drag & drop + normalización + desplazamiento visible)
+const defCols = [...M.COLUMNAS_RESUMEN_OC_SV_DEFECTO];
+ok('Orden por defecto tiene status al final después de factura',
+  defCols[defCols.length - 1] === 'status' && defCols[defCols.length - 2] === 'factura');
+
+const movido = M.moverColumnaResumenOcSv(defCols, 'status', 'codigo');
+ok('moverColumnaResumenOcSv mueve status al inicio', movido[0] === 'status' && movido[1] === 'codigo');
+
+const visCustom = M.columnasVisiblesResumenOcSv(movido, { incluirMateriales: false, incluirUsd: false });
+const htmlReord = M.generarResumenOcSvHtml(filas, {
+  incluirMateriales: false,
+  incluirUsd: false,
+  ordenColumnas: movido,
+  periodoLabel: 'Histórico',
+  empresaLabel: 'Todas',
+});
+ok('PDF respeta orden personalizado de columnas (Status antes de Código OC - SV)',
+  visCustom[0] === 'status' &&
+  htmlReord.indexOf('>Status</th>') < htmlReord.indexOf('>Código OC - SV</th>'));
+
+const normRoto = M.normalizarOrdenColumnasOcSv(['invalida', 'factura', 'factura', 'codigo']);
+ok('normalizarOrdenColumnasOcSv descarta inválidas/duplicados y completa faltantes',
+  normRoto[0] === 'factura' &&
+  normRoto[1] === 'codigo' &&
+  normRoto.length === defCols.length &&
+  new Set(normRoto).size === defCols.length);
+
+// Desplazar con columnas opcionales ocultas en medio (brutoBs -> impuestosBs sin saltar a materiales oculto)
+const visSinOpc = M.columnasVisiblesResumenOcSv(defCols, { incluirMateriales: false, incluirUsd: false });
+const desp = M.desplazarColumnaResumenOcSv(defCols, visSinOpc, 'brutoBs', -1);
+const visDesp = M.columnasVisiblesResumenOcSv(desp, { incluirMateriales: false, incluirUsd: false });
+ok('desplazarColumnaResumenOcSv salta columnas ocultas y coloca brutoBs antes de rif',
+  visDesp.indexOf('brutoBs') === visDesp.indexOf('rif') - 1);
+
+// 10. Excel respeta orden personalizado, renombrado y Status al final
+const excelSrc = fs.readFileSync(path.join(ROOT, 'src/lib/resumenOcSvExcel.ts'), 'utf8')
+  .replace(/from\s+['"]\.\/resumenOcSv['"]/g, "from './resumenOcSv.mjs'")
+  .replace(/import\s+\*\s+as\s+XLSX\s+from\s+['"]xlsx-js-style['"];?/, "import XLSX from 'file://" + path.join(ROOT, 'node_modules/xlsx-js-style/dist/xlsx.bundle.js').replace(/\\/g, '/') + "';");
+const excelOut = ts.transpileModule(excelSrc, {
+  compilerOptions: { module: ts.ModuleKind.ES2020, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
+}).outputText;
+const excelDest = path.join(TMP, 'resumenOcSvExcel.mjs');
+fs.writeFileSync(excelDest, excelOut, 'utf8');
+let excelChecked = false;
+try {
+  const X = await import(pathToFileURL(excelDest).href);
+  const wbDef = X.construirLibroResumenOcSvExcel(filas, {
+    incluirMateriales: false,
+    incluirUsd: false,
+    periodoLabel: 'Histórico',
+    empresaLabel: 'Todas',
+  });
+  const wsDef = wbDef.Sheets['Resumen OC y SV'];
+  const headerRow = [];
+  for (let c = 0; c < 15; c++) {
+    const cell = wsDef[Object.keys(wsDef).find((k) => k === String.fromCharCode(65 + c) + '5') || ''];
+    if (cell) headerRow.push(cell.v);
+  }
+  ok('Excel por defecto renombra Monto Bruto (Bs) y Monto Neto (Bs) y pone Status al final',
+    headerRow.includes('Monto Bruto (Bs)') &&
+    headerRow.includes('Monto Neto (Bs)') &&
+    !headerRow.includes('Total c/Imp. (Bs)') &&
+    headerRow[headerRow.length - 1] === 'Status');
+
+  const wbReord = X.construirLibroResumenOcSvExcel(filas, {
+    incluirMateriales: false,
+    incluirUsd: false,
+    ordenColumnas: movido,
+    periodoLabel: 'Histórico',
+    empresaLabel: 'Todas',
+  });
+  const wsReord = wbReord.Sheets['Resumen OC y SV'];
+  ok('Excel respeta orden personalizado (Status en columna A)', wsReord.A5?.v === 'Status');
+  excelChecked = true;
+} catch (err) {
+  console.warn('  (Nota: verificación Excel omitida en Node:', err?.message || err, ')');
+}
+ok('Verificación Excel ejecutada sin errores', excelChecked);
 
 fs.rmSync(TMP, { recursive: true, force: true });
 console.log(`\nResultado: ${okCount} OK · ${failCount} FALLO(S)\n`);

@@ -12,6 +12,7 @@ import {
   Modal,
   ScrollView,
   ActivityIndicator,
+  Platform,
 } from 'react-native';
 import { useTheme } from '../theme/ThemeContext';
 import { spacing, radius } from '../theme';
@@ -47,6 +48,14 @@ import {
   fmtFechaCortaDmy,
   fmtMontoResumen,
   etiquetaFacturaResumen,
+  COLUMN_ORDER_STORAGE_KEY_OC_SV,
+  COLUMNAS_RESUMEN_OC_SV_DEFECTO,
+  META_COLUMNAS_RESUMEN_OC_SV,
+  normalizarOrdenColumnasOcSv,
+  columnasVisiblesResumenOcSv,
+  moverColumnaResumenOcSv,
+  desplazarColumnaResumenOcSv,
+  type ColumnaResumenOcSv,
   type FilaResumenOcSv,
   type EstadoFacturaOcSv,
   type FiltrosResumenOcSv,
@@ -77,11 +86,48 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
   const [ocSvFactura, setOcSvFactura] = useState<'todas' | EstadoFacturaOcSv>('todas');
   const [ocSvRetencion, setOcSvRetencion] = useState<'todas' | 'si' | 'no'>('todas');
   const [ocSvBusqueda, setOcSvBusqueda] = useState<string>('');
-  // Por defecto SOLO montos en Bolívares (Neto + Impuestos + Total); USD y materiales se añaden con check opcional
+  // Por defecto SOLO montos en Bolívares (Bruto + Impuestos + Neto); USD y materiales se añaden con check opcional
   const [ocSvIncluirMateriales, setOcSvIncluirMateriales] = useState<boolean>(false);
   const [ocSvIncluirUsd, setOcSvIncluirUsd] = useState<boolean>(false);
   const [generandoExcel, setGenerandoExcel] = useState<boolean>(false);
   const [filasOcSvCargadas, setFilasOcSvCargadas] = useState<FilaResumenOcSv[]>([]);
+
+  // Orden personalizado de columnas (drag & drop + persistencia en localStorage)
+  const [ocSvColumnOrder, setOcSvColumnOrder] = useState<ColumnaResumenOcSv[]>(() => {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const raw = window.localStorage.getItem(COLUMN_ORDER_STORAGE_KEY_OC_SV);
+        if (raw) return normalizarOrdenColumnasOcSv(JSON.parse(raw));
+      }
+    } catch { /* sin acceso a localStorage: orden por defecto */ }
+    return [...COLUMNAS_RESUMEN_OC_SV_DEFECTO];
+  });
+  const [dragCol, setDragCol] = useState<ColumnaResumenOcSv | null>(null);
+  const [dragOverCol, setDragOverCol] = useState<ColumnaResumenOcSv | null>(null);
+  const [selectedCol, setSelectedCol] = useState<ColumnaResumenOcSv | null>(null);
+
+  const aplicarOrdenColumnas = (next: ColumnaResumenOcSv[]) => {
+    setOcSvColumnOrder(next);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(COLUMN_ORDER_STORAGE_KEY_OC_SV, JSON.stringify(next));
+      }
+    } catch { /* no bloquear si localStorage no está disponible */ }
+  };
+
+  const restablecerOrdenColumnas = () => {
+    const def = [...COLUMNAS_RESUMEN_OC_SV_DEFECTO];
+    setOcSvColumnOrder(def);
+    setSelectedCol(null);
+    setDragCol(null);
+    setDragOverCol(null);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(COLUMN_ORDER_STORAGE_KEY_OC_SV);
+      }
+    } catch { /* ignorar */ }
+    toast.info('↺ Orden de columnas restablecido (Status al final).');
+  };
 
   // Estados de Filtros
   const [periodoAtajo, setPeriodoAtajo] = useState<'todas' | 'mes' | 'semana' | 'hoy' | 'libre'>('todas');
@@ -569,6 +615,15 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
     [filasOcSvCargadas, desde, hasta, empresaSelId, ocSvTipo, ocSvStatus, ocSvFactura, ocSvRetencion, ocSvBusqueda],
   );
   const ocSvTotales = useMemo(() => resumirTotalesOcSv(ocSvFiltradas), [ocSvFiltradas]);
+  const ocSvColumnasVisibles = useMemo(
+    () => columnasVisiblesResumenOcSv(ocSvColumnOrder, { incluirMateriales: ocSvIncluirMateriales, incluirUsd: ocSvIncluirUsd }),
+    [ocSvColumnOrder, ocSvIncluirMateriales, ocSvIncluirUsd],
+  );
+  const esOrdenDefecto = useMemo(
+    () => ocSvColumnOrder.length === COLUMNAS_RESUMEN_OC_SV_DEFECTO.length &&
+      ocSvColumnOrder.every((k, i) => k === COLUMNAS_RESUMEN_OC_SV_DEFECTO[i]),
+    [ocSvColumnOrder],
+  );
 
   const logoDataUriResuelto = useMemo(() => {
     if (logoSel === 'ninguno') return null;
@@ -596,6 +651,7 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
     return {
       incluirMateriales: ocSvIncluirMateriales,
       incluirUsd: ocSvIncluirUsd,
+      ordenColumnas: ocSvColumnOrder,
       periodoLabel: periodoTexto,
       empresaLabel,
       filtrosTexto: partesFiltro.join(' · '),
@@ -700,7 +756,7 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
       }}>
         <View style={{
           width: '100%',
-          maxWidth: modoModal === 'oc_sv' ? 860 : 620,
+          maxWidth: modoModal === 'oc_sv' ? 1120 : 620,
           maxHeight: '94%',
           backgroundColor: colors.surface,
           borderRadius: radius.lg,
@@ -1225,7 +1281,7 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
                   }}>
                     <View>
                       <Text style={{ color: '#bae6fd', fontSize: 9.5, fontWeight: '800' }}>
-                        TOTAL GENERAL (CON IMPUESTOS INCLUIDOS) — PARA CUADRAR CON FACTURAS
+                        TOTAL GENERAL — MONTO NETO (CON IMPUESTOS INCLUIDOS) — PARA CUADRAR CON FACTURAS
                       </Text>
                       <Text style={{ color: '#ffffff', fontSize: 18, fontWeight: '900' }}>
                         {cargando ? '...' : `Bs ${fmtMontoResumen(ocSvTotales.totalBs)}`}
@@ -1234,10 +1290,10 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
                     </View>
                     <View style={{ alignItems: 'flex-end' }}>
                       <Text style={{ color: '#E2E8F0', fontSize: 10.5 }}>
-                        Neto: <Text style={{ fontWeight: '800' }}>Bs {fmtMontoResumen(ocSvTotales.totalNetoBs)}</Text>
+                        Monto Bruto (sin imp.): <Text style={{ fontWeight: '800' }}>Bs {fmtMontoResumen(ocSvTotales.totalNetoBs)}</Text>
                       </Text>
                       <Text style={{ color: '#E2E8F0', fontSize: 10.5 }}>
-                        Impuestos: <Text style={{ fontWeight: '800' }}>Bs {fmtMontoResumen(ocSvTotales.totalIvaBs)}</Text>
+                        Total Impuestos: <Text style={{ fontWeight: '800' }}>Bs {fmtMontoResumen(ocSvTotales.totalIvaBs)}</Text>
                       </Text>
                     </View>
                   </View>
@@ -1271,6 +1327,161 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
                     ))}
                   </View>
 
+                  {/* 8. Orden de columnas (Drag & Drop en PC + controles táctiles ← / → en teléfono) */}
+                  <View style={{
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    borderRadius: radius.md,
+                    backgroundColor: colors.surfaceAlt,
+                    padding: spacing.xs,
+                    gap: 6,
+                  }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                      <Text style={{ color: colors.muted, fontSize: 11.5, fontWeight: '800', flexShrink: 1 }}>
+                        8. ORDEN DE COLUMNAS ({Platform.OS === 'web' ? 'ARRASTRA O TOCA PARA MOVER' : 'TOCA Y MUEVE CON ← / →'})
+                      </Text>
+                      <TouchableOpacity
+                        onPress={restablecerOrdenColumnas}
+                        disabled={esOrdenDefecto}
+                        style={{
+                          paddingHorizontal: 8,
+                          paddingVertical: 4,
+                          borderRadius: radius.pill,
+                          borderWidth: 1,
+                          borderColor: esOrdenDefecto ? colors.border : '#0284C7',
+                          backgroundColor: esOrdenDefecto ? colors.surface : 'rgba(2, 132, 199, 0.12)',
+                          opacity: esOrdenDefecto ? 0.5 : 1,
+                        }}
+                      >
+                        <Text style={{ color: esOrdenDefecto ? colors.muted : '#0284C7', fontSize: 11, fontWeight: '800' }}>
+                          ↺ Restablecer orden
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                      {ocSvColumnasVisibles.map((colKey, idx) => {
+                        const meta = META_COLUMNAS_RESUMEN_OC_SV[colKey];
+                        const isSel = selectedCol === colKey;
+                        const isDrag = dragCol === colKey;
+                        const isOver = dragOverCol === colKey && dragCol !== colKey;
+                        if (Platform.OS === 'web') {
+                          return (
+                            <div
+                              key={colKey}
+                              draggable
+                              title="Arrastra para reordenar o haz clic para mover con flechas"
+                              onClick={() => setSelectedCol((prev) => (prev === colKey ? null : colKey))}
+                              onDragStart={(e) => {
+                                setDragCol(colKey);
+                                setDragOverCol(null);
+                                try { e.dataTransfer?.setData('text/plain', colKey); } catch { /* noop */ }
+                              }}
+                              onDragOver={(e) => {
+                                e.preventDefault();
+                                if (dragOverCol !== colKey) setDragOverCol(colKey);
+                              }}
+                              onDragLeave={() => {
+                                if (dragOverCol === colKey) setDragOverCol(null);
+                              }}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                const fromKey = (dragCol || (e.dataTransfer?.getData('text/plain') as ColumnaResumenOcSv)) as ColumnaResumenOcSv;
+                                if (fromKey && fromKey !== colKey) {
+                                  aplicarOrdenColumnas(moverColumnaResumenOcSv(ocSvColumnOrder, fromKey, colKey));
+                                }
+                                setDragCol(null);
+                                setDragOverCol(null);
+                              }}
+                              onDragEnd={() => {
+                                setDragCol(null);
+                                setDragOverCol(null);
+                              }}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                padding: '4px 9px',
+                                borderRadius: 999,
+                                fontSize: 11,
+                                fontWeight: 700,
+                                cursor: 'grab',
+                                userSelect: 'none',
+                                opacity: isDrag ? 0.45 : 1,
+                                border: isOver
+                                  ? '2px dashed #0284C7'
+                                  : isSel
+                                    ? '1.5px solid #0284C7'
+                                    : `1px solid ${colors.border}`,
+                                backgroundColor: isSel ? '#0284C7' : colors.surface,
+                                color: isSel ? '#FFFFFF' : colors.text,
+                              }}
+                            >
+                              <span style={{ opacity: 0.65 }}>⠿</span>
+                              <span>{idx + 1}. {meta.shortLabel}</span>
+                            </div>
+                          );
+                        }
+                        return (
+                          <TouchableOpacity
+                            key={colKey}
+                            onPress={() => setSelectedCol((prev) => (prev === colKey ? null : colKey))}
+                            style={{
+                              paddingHorizontal: 9,
+                              paddingVertical: 5,
+                              borderRadius: radius.pill,
+                              borderWidth: isSel ? 1.5 : 1,
+                              borderColor: isSel ? '#0284C7' : colors.border,
+                              backgroundColor: isSel ? '#0284C7' : colors.surface,
+                            }}
+                          >
+                            <Text style={{ color: isSel ? '#FFFFFF' : colors.text, fontSize: 11, fontWeight: '700' }}>
+                              {idx + 1}. {meta.shortLabel}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+
+                    {selectedCol && ocSvColumnasVisibles.includes(selectedCol) ? (
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, paddingTop: 2 }}>
+                        <Text style={{ color: colors.text, fontSize: 11, fontWeight: '700' }}>
+                          Mover «{META_COLUMNAS_RESUMEN_OC_SV[selectedCol].label}»:
+                        </Text>
+                        <TouchableOpacity
+                          disabled={ocSvColumnasVisibles.indexOf(selectedCol) <= 0}
+                          onPress={() => aplicarOrdenColumnas(desplazarColumnaResumenOcSv(ocSvColumnOrder, ocSvColumnasVisibles, selectedCol, -1))}
+                          style={{
+                            paddingHorizontal: 10,
+                            paddingVertical: 4,
+                            borderRadius: radius.pill,
+                            backgroundColor: '#0A2540',
+                            opacity: ocSvColumnasVisibles.indexOf(selectedCol) <= 0 ? 0.35 : 1,
+                          }}
+                        >
+                          <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>← Izquierda</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          disabled={ocSvColumnasVisibles.indexOf(selectedCol) >= ocSvColumnasVisibles.length - 1}
+                          onPress={() => aplicarOrdenColumnas(desplazarColumnaResumenOcSv(ocSvColumnOrder, ocSvColumnasVisibles, selectedCol, 1))}
+                          style={{
+                            paddingHorizontal: 10,
+                            paddingVertical: 4,
+                            borderRadius: radius.pill,
+                            backgroundColor: '#0A2540',
+                            opacity: ocSvColumnasVisibles.indexOf(selectedCol) >= ocSvColumnasVisibles.length - 1 ? 0.35 : 1,
+                          }}
+                        >
+                          <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>Derecha →</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : (
+                      <Text style={{ color: colors.muted, fontSize: 10 }}>
+                        El orden se guarda automáticamente en este equipo y se aplica igual a la vista previa, PDF y Excel.
+                      </Text>
+                    )}
+                  </View>
+
                   {/* Vista previa en pantalla (primeras 40 filas) */}
                   <View style={{
                     borderWidth: 1,
@@ -1286,12 +1497,15 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
                       flexDirection: 'row',
                       justifyContent: 'space-between',
                       alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: 4,
                     }}>
                       <Text style={{ color: '#ffffff', fontSize: 11, fontWeight: '800' }}>
                         VISTA PREVIA ({ocSvFiltradas.length > 40 ? `Primeras 40 de ${ocSvFiltradas.length}` : `${ocSvFiltradas.length} registros`})
                       </Text>
                       <Text style={{ color: '#bae6fd', fontSize: 10.5, fontWeight: '700' }}>
-                        {ocSvIncluirMateriales ? 'Con materiales' : 'Solo monto'}
+                        {Platform.OS === 'web' ? 'Arrastra los encabezados ⠿ para reordenar · ' : ''}
+                        {ocSvIncluirMateriales ? 'Con materiales' : 'Solo montos'}
                       </Text>
                     </View>
                     {cargando ? (
@@ -1302,6 +1516,192 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
                       <Text style={{ color: colors.muted, fontSize: 12, textAlign: 'center', padding: spacing.md }}>
                         No hay órdenes ni servicios con esos filtros.
                       </Text>
+                    ) : Platform.OS === 'web' ? (
+                      <div style={{ overflowX: 'auto', maxHeight: 340, overflowY: 'auto' }}>
+                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
+                          <thead>
+                            <tr>
+                              {ocSvColumnasVisibles.map((colKey) => {
+                                const meta = META_COLUMNAS_RESUMEN_OC_SV[colKey];
+                                const isOver = dragOverCol === colKey && dragCol !== colKey;
+                                const isDrag = dragCol === colKey;
+                                return (
+                                  <th
+                                    key={colKey}
+                                    draggable
+                                    title="Arrastra para reordenar esta columna"
+                                    onDragStart={(e) => {
+                                      setDragCol(colKey);
+                                      setDragOverCol(null);
+                                      try { e.dataTransfer?.setData('text/plain', colKey); } catch { /* noop */ }
+                                    }}
+                                    onDragOver={(e) => {
+                                      e.preventDefault();
+                                      if (dragOverCol !== colKey) setDragOverCol(colKey);
+                                    }}
+                                    onDragLeave={() => {
+                                      if (dragOverCol === colKey) setDragOverCol(null);
+                                    }}
+                                    onDrop={(e) => {
+                                      e.preventDefault();
+                                      const fromKey = (dragCol || (e.dataTransfer?.getData('text/plain') as ColumnaResumenOcSv)) as ColumnaResumenOcSv;
+                                      if (fromKey && fromKey !== colKey) {
+                                        aplicarOrdenColumnas(moverColumnaResumenOcSv(ocSvColumnOrder, fromKey, colKey));
+                                      }
+                                      setDragCol(null);
+                                      setDragOverCol(null);
+                                    }}
+                                    onDragEnd={() => {
+                                      setDragCol(null);
+                                      setDragOverCol(null);
+                                    }}
+                                    style={{
+                                      position: 'sticky',
+                                      top: 0,
+                                      zIndex: 2,
+                                      backgroundColor: isOver ? '#0284C7' : '#0A2540',
+                                      color: '#FFFFFF',
+                                      padding: '7px 6px',
+                                      fontSize: 10,
+                                      fontWeight: 800,
+                                      textAlign: meta.align,
+                                      border: isOver ? '2px dashed #bae6fd' : '1px solid #1E3A5F',
+                                      whiteSpace: 'nowrap',
+                                      cursor: 'grab',
+                                      userSelect: 'none',
+                                      opacity: isDrag ? 0.5 : 1,
+                                    }}
+                                  >
+                                    <span style={{ opacity: 0.6, marginRight: 3 }}>⠿</span>
+                                    {meta.label}
+                                  </th>
+                                );
+                              })}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {ocSvFiltradas.slice(0, 40).map((f, idx) => {
+                              const bg = idx % 2 === 1 ? colors.surfaceAlt : colors.surface;
+                              return (
+                                <tr key={f.id} style={{ backgroundColor: bg }}>
+                                  {ocSvColumnasVisibles.map((colKey) => {
+                                    const meta = META_COLUMNAS_RESUMEN_OC_SV[colKey];
+                                    const baseTd: React.CSSProperties = {
+                                      padding: '6px 6px',
+                                      border: `1px solid ${colors.border}`,
+                                      textAlign: meta.align,
+                                      color: colors.text,
+                                      verticalAlign: 'top',
+                                      fontSize: 10.5,
+                                    };
+                                    switch (colKey) {
+                                      case 'codigo':
+                                        return <td key={colKey} style={{ ...baseTd, fontWeight: 800, whiteSpace: 'nowrap' }}>{f.codigo}</td>;
+                                      case 'fechaPago':
+                                        return <td key={colKey} style={{ ...baseTd, whiteSpace: 'nowrap' }}>{f.fechaPago ? fmtFechaCortaDmy(f.fechaPago) : '—'}</td>;
+                                      case 'proveedor':
+                                        return <td key={colKey} style={{ ...baseTd, fontWeight: 700, minWidth: 150 }}>{f.proveedor}</td>;
+                                      case 'rif':
+                                        return <td key={colKey} style={{ ...baseTd, whiteSpace: 'nowrap' }}>{f.proveedorRif || '—'}</td>;
+                                      case 'materiales':
+                                        return (
+                                          <td key={colKey} style={{ ...baseTd, fontSize: 10, minWidth: 190 }}>
+                                            {f.materiales.length === 0 ? '—' : f.materiales.map((m) => `${m.cantidad} ${m.unidad || 'u.'} ${m.nombre}`).join(' · ')}
+                                          </td>
+                                        );
+                                      case 'brutoBs':
+                                        return <td key={colKey} style={{ ...baseTd, whiteSpace: 'nowrap', fontWeight: 600 }}>Bs {fmtMontoResumen(f.netoBs)}</td>;
+                                      case 'impuestosBs':
+                                        return (
+                                          <td key={colKey} style={{ ...baseTd, whiteSpace: 'nowrap' }}>
+                                            {f.llevaIva ? (
+                                              <>
+                                                <div>Bs {fmtMontoResumen(f.ivaBs)}</div>
+                                                <div style={{ fontSize: 9, color: colors.muted }}>Sí ({f.impuestoLabel || `IVA ${f.alicuotaIva}%`})</div>
+                                              </>
+                                            ) : (
+                                              <>
+                                                <div>Bs 0,00</div>
+                                                <div style={{ fontSize: 9, color: colors.muted }}>No</div>
+                                              </>
+                                            )}
+                                          </td>
+                                        );
+                                      case 'netoBs':
+                                        return <td key={colKey} style={{ ...baseTd, whiteSpace: 'nowrap', fontWeight: 900, color: '#0284C7' }}>Bs {fmtMontoResumen(f.totalBs)}</td>;
+                                      case 'brutoUsd':
+                                        return <td key={colKey} style={{ ...baseTd, whiteSpace: 'nowrap' }}>$ {fmtMontoResumen(f.netoUsd)}</td>;
+                                      case 'impuestosUsd':
+                                        return <td key={colKey} style={{ ...baseTd, whiteSpace: 'nowrap' }}>$ {fmtMontoResumen(f.ivaUsd)}</td>;
+                                      case 'netoUsd':
+                                        return <td key={colKey} style={{ ...baseTd, whiteSpace: 'nowrap', fontWeight: 800 }}>$ {fmtMontoResumen(f.totalUsd)}</td>;
+                                      case 'retencion':
+                                        return (
+                                          <td key={colKey} style={{ ...baseTd, whiteSpace: 'nowrap', fontWeight: 800, color: f.tieneRetencion ? '#0F766E' : colors.muted }}>
+                                            {f.tieneRetencion ? `Sí${f.retencionPct ? ` (${f.retencionPct}%)` : ''}` : 'No'}
+                                          </td>
+                                        );
+                                      case 'factura':
+                                        return (
+                                          <td key={colKey} style={{ ...baseTd, whiteSpace: 'nowrap', fontWeight: 800, color: f.estadoFactura === 'con_factura' ? '#15803D' : '#DC2626' }}>
+                                            {etiquetaFacturaResumen(f)}
+                                          </td>
+                                        );
+                                      case 'status':
+                                        return <td key={colKey} style={{ ...baseTd, whiteSpace: 'nowrap', fontWeight: 700 }}>{f.statusLabel}</td>;
+                                    }
+                                  })}
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                          <tfoot>
+                            <tr>
+                              {(() => {
+                                const numSet = new Set<ColumnaResumenOcSv>(['brutoBs', 'impuestosBs', 'netoBs', 'brutoUsd', 'impuestosUsd', 'netoUsd']);
+                                let lblDone = false;
+                                return ocSvColumnasVisibles.map((colKey) => {
+                                  const meta = META_COLUMNAS_RESUMEN_OC_SV[colKey];
+                                  const tfStyle: React.CSSProperties = {
+                                    padding: '6px 6px',
+                                    border: '1px solid #0284C7',
+                                    backgroundColor: '#E0F2FE',
+                                    color: '#0A2540',
+                                    fontWeight: 900,
+                                    fontSize: 10,
+                                    textAlign: meta.align,
+                                    whiteSpace: 'nowrap',
+                                  };
+                                  switch (colKey) {
+                                    case 'brutoBs':
+                                      return <td key={colKey} style={tfStyle}>Bs {fmtMontoResumen(ocSvTotales.totalNetoBs)}</td>;
+                                    case 'impuestosBs':
+                                      return <td key={colKey} style={tfStyle}>Bs {fmtMontoResumen(ocSvTotales.totalIvaBs)}</td>;
+                                    case 'netoBs':
+                                      return <td key={colKey} style={tfStyle}>Bs {fmtMontoResumen(ocSvTotales.totalBs)}</td>;
+                                    case 'brutoUsd':
+                                      return <td key={colKey} style={tfStyle}>$ {fmtMontoResumen(ocSvTotales.totalNetoUsd)}</td>;
+                                    case 'impuestosUsd':
+                                      return <td key={colKey} style={tfStyle}>$ {fmtMontoResumen(ocSvTotales.totalIvaUsd)}</td>;
+                                    case 'netoUsd':
+                                      return <td key={colKey} style={tfStyle}>$ {fmtMontoResumen(ocSvTotales.totalUsd)}</td>;
+                                    case 'retencion':
+                                      return <td key={colKey} style={tfStyle}>{ocSvTotales.conRetencionCount} ret.</td>;
+                                    case 'factura':
+                                      return <td key={colKey} style={tfStyle}>{ocSvTotales.conFacturaCount} fact.</td>;
+                                    default:
+                                      if (!lblDone && !numSet.has(colKey)) {
+                                        lblDone = true;
+                                        return <td key={colKey} style={tfStyle}>TOTAL ({ocSvTotales.total})</td>;
+                                      }
+                                      return <td key={colKey} style={tfStyle} />;
+                                  }
+                                });
+                              })()}
+                            </tr>
+                          </tfoot>
+                        </table>
+                      </div>
                     ) : (
                       ocSvFiltradas.slice(0, 40).map((f, idx) => (
                         <View
@@ -1315,45 +1715,33 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
                             gap: 2,
                           }}
                         >
-                          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12, flexShrink: 1 }}>
-                              {f.codigo} · {f.proveedor}{f.proveedorRif ? ` (${f.proveedorRif})` : ''}
-                            </Text>
-                            <Text style={{ color: '#0284C7', fontWeight: '900', fontSize: 12.5 }}>
-                              Bs {fmtMontoResumen(f.totalBs)}
-                              {ocSvIncluirUsd ? ` · $ ${fmtMontoResumen(f.totalUsd)}` : ''}
-                            </Text>
-                          </View>
-                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                            <Text style={{ color: colors.muted, fontSize: 10.5 }}>
-                              Neto: Bs {fmtMontoResumen(f.netoBs)} · Impuestos: {f.llevaIva ? `Sí (${f.impuestoLabel || `IVA ${f.alicuotaIva}%`}) Bs ${fmtMontoResumen(f.ivaBs)}` : 'No'}
-                            </Text>
-                          </View>
-                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                            <Text style={{ color: colors.muted, fontSize: 10.5 }}>
-                              💳 Pago: {f.fechaPago ? fmtFechaCortaDmy(f.fechaPago) : '—'}
-                            </Text>
-                            <Text style={{ color: colors.text, fontSize: 10.5, fontWeight: '700' }}>• {f.statusLabel}</Text>
-                            <Text style={{
-                              fontSize: 10.5,
-                              fontWeight: '800',
-                              color: f.tieneRetencion ? '#0F766E' : colors.muted,
-                            }}>
-                              • Retención: {f.tieneRetencion ? `Sí${f.retencionPct ? ` (${f.retencionPct}%)` : ''}` : 'No'}
-                            </Text>
-                            <Text style={{
-                              fontSize: 10.5,
-                              fontWeight: '800',
-                              color: f.estadoFactura === 'con_factura' ? '#15803D' : '#DC2626',
-                            }}>
-                              • Factura: {etiquetaFacturaResumen(f)}
-                            </Text>
-                          </View>
-                          {ocSvIncluirMateriales && f.materiales.length > 0 ? (
-                            <Text style={{ color: colors.muted, fontSize: 10.5, marginTop: 2 }} numberOfLines={3}>
-                              📦 {f.materiales.map((m) => `${m.cantidad} ${m.unidad || 'u.'} ${m.nombre}`).join(' · ')}
-                            </Text>
-                          ) : null}
+                          {ocSvColumnasVisibles.map((colKey) => {
+                            let val = '';
+                            let colorTxt = colors.text;
+                            let bold = false;
+                            switch (colKey) {
+                              case 'codigo': val = f.codigo; bold = true; break;
+                              case 'fechaPago': val = f.fechaPago ? fmtFechaCortaDmy(f.fechaPago) : '—'; colorTxt = colors.muted; break;
+                              case 'proveedor': val = f.proveedor; bold = true; break;
+                              case 'rif': val = f.proveedorRif || '—'; colorTxt = colors.muted; break;
+                              case 'materiales': val = f.materiales.length ? f.materiales.map((m) => `${m.cantidad} ${m.unidad || 'u.'} ${m.nombre}`).join(' · ') : '—'; colorTxt = colors.muted; break;
+                              case 'brutoBs': val = `Bs ${fmtMontoResumen(f.netoBs)}`; break;
+                              case 'impuestosBs': val = f.llevaIva ? `Sí (${f.impuestoLabel || `IVA ${f.alicuotaIva}%`}) · Bs ${fmtMontoResumen(f.ivaBs)}` : 'No · Bs 0,00'; break;
+                              case 'netoBs': val = `Bs ${fmtMontoResumen(f.totalBs)}`; bold = true; colorTxt = '#0284C7'; break;
+                              case 'brutoUsd': val = `$ ${fmtMontoResumen(f.netoUsd)}`; break;
+                              case 'impuestosUsd': val = `$ ${fmtMontoResumen(f.ivaUsd)}`; break;
+                              case 'netoUsd': val = `$ ${fmtMontoResumen(f.totalUsd)}`; bold = true; break;
+                              case 'retencion': val = f.tieneRetencion ? `Sí${f.retencionPct ? ` (${f.retencionPct}%)` : ''}` : 'No'; colorTxt = f.tieneRetencion ? '#0F766E' : colors.muted; bold = f.tieneRetencion; break;
+                              case 'factura': val = etiquetaFacturaResumen(f); colorTxt = f.estadoFactura === 'con_factura' ? '#15803D' : '#DC2626'; bold = true; break;
+                              case 'status': val = f.statusLabel; bold = true; break;
+                            }
+                            return (
+                              <Text key={colKey} style={{ color: colorTxt, fontSize: 10.5, fontWeight: bold ? '800' : '400' }}>
+                                <Text style={{ color: colors.muted, fontWeight: '700' }}>{META_COLUMNAS_RESUMEN_OC_SV[colKey].shortLabel}: </Text>
+                                {val}
+                              </Text>
+                            );
+                          })}
                         </View>
                       ))
                     )}

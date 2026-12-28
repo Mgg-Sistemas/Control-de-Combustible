@@ -75,6 +75,139 @@ export interface FiltrosResumenOcSv {
   busqueda?: string;
 }
 
+export type ColumnaResumenOcSv =
+  | 'codigo'
+  | 'fechaPago'
+  | 'proveedor'
+  | 'rif'
+  | 'materiales'
+  | 'brutoBs'
+  | 'impuestosBs'
+  | 'netoBs'
+  | 'brutoUsd'
+  | 'impuestosUsd'
+  | 'netoUsd'
+  | 'retencion'
+  | 'factura'
+  | 'status';
+
+export const COLUMN_ORDER_STORAGE_KEY_OC_SV = 'resumenOcSv.columnOrder.v1';
+
+/** Orden por defecto: Status al final (después de Factura). */
+export const COLUMNAS_RESUMEN_OC_SV_DEFECTO: readonly ColumnaResumenOcSv[] = [
+  'codigo',
+  'fechaPago',
+  'proveedor',
+  'rif',
+  'materiales',
+  'brutoBs',
+  'impuestosBs',
+  'netoBs',
+  'brutoUsd',
+  'impuestosUsd',
+  'netoUsd',
+  'retencion',
+  'factura',
+  'status',
+];
+
+export const META_COLUMNAS_RESUMEN_OC_SV: Record<
+  ColumnaResumenOcSv,
+  {
+    label: string;
+    shortLabel: string;
+    align: 'left' | 'center' | 'right';
+    pdfWidth?: string;
+    opcional?: 'materiales' | 'usd';
+  }
+> = {
+  codigo: { label: 'Código OC - SV', shortLabel: 'Código OC - SV', align: 'left', pdfWidth: '88px' },
+  fechaPago: { label: 'Fecha de pago', shortLabel: 'Fecha pago', align: 'center', pdfWidth: '68px' },
+  proveedor: { label: 'Nombre proveedor', shortLabel: 'Proveedor', align: 'left' },
+  rif: { label: 'RIF - CI', shortLabel: 'RIF - CI', align: 'center', pdfWidth: '88px' },
+  materiales: { label: 'Materiales / Detalle', shortLabel: 'Materiales', align: 'left', opcional: 'materiales' },
+  brutoBs: { label: 'Monto Bruto (Bs)', shortLabel: 'Bruto (Bs)', align: 'right', pdfWidth: '88px' },
+  impuestosBs: { label: 'Impuestos (Bs)', shortLabel: 'Impuestos (Bs)', align: 'right', pdfWidth: '88px' },
+  netoBs: { label: 'Monto Neto (Bs)', shortLabel: 'Neto (Bs)', align: 'right', pdfWidth: '92px' },
+  brutoUsd: { label: 'Monto Bruto ($)', shortLabel: 'Bruto ($)', align: 'right', pdfWidth: '68px', opcional: 'usd' },
+  impuestosUsd: { label: 'Impuestos ($)', shortLabel: 'Imp. ($)', align: 'right', pdfWidth: '64px', opcional: 'usd' },
+  netoUsd: { label: 'Monto Neto ($)', shortLabel: 'Neto ($)', align: 'right', pdfWidth: '68px', opcional: 'usd' },
+  retencion: { label: 'Retención', shortLabel: 'Retención', align: 'center', pdfWidth: '64px' },
+  factura: { label: 'Factura', shortLabel: 'Factura', align: 'center', pdfWidth: '74px' },
+  status: { label: 'Status', shortLabel: 'Status', align: 'center', pdfWidth: '112px' },
+};
+
+const SET_COLUMNAS_OC_SV = new Set<string>(COLUMNAS_RESUMEN_OC_SV_DEFECTO);
+
+/** Normaliza un orden guardado (descarta inválidas, evita duplicados y completa columnas faltantes). */
+export function normalizarOrdenColumnasOcSv(raw: unknown): ColumnaResumenOcSv[] {
+  const out: ColumnaResumenOcSv[] = [];
+  const vistas = new Set<ColumnaResumenOcSv>();
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string' && SET_COLUMNAS_OC_SV.has(item)) {
+        const key = item as ColumnaResumenOcSv;
+        if (!vistas.has(key)) {
+          vistas.add(key);
+          out.push(key);
+        }
+      }
+    }
+  }
+  for (const def of COLUMNAS_RESUMEN_OC_SV_DEFECTO) {
+    if (!vistas.has(def)) {
+      vistas.add(def);
+      out.push(def);
+    }
+  }
+  return out;
+}
+
+/** Devuelve únicamente las columnas activas/visibles respetando el orden personalizado. */
+export function columnasVisiblesResumenOcSv(
+  orden: ReadonlyArray<ColumnaResumenOcSv> | undefined,
+  op: { incluirMateriales?: boolean; incluirUsd?: boolean },
+): ColumnaResumenOcSv[] {
+  const norm = normalizarOrdenColumnasOcSv(orden);
+  return norm.filter((k) => {
+    if (k === 'materiales' && !op.incluirMateriales) return false;
+    if ((k === 'brutoUsd' || k === 'impuestosUsd' || k === 'netoUsd') && !op.incluirUsd) return false;
+    return true;
+  });
+}
+
+/** Mueve una columna arrastrada (`origen`) a la posición de `destino`. */
+export function moverColumnaResumenOcSv(
+  orden: ReadonlyArray<ColumnaResumenOcSv>,
+  origen: ColumnaResumenOcSv,
+  destino: ColumnaResumenOcSv,
+): ColumnaResumenOcSv[] {
+  const norm = normalizarOrdenColumnasOcSv(orden);
+  if (origen === destino) return norm;
+  const fromIdx = norm.indexOf(origen);
+  const toIdx = norm.indexOf(destino);
+  if (fromIdx < 0 || toIdx < 0) return norm;
+  const next = [...norm];
+  const [moved] = next.splice(fromIdx, 1);
+  next.splice(toIdx, 0, moved);
+  return next;
+}
+
+/** Desplaza una columna visible un puesto hacia la izquierda (-1) o derecha (+1) respecto a sus vecinas visibles. */
+export function desplazarColumnaResumenOcSv(
+  ordenCompleto: ReadonlyArray<ColumnaResumenOcSv>,
+  ordenVisibles: ReadonlyArray<ColumnaResumenOcSv>,
+  clave: ColumnaResumenOcSv,
+  delta: -1 | 1,
+): ColumnaResumenOcSv[] {
+  const visIdx = ordenVisibles.indexOf(clave);
+  const targetIdx = visIdx + delta;
+  if (visIdx < 0 || targetIdx < 0 || targetIdx >= ordenVisibles.length) {
+    return normalizarOrdenColumnasOcSv(ordenCompleto);
+  }
+  return moverColumnaResumenOcSv(ordenCompleto, clave, ordenVisibles[targetIdx]);
+}
+
 export interface OpcionesSalidaResumenOcSv {
   /** Por defecto false: solo muestra montos. Al activar agrega materiales/renglones. */
   incluirMateriales: boolean;
@@ -82,6 +215,8 @@ export interface OpcionesSalidaResumenOcSv {
   incluirUsd: boolean;
   /** Alias opcional legado (ignorado en favor de Bs siempre visible). */
   incluirBs?: boolean;
+  /** Orden personalizado de columnas (drag & drop). */
+  ordenColumnas?: ReadonlyArray<ColumnaResumenOcSv>;
   periodoLabel: string;
   empresaLabel: string;
   filtrosTexto?: string;
@@ -989,7 +1124,7 @@ export function formatearMaterialesTexto(materiales: ReadonlyArray<MaterialResum
     .join('; ');
 }
 
-/** Genera el HTML listo para PDF del Resumen OC y SV (en Bolívares por defecto + USD opcional + Materiales opcional). */
+/** Genera el HTML listo para PDF del Resumen OC y SV (en Bolívares por defecto + USD opcional + Materiales opcional + columnas reordenables). */
 export function generarResumenOcSvHtml(
   filas: ReadonlyArray<FilaResumenOcSv>,
   op: OpcionesSalidaResumenOcSv,
@@ -997,6 +1132,7 @@ export function generarResumenOcSvHtml(
   const tot = resumirTotalesOcSv(filas);
   const incMat = Boolean(op.incluirMateriales);
   const incUsd = Boolean(op.incluirUsd);
+  const cols = columnasVisiblesResumenOcSv(op.ordenColumnas, { incluirMateriales: incMat, incluirUsd: incUsd });
   const tasaTxt = op.tasaBcv && op.tasaBcv > 0 ? `Tasa BCV ref.: Bs ${fmtMontoResumen(op.tasaBcv)}` : '';
   const generadoEl = new Date().toLocaleString('es-VE');
 
@@ -1021,42 +1157,89 @@ export function generarResumenOcSvHtml(
     return `<span class="badge" style="background:#FEE2E2;color:#B91C1C">No</span>`;
   };
 
-  const colCount = 10 + (incMat ? 1 : 0) + (incUsd ? 3 : 0);
+  const renderTh = (c: ColumnaResumenOcSv): string => {
+    const meta = META_COLUMNAS_RESUMEN_OC_SV[c];
+    const cls = meta.align === 'center' ? ' class="ctr"' : meta.align === 'right' ? ' class="num"' : '';
+    const st = meta.pdfWidth ? ` style="width:${meta.pdfWidth}"` : '';
+    return `<th${cls}${st}>${esc(meta.label)}</th>`;
+  };
+
+  const renderTd = (c: ColumnaResumenOcSv, f: FilaResumenOcSv): string => {
+    switch (c) {
+      case 'codigo':
+        return `<td class="cod">${esc(f.codigo)}</td>`;
+      case 'fechaPago':
+        return `<td class="ctr">${f.fechaPago ? esc(fmtFechaCortaDmy(f.fechaPago)) : '—'}</td>`;
+      case 'proveedor':
+        return `<td><b>${esc(f.proveedor)}</b></td>`;
+      case 'rif':
+        return `<td class="ctr">${esc(f.proveedorRif || '—')}</td>`;
+      case 'materiales':
+        return `<td class="mat">${
+          f.materiales.length === 0
+            ? '—'
+            : f.materiales.map((m) => `<div>• ${esc(m.nombre)} <span class="qty">(${esc(String(r2(m.cantidad)).replace('.', ','))} ${esc(m.unidad || 'u.')})</span></div>`).join('')
+        }</td>`;
+      case 'brutoBs':
+        return `<td class="num">Bs ${fmtMontoResumen(f.netoBs)}</td>`;
+      case 'impuestosBs':
+        return `<td class="num">${
+          f.llevaIva
+            ? `Bs ${fmtMontoResumen(f.ivaBs)}<div class="sub">Sí (${esc(f.impuestoLabel || `IVA ${f.alicuotaIva}%`)})</div>`
+            : 'Bs 0,00<div class="sub">No</div>'
+        }</td>`;
+      case 'netoBs':
+        return `<td class="num">Bs ${fmtMontoResumen(f.totalBs)}</td>`;
+      case 'brutoUsd':
+        return `<td class="num">$ ${fmtMontoResumen(f.netoUsd)}</td>`;
+      case 'impuestosUsd':
+        return `<td class="num">$ ${fmtMontoResumen(f.ivaUsd)}</td>`;
+      case 'netoUsd':
+        return `<td class="num">$ ${fmtMontoResumen(f.totalUsd)}</td>`;
+      case 'retencion': {
+        const retExtra = f.tieneRetencion && f.retencionPct ? `ISLR ${f.retencionPct}%` : null;
+        return `<td class="ctr">${badgeSiNo(f.tieneRetencion, retExtra)}</td>`;
+      }
+      case 'factura':
+        return `<td class="ctr">${badgeSiNo(f.estadoFactura === 'con_factura', f.numeroFactura || f.facturaMotivo, f.estadoFactura === 'justificada' ? 'No (Just.)' : undefined)}</td>`;
+      case 'status':
+        return `<td class="ctr">${badgeStatus(f)}</td>`;
+    }
+  };
 
   const rowsHtml = filas.length === 0
-    ? `<tr><td colspan="${colCount}" style="text-align:center;padding:18px;color:#64748B">No hay órdenes ni servicios con los filtros seleccionados.</td></tr>`
-    : filas.map((f, i) => {
-        const matCell = incMat
-          ? `<td class="mat">${
-              f.materiales.length === 0
-                ? '—'
-                : f.materiales.map((m) => `<div>• ${esc(m.nombre)} <span class="qty">(${esc(String(r2(m.cantidad)).replace('.', ','))} ${esc(m.unidad || 'u.')})</span></div>`).join('')
-            }</td>`
-          : '';
-        const ivaCell = f.llevaIva
-          ? `Bs ${fmtMontoResumen(f.ivaBs)}<div class="sub">Sí (${esc(f.impuestoLabel || `IVA ${f.alicuotaIva}%`)})</div>`
-          : `Bs 0,00<div class="sub">No</div>`;
-        const usdCells = incUsd
-          ? `<td class="num">$ ${fmtMontoResumen(f.netoUsd)}</td><td class="num">$ ${fmtMontoResumen(f.ivaUsd)}</td><td class="num">$ ${fmtMontoResumen(f.totalUsd)}</td>`
-          : '';
-        const retExtra = f.tieneRetencion && f.retencionPct ? `ISLR ${f.retencionPct}%` : null;
-        return `<tr class="${i % 2 === 1 ? 'zebra' : ''}">
-          <td class="cod">${esc(f.codigo)}</td>
-          <td class="ctr">${f.fechaPago ? esc(fmtFechaCortaDmy(f.fechaPago)) : '—'}</td>
-          <td class="ctr">${badgeStatus(f)}</td>
-          <td><b>${esc(f.proveedor)}</b></td>
-          <td class="ctr">${esc(f.proveedorRif || '—')}</td>
-          ${matCell}
-          <td class="num">Bs ${fmtMontoResumen(f.netoBs)}</td>
-          <td class="num">${ivaCell}</td>
-          <td class="num">Bs ${fmtMontoResumen(f.totalBs)}</td>
-          ${usdCells}
-          <td class="ctr">${badgeSiNo(f.tieneRetencion, retExtra)}</td>
-          <td class="ctr">${badgeSiNo(f.estadoFactura === 'con_factura', f.numeroFactura || f.facturaMotivo, f.estadoFactura === 'justificada' ? 'No (Just.)' : undefined)}</td>
-        </tr>`;
-      }).join('');
+    ? `<tr><td colspan="${cols.length}" style="text-align:center;padding:18px;color:#64748B">No hay órdenes ni servicios con los filtros seleccionados.</td></tr>`
+    : filas.map((f, i) => `<tr class="${i % 2 === 1 ? 'zebra' : ''}">${cols.map((c) => renderTd(c, f)).join('')}</tr>`).join('');
 
-  const spanBeforeMoney = 5 + (incMat ? 1 : 0);
+  // Fila de totales alineada exactamente con el orden activo de columnas (funciona tras cualquier arrastre)
+  const numericSet = new Set<ColumnaResumenOcSv>(['brutoBs', 'impuestosBs', 'netoBs', 'brutoUsd', 'impuestosUsd', 'netoUsd']);
+  let labelPlaced = false;
+  const totalCellsHtml = cols.map((c) => {
+    switch (c) {
+      case 'brutoBs':
+        return `<td class="num">Bs ${fmtMontoResumen(tot.totalNetoBs)}</td>`;
+      case 'impuestosBs':
+        return `<td class="num">Bs ${fmtMontoResumen(tot.totalIvaBs)}</td>`;
+      case 'netoBs':
+        return `<td class="num">Bs ${fmtMontoResumen(tot.totalBs)}</td>`;
+      case 'brutoUsd':
+        return `<td class="num">$ ${fmtMontoResumen(tot.totalNetoUsd)}</td>`;
+      case 'impuestosUsd':
+        return `<td class="num">$ ${fmtMontoResumen(tot.totalIvaUsd)}</td>`;
+      case 'netoUsd':
+        return `<td class="num">$ ${fmtMontoResumen(tot.totalUsd)}</td>`;
+      case 'retencion':
+        return `<td class="ctr">${tot.conRetencionCount} ret.</td>`;
+      case 'factura':
+        return `<td class="ctr">${tot.conFacturaCount} fact.</td>`;
+      default:
+        if (!labelPlaced && !numericSet.has(c)) {
+          labelPlaced = true;
+          return `<td>TOTAL (${tot.total})</td>`;
+        }
+        return '<td></td>';
+    }
+  }).join('');
 
   return `<!DOCTYPE html>
 <html lang="es">
@@ -1117,14 +1300,14 @@ export function generarResumenOcSvHtml(
     </div>
   </div>
 
-  <!-- Total General con Impuestos incluidos en la parte superior para cuadrar con facturas -->
+  <!-- Total General (Monto Neto con Impuestos incluidos) en la parte superior para cuadrar con facturas -->
   <div class="banner">
     <div>
-      <div class="ttl">TOTAL GENERAL (CON IMPUESTOS INCLUIDOS) — PARA CUADRAR CON FACTURAS</div>
+      <div class="ttl">TOTAL GENERAL — MONTO NETO (CON IMPUESTOS INCLUIDOS) — PARA CUADRAR CON FACTURAS</div>
       <div class="big">Bs ${fmtMontoResumen(tot.totalBs)}${incUsd ? ` &nbsp;·&nbsp; $ ${fmtMontoResumen(tot.totalUsd)}` : ''}</div>
     </div>
     <div class="bd">
-      <div>Monto Neto (sin imp.): <b>Bs ${fmtMontoResumen(tot.totalNetoBs)}</b></div>
+      <div>Monto Bruto (sin imp.): <b>Bs ${fmtMontoResumen(tot.totalNetoBs)}</b></div>
       <div>Total Impuestos: <b>Bs ${fmtMontoResumen(tot.totalIvaBs)}</b></div>
       ${tot.conRetencionCount > 0 ? `<div>Retenciones ISLR (${tot.conRetencionCount}): <b>Bs ${fmtMontoResumen(tot.totalRetencionBs)}</b></div>` : ''}
     </div>
@@ -1141,18 +1324,7 @@ export function generarResumenOcSvHtml(
   <table>
     <thead>
       <tr>
-        <th style="width:88px">Código OC - SV</th>
-        <th class="ctr" style="width:68px">Fecha de pago</th>
-        <th class="ctr" style="width:112px">Status</th>
-        <th>Nombre proveedor</th>
-        <th class="ctr" style="width:88px">RIF - CI</th>
-        ${incMat ? '<th>Materiales / Detalle</th>' : ''}
-        <th class="num" style="width:86px">Monto Neto (Bs)</th>
-        <th class="num" style="width:88px">Impuestos (Bs)</th>
-        <th class="num" style="width:92px">Total c/Imp. (Bs)</th>
-        ${incUsd ? '<th class="num" style="width:66px">Neto ($)</th><th class="num" style="width:64px">Imp. ($)</th><th class="num" style="width:68px">Total ($)</th>' : ''}
-        <th class="ctr" style="width:64px">Retención</th>
-        <th class="ctr" style="width:74px">Factura</th>
+        ${cols.map(renderTh).join('')}
       </tr>
     </thead>
     <tbody>
@@ -1160,12 +1332,7 @@ export function generarResumenOcSvHtml(
     </tbody>
     <tfoot>
       <tr>
-        <td colspan="${spanBeforeMoney}" style="text-align:right">TOTAL GENERAL (${tot.total} registros):</td>
-        <td class="num">Bs ${fmtMontoResumen(tot.totalNetoBs)}</td>
-        <td class="num">Bs ${fmtMontoResumen(tot.totalIvaBs)}</td>
-        <td class="num">Bs ${fmtMontoResumen(tot.totalBs)}</td>
-        ${incUsd ? `<td class="num">$ ${fmtMontoResumen(tot.totalNetoUsd)}</td><td class="num">$ ${fmtMontoResumen(tot.totalIvaUsd)}</td><td class="num">$ ${fmtMontoResumen(tot.totalUsd)}</td>` : ''}
-        <td colspan="2" class="ctr">${tot.conRetencionCount} ret. · ${tot.conFacturaCount} fact.</td>
+        ${totalCellsHtml}
       </tr>
     </tfoot>
   </table>
