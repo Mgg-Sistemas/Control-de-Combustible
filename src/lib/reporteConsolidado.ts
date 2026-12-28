@@ -659,7 +659,7 @@ export const OPCIONES_CONSOLIDADO_POR_DEFECTO: OpcionesConsolidado = {
   sinCostoOperativoTon: false,
   costoOperativoTonSoloMaquinaria: false,
   sinParticipacionPorcentual: false,
-  tipoMaterial: 'escombros',
+  tipoMaterial: 'ambos',
   unificarHorasSinIconos: false,
   cuadroResumenFrentes: false,
   soloResumenEjecutivo: false,
@@ -3552,9 +3552,9 @@ export function sufijoArchivoConsolidado(op: OpcionesConsolidado): string {
   if (op.desgloseTurnos && op.promedioEquipo) partes.push('con día-noche y promedio');
   else if (op.desgloseTurnos) partes.push('con día-noche');
   else if (op.promedioEquipo) partes.push('con promedio');
-  const tm = op.tipoMaterial ?? 'escombros';
+  const tm = op.tipoMaterial ?? 'ambos';
   if (tm === 'triturado') partes.push('solo triturado');
-  else if (tm === 'ambos') partes.push('escombros y triturado');
+  else if (tm === 'escombros') partes.push('solo escombros');
   const fmtsSel = (op.soloFormatosTicket ?? []).map((x) => x.trim()).filter(Boolean);
   if (fmtsSel.length === 1) partes.push(`formato ${fmtsSel[0]}`);
   else if (fmtsSel.length > 1) partes.push(`${fmtsSel.length} formatos de ticket`);

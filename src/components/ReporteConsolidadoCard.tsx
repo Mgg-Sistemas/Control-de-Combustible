@@ -291,14 +291,14 @@ export function ReporteConsolidadoCard() {
 
   const aplicarFiltroAcarreoEnVivo = (parcial: Partial<FiltroAcarreoConsolidado>) => {
     const siguiente: FiltroAcarreoConsolidado = {
-      tipoMaterial: parcial.tipoMaterial !== undefined ? (parcial.tipoMaterial ?? 'escombros') : (op.tipoMaterial ?? 'escombros'),
+      tipoMaterial: parcial.tipoMaterial !== undefined ? (parcial.tipoMaterial ?? 'ambos') : (op.tipoMaterial ?? 'ambos'),
       soloFormatosTicket: parcial.soloFormatosTicket !== undefined ? [...(parcial.soloFormatosTicket ?? [])] : [...(op.soloFormatosTicket ?? [])],
       soloSentidosViaje: parcial.soloSentidosViaje !== undefined ? [...(parcial.soloSentidosViaje ?? [])] : [...(op.soloSentidosViaje ?? [])],
       soloOperacionesViaje: parcial.soloOperacionesViaje !== undefined ? [...(parcial.soloOperacionesViaje ?? [])] : [...(op.soloOperacionesViaje ?? [])],
     };
     setOp((p) => ({
       ...p,
-      tipoMaterial: siguiente.tipoMaterial ?? 'escombros',
+      tipoMaterial: siguiente.tipoMaterial ?? 'ambos',
       soloFormatosTicket: [...(siguiente.soloFormatosTicket ?? [])],
       soloSentidosViaje: [...(siguiente.soloSentidosViaje ?? [])],
       soloOperacionesViaje: [...(siguiente.soloOperacionesViaje ?? [])],
@@ -515,7 +515,7 @@ export function ReporteConsolidadoCard() {
       );
 
       const aplicarFiltrosAcarreo = (filtroRaw: FiltroAcarreoConsolidado) => {
-        const modoMat: TipoMaterialConsolidado = filtroRaw.tipoMaterial ?? 'escombros';
+        const modoMat: TipoMaterialConsolidado = filtroRaw.tipoMaterial ?? 'ambos';
         const soloFmts = (filtroRaw.soloFormatosTicket ?? []).filter((f) =>
           formatosDisponiblesClaves.has(String(f ?? '').trim().toLowerCase()),
         );
@@ -1030,7 +1030,7 @@ export function ReporteConsolidadoCard() {
 
       rearmarAcarreoRef.current = aplicarFiltrosAcarreo;
       aplicarFiltrosAcarreo({
-        tipoMaterial: op.tipoMaterial ?? 'escombros',
+        tipoMaterial: op.tipoMaterial ?? 'ambos',
         soloFormatosTicket: op.soloFormatosTicket ?? [],
         soloSentidosViaje: op.soloSentidosViaje ?? [],
         soloOperacionesViaje: op.soloOperacionesViaje ?? [],
@@ -1307,10 +1307,10 @@ export function ReporteConsolidadoCard() {
       }
 
       const rng = dateRangeLabel(d1, d2);
-      const sufMatExcel = (op.tipoMaterial ?? 'escombros') === 'triturado'
+      const sufMatExcel = (op.tipoMaterial ?? 'ambos') === 'triturado'
         ? ' (solo triturado)'
-        : op.tipoMaterial === 'ambos'
-          ? ' (escombros y triturado)'
+        : op.tipoMaterial === 'escombros'
+          ? ' (solo escombros)'
           : '';
       const matResTon: TipoMaterialConsolidado = op.resumenToneladasMaterial ?? 'ambos';
       const claveExcel = claveFiltroResumenTon(d1, d2, matResTon);
@@ -1356,7 +1356,7 @@ export function ReporteConsolidadoCard() {
         || (op.soloEncargados ?? []).length > 0 || (op.soloEstados ?? []).length > 0
         || (op.soloFormatosTicket ?? []).length > 0 || (op.soloSentidosViaje ?? []).length > 0
         || (op.soloOperacionesViaje ?? []).length > 0
-        || (op.tipoMaterial ?? 'escombros') === 'triturado';
+        || (op.tipoMaterial ?? 'ambos') !== 'ambos';
       const tituloFinal = op.sinTitulo
         ? ''
         : (op.tituloDoc?.trim() || (op.sinPagos ? 'Reporte de horas trabajadas de maquinaria' : 'Reporte consolidado de pagos'));
@@ -1548,7 +1548,7 @@ export function ReporteConsolidadoCard() {
   // 🎟️↕️ Opciones en vivo de Formato de Ticket y Sentido del Viaje sobre el rango calculado
   const operacionesViajeOpciones = useMemo(() => {
     const porClave = new Map<string, { nombre: string; viajes: number; kg: number }>();
-    const modoMat = op.tipoMaterial ?? 'escombros';
+    const modoMat = op.tipoMaterial ?? 'ambos';
     const soloFmts = op.soloFormatosTicket ?? [];
     const soloSents = op.soloSentidosViaje ?? [];
     for (const v of viajesRangoCrudos) {
@@ -1583,7 +1583,7 @@ export function ReporteConsolidadoCard() {
       viajesTodosMat: number;
       kgTodosMat: number;
     }>();
-    const modoMat = op.tipoMaterial ?? 'escombros';
+    const modoMat = op.tipoMaterial ?? 'ambos';
     const soloSents = op.soloSentidosViaje ?? [];
     for (const v of viajesRangoCrudos) {
       if (!pasaFiltroAcarreoViaje(v, { tipoMaterial: 'ambos', soloSentidosViaje: soloSents })) continue;
@@ -1624,7 +1624,7 @@ export function ReporteConsolidadoCard() {
   }, [viajesRangoCrudos, op.tipoMaterial, op.soloSentidosViaje, op.soloFormatosTicket]);
 
   const paridadTodosMaterialesFormato = useMemo(() => {
-    if ((op.tipoMaterial ?? 'escombros') === 'ambos' || !viajesRangoCrudos.length) return null;
+    if ((op.tipoMaterial ?? 'ambos') === 'ambos' || !viajesRangoCrudos.length) return null;
     const selClaves = new Set((op.soloFormatosTicket ?? []).map((s) => s.toLowerCase()));
     const candidatos = selClaves.size > 0
       ? formatosTicketOpciones.filter((f) => selClaves.has(f.nombre.toLowerCase()))
@@ -1645,7 +1645,7 @@ export function ReporteConsolidadoCard() {
   const sentidosViajeOpciones = useMemo(() => {
     const ordenSentido: Record<string, number> = { entrada: 0, salida: 1, [SIN_SENTIDO_CONSOLIDADO.toLowerCase()]: 2 };
     const porClave = new Map<string, { nombre: string; viajes: number; kg: number }>();
-    const modoMat = op.tipoMaterial ?? 'escombros';
+    const modoMat = op.tipoMaterial ?? 'ambos';
     const soloFmts = op.soloFormatosTicket ?? [];
     for (const v of viajesRangoCrudos) {
       if (!pasaFiltroAcarreoViaje(v, { tipoMaterial: modoMat, soloFormatosTicket: soloFmts })) continue;
@@ -1902,18 +1902,18 @@ export function ReporteConsolidadoCard() {
       </View>
       {avisos.map((a, i) => <Text key={`av-${i}`} style={{ color: '#92400E', fontSize: 11 }}>{a}</Text>)}
 
-      {/* 🧱🪨 14-dic-2026, a pedido: filtra SOLO los camiones de acarreo (nace en Solo Escombros);
+      {/* 🧱🪨 Acarreo de camiones: material (nace en Ambos: Escombros y Triturado);
           toda la maquinaria con horas o jornada sale siempre en su frente sin importar este filtro. */}
       <View>
         <WithHelpTip texto={AYUDAS_CONSOLIDADO.material}>
           <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>
-            🧱🪨 ACARREO DE CAMIONES: MATERIAL (nace en Solo Escombros · no afecta la maquinaria)
+            🧱🪨 ACARREO DE CAMIONES: MATERIAL (nace en Ambos: Escombros y Triturado · no afecta la maquinaria)
           </Text>
         </WithHelpTip>
         <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginTop: 4 }}>
           {MATERIALES_CONSOLIDADO_ORDEN.map((mKey) => {
             const meta = MATERIALES_CONSOLIDADO_META[mKey];
-            const activo = (op.tipoMaterial ?? 'escombros') === mKey;
+            const activo = (op.tipoMaterial ?? 'ambos') === mKey;
             return (
               <Pastilla
                 key={`mat-${mKey}`}
@@ -1925,7 +1925,7 @@ export function ReporteConsolidadoCard() {
           })}
         </View>
         <Text style={{ color: colors.muted, fontSize: 10.5, marginTop: 2 }}>
-          {(op.tipoMaterial ?? 'escombros') === 'escombros'
+          {(op.tipoMaterial ?? 'ambos') === 'escombros'
             ? '🧱 Filtra solo los camiones (trae viajes/peso de Escombros y excluye Triturado). Toda la maquinaria con horas o jornada sale siempre en su frente.'
             : op.tipoMaterial === 'triturado'
               ? '🪨 Filtra solo los camiones (trae viajes/peso de Material Triturado y excluye Escombros). Toda la maquinaria con horas o jornada sale siempre en su frente.'
@@ -3085,7 +3085,7 @@ export function ReporteConsolidadoCard() {
               return {
                 ...p,
                 incluirResumenToneladas: next,
-                ...(next ? { resumenToneladasMaterial: (p.tipoMaterial ?? 'escombros') as TipoMaterialConsolidado } : {}),
+                ...(next ? { resumenToneladasMaterial: (p.tipoMaterial ?? 'ambos') as TipoMaterialConsolidado } : {}),
               };
             })}
           />

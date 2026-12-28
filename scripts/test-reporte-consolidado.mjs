@@ -1144,13 +1144,13 @@ const DG = { filas: FG, desde: '2026-10-12', hasta: '2026-10-18' };
 //  de categoría escombros, pero tener la opción por si quiero traerme el
 //  triturado, o los dos».
 {
-  eq('🧱 nace por defecto en Solo Escombros (tipoMaterial = escombros)',
-    C.OPCIONES_CONSOLIDADO_POR_DEFECTO.tipoMaterial, 'escombros');
-  eq('🧱 con el default (escombros), el sufijo del archivo sigue vacío',
+  eq('🧱+🪨 nace por defecto en Ambos (Escombros y Triturado: tipoMaterial = ambos)',
+    C.OPCIONES_CONSOLIDADO_POR_DEFECTO.tipoMaterial, 'ambos');
+  eq('🧱+🪨 con el default (ambos), el sufijo del archivo sigue vacío',
     C.sufijoArchivoConsolidado(C.OPCIONES_CONSOLIDADO_POR_DEFECTO), '');
-  ok('🪨 al cambiar a triturado o ambos, el nombre del archivo lo dice',
+  ok('🪨 al cambiar a solo triturado o solo escombros, el nombre del archivo lo dice',
     /solo triturado/.test(C.sufijoArchivoConsolidado({ ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO, tipoMaterial: 'triturado' }))
-    && /escombros y triturado/.test(C.sufijoArchivoConsolidado({ ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO, tipoMaterial: 'ambos' })));
+    && /solo escombros/.test(C.sufijoArchivoConsolidado({ ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO, tipoMaterial: 'escombros' })));
 
   // Clasificador de viajes por material_nombre (y respaldo tipo_viaje_nombre / histórico null)
   eq('🪨 clasificarMaterialViaje reconoce Material triturado, agregados, Escombro e históricos',
@@ -1213,10 +1213,10 @@ const DG = { filas: FG, desde: '2026-10-12', hasta: '2026-10-18' };
     dias: [{ jornada: '2026-12-13', filas: filasMixtas, viajes: viajesMixtos }],
   };
 
-  // 1) Por defecto (Solo Escombros): TODA la maquinaria sigue en su frente (incluido CASTRO MAR:
+  // 1) Solo Escombros: TODA la maquinaria sigue en su frente (incluido CASTRO MAR:
   //    Jumbo con Martillo $116,67 + Payloader $0,00 + Jumbo Palma Real $1.500 = $1.616,67 maq) +
   //    SOLO camión de Escombros ($500, 250 t). El camión de triturado ($513,04) NO entra.
-  const opDef = { ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO, agruparPor: 'frente' };
+  const opDef = { ...C.OPCIONES_CONSOLIDADO_POR_DEFECTO, agruparPor: 'frente', tipoMaterial: 'escombros' };
   const totEsc = C.totalesConsolidado(filasMixtas, opDef);
   const ctEsc = C.costoPorTonelada(filasMixtas, opDef, viajesMixtos);
   const htmlEsc = C.cuerpoConsolidado(datosMixtos, opDef);

@@ -6,7 +6,7 @@
 export const AYUDAS_CONSOLIDADO = {
   // ── Filtros superiores ──
   material:
-    'Afecta el cálculo de acarreo: filtra SOLO los viajes y peso de camiones (Escombros, Triturado o Ambos). Toda la maquinaria con horas o jornada sigue saliendo completa.',
+    'Afecta el cálculo de acarreo: nace en Ambos (Escombros y Triturado) y filtra SOLO los viajes y peso de camiones. Toda la maquinaria con horas o jornada sigue saliendo completa.',
   operacion:
     'Afecta el cálculo de acarreo: limita SOLO los camiones según la operación (TFI / Miyamoto / Sin operación). No oculta ni cambia la maquinaria.',
   formatoTicket:
