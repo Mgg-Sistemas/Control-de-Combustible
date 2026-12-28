@@ -128,10 +128,136 @@ assert(H.tituloInformeHoyComida('resumido').includes('Resumido'), 'Título resum
 assert(H.tituloInformeHoyComida('detallado').includes('Detallado'), 'Título detallado');
 assert(H.subtituloInformeHoyComida('2026-12-27', 'resumido').includes('27/12/2026'), 'Subtítulo debe incluir 27/12/2026');
 
-// 6. Verificar que ComidaScreen.tsx conecta ambos botones en la pestaña Hoy
+// 6. Rango de fechas multi-día (Resumido y Detallado)
+const empsRango = [
+  ...entregasEmpresa,
+  { id: 'e5', company_id: 'c1', company_name: 'APOYO GNB', meal_date: '2026-12-28', meal_type: 'almuerzo', delivered: 10, delivered_at: '2026-12-28T16:10:00Z' },
+];
+const persRango = [
+  ...entregasPersona,
+  { id: 'p4', employee_id: 'u1', employee_name: 'CARLOS PÉREZ', distribution_date: '2026-12-28', meal_type: 'desayuno', meals: 1, delivered_at: '2026-12-28T11:25:00Z' },
+];
+const htmlRangoRes = H.cuerpoInformeHoyComida({
+  fecha: '2026-12-27',
+  hasta: '2026-12-28',
+  modo: 'resumido',
+  entregasEmpresa: empsRango,
+  entregasPersona: persRango,
+  puedeVerMontos: true,
+  precios,
+});
+assert(htmlRangoRes.includes('Resumen día por día (2 día(s) con actividad)'), 'Rango debe incluir tabla Resumen día por día');
+assert(htmlRangoRes.includes('TOTAL DEL RANGO'), 'Rango debe mostrar TOTAL DEL RANGO');
+assert(htmlRangoRes.includes('>69<'), 'Rango debe sumar 69 comidas (58 del 27/12 + 11 del 28/12)');
+assert(htmlRangoRes.includes('2 d'), 'Rango debe contar 2 d para APOYO GNB');
+assert(!htmlRangoRes.includes('CARLOS PÉREZ'), 'Rango resumido no debe listar personas individualmente');
+
+const htmlRangoDet = H.cuerpoInformeHoyComida({
+  fecha: '2026-12-27',
+  hasta: '2026-12-28',
+  modo: 'detallado',
+  entregasEmpresa: empsRango,
+  entregasPersona: persRango,
+  puedeVerMontos: true,
+  precios,
+});
+assert(htmlRangoDet.includes('CARLOS PÉREZ') && htmlRangoDet.includes('Fechas / Detalle'), 'Rango detallado debe listar personas y Fechas / Detalle');
+assert(H.tituloInformeHoyComida('resumido', true).includes('por rango'), 'Título de rango debe indicar por rango');
+assert(H.subtituloInformeHoyComida('2026-12-27', 'detallado', '2026-12-28').includes('Del 27/12/2026 al 28/12/2026 (2 días)'), 'Subtítulo de rango');
+assert(H.nombreArchivoInformeHoyComida('2026-12-27', 'resumido', '2026-12-28') === 'Informe Comidas Resumido 27-12-2026 a 28-12-2026', 'Nombre de archivo con rango');
+
+const htmlRangoVacio = H.cuerpoInformeHoyComida({
+  fecha: '2026-12-20',
+  hasta: '2026-12-22',
+  entregasEmpresa: [],
+  entregasPersona: [],
+  puedeVerMontos: true,
+  precios,
+});
+assert(htmlRangoVacio.includes('Sin comidas registradas del 20/12/2026 al 22/12/2026'), 'Rango vacío debe indicar ambas fechas');
+
+// 7. Separación de Carnets Grupales vs Personal individual (sin doble conteo)
+const gruposQrMapa = [
+  {
+    id: 'g-op',
+    nombre: 'OPERADORES',
+    empleadoIds: new Set(['u1']),
+    tagAdicional: '[qr_grupo:g-op]',
+    notaPrefijo: 'Despachado por QR grupal: OPERADORES',
+  },
+  {
+    id: 'g-taller',
+    nombre: 'TALLER MECÁNICO',
+    empleadoIds: new Set(['u9']),
+    tagAdicional: '[qr_grupo:g-taller]',
+    notaPrefijo: 'Despachado por QR grupal: TALLER MECÁNICO',
+  },
+];
+const persConGrupos = [
+  // u1 pertenece a OPERADORES por empleadoIds (2 comidas: desayuno 4 + almuerzo 6 = $10)
+  { id: 'gp1', employee_id: 'u1', employee_name: 'CARLOS PÉREZ', distribution_date: '2026-12-27', meal_type: 'desayuno', meals: 1, delivered_at: '2026-12-27T11:30:00Z' },
+  { id: 'gp2', employee_id: 'u1', employee_name: 'CARLOS PÉREZ', distribution_date: '2026-12-28', meal_type: 'almuerzo', meals: 1, delivered_at: '2026-12-28T16:20:00Z' },
+  // u2 despachado por nota automática de QR grupal TALLER MECÁNICO (1 comida: cena 5 = $5)
+  { id: 'gp3', employee_id: 'u2', employee_name: 'LUIS TORRES', distribution_date: '2026-12-27', meal_type: 'cena', meals: 1, note: 'Despachado por QR grupal: TALLER MECÁNICO' },
+  // u3 NO pertenece a ningún grupo -> Personal individual (1 comida: almuerzo 6 = $6)
+  { id: 'gp4', employee_id: 'u3', employee_name: 'MARÍA GÓMEZ', distribution_date: '2026-12-28', meal_type: 'almuerzo', meals: 1 },
+];
+
+const htmlGrpRes = H.cuerpoInformeHoyComida({
+  fecha: '2026-12-27',
+  hasta: '2026-12-28',
+  modo: 'resumido',
+  entregasEmpresa: empsRango,
+  entregasPersona: persConGrupos,
+  gruposQrMapa,
+  puedeVerMontos: true,
+  precios,
+});
+// Total = 65 emp + 3 grupales + 1 individual = 69 comidas (sin doble conteo)
+assert(htmlGrpRes.includes('>69<'), 'Con carnets grupales el total general debe seguir siendo 69 (sin doble conteo)');
+assert(htmlGrpRes.includes('👥 Carnets grupales'), 'Resumido debe incluir KPI / columna Carnets grupales');
+assert(htmlGrpRes.includes('Entregas por carnet grupal (2)'), 'Resumido debe mostrar tabla Entregas por carnet grupal (2)');
+assert(htmlGrpRes.includes('OPERADORES') && htmlGrpRes.includes('TALLER MECÁNICO'), 'Resumido debe listar ambos carnets grupales');
+assert(htmlGrpRes.includes('TOTAL CARNETS GRUPALES (2)'), 'Resumido debe totalizar los 2 carnets grupales');
+assert(htmlGrpRes.includes('Personal individual / otros carnets (resumen)'), 'Resumido debe mostrar bloque resumen solo para personal individual');
+assert(!htmlGrpRes.includes('CARLOS PÉREZ') && !htmlGrpRes.includes('MARÍA GÓMEZ'), 'Resumido NO debe listar personas individuales ni integrantes por nombre');
+
+const htmlGrpDet = H.cuerpoInformeHoyComida({
+  fecha: '2026-12-27',
+  hasta: '2026-12-28',
+  modo: 'detallado',
+  entregasEmpresa: empsRango,
+  entregasPersona: persConGrupos,
+  gruposQrMapa,
+  puedeVerMontos: true,
+  precios,
+});
+assert(htmlGrpDet.includes('Entregas por carnet grupal (2)'), 'Detallado debe incluir resumen por carnet grupal');
+assert(htmlGrpDet.includes('Detalle de personal por carnet grupal'), 'Detallado debe incluir subtablas de personal por carnet grupal');
+assert(htmlGrpDet.includes('SUBTOTAL OPERADORES (1)') && htmlGrpDet.includes('SUBTOTAL TALLER MECÁNICO (1)'), 'Detallado debe subtotalizar cada carnet grupal');
+assert(htmlGrpDet.includes('Personal individual / otros carnets (1)'), 'Detallado debe separar personal individual (solo MARÍA GÓMEZ)');
+assert(htmlGrpDet.includes('TOTAL PERSONAL INDIVIDUAL (1)'), 'Detallado debe totalizar solo el personal individual');
+assert(htmlGrpDet.includes('CARLOS PÉREZ') && htmlGrpDet.includes('LUIS TORRES') && htmlGrpDet.includes('MARÍA GÓMEZ'), 'Detallado debe mostrar todas las personas en su bloque correspondiente');
+
+// 7b. Respaldo por nota automática sin pasar gruposQrMapa
+const htmlGrpNotaFallback = H.cuerpoInformeHoyComida({
+  fecha: '2026-12-27',
+  modo: 'resumido',
+  entregasEmpresa: [],
+  entregasPersona: [
+    { id: 'fn1', employee_id: 'u2', employee_name: 'LUIS TORRES', distribution_date: '2026-12-27', meal_type: 'cena', meals: 1, note: 'Despachado por QR grupal: SEGURIDAD' },
+  ],
+  puedeVerMontos: true,
+  precios,
+});
+assert(htmlGrpNotaFallback.includes('Entregas por carnet grupal (1)') && htmlGrpNotaFallback.includes('SEGURIDAD'), 'Debe detectar carnet grupal por nota automática aunque no llegue gruposQrMapa');
+
+// 8. Verificar que ComidaScreen.tsx conecta selector Un día / Por rango, botones y mapa de carnets grupales
 const screenSrc = fs.readFileSync(path.resolve('src/screens/ComidaScreen.tsx'), 'utf8');
 assert(screenSrc.includes("generarPdfHoy('resumido')") && screenSrc.includes("generarPdfHoy('detallado')"), 'ComidaScreen debe conectar botones Resumido y Detallado');
 assert(screenSrc.includes('PDF Resumido') && screenSrc.includes('PDF Detallado'), 'ComidaScreen debe mostrar textos PDF Resumido y PDF Detallado');
+assert(screenSrc.includes('Por rango de fechas') && screenSrc.includes('modoFechaHoy'), 'ComidaScreen debe tener selector Un día / Por rango de fechas en Hoy');
+assert(screenSrc.includes('gruposQrMapaPdf') && screenSrc.includes('cargarGruposQrMapaPdf'), 'ComidaScreen debe cargar y pasar gruposQrMapaPdf al informe PDF');
 
 console.log(`test-comida-hoy-pdf: ${ok} ok, ${fail} fail`);
 if (fail > 0) process.exit(1);

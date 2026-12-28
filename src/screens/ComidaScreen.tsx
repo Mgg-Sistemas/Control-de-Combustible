@@ -8,7 +8,7 @@ import { listFoodByDate } from '../lib/foodDistributions';
 import { listCompanyMealsByDate, listCompanyMealsBetween, MEALS, COMPANY_MEALS, mealLabel } from '../lib/foodCompanyMeals';
 import { fmtUsd } from '../lib/bcv';
 import { FoodDistribution, FoodCompanyMeal } from '../types/database';
-import { supabase } from '../lib/supabase';
+import { supabase, selectAllRows } from '../lib/supabase';
 import { cmpText } from '../lib/text';
 import { comidaQrUrl, qrPngDataUri } from '../lib/qr';
 // Solo la imagen del QR: el PDF ahora lo arma <ComidaReporteModal>.
@@ -21,6 +21,18 @@ import {
   subtituloInformeHoyComida,
   tituloInformeHoyComida,
 } from '../lib/comidaHoyPdf';
+import { MapaGrupoQrReporte } from '../lib/comidaReporte';
+import {
+  ComidaQrGrupo,
+  ComidaQrGrupoMiembro,
+  EmpleadoGrupoQr,
+  notaDespachoQrGrupal,
+  resolverIntegrantesGrupoQr,
+  tagCupoAdicionalGrupoQr,
+} from '../lib/comidaQrGrupos';
+import { cargarGruposQrComida } from '../lib/comidaQrGruposDb';
+import { DEFAULT_GRUPOS_APARTADOS, GrupoApartadoConfig } from '../lib/nominaGrupos';
+import { leerGruposApartados } from '../lib/nominaGruposStorage';
 import { LOGO_DATA_URI } from '../lib/logoData';
 import { useRealtimeRefresh } from '../hooks/useRealtime';
 import { useTheme } from '../theme/ThemeContext';
@@ -103,7 +115,9 @@ export default function ComidaScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [hieloAguaRefreshKey, setHieloAguaRefreshKey] = useState(0);
+  const [modoFechaHoy, setModoFechaHoy] = useState<'dia' | 'rango'>('dia');
   const [pdfHoyBusy, setPdfHoyBusy] = useState<ModoInformeHoyComida | null>(null);
+  const [gruposQrMapaPdf, setGruposQrMapaPdf] = useState<MapaGrupoQrReporte[] | null>(null);
   const [rows, setRows] = useState<FoodDistribution[]>([]);
   const [companyMeals, setCompanyMeals] = useState<FoodCompanyMeal[]>([]);
   const [ayerTotal, setAyerTotal] = useState<number | null>(null);
@@ -214,7 +228,7 @@ export default function ComidaScreen() {
       setRangeLoading(false);
     }
   }, [from, to]);
-  const usaRango = tab === 'reportes' || tab === 'cobro';
+  const usaRango = tab === 'reportes' || tab === 'cobro' || (tab === 'hoy' && modoFechaHoy === 'rango');
   useEffect(() => { if (usaRango) loadRange(); }, [usaRango, loadRange]);
 
   // Los precios se leen al entrar y al deslizar para recargar (si alguien los
@@ -475,6 +489,55 @@ export default function ComidaScreen() {
     [canCobro, precios, usaRango, rangeFiltered, rangePersons, companyFilter, platoAPrecio, descuentos, conDescuentosResumen, encargadoPorContacto, encargadoPorEmpleado],
   );
 
+  // Agregados sin filtro de empresa para la vista «📅 Hoy → 📆 Por rango»
+  const hoyRangoEmpTotal = useMemo(
+    () => rangeRows.reduce((a, r) => a + (Number(r.delivered) || 0), 0),
+    [rangeRows],
+  );
+  const hoyRangoByMeal = useMemo(() => {
+    const by: Record<string, number> = {};
+    rangeRows.forEach((r) => { if (r.meal_type) by[r.meal_type] = (by[r.meal_type] || 0) + (Number(r.delivered) || 0); });
+    rangePersons.forEach((r) => { if (r.meal_type) by[r.meal_type] = (by[r.meal_type] || 0) + (Number(r.meals) || 0); });
+    return by;
+  }, [rangeRows, rangePersons]);
+  const hoyRangoByCompany = useMemo(() => {
+    const map = new Map<string, { name: string; by: Record<string, number>; total: number; days: Set<string> }>();
+    rangeRows.forEach((r) => {
+      const k = r.company_id ?? r.company_name;
+      if (!map.has(k)) map.set(k, { name: r.company_name, by: {}, total: 0, days: new Set() });
+      const g = map.get(k)!;
+      const qty = Number(r.delivered) || 0;
+      g.by[r.meal_type] = (g.by[r.meal_type] || 0) + qty;
+      g.total += qty;
+      g.days.add(r.meal_date);
+    });
+    return Array.from(map.values()).sort((a, b) => cmpText(a.name, b.name));
+  }, [rangeRows]);
+  const hoyRangoEmpresasFiltradas = useMemo(
+    () => filtrarListaComidaPorTexto(hoyRangoByCompany, busqDia, (g) => [g.name]),
+    [hoyRangoByCompany, busqDia],
+  );
+  const hoyRangoPersonasFiltradas = useMemo(
+    () => filtrarListaComidaPorTexto(rangeByPerson, busqDia, (p) => [p.name, p.cedula]),
+    [rangeByPerson, busqDia],
+  );
+  const valorHoyRango = useMemo(
+    () =>
+      canCobro && precios && tab === 'hoy' && modoFechaHoy === 'rango'
+        ? calcularValorEntregasComida({
+            empresas: rangeRows,
+            personas: rangePersons,
+            precios,
+            platoAPrecio,
+            descuentos,
+            conDescuentos: conDescuentosResumen,
+            encargadoPorContacto,
+            encargadoPorEmpleado,
+          })
+        : null,
+    [canCobro, precios, tab, modoFechaHoy, rangeRows, rangePersons, platoAPrecio, descuentos, conDescuentosResumen, encargadoPorContacto, encargadoPorEmpleado],
+  );
+
   const empresasDiaFiltradas = useMemo(
     () => filtrarListaComidaPorTexto(companyGroups, busqDia, (g) => [g.name]),
     [companyGroups, busqDia],
@@ -502,16 +565,76 @@ export default function ComidaScreen() {
   const toggleExpDia = (k: string) => setExpandidosDia((prev) => ({ ...prev, [k]: !prev[k] }));
   const toggleExpRango = (k: string) => setExpandidosRango((prev) => ({ ...prev, [k]: !prev[k] }));
 
-  const generarPdfHoy = async (modo: ModoInformeHoyComida) => {
+  const cargarGruposQrMapaPdf = useCallback(async (): Promise<MapaGrupoQrReporte[]> => {
+    try {
+      const [gRes, empRows, payCos, grpsAp] = await Promise.all([
+        cargarGruposQrComida().catch(() => ({ grupos: [] as ComidaQrGrupo[], miembros: [] as ComidaQrGrupoMiembro[], sinTabla: false })),
+        selectAllRows('employees', 'id, first_name, last_name, cedula, cargo, department, status, payroll_company_id').catch(() => [] as any[]),
+        selectAllRows('payroll_companies', 'id, name').catch(() => [] as any[]),
+        leerGruposApartados().catch(() => DEFAULT_GRUPOS_APARTADOS as GrupoApartadoConfig[]),
+      ]);
+      const payCoById = new Map<string, string>(
+        ((payCos as any[]) ?? []).map((c) => [String(c.id), String(c.name ?? '')]),
+      );
+      const emps: EmpleadoGrupoQr[] = ((empRows as any[]) ?? []).map((e) => ({
+        ...e,
+        payroll_company_name: e.payroll_company_id ? (payCoById.get(String(e.payroll_company_id)) ?? null) : null,
+      }));
+      const mapa: MapaGrupoQrReporte[] = (gRes.grupos ?? [])
+        .filter((g: ComidaQrGrupo) => g.active !== false)
+        .map((g: ComidaQrGrupo) => {
+          const integrantes = resolverIntegrantesGrupoQr(g, emps, gRes.miembros ?? [], grpsAp);
+          return {
+            id: g.id,
+            nombre: g.nombre,
+            empleadoIds: new Set(integrantes.map((e) => e.id)),
+            tagAdicional: tagCupoAdicionalGrupoQr(g.id),
+            notaPrefijo: notaDespachoQrGrupal(g.nombre),
+          };
+        })
+        .sort((a: MapaGrupoQrReporte, b: MapaGrupoQrReporte) => a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' }));
+      setGruposQrMapaPdf(mapa);
+      return mapa;
+    } catch {
+      return gruposQrMapaPdf ?? [];
+    }
+  }, [gruposQrMapaPdf]);
+
+  useEffect(() => {
+    cargarGruposQrMapaPdf();
+    // Solo al montar la pantalla para tener los carnets grupales listos
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const generarPdfHoy = async (
+    modo: ModoInformeHoyComida,
+    override?: {
+      desde: string;
+      hasta?: string | null;
+      empresas: FoodCompanyMeal[];
+      personas: FoodDistribution[];
+      ayer?: number | null;
+    },
+  ) => {
     if (pdfHoyBusy) return;
     setPdfHoyBusy(modo);
     try {
+      const mapaGrupos = gruposQrMapaPdf ?? (await cargarGruposQrMapaPdf());
+      const usarRango = override ? (!!override.hasta && override.hasta !== override.desde) : modoFechaHoy === 'rango';
+      const desdePdf = override ? override.desde : (usarRango ? from : date);
+      const hastaPdf = override ? (override.hasta ?? override.desde) : (usarRango ? to : date);
+      const empsPdf = override ? override.empresas : (usarRango ? rangeRows : companyMeals);
+      const persPdf = override ? override.personas : (usarRango ? rangePersons : rows);
+      const ayerPdf = override ? (override.ayer ?? null) : (usarRango ? null : ayerTotal);
+      const esMultiDia = desdePdf !== hastaPdf;
       const body = cuerpoInformeHoyComida({
-        fecha: date,
+        fecha: desdePdf,
+        hasta: hastaPdf,
         modo,
-        entregasEmpresa: companyMeals,
-        entregasPersona: rows,
-        ayerTotal,
+        entregasEmpresa: empsPdf,
+        entregasPersona: persPdf,
+        gruposQrMapa: mapaGrupos,
+        ayerTotal: ayerPdf,
         puedeVerMontos: canCobro,
         precios,
         platoAPrecio,
@@ -521,12 +644,12 @@ export default function ComidaScreen() {
         encargadoPorEmpleado,
       });
       const html = pdfDocument({
-        title: tituloInformeHoyComida(modo),
-        subtitle: subtituloInformeHoyComida(date, modo),
+        title: tituloInformeHoyComida(modo, esMultiDia),
+        subtitle: subtituloInformeHoyComida(desdePdf, modo, hastaPdf),
         body,
         extraCss: CSS_INFORME_HOY_COMIDA,
       });
-      await exportPdf(html, nombreArchivoInformeHoyComida(date, modo));
+      await exportPdf(html, nombreArchivoInformeHoyComida(desdePdf, modo, hastaPdf));
     } finally {
       setPdfHoyBusy(null);
     }
@@ -1107,30 +1230,226 @@ export default function ComidaScreen() {
         );
       })()}
 
-      {/* ═══════════════════ PESTAÑA 1: 📅 HOY / POR DÍA ═══════════════════ */}
+      {/* ═══════════════════ PESTAÑA 1: 📅 HOY / POR RANGO ═══════════════════ */}
       {tab === 'hoy' ? (
         <>
-          <Card>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
-              <TouchableOpacity onPress={() => shiftDay(-1)} style={{ paddingHorizontal: spacing.md, paddingVertical: 8, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md }}>
-                <Text style={{ color: colors.brandText, fontWeight: '800' }}>◀</Text>
-              </TouchableOpacity>
-              <View style={{ flex: 1 }}>
-                <DateField value={date} onChange={setDate} maxISO={hoyIso} />
-              </View>
-              <TouchableOpacity onPress={() => shiftDay(1)} disabled={date >= hoyIso} style={{ paddingHorizontal: spacing.md, paddingVertical: 8, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, opacity: date >= hoyIso ? 0.4 : 1 }}>
-                <Text style={{ color: colors.brandText, fontWeight: '800' }}>▶</Text>
-              </TouchableOpacity>
-              {date !== hoyIso ? (
+          {/* Selector de modo: Un día o Por rango de fechas */}
+          <View style={{ flexDirection: 'row', gap: spacing.xs, marginBottom: spacing.xs }}>
+            {([
+              { key: 'dia' as const, label: '📅 Un día' },
+              { key: 'rango' as const, label: '📆 Por rango de fechas' },
+            ]).map((m) => {
+              const active = modoFechaHoy === m.key;
+              return (
                 <TouchableOpacity
-                  onPress={() => setDate(hoyIso)}
-                  style={{ paddingHorizontal: spacing.sm, paddingVertical: 8, borderRadius: radius.md, backgroundColor: colors.brand }}
+                  key={m.key}
+                  onPress={() => {
+                    setModoFechaHoy(m.key);
+                    setDesgloseHeroDia(null);
+                  }}
+                  style={{
+                    flex: 1,
+                    flexBasis: 0,
+                    minWidth: 0,
+                    paddingVertical: 7,
+                    paddingHorizontal: spacing.xs,
+                    borderRadius: radius.md,
+                    alignItems: 'center',
+                    backgroundColor: active ? colors.brand : colors.surface,
+                    borderWidth: 1,
+                    borderColor: active ? colors.brand : colors.border,
+                  }}
                 >
-                  <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12 }}>Hoy</Text>
+                  <Text style={{ color: active ? colors.brandContrast : colors.text, fontWeight: '800', fontSize: 12 }} numberOfLines={1}>
+                    {m.label}
+                  </Text>
                 </TouchableOpacity>
-              ) : null}
-            </View>
-          </Card>
+              );
+            })}
+          </View>
+
+          {modoFechaHoy === 'dia' ? (
+            <Card>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs }}>
+                <TouchableOpacity onPress={() => shiftDay(-1)} style={{ paddingHorizontal: spacing.md, paddingVertical: 8, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md }}>
+                  <Text style={{ color: colors.brandText, fontWeight: '800' }}>◀</Text>
+                </TouchableOpacity>
+                <View style={{ flex: 1 }}>
+                  <DateField value={date} onChange={setDate} maxISO={hoyIso} />
+                </View>
+                <TouchableOpacity onPress={() => shiftDay(1)} disabled={date >= hoyIso} style={{ paddingHorizontal: spacing.md, paddingVertical: 8, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, opacity: date >= hoyIso ? 0.4 : 1 }}>
+                  <Text style={{ color: colors.brandText, fontWeight: '800' }}>▶</Text>
+                </TouchableOpacity>
+                {date !== hoyIso ? (
+                  <TouchableOpacity
+                    onPress={() => setDate(hoyIso)}
+                    style={{ paddingHorizontal: spacing.sm, paddingVertical: 8, borderRadius: radius.md, backgroundColor: colors.brand }}
+                  >
+                    <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12 }}>Hoy</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            </Card>
+          ) : (
+            renderBarraRango(false)
+          )}
+
+          {modoFechaHoy === 'rango' && rangeLoading ? (
+            <Loading />
+          ) : modoFechaHoy === 'rango' ? (
+            <>
+              {(() => {
+                const propHoyRng = proporcionesTurnosComida(hoyRangoByMeal, MEALS);
+                return renderHeroResumen({
+                  totalEmp: hoyRangoEmpTotal,
+                  totalPers: rangePersonsTotal,
+                  celdasComida: propHoyRng.map((m) =>
+                    kpi(m.label, m.cantidad, m.color, m.icon, m.pct, {
+                      activo: desgloseHeroDia === m.key,
+                      onPress: () => setDesgloseHeroDia((prev) => (prev === m.key ? null : (m.key as ClaveDesgloseHero))),
+                    }),
+                  ),
+                  valor: valorHoyRango,
+                  etiquetaPeriodo:
+                    from === to
+                      ? `Entregas del ${niceDay(from)}`
+                      : `Entregas del ${from.split('-').reverse().join('/')} al ${to.split('-').reverse().join('/')}`,
+                  turnosProporcion: propHoyRng,
+                  desgloseActivo: desgloseHeroDia,
+                  setDesgloseActivo: setDesgloseHeroDia,
+                  entregasEmpresa: rangeRows,
+                  entregasPersona: rangePersons,
+                  onIrALista: setVistaListaDia,
+                });
+              })()}
+
+              {/* Botones directos de Informe PDF del rango: Resumido y Detallado */}
+              <View style={{ flexDirection: 'row', gap: spacing.xs, marginBottom: spacing.xs }}>
+                <TouchableOpacity
+                  onPress={() => generarPdfHoy('resumido')}
+                  disabled={!!pdfHoyBusy || !!rangeError || (hoyRangoEmpTotal + rangePersonsTotal === 0)}
+                  style={{
+                    flex: 1,
+                    flexBasis: 0,
+                    minWidth: 0,
+                    backgroundColor: colors.brand,
+                    borderRadius: radius.md,
+                    paddingVertical: spacing.sm + 2,
+                    paddingHorizontal: spacing.sm,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    opacity: !!pdfHoyBusy || !!rangeError || (hoyRangoEmpTotal + rangePersonsTotal === 0) ? 0.5 : 1,
+                  }}
+                >
+                  <Text style={{ color: colors.brandContrast, fontWeight: '900', fontSize: 13 }} numberOfLines={1}>
+                    {pdfHoyBusy === 'resumido' ? 'Generando…' : '📄 PDF Resumido'}
+                  </Text>
+                  <Text style={{ color: colors.brandContrast, opacity: 0.9, fontSize: 10.5, marginTop: 2, textAlign: 'center' }} numberOfLines={1}>
+                    KPIs · Días · Empresas ({hoyRangoByCompany.length})
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => generarPdfHoy('detallado')}
+                  disabled={!!pdfHoyBusy || !!rangeError || (hoyRangoEmpTotal + rangePersonsTotal === 0)}
+                  style={{
+                    flex: 1,
+                    flexBasis: 0,
+                    minWidth: 0,
+                    backgroundColor: colors.accent,
+                    borderRadius: radius.md,
+                    paddingVertical: spacing.sm + 2,
+                    paddingHorizontal: spacing.sm,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    opacity: !!pdfHoyBusy || !!rangeError || (hoyRangoEmpTotal + rangePersonsTotal === 0) ? 0.5 : 1,
+                  }}
+                >
+                  <Text style={{ color: colors.accentContrast, fontWeight: '900', fontSize: 13 }} numberOfLines={1}>
+                    {pdfHoyBusy === 'detallado' ? 'Generando…' : '📑 PDF Detallado'}
+                  </Text>
+                  <Text style={{ color: colors.accentContrast, opacity: 0.9, fontSize: 10.5, marginTop: 2, textAlign: 'center' }} numberOfLines={1}>
+                    Todo + Personas ({rangeByPerson.length})
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {renderSelectorLista(
+                vistaListaDia,
+                setVistaListaDia,
+                hoyRangoByCompany.length,
+                rangeByPerson.length,
+                busqDia,
+                setBusqDia,
+              )}
+
+              {vistaListaDia === 'empresas' ? (
+                hoyRangoEmpresasFiltradas.length === 0 ? (
+                  <EmptyState
+                    title={busqDia ? 'Sin coincidencias' : 'Sin comidas por empresa en este rango'}
+                    subtitle={busqDia ? 'Prueba con otro nombre de empresa.' : 'Elige otras fechas para ver las entregas por empresa.'}
+                  />
+                ) : (
+                  hoyRangoEmpresasFiltradas.map((g) => (
+                    <Card key={`hr-emp-${g.name}`}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.xs }}>
+                        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 14, flex: 1 }} numberOfLines={1}>🏢 {g.name}</Text>
+                        <View style={{ backgroundColor: colors.brand + '18', borderRadius: radius.pill, paddingHorizontal: 9, paddingVertical: 2 }}>
+                          <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 12, fontVariant: ['tabular-nums'] as any }}>{g.total}</Text>
+                        </View>
+                      </View>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+                        {COMPANY_MEALS.filter((m) => (g.by[m.key] || 0) > 0).map((m) => (
+                          <Text key={m.key} style={{ color: colors.muted, fontSize: 11.5 }}>
+                            {m.icon} <Text style={{ color: colors.text, fontWeight: '800' }}>{g.by[m.key]}</Text>
+                          </Text>
+                        ))}
+                        <Text style={{ color: colors.muted, fontSize: 11.5 }}>📆 {g.days.size} día(s)</Text>
+                      </View>
+                    </Card>
+                  ))
+                )
+              ) : hoyRangoPersonasFiltradas.length === 0 ? (
+                <EmptyState
+                  title={busqDia ? 'Sin coincidencias' : 'Sin entregas individuales en este rango'}
+                  subtitle={busqDia ? 'Prueba con otro nombre o cédula.' : 'No se registró distribución por carnet en las fechas elegidas.'}
+                />
+              ) : (
+                <>
+                  {hoyRangoPersonasFiltradas.slice(0, limitePersDia).map((p) => (
+                    <Card key={`hr-per-${p.cedula || p.name}-${p.total}`}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.xs }}>
+                        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13.5, flex: 1 }} numberOfLines={1}>👤 {p.name}</Text>
+                        <View style={{ backgroundColor: colors.brand + '18', borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}>
+                          <Text style={{ color: colors.brandText, fontWeight: '900', fontSize: 12, fontVariant: ['tabular-nums'] as any }}>{p.total}</Text>
+                        </View>
+                      </View>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
+                        {p.cedula ? <Text style={{ color: colors.muted, fontSize: 11 }}>C.I {p.cedula}</Text> : null}
+                        {COMPANY_MEALS.filter((m) => (p.by[m.key] || 0) > 0).map((m) => (
+                          <Text key={m.key} style={{ color: colors.muted, fontSize: 11.5 }}>
+                            {m.icon} <Text style={{ color: colors.text, fontWeight: '800' }}>{p.by[m.key]}</Text>
+                          </Text>
+                        ))}
+                        <Text style={{ color: colors.muted, fontSize: 11.5 }}>📆 {p.days.size} d</Text>
+                      </View>
+                    </Card>
+                  ))}
+                  {hoyRangoPersonasFiltradas.length > limitePersDia ? (
+                    <TouchableOpacity
+                      onPress={() => setLimitePersDia((n) => n + 30)}
+                      style={{ backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, alignItems: 'center', marginTop: spacing.xs }}
+                    >
+                      <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 13 }}>
+                        Ver más personas ({hoyRangoPersonasFiltradas.length - limitePersDia} restantes)
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </>
+              )}
+              <View style={{ height: spacing.xl }} />
+            </>
+          ) : (
+            <>
 
           {(() => {
             const propDia = proporcionesTurnosComida(dayByMeal, MEALS);
@@ -1336,6 +1655,8 @@ export default function ComidaScreen() {
             </>
           )}
           <View style={{ height: spacing.xl }} />
+            </>
+          )}
         </>
       ) : null}
 
@@ -1404,6 +1725,66 @@ export default function ComidaScreen() {
                   onIrALista: companyFilter === 'all' ? setVistaListaRango : undefined,
                 });
               })()}
+
+              {/* Botones rápidos de Informe PDF del rango: Resumido y Detallado */}
+              <View style={{ flexDirection: 'row', gap: spacing.xs, marginBottom: spacing.xs }}>
+                <TouchableOpacity
+                  onPress={() => generarPdfHoy('resumido', {
+                    desde: from,
+                    hasta: to,
+                    empresas: rangeFiltered,
+                    personas: companyFilter === 'all' ? rangePersons : [],
+                  })}
+                  disabled={!!pdfHoyBusy || !!rangeError || (rangeTotals.total + (companyFilter === 'all' ? rangePersonsTotal : 0) === 0)}
+                  style={{
+                    flex: 1,
+                    flexBasis: 0,
+                    minWidth: 0,
+                    backgroundColor: colors.brand,
+                    borderRadius: radius.md,
+                    paddingVertical: spacing.sm + 2,
+                    paddingHorizontal: spacing.sm,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    opacity: !!pdfHoyBusy || !!rangeError || (rangeTotals.total + (companyFilter === 'all' ? rangePersonsTotal : 0) === 0) ? 0.5 : 1,
+                  }}
+                >
+                  <Text style={{ color: colors.brandContrast, fontWeight: '900', fontSize: 13 }} numberOfLines={1}>
+                    {pdfHoyBusy === 'resumido' ? 'Generando…' : '📄 PDF Resumido'}
+                  </Text>
+                  <Text style={{ color: colors.brandContrast, opacity: 0.9, fontSize: 10.5, marginTop: 2, textAlign: 'center' }} numberOfLines={1}>
+                    KPIs · Días · Empresas ({rangeByCompany.length})
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => generarPdfHoy('detallado', {
+                    desde: from,
+                    hasta: to,
+                    empresas: rangeFiltered,
+                    personas: companyFilter === 'all' ? rangePersons : [],
+                  })}
+                  disabled={!!pdfHoyBusy || !!rangeError || (rangeTotals.total + (companyFilter === 'all' ? rangePersonsTotal : 0) === 0)}
+                  style={{
+                    flex: 1,
+                    flexBasis: 0,
+                    minWidth: 0,
+                    backgroundColor: colors.accent,
+                    borderRadius: radius.md,
+                    paddingVertical: spacing.sm + 2,
+                    paddingHorizontal: spacing.sm,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    opacity: !!pdfHoyBusy || !!rangeError || (rangeTotals.total + (companyFilter === 'all' ? rangePersonsTotal : 0) === 0) ? 0.5 : 1,
+                  }}
+                >
+                  <Text style={{ color: colors.accentContrast, fontWeight: '900', fontSize: 13 }} numberOfLines={1}>
+                    {pdfHoyBusy === 'detallado' ? 'Generando…' : '📑 PDF Detallado'}
+                  </Text>
+                  <Text style={{ color: colors.accentContrast, opacity: 0.9, fontSize: 10.5, marginTop: 2, textAlign: 'center' }} numberOfLines={1}>
+                    Todo + Personas ({companyFilter === 'all' ? rangeByPerson.length : 0})
+                  </Text>
+                </TouchableOpacity>
+              </View>
 
               {/* Botón principal de Reporte PDF / Excel personalizado */}
               <TouchableOpacity
