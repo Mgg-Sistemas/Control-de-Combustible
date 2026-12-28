@@ -154,17 +154,20 @@ export function pdfDocument(opts: {
  * - Nativo: genera el archivo y abre la hoja para compartir/guardar.
  */
 export async function exportPdf(html: string, fileName?: string): Promise<boolean> {
-  // Nombre sugerido del archivo (sin extensión). En web el navegador lo toma
-  // del título del documento que se imprime; por eso lo pasamos al iframe.
+  // Nombre sugerido del archivo (sin extensión). En web los navegadores basados
+  // en Chromium y Safari toman el nombre de "Guardar como PDF" del `document.title`
+  // de la ventana PRINCIPAL (no solo del iframe), por eso lo fijamos en ambos
+  // y lo restauramos al cerrar la impresión / vista previa.
   // Devuelve `true` si el usuario CONFIRMÓ (imprimió / guardó) y `false` si
   // CANCELÓ la vista previa (para no ejecutar efectos como descontar stock).
-  const name = sanitizeFileName(fileName);
+  const docTitle = resolvePdfTitle(html, fileName);
+  const htmlConTitulo = injectHtmlTitle(html, docTitle);
   if (Platform.OS === 'web') {
-    return await previewHtmlWeb(html, name);
+    return await previewHtmlWeb(htmlConTitulo, docTitle);
   }
-  const { uri } = await Print.printToFileAsync({ html });
+  const { uri } = await Print.printToFileAsync({ html: htmlConTitulo });
   if (await Sharing.isAvailableAsync()) {
-    await Sharing.shareAsync(uri, { mimeType: 'application/pdf', dialogTitle: name || 'Reporte' });
+    await Sharing.shareAsync(uri, { mimeType: 'application/pdf', dialogTitle: docTitle });
   }
   return true;
 }
@@ -343,10 +346,74 @@ export async function urlToDataUri(url?: string | null): Promise<string | null> 
   return await imgElementToDataUri(url);
 }
 
-/** Deja un nombre de archivo válido (sin caracteres prohibidos por el SO). */
-function sanitizeFileName(name?: string): string {
+/** Deja un nombre de archivo válido (sin `.pdf` duplicado ni caracteres prohibidos por el SO). */
+export function sanitizePdfFileName(name?: string): string {
   if (!name) return '';
-  return name.replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 120);
+  let clean = String(name)
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/[\\/:*?"<>|]+/g, '-')
+    .replace(/\s+/g, ' ')
+    .replace(/(?:\s*-\s*){2,}/g, '-')
+    .trim();
+  while (/\.pdf$/i.test(clean)) {
+    clean = clean.replace(/\.pdf$/i, '').trim();
+  }
+  clean = clean.replace(/^[.\-\s]+|[.\-\s]+$/g, '').slice(0, 120).trim();
+  return clean;
+}
+
+const sanitizeFileName = sanitizePdfFileName;
+
+const escTitleHtml = (s: string) =>
+  s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+const stripTagsText = (raw: string) =>
+  raw
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/** Resuelve el nombre real del documento PDF (fileName > <title> > <h1> > 'Documento'). */
+export function resolvePdfTitle(html: string, fileName?: string): string {
+  const fromArg = sanitizePdfFileName(fileName);
+  if (fromArg) return fromArg;
+  const s = String(html ?? '');
+  const mTitle = s.match(/<title(?:\s[^>]*)?>([\s\S]*?)<\/title>/i);
+  if (mTitle?.[1]) {
+    const fromTitle = sanitizePdfFileName(stripTagsText(mTitle[1]));
+    if (fromTitle) return fromTitle;
+  }
+  const mH1 = s.match(/<h1(?:\s[^>]*)?>([\s\S]*?)<\/h1>/i);
+  if (mH1?.[1]) {
+    const fromH1 = sanitizePdfFileName(stripTagsText(mH1[1]));
+    if (fromH1) return fromH1;
+  }
+  return 'Documento';
+}
+
+/** Inserta o reemplaza `<title>...</title>` en cualquier HTML (vacío, existente o fragmento). */
+export function injectHtmlTitle(html: string, title: string): string {
+  const s = String(html ?? '');
+  const safe = escTitleHtml(sanitizePdfFileName(title) || 'Documento');
+  if (/<title(?:\s[^>]*)?>[\s\S]*?<\/title>/i.test(s)) {
+    return s.replace(/<title(?:\s[^>]*)?>[\s\S]*?<\/title>/i, () => `<title>${safe}</title>`);
+  }
+  if (/<head(?:\s[^>]*)?>/i.test(s)) {
+    return s.replace(/<head(?:\s[^>]*)?>/i, (m) => `${m}<title>${safe}</title>`);
+  }
+  return `<!doctype html><html><head><meta charset="utf-8"/><title>${safe}</title></head><body>${s}</body></html>`;
 }
 
 /**
@@ -409,8 +476,29 @@ function previewHtmlWeb(html: string, fileName?: string): Promise<boolean> {
         'padding:12px 16px;background:#1E3A5F;color:#fff;flex:0 0 auto;',
     );
     const barTitle: any = d.createElement('div');
-    barTitle.setAttribute('style', 'font-weight:800;font-size:15px;letter-spacing:.3px;');
-    barTitle.textContent = 'Vista previa del documento';
+    barTitle.setAttribute(
+      'style',
+      'font-weight:800;font-size:15px;letter-spacing:.3px;flex:1;min-width:0;' +
+        'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;',
+    );
+    const docTitle = resolvePdfTitle(html, fileName);
+    const tituloOriginal: string = typeof d.title === 'string' ? d.title : '';
+    const htmlConTitulo = injectHtmlTitle(html, docTitle);
+    const textoBarraLista = `Vista previa · ${docTitle}`;
+    barTitle.textContent = textoBarraLista;
+    const aplicarTituloDocumento = () => {
+      try { d.title = docTitle; } catch (e) {}
+      try {
+        const cdoc: any = cw?.document;
+        if (cdoc) cdoc.title = docTitle;
+      } catch (e) {}
+    };
+    const restaurarTituloDocumento = () => {
+      try { d.title = tituloOriginal; } catch (e) {}
+    };
+    // Aplicarlo mientras la vista previa está abierta cubre tanto el botón
+    // "Imprimir" como Ctrl+P / menú del navegador en Chrome, Edge y Safari.
+    aplicarTituloDocumento();
 
     const btns: any = d.createElement('div');
     btns.setAttribute('style', 'display:flex;gap:10px;');
@@ -486,13 +574,13 @@ function previewHtmlWeb(html: string, fileName?: string): Promise<boolean> {
       try {
         const cdoc: any = cw.document;
         cdoc.open();
-        cdoc.write(html);
+        cdoc.write(htmlConTitulo);
         cdoc.close();
-        // El navegador usa el título del documento como nombre de archivo sugerido
-        // al "Guardar como PDF". Lo fijamos en el iframe.
-        if (fileName) { try { cdoc.title = fileName; } catch (e) {} }
+        // Fijamos el título tanto en el iframe como en la pestaña principal
+        // (Chrome/Edge/Safari leen `window.document.title` al "Guardar como PDF").
+        aplicarTituloDocumento();
       } catch (e) { /* si el iframe ya no está, no hay nada que hacer */ }
-      if (!closed) barTitle.textContent = 'Vista previa del documento';
+      if (!closed) barTitle.textContent = textoBarraLista;
     };
 
     // Ctrl+P (o el menú del navegador) sobre la vista previa: el documento avisa
@@ -500,10 +588,17 @@ function previewHtmlWeb(html: string, fileName?: string): Promise<boolean> {
     // repuesto, a la ventana principal —según el navegador, el evento le llega a
     // una o a la otra.
     try {
-      cw.addEventListener('beforeprint', () => { if (!closed) confirmarImpreso(); });
+      cw.addEventListener('beforeprint', () => {
+        if (!closed) { aplicarTituloDocumento(); confirmarImpreso(); }
+      });
+      cw.addEventListener('afterprint', restaurarTituloDocumento);
     } catch (e) { /* navegador que no lo expone: queda el botón, como antes */ }
-    const onBeforePrint = () => { if (!closed) confirmarImpreso(); };
+    const onBeforePrint = () => {
+      if (!closed) { aplicarTituloDocumento(); confirmarImpreso(); }
+    };
+    const onAfterPrint = () => { restaurarTituloDocumento(); };
     try { (globalThis as any).addEventListener?.('beforeprint', onBeforePrint); } catch (e) {}
+    try { (globalThis as any).addEventListener?.('afterprint', onAfterPrint); } catch (e) {}
 
     barTitle.textContent = 'Preparando la vista previa…';
     const raf: any = (globalThis as any).requestAnimationFrame;
@@ -512,8 +607,10 @@ function previewHtmlWeb(html: string, fileName?: string): Promise<boolean> {
     const cleanup = () => {
       if (closed) return;
       closed = true;
+      restaurarTituloDocumento();
       try { d.removeEventListener('keydown', onKey); } catch (e) {}
       try { (globalThis as any).removeEventListener?.('beforeprint', onBeforePrint); } catch (e) {}
+      try { (globalThis as any).removeEventListener?.('afterprint', onAfterPrint); } catch (e) {}
       try { overlay.remove(); } catch (e) {}
       if (resuelta) return; // ya se confirmó al imprimir
       resuelta = true;
@@ -561,13 +658,16 @@ function previewHtmlWeb(html: string, fileName?: string): Promise<boolean> {
           new Promise<void>((res) => { setTimeout(res, limiteMs); }),
         ]);
       } catch (e) { /* si no se pueden mirar las imágenes, se imprime igual */ }
-      if (!closed) barTitle.textContent = 'Vista previa del documento';
+      if (!closed) barTitle.textContent = textoBarraLista;
     };
 
     btnPrint.onclick = async () => {
       try {
         await esperarFotos();
         if (closed) return; // cerró la ventana mientras cargaban las fotos
+        // Reaplicamos el título justo antes de imprimir por si `afterprint` de
+        // una impresión previa ya había restaurado el título normal de la pestaña.
+        aplicarTituloDocumento();
         /**
          * ⭐ PLAN B PARA LOS TELÉFONOS DONDE `print()` DEL IFRAME NO HACE NADA
          *    (17-oct-2026, reporte real: «al darle al botón de imprimir no le
@@ -590,12 +690,19 @@ function previewHtmlWeb(html: string, fileName?: string): Promise<boolean> {
         setTimeout(() => {
           if (dialogoSalio || closed) return;
           try {
-            const htmlConTitulo = fileName ? html.replace('<title></title>', `<title>${fileName}</title>`) : html;
             const blob = new Blob([htmlConTitulo], { type: 'text/html' });
             const url = URL.createObjectURL(blob);
             const w: any = (globalThis as any).open?.(url, '_blank');
             if (w) {
-              try { w.onload = () => { try { w.focus(); w.print(); } catch (e) { /* queda el menú del navegador */ } }; } catch (e) {}
+              try {
+                w.onload = () => {
+                  try {
+                    if (w.document) w.document.title = docTitle;
+                    w.focus();
+                    w.print();
+                  } catch (e) { /* queda el menú del navegador */ }
+                };
+              } catch (e) {}
             }
             setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) {} }, 60000);
           } catch (e) { /* sin plan B posible: queda el comportamiento de antes */ }
