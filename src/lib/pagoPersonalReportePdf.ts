@@ -46,6 +46,13 @@ export const EMPRESAS_MEMBRETE_PAGO: readonly {
 export type OpcionesReportePagoPersonal = {
   /** Qué empresa colocar en el encabezado/subtítulo del PDF. */
   empresaMembrete: EmpresaMembretePago;
+  /** Columnas de detalle (opcionales; si se apagan queda solo Persona, Total USD/Bs y %). */
+  mostrarCargo: boolean;
+  mostrarPrecio: boolean;
+  mostrarCant: boolean;
+  mostrarDevengado: boolean;
+  mostrarBonos: boolean;
+  mostrarDeducciones: boolean;
   /** Incluir columnas «Pagado» y «Saldo». Por defecto FALSE (eliminadas del PDF). */
   mostrarPagadoYSaldo: boolean;
   /** Incluir columna «%» (participación sobre el total). Por defecto TRUE. */
@@ -54,9 +61,39 @@ export type OpcionesReportePagoPersonal = {
 
 export const OPCIONES_REPORTE_PAGO_DEFAULT: OpcionesReportePagoPersonal = {
   empresaMembrete: 'periodo',
+  mostrarCargo: true,
+  mostrarPrecio: true,
+  mostrarCant: true,
+  mostrarDevengado: true,
+  mostrarBonos: true,
+  mostrarDeducciones: true,
   mostrarPagadoYSaldo: false,
   mostrarPorcentaje: true,
 };
+
+/** Preset compacto: quita Precio, Cant., Devengado, Bonos, Deducc., Pagado y Saldo; deja solo Persona, Cargo, Total USD/Bs y %. */
+export const COLUMNAS_PAGO_SOLO_TOTAL_PCT = {
+  mostrarCargo: true,
+  mostrarPrecio: false,
+  mostrarCant: false,
+  mostrarDevengado: false,
+  mostrarBonos: false,
+  mostrarDeducciones: false,
+  mostrarPorcentaje: true,
+  mostrarPagadoYSaldo: false,
+} as const;
+
+/** Preset completo: todas las columnas de cálculo + % (sin Pagado/Saldo). */
+export const COLUMNAS_PAGO_COMPLETO = {
+  mostrarCargo: true,
+  mostrarPrecio: true,
+  mostrarCant: true,
+  mostrarDevengado: true,
+  mostrarBonos: true,
+  mostrarDeducciones: true,
+  mostrarPorcentaje: true,
+  mostrarPagadoYSaldo: false,
+} as const;
 
 const round2 = (n: number) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 
@@ -204,7 +241,15 @@ export function construirReportePagoPersonalPdf(d: DatosReportePagoPersonalPdf):
   const pagadoT = round2(items.reduce((s, it) => s + paidOf(it.id), 0));
   const saldoT = round2(items.reduce((s, it) => s + saldoOf(it), 0));
 
-  const totalCols = 8 + (opts.mostrarPorcentaje ? 1 : 0) + (opts.mostrarPagadoYSaldo ? 2 : 0);
+  const leftCols =
+    1 +
+    (opts.mostrarCargo ? 1 : 0) +
+    (opts.mostrarPrecio ? 1 : 0) +
+    (opts.mostrarCant ? 1 : 0) +
+    (opts.mostrarDevengado ? 1 : 0) +
+    (opts.mostrarBonos ? 1 : 0) +
+    (opts.mostrarDeducciones ? 1 : 0);
+  const totalCols = leftCols + 1 + (opts.mostrarPorcentaje ? 1 : 0) + (opts.mostrarPagadoYSaldo ? 2 : 0);
 
   const rowFor = (it: StaffPayItem) => {
     const pagado = paidOf(it.id);
@@ -236,12 +281,13 @@ export function construirReportePagoPersonalPdf(d: DatosReportePagoPersonalPdf):
       ? `<td class="num" style="color:#087443">${cellBimo(pagado)}</td><td class="num" style="font-weight:700">${cellBimo(saldo)}</td>`
       : '';
 
-    return `<tr><td>${escHtmlNomina(it.person_name)}</td><td>${escHtmlNomina(it.cargo || '—')}</td>` +
-      `<td class="num">${precioCell}</td>` +
-      `<td class="cant">${cantCell}</td>` +
-      `<td class="num">${devCell}</td>` +
-      `<td class="num">${usd(sumarLineasNomina(it.bonos))}</td>` +
-      `<td class="num">${usd(sumarLineasNomina(it.deducciones))}</td>` +
+    return `<tr><td>${escHtmlNomina(it.person_name)}</td>` +
+      (opts.mostrarCargo ? `<td>${escHtmlNomina(it.cargo || '—')}</td>` : '') +
+      (opts.mostrarPrecio ? `<td class="num">${precioCell}</td>` : '') +
+      (opts.mostrarCant ? `<td class="cant">${cantCell}</td>` : '') +
+      (opts.mostrarDevengado ? `<td class="num">${devCell}</td>` : '') +
+      (opts.mostrarBonos ? `<td class="num">${usd(sumarLineasNomina(it.bonos))}</td>` : '') +
+      (opts.mostrarDeducciones ? `<td class="num">${usd(sumarLineasNomina(it.deducciones))}</td>` : '') +
       `<td class="num" style="font-weight:800">${cellBimo(Number(it.total) || 0)}</td>` +
       `${tdPct}${tdPagSal}</tr>`;
   };
@@ -266,7 +312,7 @@ export function construirReportePagoPersonalPdf(d: DatosReportePagoPersonalPdf):
       : '';
     return `<tr class="depto"><td colspan="${totalCols}">💼 ${escHtmlNomina(c)} — ${list.length} persona(s)</td></tr>
       ${list.map(rowFor).join('')}
-      <tr class="sub"><td colspan="7" style="text-align:right">Subtotal ${escHtmlNomina(c)}</td>
+      <tr class="sub"><td colspan="${leftCols}" style="text-align:right">Subtotal ${escHtmlNomina(c)}</td>
         <td class="num">${cellBimo(sub)}</td>${tdSubPct}${tdSubPagSal}</tr>`;
   }).join('');
 
@@ -293,12 +339,12 @@ export function construirReportePagoPersonalPdf(d: DatosReportePagoPersonalPdf):
       <thead>
         <tr>
           <th>Persona</th>
-          <th>Cargo</th>
-          <th class="num">Precio</th>
-          <th style="text-align:center">Cant.</th>
-          <th class="num">Devengado</th>
-          <th class="num">Bonos</th>
-          <th class="num">Deducc.</th>
+          ${opts.mostrarCargo ? '<th>Cargo</th>' : ''}
+          ${opts.mostrarPrecio ? '<th class="num">Precio</th>' : ''}
+          ${opts.mostrarCant ? '<th style="text-align:center">Cant.</th>' : ''}
+          ${opts.mostrarDevengado ? '<th class="num">Devengado</th>' : ''}
+          ${opts.mostrarBonos ? '<th class="num">Bonos</th>' : ''}
+          ${opts.mostrarDeducciones ? '<th class="num">Deducc.</th>' : ''}
           <th class="num">Total (USD/Bs)</th>
           ${thPct}
           ${thPagSal}
@@ -307,7 +353,7 @@ export function construirReportePagoPersonalPdf(d: DatosReportePagoPersonalPdf):
       <tbody>${secciones || `<tr><td colspan="${totalCols}" style="text-align:center">Sin personal</td></tr>`}</tbody>
       <tfoot>
         <tr>
-          <td colspan="7" style="text-align:right">TOTAL (${items.length} persona(s))${tasaP ? ` · Tasa ${fmtTasaCambio(tasaP)}` : ''}</td>
+          <td colspan="${leftCols}" style="text-align:right">TOTAL (${items.length} persona(s))${tasaP ? ` · Tasa ${fmtTasaCambio(tasaP)}` : ''}</td>
           <td class="num">${cellBimo(totalGeneral)}</td>
           ${tdTotPct}
           ${tdTotPagSal}

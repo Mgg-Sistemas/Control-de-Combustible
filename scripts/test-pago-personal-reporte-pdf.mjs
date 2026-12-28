@@ -143,13 +143,32 @@ const docSinPctSinPagSal = R.construirReportePagoPersonalPdf({
 assert(docSinPctSinPagSal.totalCols === 8, 'Sin % ni Pagado/Saldo debe tener 8 columnas');
 assert(!docSinPctSinPagSal.body.includes('<th class="pct">%</th>'), 'Sin mostrarPorcentaje no debe incluir columna %');
 
-// 4. Casos borde: lista vacía y total $0,00 (sin NaN%)
+// 4. Modo compacto: Solo Total USD/Bs y % (oculta Precio, Cant., Devengado, Bonos, Deducc., Pagado y Saldo)
+const docSoloTotalPct = R.construirReportePagoPersonalPdf({
+  periodo, empresaPeriodo: 'SOS LA GUAIRA', items, tasaPeriodo: 939.76, cargoOf, paidOf, saldoOf,
+  opciones: { empresaMembrete: 'golden', ...R.COLUMNAS_PAGO_SOLO_TOTAL_PCT },
+});
+assert(docSoloTotalPct.totalCols === 4, `Solo Total USD/Bs y % con Cargo debe tener 4 columnas, tuvo ${docSoloTotalPct.totalCols}`);
+assert(!docSoloTotalPct.body.includes('>Precio<') && !docSoloTotalPct.body.includes('>Cant.<') && !docSoloTotalPct.body.includes('>Devengado<') && !docSoloTotalPct.body.includes('>Bonos<') && !docSoloTotalPct.body.includes('>Deducc.<'), 'Modo compacto debe ocultar Precio, Cant., Devengado, Bonos y Deducc.');
+assert(docSoloTotalPct.body.includes('>Persona<') && docSoloTotalPct.body.includes('>Cargo<') && docSoloTotalPct.body.includes('>Total (USD/Bs)<') && docSoloTotalPct.body.includes('<th class="pct">%</th>'), 'Modo compacto debe conservar Persona, Cargo, Total (USD/Bs) y %');
+assert(docSoloTotalPct.body.includes('colspan="4"') && docSoloTotalPct.body.includes('colspan="2"'), 'Colspans en modo compacto (4 total / 2 izquierda)');
+
+// 4b. También se puede ocultar Cargo → solo 3 columnas (Persona | Total USD/Bs | %)
+const doc3Cols = R.construirReportePagoPersonalPdf({
+  periodo, empresaPeriodo: 'SOS LA GUAIRA', items, tasaPeriodo: 939.76, cargoOf, paidOf, saldoOf,
+  opciones: { ...R.COLUMNAS_PAGO_SOLO_TOTAL_PCT, mostrarCargo: false },
+});
+assert(doc3Cols.totalCols === 3, `Sin Cargo debe tener 3 columnas, tuvo ${doc3Cols.totalCols}`);
+assert(!doc3Cols.body.includes('<th>Cargo</th>'), 'Sin mostrarCargo no debe mostrar columna Cargo');
+assert(doc3Cols.body.includes('colspan="3"') && doc3Cols.body.includes('colspan="1"'), 'Colspans en 3 columnas (3 total / 1 izquierda)');
+
+// 5. Casos borde: lista vacía y total $0,00 (sin NaN%)
 const docVacio = R.construirReportePagoPersonalPdf({
   periodo, empresaPeriodo: 'SOS LA GUAIRA', items: [], tasaPeriodo: 939.76, cargoOf, paidOf, saldoOf,
 });
 assert(docVacio.body.includes('Sin personal') && docVacio.body.includes('0,00%') && !docVacio.body.includes('NaN'), 'Lista vacía debe mostrar Sin personal y 0,00% sin NaN');
 
-// 5. Filtrado y conteo por empresa de nómina
+// 6. Filtrado y conteo por empresa de nómina
 const mapaEmp = new Map([['e1', 'GOLDEN TOUCH 1127 C.A.'], ['e2', 'CONSTRUCCIONES LICCIONE, C.A.'], ['e3', '']]);
 const empDe = (it) => mapaEmp.get(it.employee_id) ?? '';
 const disp = R.contarEmpresasNominaDisponibles(items, empDe);
@@ -162,12 +181,12 @@ assert(ambasEmp.length === 2, 'Filtro por Golden Touch + Liccione debe devolver 
 const todasEmp = R.filtrarItemsPorEmpresasNomina(items, new Set(), empDe);
 assert(todasEmp.length === 3, 'Set vacío debe devolver las 3 personas');
 
-// 6. Integración en PagoPersonalScreen.tsx
+// 7. Integración en PagoPersonalScreen.tsx
 const screenSrc = fs.readFileSync(path.resolve('src/screens/PagoPersonalScreen.tsx'), 'utf8');
 assert(screenSrc.includes('Filtrar por empresa'), 'PagoPersonalScreen debe incluir desplegable Filtrar por empresa');
 assert(screenSrc.includes('Configurar Reporte PDF'), 'PagoPersonalScreen debe abrir modal Configurar Reporte PDF');
 assert(screenSrc.includes('construirReportePagoPersonalPdf'), 'PagoPersonalScreen debe usar construirReportePagoPersonalPdf');
-assert(screenSrc.includes('Incluir columna %') && screenSrc.includes('Incluir columnas Pagado y Saldo'), 'Modal debe mostrar checks de % y Pagado/Saldo');
+assert(screenSrc.includes('Solo Total USD/Bs y %') && screenSrc.includes('Pagado y Saldo'), 'Modal debe incluir atajo Solo Total USD/Bs y % y checks por columna');
 
 console.log(`test-pago-personal-reporte-pdf: ${ok} ok, ${fail} fail`);
 if (fail > 0) process.exit(1);

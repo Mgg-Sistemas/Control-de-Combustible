@@ -70,6 +70,8 @@ import {
   type RecibosPorHoja,
 } from '../lib/nominaRecibosLote';
 import {
+  COLUMNAS_PAGO_COMPLETO,
+  COLUMNAS_PAGO_SOLO_TOTAL_PCT,
   EMPRESAS_MEMBRETE_PAGO,
   OPCIONES_REPORTE_PAGO_DEFAULT,
   SIN_EMPRESA_NOMINA,
@@ -309,11 +311,27 @@ export default function PagoPersonalScreen() {
   const [empresaSel, setEmpresaSel] = useState<Set<string>>(new Set());
   const [empresaOpen, setEmpresaOpen] = useState(false);
   const toggleEmpresa = (e: string) => setEmpresaSel((prev) => { const n = new Set(prev); n.has(e) ? n.delete(e) : n.add(e); return n; });
-  // Configurador del Reporte PDF (empresa en encabezado, columna %, ocultar/mostrar Pagado y Saldo)
+  // Configurador del Reporte PDF (empresa en encabezado, columnas visibles, % y Pagado/Saldo)
   const [reporteModalOpen, setReporteModalOpen] = useState(false);
   const [repEmpresaMembrete, setRepEmpresaMembrete] = useState<EmpresaMembretePago>(OPCIONES_REPORTE_PAGO_DEFAULT.empresaMembrete);
+  const [repMostrarCargo, setRepMostrarCargo] = useState<boolean>(OPCIONES_REPORTE_PAGO_DEFAULT.mostrarCargo);
+  const [repMostrarPrecio, setRepMostrarPrecio] = useState<boolean>(OPCIONES_REPORTE_PAGO_DEFAULT.mostrarPrecio);
+  const [repMostrarCant, setRepMostrarCant] = useState<boolean>(OPCIONES_REPORTE_PAGO_DEFAULT.mostrarCant);
+  const [repMostrarDevengado, setRepMostrarDevengado] = useState<boolean>(OPCIONES_REPORTE_PAGO_DEFAULT.mostrarDevengado);
+  const [repMostrarBonos, setRepMostrarBonos] = useState<boolean>(OPCIONES_REPORTE_PAGO_DEFAULT.mostrarBonos);
+  const [repMostrarDeducc, setRepMostrarDeducc] = useState<boolean>(OPCIONES_REPORTE_PAGO_DEFAULT.mostrarDeducciones);
   const [repMostrarPagadoSaldo, setRepMostrarPagadoSaldo] = useState<boolean>(OPCIONES_REPORTE_PAGO_DEFAULT.mostrarPagadoYSaldo);
   const [repMostrarPct, setRepMostrarPct] = useState<boolean>(OPCIONES_REPORTE_PAGO_DEFAULT.mostrarPorcentaje);
+  const aplicarPresetColumnasReporte = (preset: typeof COLUMNAS_PAGO_SOLO_TOTAL_PCT | typeof COLUMNAS_PAGO_COMPLETO) => {
+    setRepMostrarCargo(preset.mostrarCargo);
+    setRepMostrarPrecio(preset.mostrarPrecio);
+    setRepMostrarCant(preset.mostrarCant);
+    setRepMostrarDevengado(preset.mostrarDevengado);
+    setRepMostrarBonos(preset.mostrarBonos);
+    setRepMostrarDeducc(preset.mostrarDeducciones);
+    setRepMostrarPct(preset.mostrarPorcentaje);
+    setRepMostrarPagadoSaldo(preset.mostrarPagadoYSaldo);
+  };
   // Buscador por nombre + filtro por estado ACTUAL del empleado, dentro de la vista de detalle
   // del período (mismo patrón que PagoPorPersona). Default 'todos': un período ya cerrado tiene
   // sentido verlo completo, incluidos los desincorporados después de cargarlo.
@@ -1258,6 +1276,12 @@ export default function PagoPersonalScreen() {
       filtroNote: notaFiltro(),
       opciones: {
         empresaMembrete: repEmpresaMembrete,
+        mostrarCargo: repMostrarCargo,
+        mostrarPrecio: repMostrarPrecio,
+        mostrarCant: repMostrarCant,
+        mostrarDevengado: repMostrarDevengado,
+        mostrarBonos: repMostrarBonos,
+        mostrarDeducciones: repMostrarDeducc,
         mostrarPagadoYSaldo: repMostrarPagadoSaldo,
         mostrarPorcentaje: repMostrarPct,
       },
@@ -4148,32 +4172,64 @@ export default function PagoPersonalScreen() {
                   <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
                     {itemSelIds.size === 0 && empresasDisponibles.length > 0 ? '3.' : '2.'} 📊 Columnas del PDF
                   </Text>
+                  <Text style={{ color: colors.muted, fontSize: 11.5, marginBottom: spacing.xs }}>
+                    Elige un formato rápido o marca/desmarca cada columna individualmente:
+                  </Text>
+                  {(() => {
+                    const esSoloTotalPct = !repMostrarPrecio && !repMostrarCant && !repMostrarDevengado && !repMostrarBonos && !repMostrarDeducc && !repMostrarPagadoSaldo && repMostrarPct;
+                    const esCompleto = repMostrarCargo && repMostrarPrecio && repMostrarCant && repMostrarDevengado && repMostrarBonos && repMostrarDeducc && !repMostrarPagadoSaldo && repMostrarPct;
+                    return (
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm }}>
+                        <TouchableOpacity
+                          onPress={() => aplicarPresetColumnasReporte(COLUMNAS_PAGO_SOLO_TOTAL_PCT)}
+                          style={chip(esSoloTotalPct)}
+                        >
+                          <Text style={chipTxt(esSoloTotalPct)}>⚡ Solo Total USD/Bs y %</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => aplicarPresetColumnasReporte(COLUMNAS_PAGO_COMPLETO)}
+                          style={chip(esCompleto)}
+                        >
+                          <Text style={chipTxt(esCompleto)}>📄 Completo (con cálculo)</Text>
+                        </TouchableOpacity>
+                      </View>
+                    );
+                  })()}
 
-                  <TouchableOpacity
-                    onPress={() => setRepMostrarPct((v) => !v)}
-                    style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border }}
-                  >
-                    <View style={{ width: 22, height: 22, borderRadius: 5, borderWidth: 2, borderColor: repMostrarPct ? colors.primary : colors.border, backgroundColor: repMostrarPct ? colors.primary : 'transparent', alignItems: 'center', justifyContent: 'center' }}>
-                      {repMostrarPct ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 13 }}>✓</Text> : null}
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>Incluir columna % (participación sobre el total)</Text>
-                      <Text style={{ color: colors.muted, fontSize: 11.5 }}>Muestra el porcentaje de cada persona, cada subtotal por cargo y el 100,00% en el total.</Text>
-                    </View>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    onPress={() => setRepMostrarPagadoSaldo((v) => !v)}
-                    style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: 8 }}
-                  >
-                    <View style={{ width: 22, height: 22, borderRadius: 5, borderWidth: 2, borderColor: repMostrarPagadoSaldo ? colors.primary : colors.border, backgroundColor: repMostrarPagadoSaldo ? colors.primary : 'transparent', alignItems: 'center', justifyContent: 'center' }}>
-                      {repMostrarPagadoSaldo ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 13 }}>✓</Text> : null}
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>Incluir columnas Pagado y Saldo</Text>
-                      <Text style={{ color: colors.muted, fontSize: 11.5 }}>Desactivado por defecto para un reporte limpio sin columnas de abonos/saldo.</Text>
-                    </View>
-                  </TouchableOpacity>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.xs }}>
+                    {([
+                      { lbl: 'Cargo', on: repMostrarCargo, toggle: () => setRepMostrarCargo((v) => !v) },
+                      { lbl: 'Precio', on: repMostrarPrecio, toggle: () => setRepMostrarPrecio((v) => !v) },
+                      { lbl: 'Cant.', on: repMostrarCant, toggle: () => setRepMostrarCant((v) => !v) },
+                      { lbl: 'Devengado', on: repMostrarDevengado, toggle: () => setRepMostrarDevengado((v) => !v) },
+                      { lbl: 'Bonos', on: repMostrarBonos, toggle: () => setRepMostrarBonos((v) => !v) },
+                      { lbl: 'Deducc.', on: repMostrarDeducc, toggle: () => setRepMostrarDeducc((v) => !v) },
+                      { lbl: '% (Participación)', on: repMostrarPct, toggle: () => setRepMostrarPct((v) => !v) },
+                      { lbl: 'Pagado y Saldo', on: repMostrarPagadoSaldo, toggle: () => setRepMostrarPagadoSaldo((v) => !v) },
+                    ]).map((col) => (
+                      <TouchableOpacity
+                        key={col.lbl}
+                        onPress={col.toggle}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                          paddingHorizontal: spacing.sm + 2,
+                          paddingVertical: 6,
+                          borderRadius: radius.pill,
+                          borderWidth: 1,
+                          borderColor: col.on ? colors.primary : colors.border,
+                          backgroundColor: col.on ? colors.primary + '18' : colors.surfaceAlt,
+                        }}
+                      >
+                        <Text style={{ fontSize: 13, color: col.on ? colors.primary : colors.muted }}>{col.on ? '☑' : '☐'}</Text>
+                        <Text style={{ color: col.on ? colors.text : colors.muted, fontWeight: '700', fontSize: 12 }}>{col.lbl}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                  <Text style={{ color: colors.muted, fontSize: 11, marginBottom: spacing.xs }}>
+                    «Persona» y «Total (USD/Bs)» siempre se muestran. Desmarca Cargo si prefieres verlo solo en los encabezados azules.
+                  </Text>
                 </ScrollView>
               );
             })() : null}
