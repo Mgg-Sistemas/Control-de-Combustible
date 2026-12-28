@@ -284,7 +284,12 @@ export function compararCodigoOcSv(a?: string | null, b?: string | null): number
     if (mSrv) return { rank: 2, yr: 0, num: Number(mSrv[1]), raw: s };
     const mReq = /^REQ-(\d+)$/.exec(s);
     if (mReq) return { rank: 3, yr: 0, num: Number(mReq[1]), raw: s };
-    return { rank: 4, yr: 0, num: 0, raw: s };
+    const mCxpYr = /^CXP-(\d{4})-(\d+)$/.exec(s);
+    if (mCxpYr) return { rank: 4, yr: Number(mCxpYr[1]), num: Number(mCxpYr[2]), raw: s };
+    const mCxp = /^CXP-(\d+)$/.exec(s);
+    if (mCxp) return { rank: 4, yr: 0, num: Number(mCxp[1]), raw: s };
+    if (s.startsWith('CXP-')) return { rank: 4, yr: 9999, num: 999999999, raw: s };
+    return { rank: 5, yr: 0, num: 0, raw: s };
   };
   const pa = parse(a);
   const pb = parse(b);
@@ -724,6 +729,9 @@ export function construirFilasResumenOcSv(input: {
       codigoOrigen = reqVinc?.code || (docTrim || null);
     } else if (reqVinc?.code) {
       codigo = reqVinc.code;
+    } else if (c.code && String(c.code).trim()) {
+      codigo = String(c.code).trim();
+      codigoOrigen = docTrim && docTrim.toUpperCase() !== codigo.toUpperCase() ? docTrim : null;
     } else {
       codigo = docTrim || `CXP-${String(c.id).slice(0, 6).toUpperCase()}`;
     }

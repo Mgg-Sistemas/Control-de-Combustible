@@ -1147,7 +1147,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         usuarioNombre: autorNombre,
         usuarioId: uid,
         origen: 'por_pagar' as const,
-        titulo: `Modificación de ítems en Por Pagar (${editItemsCuenta.ocCode || editItemsCuenta.traza.reqCode || editItemsCuenta.documento || 'CXP'})`,
+        titulo: `Modificación de ítems en Por Pagar (${editItemsCuenta.ocCode || editItemsCuenta.traza.reqCode || editItemsCuenta.code || editItemsCuenta.documento || 'CXP'})`,
         detalle: detalleHist,
         montoAntes: Number(editItemsCuenta.monto) || diff.montoAntes,
         montoDespues: nuevoMontoTotal,
@@ -3869,7 +3869,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       await exportPdf(
         reciboCuentaHtml({
           tipo,
-          numero: c.documento || ('CTA-' + String(c.id).slice(0, 8).toUpperCase()),
+          numero: c.ocCode || c.traza?.reqCode || c.code || c.documento || ('CTA-' + String(c.id).slice(0, 8).toUpperCase()),
           fecha: fmtFecha(hoy),
           contraparte: c.contraparte,
           concepto: c.concepto,
@@ -4300,6 +4300,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           c.traza.areaTexto,
           c.ocCode,
           c.traza.reqCode,
+          c.code,
           c.infoPago.resumenCopiable
         )
       );
@@ -4382,6 +4383,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       const codsVista = formatearCodigosCompra({
         ocCode: c.ocCode,
         reqCode: c.traza?.reqCode,
+        cuentaCode: c.code,
         fallbackDoc: c.documento,
         fallback: 'CTA',
       });
@@ -4510,7 +4512,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     return {
       id: c.id,
       solicitud: poCode && t?.reqCode && t.reqCode !== poCode ? t.reqCode : null,
-      orden: poCode || t?.reqCode || c.documento || ('CTA-' + String(c.id).slice(0, 8).toUpperCase()),
+      orden: poCode || t?.reqCode || c.code || c.documento || ('CTA-' + String(c.id).slice(0, 8).toUpperCase()),
       prioridad: (c as any).prioridad ?? req?.prioridad ?? null,
       proveedor: provResuelto,
       detalle: t?.tituloReq || c.concepto,
@@ -5921,7 +5923,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         <TextInput
           value={qInput}
           onChangeText={setQInput}
-          placeholder="Buscar por código OC / REQ, contraparte, concepto, solicitante, máquina/placa, factura o nota…"
+          placeholder="Buscar por código OC / REQ / CXP, contraparte, concepto, solicitante, máquina/placa, factura o nota…"
           placeholderTextColor={colors.muted}
           style={[inputStyle, { flex: 1 }]}
         />
@@ -6430,7 +6432,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                         🏢 {c.empresaNombre}
                       </Text>
                     </View>
-                    {tipo === 'por_pagar' && (c.ocCode || c.traza?.reqCode) ? (
+                    {tipo === 'por_pagar' && (c.ocCode || c.traza?.reqCode || c.code) ? (
                       <>
                         {c.ocCode ? (
                           <View style={{ backgroundColor: colors.infoSoftBg, borderWidth: 1, borderColor: colors.infoSoftBorder, borderRadius: radius.sm, paddingHorizontal: 6, paddingVertical: 1 }}>
@@ -6438,11 +6440,23 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                               🧾 {c.ocCode}
                             </Text>
                           </View>
+                        ) : !c.traza?.reqCode && c.code ? (
+                          <View style={{ backgroundColor: colors.infoSoftBg, borderWidth: 1, borderColor: colors.infoSoftBorder, borderRadius: radius.sm, paddingHorizontal: 6, paddingVertical: 1 }}>
+                            <Text style={{ color: colors.infoSoftText, fontSize: 10, fontWeight: '900' }}>
+                              🧾 {c.code}
+                            </Text>
+                          </View>
                         ) : null}
                         {c.traza?.reqCode && c.traza.reqCode.toUpperCase() !== (c.ocCode || '').toUpperCase() ? (
                           <View style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 6, paddingVertical: 1 }}>
                             <Text style={{ color: colors.muted, fontSize: 10, fontWeight: '700' }}>
                               {c.ocCode ? `Ref: ${c.traza.reqCode}` : `🔗 ${c.traza.reqCode}`}
+                            </Text>
+                          </View>
+                        ) : !c.ocCode && !c.traza?.reqCode && c.code && c.documento && c.documento.trim().toUpperCase() !== c.code.trim().toUpperCase() ? (
+                          <View style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: 6, paddingVertical: 1 }}>
+                            <Text style={{ color: colors.muted, fontSize: 10, fontWeight: '700' }}>
+                              Ref: {c.documento.trim()}
                             </Text>
                           </View>
                         ) : null}
@@ -7910,6 +7924,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                 const codsDet = formatearCodigosCompra({
                   ocCode: detalleCta.ocCode,
                   reqCode: detalleCta.traza?.reqCode,
+                  cuentaCode: detalleCta.code,
                   fallbackDoc: detalleCta.documento,
                   fallback: '',
                 });
@@ -7919,6 +7934,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                 const codsDet = formatearCodigosCompra({
                   ocCode: detalleCta.ocCode,
                   reqCode: detalleCta.traza?.reqCode,
+                  cuentaCode: detalleCta.code,
                   fallbackDoc: detalleCta.documento,
                   fallback: '',
                 });
@@ -9993,32 +10009,6 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                     style={inputStyle}
                   />
 
-                  <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, marginBottom: 4 }}>
-                    📝 Nota / Instrucción de pago de esta cuenta (opcional)
-                  </Text>
-                  <TextInput
-                    value={pmNotaCuenta}
-                    onChangeText={setPmNotaCuenta}
-                    multiline
-                    placeholder="Ej. Pagar a tasa Euro, enviar capture a administración…"
-                    placeholderTextColor={colors.muted}
-                    style={[inputStyle, { minHeight: 54, textAlignVertical: 'top' }]}
-                  />
-
-                  <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm, marginBottom: 4 }}>
-                    📅 Fecha de vencimiento (AAAA-MM-DD, opcional)
-                  </Text>
-                  <TextInput
-                    value={pmVence}
-                    onChangeText={setPmVence}
-                    placeholder="Sin fecha = no vence"
-                    placeholderTextColor={colors.muted}
-                    style={inputStyle}
-                  />
-                </Card>
-
-                {/* 2. Ficha Bancaria y de Pago del Proveedor (se guarda en Proveedores para todas sus cuentas) */}
-                <Card>
                   <Text style={{ color: colors.brandText, fontSize: 13, fontWeight: '900', marginBottom: 2 }}>
                     2. Coordenadas Bancarias y Métodos del Proveedor ({pmSupNombre || pagoModalCuenta.contraparte})
                   </Text>
@@ -11311,7 +11301,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       {planDe ? (
         <PlanPagoModal
           visible
-          titulo={planDe.ocCode || planDe.traza?.reqCode || planDe.documento || planDe.contraparte}
+          titulo={planDe.ocCode || planDe.traza?.reqCode || planDe.code || planDe.documento || planDe.contraparte}
           totalUsd={planDe.desgloseIslr?.activo ? planDe.desgloseIslr.netoTransferirUsd : (Number(planDe.monto) || 0)}
           alicuotaIva={alicuotaDe(planDe)}
           planInicial={planDeCuenta(planDe)?.plan ?? null}
@@ -11438,7 +11428,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
           visible
           onClose={() => setCotizacionesCuentaCxp(null)}
           title="Cotizaciones Comparativas de Compra"
-          requirementCode={cotizacionesCuentaCxp.ocCode || cotizacionesCuentaCxp.traza?.reqCode || cotizacionesCuentaCxp.documento || null}
+          requirementCode={cotizacionesCuentaCxp.ocCode || cotizacionesCuentaCxp.traza?.reqCode || cotizacionesCuentaCxp.code || cotizacionesCuentaCxp.documento || null}
           requirementItems={
             cotizacionesCuentaCxp.traza?.reqVinculado?.items ||
             cotizacionesCuentaCxp.traza?.items ||

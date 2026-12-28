@@ -389,6 +389,58 @@ try {
 }
 ok('Verificación Excel ejecutada sin errores', excelChecked);
 
+// 9. Correlativo CXP-YYYY-#### para cuentas manuales y orden numérico OC → CD → SRV → REQ → CXP
+const filasCxp = M.construirFilasResumenOcSv({
+  cuentas: [
+    {
+      id: 'cta-man-1',
+      code: 'CXP-2026-0088',
+      tipo: 'por_pagar',
+      estado: 'pendiente',
+      documento: null,
+      concepto: '24 COPIAS DE LLAVES',
+      monto: 57.10,
+      moneda: 'USD',
+      company_id: 'emp-1',
+      supplier_id: 'sup-1',
+      fecha_emision: '2026-11-27',
+      created_at: '2026-11-27T12:00:00Z',
+    },
+    {
+      id: 'cta-man-2',
+      code: 'CXP-2026-0001',
+      tipo: 'por_pagar',
+      estado: 'pagada',
+      documento: '0002',
+      concepto: 'Manguera 0002',
+      monto: 36,
+      moneda: 'USD',
+      company_id: 'emp-1',
+      supplier_id: 'sup-1',
+      fecha_emision: '2026-10-30',
+      created_at: '2026-10-30T12:00:00Z',
+    },
+  ],
+  servicios: [],
+  requerimientos: [],
+  comprasDirectas: [],
+  orders: [],
+  suppliers,
+  companies,
+  tasaBcv: TASA,
+});
+ok('Resumen OC/SV usa CXP-2026-0001 con Ref 0002 y ordena antes que CXP-2026-0088',
+  filasCxp[0]?.codigo === 'CXP-2026-0001' &&
+  filasCxp[0]?.codigoOrigen === '0002' &&
+  filasCxp[1]?.codigo === 'CXP-2026-0088' &&
+  filasCxp[1]?.codigoOrigen === null);
+ok('Orden numérico ubica OC < CD < SRV < REQ < CXP-2026-0001 < CXP-2026-0088 < CXP-2026-0103',
+  M.compararCodigoOcSv('OC-2026-0304', 'CD-0001') < 0 &&
+  M.compararCodigoOcSv('CD-0238', 'SRV-0001') < 0 &&
+  M.compararCodigoOcSv('SRV-0096', 'REQ-0001') < 0 &&
+  M.compararCodigoOcSv('REQ-0575', 'CXP-2026-0001') < 0 &&
+  M.compararCodigoOcSv('CXP-2026-0088', 'CXP-2026-0103') < 0);
+
 fs.rmSync(TMP, { recursive: true, force: true });
 console.log(`\nResultado: ${okCount} OK · ${failCount} FALLO(S)\n`);
 if (failCount > 0) process.exit(1);

@@ -405,23 +405,32 @@ export function resolverCodigoOcDeCuenta(params: {
   return null;
 }
 
-/** Devuelve el código principal a mostrar (OC-YYYY-#### si existe) y el REQ-#### como referencia. */
+/** Devuelve el código principal a mostrar (OC-YYYY-#### → REQ-#### → CXP-YYYY-#### → documento) y su referencia secundaria. */
 export function formatearCodigosCompra(params: {
   ocCode?: string | null;
   reqCode?: string | null;
+  cuentaCode?: string | null;
   fallbackDoc?: string | null;
   fallback?: string;
 }): { codigoPrincipal: string; codigoOrigen: string | null } {
   const oc = String(params.ocCode ?? '').trim();
   const req = String(params.reqCode ?? '').trim();
+  const cxp = String(params.cuentaCode ?? '').trim();
   const doc = String(params.fallbackDoc ?? '').trim();
   const fb = params.fallback ?? 'CTA';
   if (oc) {
     const origen = req && req.toUpperCase() !== oc.toUpperCase() ? req : null;
     return { codigoPrincipal: oc, codigoOrigen: origen };
   }
+  if (req) {
+    return { codigoPrincipal: req, codigoOrigen: null };
+  }
+  if (cxp) {
+    const origen = doc && doc.toUpperCase() !== cxp.toUpperCase() ? doc : null;
+    return { codigoPrincipal: cxp, codigoOrigen: origen };
+  }
   return {
-    codigoPrincipal: req || doc || fb,
+    codigoPrincipal: doc || fb,
     codigoOrigen: null,
   };
 }

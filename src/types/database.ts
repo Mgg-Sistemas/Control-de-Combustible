@@ -2147,6 +2147,8 @@ export interface CuentaEquipoDesglose {
 
 export interface Cuenta {
   id: string;
+  /** Correlativo oficial CXP-YYYY-#### (asignado automáticamente solo a cuentas manuales por_pagar sin OC/REQ/SRV/CD). */
+  code?: string | null;
   tipo: CuentaTipo;
   supplier_id: string | null;   // obligatorio si tipo = 'por_pagar'
   company_id: string | null;    // 'por_cobrar' del catálogo companies (o null si es por nombre)

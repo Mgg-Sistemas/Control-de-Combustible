@@ -216,6 +216,13 @@ ok('Sin OC ni REQ usa documento como fallback', codFallback.codigoPrincipal === 
 const codIgual = formatearCodigosCompra({ ocCode: 'OC-2026-0304', reqCode: 'oc-2026-0304' });
 ok('Si OC y REQ coinciden no duplica referencia', codIgual.codigoPrincipal === 'OC-2026-0304' && codIgual.codigoOrigen === null);
 
+const codCxpSinDoc = formatearCodigosCompra({ cuentaCode: 'CXP-2026-0088', fallbackDoc: null });
+ok('Cuenta manual CXP sin documento muestra CXP-2026-0088 sin referencia', codCxpSinDoc.codigoPrincipal === 'CXP-2026-0088' && codCxpSinDoc.codigoOrigen === null);
+const codCxpConDoc = formatearCodigosCompra({ cuentaCode: 'CXP-2026-0001', fallbackDoc: '0002' });
+ok('Cuenta manual CXP con factura muestra CXP-2026-0001 y Ref: 0002', codCxpConDoc.codigoPrincipal === 'CXP-2026-0001' && codCxpConDoc.codigoOrigen === '0002');
+const codOcSobreCxp = formatearCodigosCompra({ ocCode: 'OC-2026-0304', reqCode: 'REQ-0575', cuentaCode: 'CXP-2026-0099' });
+ok('Si existe OC y REQ, OC sigue teniendo prioridad sobre CXP', codOcSobreCxp.codigoPrincipal === 'OC-2026-0304' && codOcSobreCxp.codigoOrigen === 'REQ-0575');
+
 fs.rmSync(TMP, { recursive: true, force: true });
 console.log(`\nResultado: ${pass} OK · ${fail} FALLO(S)\n`);
 if (fail > 0) process.exit(1);

@@ -226,7 +226,7 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
           // 1. Cuentas por pagar (Fuente primaria de lo comprado y pagado en SOS)
           supabase
             .from('cuentas')
-            .select('id, tipo, estado, concepto, documento, factura_url, servicio_id, contraparte, monto, moneda, company_id, supplier_id, order_id, inventory_requirement_id, fecha_emision, fecha_vencimiento, settled_at, settled_by, created_at, nota, alicuota_iva')
+            .select('id, code, tipo, estado, concepto, documento, factura_url, servicio_id, contraparte, monto, moneda, company_id, supplier_id, order_id, inventory_requirement_id, fecha_emision, fecha_vencimiento, settled_at, settled_by, created_at, nota, alicuota_iva')
             .eq('tipo', 'por_pagar')
             .neq('estado', 'anulada'),
 
