@@ -28,6 +28,8 @@ import {
   calcularGruposSugeridosFormula,
   formatearRangosCortos,
   ModoFormulaTrabajoDescanso,
+  AlcanceGuardias,
+  resolverInspectoresPorAlcance,
 } from '../lib/guardiasReport';
 import { useRealtimeRefresh } from '../hooks/useRealtime';
 
@@ -111,16 +113,24 @@ export default function DistribucionGuardiasScreen() {
   const [tipoRangoManual, setTipoRangoManual] = useState<'descanso' | 'trabajo'>('descanso');
   const [dFrom, setDFrom] = useState(today);
   const [dTo, setDTo] = useState(addDaysISO(today, 6));
+  // Alcance flexible para aplicar Trabajo (T) o Descanso (D): uno, varios o todos.
+  const [rangoModalOpen, setRangoModalOpen] = useState(false);
+  const [rangoAlcance, setRangoAlcance] = useState<AlcanceGuardias>('uno');
+  const [rangoSelIds, setRangoSelIds] = useState<string[]>([]);
   const [grupoOpen, setGrupoOpen] = useState(false);     // armar grupos 14x7 a mano
   const [grupoSel, setGrupoSel] = useState<Record<string, string>>({}); // metaId → grupo ('A','B','C',…)
   const [diaOpen, setDiaOpen] = useState(false);         // armar "1 día libre/semana" a mano
   const [diaSel, setDiaSel] = useState<Record<string, string>>({}); // metaId → código de día ('Lu','Ma',…)
 
-  // Modal: Calcular automáticamente por Días de Trabajo × Días de Descanso (ej. 14×7, 7×7, 5×2, etc.)
+  // Modal: Calcular automáticamente por Días de Trabajo × Días de Descanso (ej. 21×7, 14×7, 7×7, etc.)
   const [formulaOpen, setFormulaOpen] = useState(false);
   const [formTrabajo, setFormTrabajo] = useState('14');
   const [formDescanso, setFormDescanso] = useState('7');
   const [formModo, setFormModo] = useState<ModoFormulaTrabajoDescanso>('escalonado_trabajo');
+  const [formInicioPatron, setFormInicioPatron] = useState(today);
+  const [formIniciaCon, setFormIniciaCon] = useState<'trabajo' | 'descanso'>('trabajo');
+  const [formAlcance, setFormAlcance] = useState<AlcanceGuardias>('todos');
+  const [formSelIds, setFormSelIds] = useState<string[]>([]);
   const [formGrupoSel, setFormGrupoSel] = useState<Record<string, string>>({});
 
   // Grupos DINÁMICOS: tantos como hagan falta para ~2 inspectores por grupo (mínimo 3).
@@ -258,13 +268,59 @@ export default function DistribucionGuardiasScreen() {
     }
   };
 
-  // Aplica un rango manual (Descanso D o Trabajo T) al inspector seleccionado
+  const abrirModalRango = (opts: {
+    inspector?: Meta | null;
+    tipo: 'descanso' | 'trabajo';
+    alcance?: AlcanceGuardias;
+  }) => {
+    const alc: AlcanceGuardias = opts.alcance ?? (opts.inspector ? 'uno' : 'todos');
+    setDescansoFor(opts.inspector ?? null);
+    setRangoAlcance(alc);
+    setRangoSelIds(
+      alc === 'uno' && opts.inspector
+        ? [opts.inspector.id]
+        : alc === 'todos'
+          ? metas.map((x) => x.id)
+          : opts.inspector
+            ? [opts.inspector.id]
+            : [],
+    );
+    setTipoRangoManual(opts.tipo);
+    setDFrom(from);
+    setDTo(addDaysISO(from, 6));
+    setNotice(null);
+    setRangoModalOpen(true);
+  };
+
+  const toggleIdEnLista = (id: string, setter: React.Dispatch<React.SetStateAction<string[]>>) => {
+    setter((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const seleccionarGrupoEnLista = (grupo: string, setter: React.Dispatch<React.SetStateAction<string[]>>) => {
+    const idsGrupo = metas.filter((m) => (m.grupo || '') === grupo).map((m) => m.id);
+    if (idsGrupo.length === 0) return;
+    setter((prev) => {
+      const todosMarcados = idsGrupo.every((id) => prev.includes(id));
+      if (todosMarcados) return prev.filter((id) => !idsGrupo.includes(id));
+      return Array.from(new Set([...prev, ...idsGrupo]));
+    });
+  };
+
+  // Aplica un rango manual (Descanso D o Trabajo T) a uno, varios o todos los inspectores
   const aplicarRangoManual = async (
     estadoForzado?: 'descanso' | 'trabajo',
     rangoFrom?: string,
     rangoTo?: string
   ) => {
-    if (!descansoFor) return;
+    const objetivos = resolverInspectoresPorAlcance(
+      metas,
+      rangoAlcance,
+      rangoAlcance === 'uno' && descansoFor ? [descansoFor.id] : rangoSelIds,
+    );
+    if (objetivos.length === 0) {
+      setNotice('❌ Selecciona al menos un inspector para aplicar los días.');
+      return;
+    }
     const f = rangoFrom ?? dFrom;
     const t = rangoTo ?? dTo;
     const modoAplicar = estadoForzado ?? tipoRangoManual;
@@ -274,16 +330,30 @@ export default function DistribucionGuardiasScreen() {
     }
     setBusy(true);
     setNotice(null);
-    const actuales = (shiftsByName.get(descansoFor.inspector_name) ?? []).filter(
-      (s) => s.kind === 'descanso'
-    );
-    const nuevosRangos = aplicarCambioManualEnRangos(actuales, f, t, modoAplicar);
-    const ok = await reemplazarDescansosInspector(descansoFor, nuevosRangos);
+    let fallos = 0;
+    for (const m of objetivos) {
+      const actuales = (shiftsByName.get(m.inspector_name) ?? []).filter(
+        (s) => s.kind === 'descanso'
+      );
+      const nuevosRangos = aplicarCambioManualEnRangos(actuales, f, t, modoAplicar);
+      const ok = await reemplazarDescansosInspector(m, nuevosRangos);
+      if (!ok) {
+        fallos++;
+        break;
+      }
+    }
     setBusy(false);
-    if (!ok) return;
+    if (fallos > 0) return;
+    setRangoModalOpen(false);
     setDescansoFor(null);
+    const destinoTxt =
+      objetivos.length === metas.length && metas.length > 1
+        ? `todos los inspectores (${objetivos.length})`
+        : objetivos.length === 1
+          ? objetivos[0].inspector_name
+          : `${objetivos.length} inspectores`;
     setNotice(
-      `✅ ${descansoFor.inspector_name}: rango ${dmy(f)} al ${dmy(t)} marcado como ${
+      `✅ ${destinoTxt}: rango ${dmy(f)} al ${dmy(t)} marcado como ${
         modoAplicar === 'descanso' ? '🛌 Descanso (D)' : '🛠️ Trabajo (T)'
       }.`
     );
@@ -339,6 +409,10 @@ export default function DistribucionGuardiasScreen() {
       }
     });
     setFormGrupoSel(alguno ? { ...computeAutoGroups(gList), ...init } : computeAutoGroups(gList));
+    setFormInicioPatron(from);
+    setFormIniciaCon(formModo === 'escalonado' || formModo === 'simultaneo_descanso_primero' ? 'descanso' : 'trabajo');
+    setFormAlcance('todos');
+    setFormSelIds(metas.map((m) => m.id));
     setNotice(null);
     setFormulaOpen(true);
   };
@@ -364,9 +438,14 @@ export default function DistribucionGuardiasScreen() {
       setNotice('❌ La fecha "Hasta" no puede ser menor que "Desde".');
       return;
     }
+    const objetivos = resolverInspectoresPorAlcance(metas, formAlcance, formSelIds);
+    if (objetivos.length === 0) {
+      setNotice('❌ Selecciona al menos un inspector para aplicar el esquema.');
+      return;
+    }
     const esEscalonado = formModo === 'escalonado' || formModo === 'escalonado_trabajo';
     if (esEscalonado) {
-      const faltan = metas.filter((m) => !formGrupoSel[m.id]);
+      const faltan = objetivos.filter((m) => !formGrupoSel[m.id]);
       if (faltan.length) {
         setNotice(`❌ Falta asignar grupo a ${faltan.length} inspector(es).`);
         return;
@@ -380,12 +459,19 @@ export default function DistribucionGuardiasScreen() {
     });
 
     const nuevosShifts: any[] = [];
-    for (const m of metas) {
-      const letra = esEscalonado ? formGrupoSel[m.id] || 'A' : 'A';
-      await supabase
-        .from('guard_inspector_meta')
-        .update({ grupo: letra, updated_by: uid })
-        .eq('id', m.id);
+    for (const m of objetivos) {
+      const letra = esEscalonado ? formGrupoSel[m.id] || 'A' : (m.grupo || 'A');
+      if (esEscalonado) {
+        const upMeta = await supabase
+          .from('guard_inspector_meta')
+          .update({ grupo: letra, updated_by: uid })
+          .eq('id', m.id);
+        if (upMeta.error) {
+          setBusy(false);
+          setNotice('❌ ' + upMeta.error.message);
+          return;
+        }
+      }
       const idxGrupo = esEscalonado ? indiceDeGrupo[letra] ?? 0 : 0;
       const calc = generarPeriodosAutomaticosTrabajoDescanso({
         from,
@@ -394,6 +480,8 @@ export default function DistribucionGuardiasScreen() {
         diasDescanso: r,
         modo: formModo,
         indiceGrupo: idxGrupo,
+        fechaInicioPatron: formInicioPatron || from,
+        iniciaCon: formIniciaCon,
       });
       for (const pDesc of calc.periodosDescanso) {
         nuevosShifts.push({
@@ -407,12 +495,15 @@ export default function DistribucionGuardiasScreen() {
         });
       }
     }
+    // Solo reemplaza los descansos de los inspectores incluidos en el alcance elegido
+    // (sin tocar ni borrar las guardias de otros inspectores).
     const delRes = await supabase
       .from('guard_shifts')
       .delete()
+      .eq('kind', 'descanso')
       .in(
         'inspector_name',
-        metas.map((m) => m.inspector_name)
+        objetivos.map((m) => m.inspector_name)
       );
     if (delRes.error) {
       setBusy(false);
@@ -430,7 +521,15 @@ export default function DistribucionGuardiasScreen() {
     setBusy(false);
     setFormulaOpen(false);
     load();
-    setNotice(`✅ Períodos generados automáticamente: ${w} día(s) de trabajo × ${r} día(s) de descanso.`);
+    const alcanceTxt =
+      objetivos.length === metas.length && metas.length > 1
+        ? `todos (${objetivos.length})`
+        : objetivos.length === 1
+          ? objetivos[0].inspector_name
+          : `${objetivos.length} inspectores`;
+    setNotice(
+      `✅ Aplicado ${w}d T × ${r}d D (inicio ${dmy(formInicioPatron || from)}, arranca en ${formIniciaCon === 'trabajo' ? 'T' : 'D'}) a ${alcanceTxt}.`
+    );
   };
 
   // AUTOGENERAR 14x7: abre el modal para ARMAR LOS GRUPOS A MANO. Precarga con los
@@ -660,11 +759,21 @@ export default function DistribucionGuardiasScreen() {
       ) : null}
 
       {/* Inspectores + metadata + guardias */}
-      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: spacing.sm, marginBottom: spacing.xs }}>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm, marginBottom: spacing.xs }}>
         <Text style={{ color: colors.text, fontWeight: '900', fontSize: 14 }}>👮 Inspectores ({metas.length})</Text>
-        <TouchableOpacity onPress={() => setAddOpen(true)} style={{ backgroundColor: colors.brand, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: 6 }}>
-          <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12 }}>➕ Agregar</Text>
-        </TouchableOpacity>
+        <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' }}>
+          {metas.length > 0 ? (
+            <TouchableOpacity
+              onPress={() => abrirModalRango({ tipo: 'descanso', alcance: 'todos' })}
+              style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.primary, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: 6 }}
+            >
+              <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>⚡ Aplicar T/D (varios o todos)</Text>
+            </TouchableOpacity>
+          ) : null}
+          <TouchableOpacity onPress={() => setAddOpen(true)} style={{ backgroundColor: colors.brand, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: 6 }}>
+            <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12 }}>➕ Agregar</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {metas.length === 0 ? (
@@ -735,23 +844,13 @@ export default function DistribucionGuardiasScreen() {
               )}
               <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap', marginTop: 4 }}>
                 <TouchableOpacity
-                  onPress={() => {
-                    setDescansoFor(m);
-                    setTipoRangoManual('descanso');
-                    setDFrom(from);
-                    setDTo(addDaysISO(from, 6));
-                  }}
+                  onPress={() => abrirModalRango({ inspector: m, tipo: 'descanso', alcance: 'uno' })}
                   style={{ borderWidth: 1, borderColor: colors.primary, borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 4 }}
                 >
                   <Text style={{ color: colors.brandText, fontWeight: '700', fontSize: 11.5 }}>➕ Agregar descanso (D)</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
-                  onPress={() => {
-                    setDescansoFor(m);
-                    setTipoRangoManual('trabajo');
-                    setDFrom(from);
-                    setDTo(addDaysISO(from, 6));
-                  }}
+                  onPress={() => abrirModalRango({ inspector: m, tipo: 'trabajo', alcance: 'uno' })}
                   style={{ borderWidth: 1, borderColor: colors.success, borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 4 }}
                 >
                   <Text style={{ color: colors.success, fontWeight: '700', fontSize: 11.5 }}>🛠️ Marcar días de trabajo (T)</Text>
@@ -799,9 +898,9 @@ export default function DistribucionGuardiasScreen() {
             <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap', marginBottom: spacing.sm }}>
               {(
                 [
+                  [21, 7, '21×7'],
                   [14, 7, '14×7'],
                   [7, 7, '7×7'],
-                  [21, 7, '21×7'],
                   [10, 4, '10×4'],
                   [6, 1, '6×1'],
                   [5, 2, '5×2'],
@@ -910,21 +1009,131 @@ export default function DistribucionGuardiasScreen() {
               </TouchableOpacity>
             </View>
 
+            {/* Fecha de inicio del patrón y estado inicial (T o D) */}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginBottom: spacing.sm, alignItems: 'flex-end' }}>
+              <View style={{ flex: 1, minWidth: 155 }}>
+                <Text style={{ color: colors.text, fontSize: 11.5, fontWeight: '800', marginBottom: 3 }}>📅 Fecha de inicio del patrón</Text>
+                <DateField value={formInicioPatron} onChange={setFormInicioPatron} />
+              </View>
+              <View style={{ flex: 1, minWidth: 190 }}>
+                <Text style={{ color: colors.text, fontSize: 11.5, fontWeight: '800', marginBottom: 3 }}>¿Arranca en T o en D?</Text>
+                <View style={{ flexDirection: 'row', gap: 6 }}>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setFormIniciaCon('trabajo');
+                      setFormModo((prev) =>
+                        prev === 'escalonado' || prev === 'escalonado_trabajo'
+                          ? 'escalonado_trabajo'
+                          : 'simultaneo_trabajo_primero'
+                      );
+                    }}
+                    style={{
+                      flex: 1,
+                      paddingVertical: 8,
+                      borderRadius: radius.md,
+                      alignItems: 'center',
+                      borderWidth: 1.5,
+                      borderColor: formIniciaCon === 'trabajo' ? colors.success : colors.border,
+                      backgroundColor: formIniciaCon === 'trabajo' ? colors.success + '22' : colors.surface,
+                    }}
+                  >
+                    <Text style={{ color: colors.text, fontSize: 12, fontWeight: '800' }}>🛠️ T (Trabajo)</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setFormIniciaCon('descanso');
+                      setFormModo((prev) =>
+                        prev === 'escalonado' || prev === 'escalonado_trabajo'
+                          ? 'escalonado'
+                          : 'simultaneo_descanso_primero'
+                      );
+                    }}
+                    style={{
+                      flex: 1,
+                      paddingVertical: 8,
+                      borderRadius: radius.md,
+                      alignItems: 'center',
+                      borderWidth: 1.5,
+                      borderColor: formIniciaCon === 'descanso' ? colors.accent : colors.border,
+                      backgroundColor: formIniciaCon === 'descanso' ? colors.accent + '22' : colors.surface,
+                    }}
+                  >
+                    <Text style={{ color: colors.text, fontSize: 12, fontWeight: '800' }}>🛌 D (Descanso)</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+
+            {/* Alcance: todos, varios seleccionados o uno */}
+            <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700', marginBottom: 4 }}>¿A quién aplicar el esquema?</Text>
+            <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap', marginBottom: spacing.xs }}>
+              {([
+                ['todos', `👥 Todos (${metas.length})`],
+                ['varios', `☑️ Varios seleccionados (${formSelIds.length})`],
+                ['uno', '👤 Solo uno'],
+              ] as const).map(([ak, albl]) => {
+                const on = formAlcance === ak;
+                return (
+                  <TouchableOpacity
+                    key={ak}
+                    onPress={() => {
+                      setFormAlcance(ak);
+                      if (ak === 'uno' && formSelIds.length !== 1 && metas[0]) setFormSelIds([metas[0].id]);
+                      if (ak === 'todos') setFormSelIds(metas.map((m) => m.id));
+                    }}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: radius.pill,
+                      borderWidth: 1.5,
+                      borderColor: on ? colors.primary : colors.border,
+                      backgroundColor: on ? colors.primary + '18' : colors.surface,
+                    }}
+                  >
+                    <Text style={{ color: colors.text, fontSize: 11.5, fontWeight: on ? '800' : '600' }}>{albl}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+            {formAlcance === 'varios' ? (
+              <View style={{ flexDirection: 'row', gap: 5, flexWrap: 'wrap', marginBottom: spacing.xs }}>
+                <TouchableOpacity onPress={() => setFormSelIds(metas.map((m) => m.id))} style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 3 }}>
+                  <Text style={{ color: colors.brandText, fontSize: 10.5, fontWeight: '800' }}>Marcar todos</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setFormSelIds([])} style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 3 }}>
+                  <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800' }}>Limpiar</Text>
+                </TouchableOpacity>
+                {GRUPOS.filter((g) => metas.some((m) => (m.grupo || '') === g)).map((g) => (
+                  <TouchableOpacity key={`fg-${g}`} onPress={() => seleccionarGrupoEnLista(g, setFormSelIds)} style={{ backgroundColor: grupoColor(g) + '22', borderWidth: 1, borderColor: grupoColor(g), borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 3 }}>
+                    <Text style={{ color: colors.text, fontSize: 10.5, fontWeight: '800' }}>Gr. {g}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            ) : null}
+
             {/* Modo de distribución */}
             <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700', marginBottom: 4 }}>¿Cómo distribuir los períodos?</Text>
             <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap', marginBottom: spacing.sm }}>
               {(
                 [
-                  ['escalonado_trabajo', '🔄 Por grupos (Grupo A empieza trabajando)'],
-                  ['escalonado', '🪜 Por grupos (Grupo A empieza descansando)'],
-                  ['simultaneo_trabajo_primero', '👥 Todos igual (empiezan trabajando)'],
+                  ['escalonado_trabajo', '🔄 Por grupos (escalonado)'],
+                  ['simultaneo_trabajo_primero', '👥 Igual para todos los seleccionados'],
                 ] as const
               ).map(([mKey, mLbl]) => {
-                const on = formModo === mKey;
+                const esGrupo = mKey === 'escalonado_trabajo';
+                const on = esGrupo
+                  ? formModo === 'escalonado' || formModo === 'escalonado_trabajo'
+                  : formModo === 'simultaneo_trabajo_primero' || formModo === 'simultaneo_descanso_primero';
                 return (
                   <TouchableOpacity
                     key={mKey}
-                    onPress={() => setFormModo(mKey)}
+                    onPress={() => {
+                      if (esGrupo) {
+                        setFormModo(formIniciaCon === 'descanso' ? 'escalonado' : 'escalonado_trabajo');
+                      } else {
+                        setFormModo(formIniciaCon === 'descanso' ? 'simultaneo_descanso_primero' : 'simultaneo_trabajo_primero');
+                      }
+                    }}
                     style={{
                       paddingHorizontal: 10,
                       paddingVertical: 6,
@@ -963,6 +1172,7 @@ export default function DistribucionGuardiasScreen() {
                 .map((m) => {
                   const letra = formGrupoSel[m.id] || 'A';
                   const idxG = Math.max(0, GRUPOS_FORMULA.indexOf(letra));
+                  const incluido = formAlcance === 'todos' || formSelIds.includes(m.id);
                   const prevCalc = generarPeriodosAutomaticosTrabajoDescanso({
                     from,
                     to,
@@ -970,6 +1180,8 @@ export default function DistribucionGuardiasScreen() {
                     diasDescanso: numDescansoFormula,
                     modo: formModo,
                     indiceGrupo: idxG,
+                    fechaInicioPatron: formInicioPatron || from,
+                    iniciaCon: formIniciaCon,
                   });
                   return (
                     <View
@@ -978,15 +1190,31 @@ export default function DistribucionGuardiasScreen() {
                         paddingVertical: 7,
                         borderBottomWidth: 1,
                         borderBottomColor: colors.border,
+                        opacity: incluido ? 1 : 0.45,
                       }}
                     >
                       <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                        <View style={{ flex: 1, minWidth: 130, paddingRight: spacing.xs }}>
-                          <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }} numberOfLines={1}>
-                            {m.inspector_name}
-                          </Text>
-                          <Text style={{ color: colors.muted, fontSize: 10.5 }}>{m.cargo || 'Inspector'}</Text>
-                        </View>
+                        <TouchableOpacity
+                          activeOpacity={0.7}
+                          onPress={() => {
+                            if (formAlcance === 'uno') setFormSelIds([m.id]);
+                            else if (formAlcance === 'varios') toggleIdEnLista(m.id, setFormSelIds);
+                          }}
+                          disabled={formAlcance === 'todos'}
+                          style={{ flex: 1, minWidth: 140, paddingRight: spacing.xs, flexDirection: 'row', alignItems: 'center', gap: 6 }}
+                        >
+                          {formAlcance !== 'todos' ? (
+                            <Text style={{ fontSize: 14 }}>
+                              {formAlcance === 'uno' ? (incluido ? '🔘' : '⚪') : (incluido ? '☑️' : '⬜')}
+                            </Text>
+                          ) : null}
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }} numberOfLines={1}>
+                              {m.inspector_name}
+                            </Text>
+                            <Text style={{ color: colors.muted, fontSize: 10.5 }}>{m.cargo || 'Inspector'}{m.grupo ? ` · Gr. ${m.grupo}` : ''}</Text>
+                          </View>
+                        </TouchableOpacity>
                         {(formModo === 'escalonado' || formModo === 'escalonado_trabajo') ? (
                           <View style={{ flexDirection: 'row', gap: 4, flexWrap: 'wrap', flexShrink: 1, maxWidth: '100%', justifyContent: 'flex-end' }}>
                             {GRUPOS_FORMULA.map((g) => {
@@ -1158,13 +1386,80 @@ export default function DistribucionGuardiasScreen() {
         </Pressable>
       </Modal>
 
-      {/* Modal: Marcar rango manual de Descanso (D) o de Trabajo (T) */}
-      <Modal visible={!!descansoFor} transparent animationType="slide" onRequestClose={() => setDescansoFor(null)}>
-        <Pressable onPress={() => setDescansoFor(null)} style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
-          <Pressable onPress={() => {}} style={{ backgroundColor: colors.background, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, padding: spacing.lg }}>
+      {/* Modal: Marcar rango manual de Descanso (D) o de Trabajo (T) — uno, varios o todos */}
+      <Modal visible={rangoModalOpen} transparent animationType="slide" onRequestClose={() => { setRangoModalOpen(false); setDescansoFor(null); }}>
+        <Pressable onPress={() => { setRangoModalOpen(false); setDescansoFor(null); }} style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
+          <Pressable onPress={() => {}} style={{ backgroundColor: colors.background, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, maxHeight: '90%', padding: spacing.lg }}>
             <Text style={{ color: colors.text, fontWeight: '900', fontSize: 15, marginBottom: spacing.xs }}>
-              {tipoRangoManual === 'descanso' ? '🛌 Marcar días de Descanso (D)' : '🛠️ Marcar días de Trabajo (T)'} · {descansoFor?.inspector_name}
+              {tipoRangoManual === 'descanso' ? '🛌 Marcar días de Descanso (D)' : '🛠️ Marcar días de Trabajo (T)'}
+              {rangoAlcance === 'todos' ? ` · Todos (${metas.length})` : rangoAlcance === 'varios' ? ` · ${rangoSelIds.length} seleccionado(s)` : descansoFor ? ` · ${descansoFor.inspector_name}` : ''}
             </Text>
+
+            {/* Alcance flexible: uno, varios seleccionados o todos */}
+            <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700', marginBottom: 4 }}>¿A quién aplicar?</Text>
+            <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap', marginBottom: spacing.xs }}>
+              {([
+                ['todos', `👥 Todos (${metas.length})`],
+                ['varios', `☑️ Varios (${rangoSelIds.length})`],
+                ...(descansoFor ? ([['uno', `👤 Solo ${descansoFor.inspector_name}`]] as const) : []),
+              ] as const).map(([ak, albl]) => {
+                const on = rangoAlcance === ak;
+                return (
+                  <TouchableOpacity
+                    key={ak}
+                    onPress={() => {
+                      setRangoAlcance(ak);
+                      if (ak === 'todos') setRangoSelIds(metas.map((x) => x.id));
+                      else if (ak === 'uno' && descansoFor) setRangoSelIds([descansoFor.id]);
+                    }}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: radius.pill,
+                      borderWidth: 1.5,
+                      borderColor: on ? colors.primary : colors.border,
+                      backgroundColor: on ? colors.primary + '18' : colors.surface,
+                    }}
+                  >
+                    <Text style={{ color: colors.text, fontSize: 11.5, fontWeight: on ? '800' : '600' }} numberOfLines={1}>{albl}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            {rangoAlcance === 'varios' ? (
+              <View style={{ marginBottom: spacing.sm }}>
+                <View style={{ flexDirection: 'row', gap: 5, flexWrap: 'wrap', marginBottom: 6 }}>
+                  <TouchableOpacity onPress={() => setRangoSelIds(metas.map((m) => m.id))} style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 3 }}>
+                    <Text style={{ color: colors.brandText, fontSize: 10.5, fontWeight: '800' }}>Marcar todos</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => setRangoSelIds([])} style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 3 }}>
+                    <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800' }}>Limpiar</Text>
+                  </TouchableOpacity>
+                  {GRUPOS.filter((g) => metas.some((m) => (m.grupo || '') === g)).map((g) => (
+                    <TouchableOpacity key={`rg-${g}`} onPress={() => seleccionarGrupoEnLista(g, setRangoSelIds)} style={{ backgroundColor: grupoColor(g) + '22', borderWidth: 1, borderColor: grupoColor(g), borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 3 }}>
+                      <Text style={{ color: colors.text, fontSize: 10.5, fontWeight: '800' }}>Gr. {g}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+                <ScrollView style={{ maxHeight: 150, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: spacing.xs }}>
+                  {[...metas].sort((a, b) => cmpText(a.inspector_name, b.inspector_name)).map((m) => {
+                    const checked = rangoSelIds.includes(m.id);
+                    return (
+                      <TouchableOpacity
+                        key={`rs-${m.id}`}
+                        onPress={() => toggleIdEnLista(m.id, setRangoSelIds)}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingVertical: 6, borderBottomWidth: 0.5, borderBottomColor: colors.border }}
+                      >
+                        <Text style={{ fontSize: 15 }}>{checked ? '☑️' : '⬜'}</Text>
+                        <Text style={{ color: colors.text, fontSize: 12.5, fontWeight: checked ? '800' : '600', flex: 1 }} numberOfLines={1}>{m.inspector_name}</Text>
+                        {m.grupo ? <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700' }}>Gr. {m.grupo}</Text> : null}
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+            ) : null}
 
             {/* Conmutador Descanso vs Trabajo */}
             <View style={{ flexDirection: 'row', gap: spacing.xs, marginBottom: spacing.sm }}>
@@ -1221,8 +1516,10 @@ export default function DistribucionGuardiasScreen() {
               </TouchableOpacity>
             </View>
 
+            {notice && rangoModalOpen ? <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 12, marginTop: spacing.xs }}>{notice}</Text> : null}
+
             <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md }}>
-              <TouchableOpacity onPress={() => setDescansoFor(null)} style={{ flex: 1, padding: spacing.md, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surfaceAlt }}>
+              <TouchableOpacity onPress={() => { setRangoModalOpen(false); setDescansoFor(null); }} style={{ flex: 1, padding: spacing.md, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surfaceAlt }}>
                 <Text style={{ color: colors.text, fontWeight: '700' }}>Cancelar</Text>
               </TouchableOpacity>
               <TouchableOpacity

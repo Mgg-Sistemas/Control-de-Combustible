@@ -200,6 +200,33 @@ export function calcularGruposSugeridosFormula(diasTrabajo: number, diasDescanso
  * - `'simultaneo_trabajo_primero'`: empieza con `diasTrabajo` días de trabajo seguidos de `diasDescanso` de descanso, repitiéndose.
  * - `'simultaneo_descanso_primero'`: empieza con `diasDescanso` días de descanso seguidos de `diasTrabajo` de trabajo, repitiéndose.
  */
+export type AlcanceGuardias = 'todos' | 'varios' | 'uno';
+
+/**
+ * Diferencia entera en días (UTC) entre dos fechas ISO `AAAA-MM-DD` (`b - a`).
+ */
+export function diffDiasISO(a: string, b: string): number {
+  const ta = new Date(a + 'T00:00:00Z').getTime();
+  const tb = new Date(b + 'T00:00:00Z').getTime();
+  if (!Number.isFinite(ta) || !Number.isFinite(tb)) return 0;
+  return Math.round((tb - ta) / 86_400_000);
+}
+
+/**
+ * Filtra la lista de inspectores objetivo según el alcance elegido:
+ * - `'todos'`: todos los inspectores.
+ * - `'varios'` o `'uno'`: únicamente los que estén en `seleccionadosIds`.
+ */
+export function resolverInspectoresPorAlcance<T extends { id: string }>(
+  lista: T[],
+  alcance: AlcanceGuardias,
+  seleccionadosIds: string[],
+): T[] {
+  if (alcance === 'todos') return [...(lista || [])];
+  const setIds = new Set(seleccionadosIds || []);
+  return (lista || []).filter((item) => setIds.has(item.id));
+}
+
 export function generarPeriodosAutomaticosTrabajoDescanso(opts: {
   from: string;
   to: string;
@@ -207,6 +234,10 @@ export function generarPeriodosAutomaticosTrabajoDescanso(opts: {
   diasDescanso: number;
   modo?: ModoFormulaTrabajoDescanso;
   indiceGrupo?: number;
+  /** Fecha ISO desde la que arranca el día 0 del patrón (por defecto = `from`). */
+  fechaInicioPatron?: string | null;
+  /** Permite forzar si el patrón arranca en Trabajo (`T`) o Descanso (`D`). */
+  iniciaCon?: 'trabajo' | 'descanso';
 }): {
   periodosTrabajo: RangoFechas[];
   periodosDescanso: RangoFechas[];
@@ -218,33 +249,44 @@ export function generarPeriodosAutomaticosTrabajoDescanso(opts: {
   const w = Math.max(1, Math.round(Number(opts.diasTrabajo) || 1));
   const r = Math.max(1, Math.round(Number(opts.diasDescanso) || 1));
   const cicloLen = w + r;
-  const modo: ModoFormulaTrabajoDescanso = opts.modo || 'escalonado_trabajo';
+  let modo: ModoFormulaTrabajoDescanso = opts.modo || 'escalonado_trabajo';
+  if (opts.iniciaCon) {
+    const esEscalonado = modo === 'escalonado' || modo === 'escalonado_trabajo';
+    if (esEscalonado) {
+      modo = opts.iniciaCon === 'descanso' ? 'escalonado' : 'escalonado_trabajo';
+    } else {
+      modo = opts.iniciaCon === 'descanso' ? 'simultaneo_descanso_primero' : 'simultaneo_trabajo_primero';
+    }
+  }
   const g = Math.max(0, Math.round(Number(opts.indiceGrupo) || 0));
   const todos = listarDiasRango(opts.from, opts.to);
+  const ancla = opts.fechaInicioPatron && /^\d{4}-\d{2}-\d{2}$/.test(opts.fechaInicioPatron)
+    ? opts.fechaInicioPatron
+    : opts.from;
 
   const diasTrabajoList: string[] = [];
   const diasDescansoList: string[] = [];
 
   for (let i = 0; i < todos.length; i++) {
     const dia = todos[i];
+    const rel = diffDiasISO(ancla, dia);
+    const posPositivo = ((rel % cicloLen) + cicloLen) % cicloLen;
     let esDescanso = false;
 
     if (modo === 'simultaneo_trabajo_primero') {
-      const pos = i % cicloLen;
-      esDescanso = pos >= w;
+      esDescanso = posPositivo >= w;
     } else if (modo === 'simultaneo_descanso_primero') {
-      const pos = i % cicloLen;
-      esDescanso = pos < r;
+      esDescanso = posPositivo < r;
     } else if (modo === 'escalonado') {
       // El grupo g descansa en el bloque [g * r, g * r + r - 1] dentro de cada ciclo (w + r)
       const inicioDescanso = (g * r) % cicloLen;
-      const pos = ((i - inicioDescanso) % cicloLen + cicloLen) % cicloLen;
+      const pos = ((rel - inicioDescanso) % cicloLen + cicloLen) % cicloLen;
       esDescanso = pos < r;
     } else {
       // 'escalonado_trabajo': el grupo 0 trabaja [0..w-1] y descansa [w..w+r-1];
       // cada grupo g desplaza su ventana de descanso en g * r días.
       const inicioDescanso = (w + g * r) % cicloLen;
-      const pos = ((i - inicioDescanso) % cicloLen + cicloLen) % cicloLen;
+      const pos = ((rel - inicioDescanso) % cicloLen + cicloLen) % cicloLen;
       esDescanso = pos < r;
     }
 

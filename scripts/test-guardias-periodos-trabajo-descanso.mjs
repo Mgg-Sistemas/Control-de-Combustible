@@ -54,6 +54,8 @@ const {
   calcularGruposSugeridosFormula,
   generarPeriodosAutomaticosTrabajoDescanso,
   generateGuardiasReport,
+  resolverInspectoresPorAlcance,
+  diffDiasISO,
 } = mod.exports;
 
 let pass = 0;
@@ -221,6 +223,60 @@ console.log('GUARDIAS Y DÍAS LIBRES — Edición manual T/D y cálculo automát
     libresSrc.includes('Días Trabajo × Descanso') &&
       libresSrc.includes('generarPorFormulaPersonal') &&
       libresSrc.includes('alternarDiaManualEnRangos')
+  );
+  ok(
+    'DistribucionGuardiasScreen soporta alcance flexible (todos/varios/uno), fechaInicioPatron e iniciaCon T/D',
+    guardiasSrc.includes('Aplicar T/D (varios o todos)') &&
+      guardiasSrc.includes('Fecha de inicio del patrón') &&
+      guardiasSrc.includes('resolverInspectoresPorAlcance') &&
+      guardiasSrc.includes('formIniciaCon')
+  );
+}
+
+// 7. Alcance flexible (todos / varios / uno), fecha de inicio del patrón e iniciaCon T / D
+{
+  const lista = [{ id: '1' }, { id: '2' }, { id: '3' }];
+  ok('Alcance todos devuelve los 3 inspectores', resolverInspectoresPorAlcance(lista, 'todos', []).length === 3);
+  ok('Alcance varios devuelve solo los marcados', resolverInspectoresPorAlcance(lista, 'varios', ['1', '3']).map((x) => x.id).join(',') === '1,3');
+  ok('Alcance uno devuelve solo el elegido', resolverInspectoresPorAlcance(lista, 'uno', ['2']).map((x) => x.id).join(',') === '2');
+
+  ok('diffDiasISO calcula diferencia positiva y negativa', diffDiasISO('2026-12-01', '2026-12-08') === 7 && diffDiasISO('2026-12-08', '2026-12-01') === -7);
+
+  // 21×7 arrancando en D el 2026-12-01
+  const r21D = generarPeriodosAutomaticosTrabajoDescanso({
+    from: '2026-12-01',
+    to: '2026-12-28',
+    diasTrabajo: 21,
+    diasDescanso: 7,
+    modo: 'simultaneo_trabajo_primero',
+    fechaInicioPatron: '2026-12-01',
+    iniciaCon: 'descanso',
+  });
+  ok(
+    '21×7 arrancando en D (01/12..07/12 descanso, 08/12..28/12 trabajo)',
+    r21D.diasDescansoList.length === 7 &&
+      r21D.diasTrabajoList.length === 21 &&
+      r21D.periodosDescanso[0].from_date === '2026-12-01' &&
+      r21D.periodosDescanso[0].to_date === '2026-12-07'
+  );
+
+  // 7×7 anclado 3 días ANTES del ciclo (2026-12-01, ciclo visible 2026-12-04..2026-12-17) arrancando en T
+  const r7Ancla = generarPeriodosAutomaticosTrabajoDescanso({
+    from: '2026-12-04',
+    to: '2026-12-17',
+    diasTrabajo: 7,
+    diasDescanso: 7,
+    modo: 'simultaneo_trabajo_primero',
+    fechaInicioPatron: '2026-12-01',
+    iniciaCon: 'trabajo',
+  });
+  ok(
+    '7×7 anclado antes del ciclo respeta fase real (04..07 trabajo, 08..14 descanso, 15..17 trabajo)',
+    r7Ancla.periodosTrabajo.length === 2 &&
+      r7Ancla.periodosTrabajo[0].from_date === '2026-12-04' &&
+      r7Ancla.periodosTrabajo[0].to_date === '2026-12-07' &&
+      r7Ancla.periodosDescanso[0].from_date === '2026-12-08' &&
+      r7Ancla.periodosDescanso[0].to_date === '2026-12-14'
   );
 }
 
