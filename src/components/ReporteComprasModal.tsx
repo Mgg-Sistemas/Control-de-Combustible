@@ -75,10 +75,11 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
   const [ocSvTipo, setOcSvTipo] = useState<FiltrosResumenOcSv['tipoFiltro']>('todas');
   const [ocSvStatus, setOcSvStatus] = useState<FiltrosResumenOcSv['statusFiltro']>('todos');
   const [ocSvFactura, setOcSvFactura] = useState<'todas' | EstadoFacturaOcSv>('todas');
+  const [ocSvRetencion, setOcSvRetencion] = useState<'todas' | 'si' | 'no'>('todas');
   const [ocSvBusqueda, setOcSvBusqueda] = useState<string>('');
-  // Por defecto SOLO monto: los materiales y Bs se añaden con check opcional
+  // Por defecto SOLO montos en Bolívares (Neto + Impuestos + Total); USD y materiales se añaden con check opcional
   const [ocSvIncluirMateriales, setOcSvIncluirMateriales] = useState<boolean>(false);
-  const [ocSvIncluirBs, setOcSvIncluirBs] = useState<boolean>(false);
+  const [ocSvIncluirUsd, setOcSvIncluirUsd] = useState<boolean>(false);
   const [generandoExcel, setGenerandoExcel] = useState<boolean>(false);
   const [filasOcSvCargadas, setFilasOcSvCargadas] = useState<FilaResumenOcSv[]>([]);
 
@@ -201,8 +202,8 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
             .from('servicios')
             .select('id, code, service_date, company_id, supplier_id, items, total, numero_factura, alicuota_iva, factura_url, note, estado_flujo, created_at'),
 
-          // 6. Catálogo de Proveedores
-          supabase.from('suppliers').select('id, name, rif'),
+          // 6. Catálogo de Proveedores (incluye RIF / CI de respaldo bancario)
+          supabase.from('suppliers').select('id, name, rif, account_id_doc, pago_movil_id'),
 
           // 7. Catálogo de Empresas
           supabase.from('companies').select('id, name, rif'),
@@ -210,8 +211,8 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
           // 8. Catálogo de Maquinaria (para regla de oro: PLACA obligatoria)
           supabase.from('machinery').select('id, code, plate, name'),
 
-          // 9. Órdenes de compra (para cruces de trazabilidad)
-          supabase.from('purchase_orders').select('id, code, company_id, supplier_id, created_at'),
+          // 9. Órdenes de compra (columnas reales: purchase_orders no tiene `code`)
+          supabase.from('purchase_orders').select('id, company_id, supplier_id, created_at, note, status, inventory_requirement_id'),
         ]);
 
         if (cancelado) return;
@@ -220,7 +221,7 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
         const companies = (compRes.data || []) as unknown as Company[];
         const machinery = (machRes.data || []) as unknown as Machinery[];
         const orders = (ordRes.data || []) as unknown as PurchaseOrder[];
-        const abonos = (abonosRes.data || []) as Array<{ id: string; cuenta_id: string; monto: number }>;
+        const abonos = (abonosRes.data || []) as Array<{ id: string; cuenta_id: string; monto: number; fecha?: string | null }>;
         const requerimientos = (reqRes.data || []) as any[];
         const cuentas = (cuentasRes.data || []) as any[];
         const directPurchases = (dirRes.data || []) as any[];
@@ -232,8 +233,14 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
         const supMap = new Map(suppliers.map((s) => [s.id, s]));
         const reqMap = new Map(requerimientos.map((r) => [r.id, r]));
         const abonosMap = new Map<string, number>();
+        const ultimoAbonoFechaMap = new Map<string, string>();
         for (const a of abonos) {
           abonosMap.set(a.cuenta_id, (abonosMap.get(a.cuenta_id) || 0) + (Number(a.monto) || 0));
+          const fA = String(a.fecha || '').slice(0, 10);
+          if (fA) {
+            const prevF = ultimoAbonoFechaMap.get(a.cuenta_id) || '';
+            if (fA > prevF) ultimoAbonoFechaMap.set(a.cuenta_id, fA);
+          }
         }
 
         const resultado: CompraParaReporte[] = [];
@@ -457,6 +464,7 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
         const cuentasConAbono = cuentas.map((c) => ({
           ...c,
           _abonado: abonosMap.get(c.id) || 0,
+          _fechaPago: ultimoAbonoFechaMap.get(c.id) || null,
         }));
         const filasOcSv = construirFilasResumenOcSv({
           cuentas: cuentasConAbono,
@@ -554,9 +562,10 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
         tipoFiltro: ocSvTipo,
         statusFiltro: ocSvStatus,
         facturaFiltro: ocSvFactura,
+        retencionFiltro: ocSvRetencion,
         busqueda: ocSvBusqueda,
       }),
-    [filasOcSvCargadas, desde, hasta, empresaSelId, ocSvTipo, ocSvStatus, ocSvFactura, ocSvBusqueda],
+    [filasOcSvCargadas, desde, hasta, empresaSelId, ocSvTipo, ocSvStatus, ocSvFactura, ocSvRetencion, ocSvBusqueda],
   );
   const ocSvTotales = useMemo(() => resumirTotalesOcSv(ocSvFiltradas), [ocSvFiltradas]);
 
@@ -580,10 +589,12 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
     if (ocSvFactura === 'con_factura') partesFiltro.push('Con factura');
     if (ocSvFactura === 'sin_factura') partesFiltro.push('Sin factura');
     if (ocSvFactura === 'justificada') partesFiltro.push('Sin factura justificada');
+    if (ocSvRetencion === 'si') partesFiltro.push('Con retención');
+    if (ocSvRetencion === 'no') partesFiltro.push('Sin retención');
     if (ocSvBusqueda.trim()) partesFiltro.push(`Búsqueda: ${ocSvBusqueda.trim()}`);
     return {
       incluirMateriales: ocSvIncluirMateriales,
-      incluirBs: ocSvIncluirBs,
+      incluirUsd: ocSvIncluirUsd,
       periodoLabel: periodoTexto,
       empresaLabel,
       filtrosTexto: partesFiltro.join(' · '),
@@ -1056,10 +1067,12 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
                       {([
                         ['todos', 'Todos'],
-                        ['pagadas', '✅ Pagadas'],
+                        ['aprobadas', '☑️ Aprobadas'],
+                        ['contado', '💵 De contado'],
+                        ['credito', '🗓️ A crédito'],
                         ['por_pagar', '💸 Por pagar / Abonadas'],
-                        ['aprobadas', '☑️ Aprobadas / Recibidas'],
-                        ['en_revision', '⏳ En revisión / Cotización'],
+                        ['pagadas', '✅ Pagadas'],
+                        ['en_revision', '⏳ En revisión'],
                       ] as const).map(([k, lbl]) => {
                         const on = ocSvStatus === k;
                         return (
@@ -1084,14 +1097,14 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
 
                   <View>
                     <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '800', marginBottom: 6 }}>
-                      5. ¿TIENE FACTURA?
+                      5. FACTURA Y RETENCIÓN (SÍ / NO)
                     </Text>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
                       {([
-                        ['todas', 'Todas'],
-                        ['con_factura', '✅ Con factura'],
-                        ['sin_factura', '⚠️ Sin factura'],
-                        ['justificada', '🚫 Justificada'],
+                        ['todas', 'Fact.: Todas'],
+                        ['con_factura', '✅ Factura: Sí'],
+                        ['sin_factura', '⚠️ Factura: No'],
+                        ['justificada', '🚫 No (Just.)'],
                       ] as const).map(([k, lbl]) => {
                         const on = ocSvFactura === k;
                         return (
@@ -1103,6 +1116,29 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
                               paddingVertical: 6,
                               borderRadius: radius.pill,
                               backgroundColor: on ? (k === 'sin_factura' ? '#DC2626' : k === 'con_factura' ? '#15803D' : k === 'justificada' ? '#B45309' : '#0A2540') : colors.surfaceAlt,
+                              borderWidth: 1,
+                              borderColor: on ? 'transparent' : colors.border,
+                            }}
+                          >
+                            <Text style={{ color: on ? '#ffffff' : colors.text, fontSize: 11.5, fontWeight: '700' }}>{lbl}</Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                      {([
+                        ['todas', 'Ret.: Todas'],
+                        ['si', '🧾 Retención: Sí'],
+                        ['no', 'Retención: No'],
+                      ] as const).map(([k, lbl]) => {
+                        const on = ocSvRetencion === k;
+                        return (
+                          <TouchableOpacity
+                            key={`ret-${k}`}
+                            onPress={() => setOcSvRetencion(k)}
+                            style={{
+                              paddingHorizontal: spacing.sm,
+                              paddingVertical: 6,
+                              borderRadius: radius.pill,
+                              backgroundColor: on ? (k === 'si' ? '#0F766E' : '#0A2540') : colors.surfaceAlt,
                               borderWidth: 1,
                               borderColor: on ? 'transparent' : colors.border,
                             }}
@@ -1136,10 +1172,10 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
                     />
                   </View>
 
-                  {/* Checkboxes opcionales: por defecto SOLO monto */}
+                  {/* Checkboxes opcionales: por defecto SOLO montos en Bolívares */}
                   <View>
                     <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '800', marginBottom: 6 }}>
-                      7. OPCIONES DE LA TABLA (POR DEFECTO SOLO MONTO)
+                      7. OPCIONES DE LA TABLA (POR DEFECTO EN BOLÍVARES SIN MATERIALES)
                     </Text>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
                       <TouchableOpacity
@@ -1158,31 +1194,60 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
                         </Text>
                       </TouchableOpacity>
                       <TouchableOpacity
-                        onPress={() => setOcSvIncluirBs((v) => !v)}
+                        onPress={() => setOcSvIncluirUsd((v) => !v)}
                         style={{
                           paddingHorizontal: spacing.sm,
                           paddingVertical: 7,
                           borderRadius: radius.md,
                           borderWidth: 1.5,
-                          borderColor: ocSvIncluirBs ? '#0284C7' : colors.border,
-                          backgroundColor: ocSvIncluirBs ? 'rgba(2, 132, 199, 0.14)' : colors.surfaceAlt,
+                          borderColor: ocSvIncluirUsd ? '#0284C7' : colors.border,
+                          backgroundColor: ocSvIncluirUsd ? 'rgba(2, 132, 199, 0.14)' : colors.surfaceAlt,
                         }}
                       >
-                        <Text style={{ color: ocSvIncluirBs ? '#0284C7' : colors.text, fontSize: 12, fontWeight: '800' }}>
-                          {ocSvIncluirBs ? '☑️ Incluir monto en Bs (BCV)' : '☐ Incluir monto en Bs (BCV)'}
+                        <Text style={{ color: ocSvIncluirUsd ? '#0284C7' : colors.text, fontSize: 12, fontWeight: '800' }}>
+                          {ocSvIncluirUsd ? '☑️ Incluir montos en $ USD' : '☐ Incluir montos en $ USD'}
                         </Text>
                       </TouchableOpacity>
+                    </View>
+                  </View>
+
+                  {/* Total General superior para cuadrar con facturas */}
+                  <View style={{
+                    backgroundColor: '#0A2540',
+                    borderRadius: radius.md,
+                    padding: spacing.sm,
+                    flexDirection: 'row',
+                    flexWrap: 'wrap',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: spacing.xs,
+                  }}>
+                    <View>
+                      <Text style={{ color: '#bae6fd', fontSize: 9.5, fontWeight: '800' }}>
+                        TOTAL GENERAL (CON IMPUESTOS INCLUIDOS) — PARA CUADRAR CON FACTURAS
+                      </Text>
+                      <Text style={{ color: '#ffffff', fontSize: 18, fontWeight: '900' }}>
+                        {cargando ? '...' : `Bs ${fmtMontoResumen(ocSvTotales.totalBs)}`}
+                        {!cargando && ocSvIncluirUsd ? ` · $ ${fmtMontoResumen(ocSvTotales.totalUsd)}` : ''}
+                      </Text>
+                    </View>
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text style={{ color: '#E2E8F0', fontSize: 10.5 }}>
+                        Neto: <Text style={{ fontWeight: '800' }}>Bs {fmtMontoResumen(ocSvTotales.totalNetoBs)}</Text>
+                      </Text>
+                      <Text style={{ color: '#E2E8F0', fontSize: 10.5 }}>
+                        Impuestos: <Text style={{ fontWeight: '800' }}>Bs {fmtMontoResumen(ocSvTotales.totalIvaBs)}</Text>
+                      </Text>
                     </View>
                   </View>
 
                   {/* KPIs en vivo */}
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
                     {[
-                      { lbl: 'TOTAL', val: `${ocSvTotales.total}`, sub: `$ ${fmtMontoResumen(ocSvTotales.totalUsd)}`, border: '#0284C7' },
-                      { lbl: 'OC / REQ / CD', val: `${ocSvTotales.ocCount}`, sub: `$ ${fmtMontoResumen(ocSvTotales.ocUsd)}`, border: '#0A2540' },
-                      { lbl: 'SERVICIOS (SV)', val: `${ocSvTotales.svCount}`, sub: `$ ${fmtMontoResumen(ocSvTotales.svUsd)}`, border: '#7C3AED' },
-                      { lbl: 'CON FACTURA', val: `${ocSvTotales.conFacturaCount}`, sub: `$ ${fmtMontoResumen(ocSvTotales.conFacturaUsd)}`, border: '#15803D' },
-                      { lbl: 'SIN FACTURA', val: `${ocSvTotales.sinFacturaCount}`, sub: `$ ${fmtMontoResumen(ocSvTotales.sinFacturaUsd)}${ocSvTotales.justificadaCount > 0 ? ` · ${ocSvTotales.justificadaCount} just.` : ''}`, border: '#DC2626' },
+                      { lbl: 'REGISTROS', val: `${ocSvTotales.total}`, sub: `OC/CD: ${ocSvTotales.ocCount} · SV: ${ocSvTotales.svCount}`, border: '#0284C7' },
+                      { lbl: 'CON FACTURA (SÍ)', val: `${ocSvTotales.conFacturaCount}`, sub: `Bs ${fmtMontoResumen(ocSvTotales.conFacturaBs)}`, border: '#15803D' },
+                      { lbl: 'SIN FACTURA (NO)', val: `${ocSvTotales.sinFacturaCount + ocSvTotales.justificadaCount}`, sub: `Bs ${fmtMontoResumen(ocSvTotales.sinFacturaBs + ocSvTotales.justificadaBs)}`, border: '#DC2626' },
+                      { lbl: 'CON RETENCIÓN', val: `${ocSvTotales.conRetencionCount}`, sub: `Bs ${fmtMontoResumen(ocSvTotales.totalRetencionBs)}`, border: '#0F766E' },
                     ].map((k) => (
                       <View
                         key={k.lbl}
@@ -1251,22 +1316,36 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
                         >
                           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                             <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12, flexShrink: 1 }}>
-                              [{f.tipo}] {f.codigo} · {f.proveedor}
+                              {f.codigo} · {f.proveedor}{f.proveedorRif ? ` (${f.proveedorRif})` : ''}
                             </Text>
                             <Text style={{ color: '#0284C7', fontWeight: '900', fontSize: 12.5 }}>
-                              $ {fmtMontoResumen(f.montoUsd)}
-                              {ocSvIncluirBs && f.montoBs ? ` · Bs ${fmtMontoResumen(f.montoBs)}` : ''}
+                              Bs {fmtMontoResumen(f.totalBs)}
+                              {ocSvIncluirUsd ? ` · $ ${fmtMontoResumen(f.totalUsd)}` : ''}
                             </Text>
                           </View>
                           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                            <Text style={{ color: colors.muted, fontSize: 10.5 }}>📅 {fmtFechaCortaDmy(f.fecha)}</Text>
+                            <Text style={{ color: colors.muted, fontSize: 10.5 }}>
+                              Neto: Bs {fmtMontoResumen(f.netoBs)} · Impuestos: {f.llevaIva ? `Sí (${f.impuestoLabel || `IVA ${f.alicuotaIva}%`}) Bs ${fmtMontoResumen(f.ivaBs)}` : 'No'}
+                            </Text>
+                          </View>
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                            <Text style={{ color: colors.muted, fontSize: 10.5 }}>
+                              💳 Pago: {f.fechaPago ? fmtFechaCortaDmy(f.fechaPago) : '—'}
+                            </Text>
                             <Text style={{ color: colors.text, fontSize: 10.5, fontWeight: '700' }}>• {f.statusLabel}</Text>
                             <Text style={{
                               fontSize: 10.5,
                               fontWeight: '800',
-                              color: f.estadoFactura === 'con_factura' ? '#15803D' : f.estadoFactura === 'justificada' ? '#B45309' : '#DC2626',
+                              color: f.tieneRetencion ? '#0F766E' : colors.muted,
                             }}>
-                              {f.estadoFactura === 'con_factura' ? `✅ Factura: ${etiquetaFacturaResumen(f)}` : f.estadoFactura === 'justificada' ? '🚫 Sin factura (just.)' : '⚠️ Sin factura'}
+                              • Retención: {f.tieneRetencion ? `Sí${f.retencionPct ? ` (${f.retencionPct}%)` : ''}` : 'No'}
+                            </Text>
+                            <Text style={{
+                              fontSize: 10.5,
+                              fontWeight: '800',
+                              color: f.estadoFactura === 'con_factura' ? '#15803D' : '#DC2626',
+                            }}>
+                              • Factura: {etiquetaFacturaResumen(f)}
                             </Text>
                           </View>
                           {ocSvIncluirMateriales && f.materiales.length > 0 ? (

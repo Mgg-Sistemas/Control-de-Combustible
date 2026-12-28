@@ -1,8 +1,6 @@
-// Exportación a Excel (.xlsx) del Resumen OC y SV (28-dic-2026).
+// Exportación a Excel (.xlsx) del Resumen OC y SV (28-dic-2026) — Fiscal en Bs (Neto + IVA + Retención + Factura).
 import * as XLSX from 'xlsx-js-style';
 import {
-  etiquetaFacturaResumen,
-  etiquetaTipoResumen,
   fmtFechaCortaDmy,
   formatearMaterialesTexto,
   resumirTotalesOcSv,
@@ -52,28 +50,31 @@ export function construirLibroResumenOcSvExcel(
 ): XLSX.WorkBook {
   const tot = resumirTotalesOcSv(filas);
   const incMat = Boolean(op.incluirMateriales);
-  const incBs = Boolean(op.incluirBs);
+  const incUsd = Boolean(op.incluirUsd);
 
   const headers: string[] = [
-    'Tipo',
-    'Código',
-    'Fecha',
-    'Empresa',
-    'Proveedor',
-    'RIF',
-    ...(incMat ? ['Materiales / Detalle'] : []),
+    'Código OC - SV',
+    'Fecha de pago',
     'Status',
+    'Nombre proveedor',
+    'RIF - CI',
+    ...(incMat ? ['Materiales / Detalle'] : []),
+    'Monto Neto (Bs)',
+    '¿Impuestos?',
+    'Detalle Imp.',
+    'Impuestos (Bs)',
+    'Total c/Imp. (Bs)',
+    ...(incUsd ? ['Neto (USD)', 'Impuestos (USD)', 'Total (USD)'] : []),
+    'Retención',
     'Factura',
-    'N° Factura',
-    'Monto (USD)',
-    ...(incBs ? ['Monto (Bs)'] : []),
+    'N° Factura / Obs.',
   ];
 
   const aoa: any[][] = [
-    ['RESUMEN DE ÓRDENES (OC) Y SERVICIOS (SV)'],
+    ['RESUMEN DE ÓRDENES DE COMPRA (OC) Y SERVICIOS (SV)'],
     [`Período: ${op.periodoLabel} | Empresa: ${op.empresaLabel}${op.filtrosTexto ? ` | ${op.filtrosTexto}` : ''}`],
     [
-      `Total: ${tot.total} ($ ${r2(tot.totalUsd).toFixed(2)}) | OC/REQ/CD: ${tot.ocCount} | SV: ${tot.svCount} | Con factura: ${tot.conFacturaCount} | Sin factura: ${tot.sinFacturaCount}${tot.justificadaCount > 0 ? ` | Justificadas: ${tot.justificadaCount}` : ''}`,
+      `TOTAL GENERAL (CON IMPUESTOS INCLUIDOS): Bs ${r2(tot.totalBs).toFixed(2)} (Neto: Bs ${r2(tot.totalNetoBs).toFixed(2)} + Impuestos: Bs ${r2(tot.totalIvaBs).toFixed(2)})${incUsd ? ` | USD: $ ${r2(tot.totalUsd).toFixed(2)}` : ''} | Con factura: ${tot.conFacturaCount} | Sin factura: ${tot.sinFacturaCount + tot.justificadaCount} | Con retención: ${tot.conRetencionCount}`,
     ],
     [],
     headers,
@@ -81,27 +82,42 @@ export function construirLibroResumenOcSvExcel(
 
   for (const f of filas) {
     aoa.push([
-      etiquetaTipoResumen(f.tipo),
       f.codigo,
-      fmtFechaCortaDmy(f.fecha),
-      f.empresaNombre,
+      f.fechaPago ? fmtFechaCortaDmy(f.fechaPago) : '',
+      f.statusLabel,
       f.proveedor,
       f.proveedorRif || '',
       ...(incMat ? [formatearMaterialesTexto(f.materiales)] : []),
-      f.statusLabel,
-      f.estadoFactura === 'con_factura' ? 'Sí' : f.estadoFactura === 'justificada' ? 'Justificada' : 'No',
-      f.estadoFactura === 'con_factura' ? (f.numeroFactura || '') : f.estadoFactura === 'justificada' ? (f.facturaMotivo || '') : '',
-      r2(f.montoUsd),
-      ...(incBs ? [r2(Number(f.montoBs) || 0)] : []),
+      r2(f.netoBs),
+      f.llevaIva ? 'Sí' : 'No',
+      f.llevaIva ? (f.impuestoLabel || `IVA ${f.alicuotaIva}%`) : 'No',
+      r2(f.ivaBs),
+      r2(f.totalBs),
+      ...(incUsd ? [r2(f.netoUsd), r2(f.ivaUsd), r2(f.totalUsd)] : []),
+      f.tieneRetencion ? `Sí${f.retencionPct ? ` (${f.retencionPct}%)` : ''}` : 'No',
+      f.estadoFactura === 'con_factura' ? 'Sí' : 'No',
+      f.estadoFactura === 'con_factura' ? (f.numeroFactura || '') : f.estadoFactura === 'justificada' ? `Justificada: ${f.facturaMotivo || ''}` : '',
     ]);
   }
 
+  const idxNetoBs = headers.indexOf('Monto Neto (Bs)');
+  const idxIvaBs = headers.indexOf('Impuestos (Bs)');
+  const idxTotBs = headers.indexOf('Total c/Imp. (Bs)');
+  const idxNetoUsd = headers.indexOf('Neto (USD)');
+  const idxIvaUsd = headers.indexOf('Impuestos (USD)');
+  const idxTotUsd = headers.indexOf('Total (USD)');
+  const idxRet = headers.indexOf('Retención');
+  const idxFac = headers.indexOf('Factura');
+
   const totalRow: any[] = new Array(headers.length).fill('');
-  const idxUsd = headers.indexOf('Monto (USD)');
-  totalRow[idxUsd - 1] = `TOTAL (${tot.total}):`;
-  totalRow[idxUsd] = r2(tot.totalUsd);
-  if (incBs) {
-    totalRow[idxUsd + 1] = r2(tot.totalBs);
+  totalRow[idxNetoBs - 1] = `TOTAL (${tot.total}):`;
+  totalRow[idxNetoBs] = r2(tot.totalNetoBs);
+  totalRow[idxIvaBs] = r2(tot.totalIvaBs);
+  totalRow[idxTotBs] = r2(tot.totalBs);
+  if (incUsd) {
+    totalRow[idxNetoUsd] = r2(tot.totalNetoUsd);
+    totalRow[idxIvaUsd] = r2(tot.totalIvaUsd);
+    totalRow[idxTotUsd] = r2(tot.totalUsd);
   }
   aoa.push(totalRow);
 
@@ -112,21 +128,17 @@ export function construirLibroResumenOcSvExcel(
     { s: { r: 2, c: 0 }, e: { r: 2, c: headers.length - 1 } },
   ];
 
-  // Estilos encabezado y título
   setCellStyle(ws, 0, 0, { font: { bold: true, sz: 14, color: { rgb: '0A2540' } }, alignment: { horizontal: 'left', vertical: 'center' } });
   setCellStyle(ws, 1, 0, { font: { italic: true, sz: 10, color: { rgb: '475569' } }, alignment: { horizontal: 'left', vertical: 'center' } });
-  setCellStyle(ws, 2, 0, { font: { bold: true, sz: 10, color: { rgb: '0369A1' } }, alignment: { horizontal: 'left', vertical: 'center' } });
+  setCellStyle(ws, 2, 0, { font: { bold: true, sz: 10.5, color: { rgb: 'FFFFFF' } }, fill: { patternType: 'solid', fgColor: { rgb: '0A2540' } }, alignment: { horizontal: 'left', vertical: 'center' } });
 
   const headerRowIdx = 4;
   for (let c = 0; c < headers.length; c++) {
     setCellStyle(ws, headerRowIdx, c, HEADER_STYLE);
   }
 
-  const idxFactura = headers.indexOf('Factura');
-  const idxTipo = 0;
-  const idxFecha = 2;
-  const idxStatus = headers.indexOf('Status');
-  const idxMat = headers.indexOf('Materiales / Detalle');
+  const numCols = new Set([idxNetoBs, idxIvaBs, idxTotBs, idxNetoUsd, idxIvaUsd, idxTotUsd].filter((i) => i >= 0));
+  const ctrCols = new Set([1, 2, 4, headers.indexOf('¿Impuestos?'), headers.indexOf('Detalle Imp.'), idxRet, idxFac].filter((i) => i >= 0));
 
   filas.forEach((f, idx) => {
     const r = headerRowIdx + 1 + idx;
@@ -135,16 +147,20 @@ export function construirLibroResumenOcSvExcel(
       let align: 'left' | 'right' | 'center' = 'left';
       let numFmt: string | undefined;
       let fg: string | undefined;
-      let bold = c === 1;
-      if (c === idxTipo || c === idxFecha || c === idxStatus || c === idxFactura) align = 'center';
-      if (c === idxUsd || (incBs && c === idxUsd + 1)) {
+      let bold = c === 0;
+      if (ctrCols.has(c)) align = 'center';
+      if (numCols.has(c)) {
         align = 'right';
         numFmt = '#,##0.00';
+        bold = c === idxTotBs || c === idxTotUsd;
+      }
+      if (c === idxFac) {
+        fg = f.estadoFactura === 'con_factura' ? '15803D' : 'B91C1C';
         bold = true;
       }
-      if (c === idxFactura) {
-        fg = f.estadoFactura === 'con_factura' ? '15803D' : f.estadoFactura === 'justificada' ? 'B45309' : 'B91C1C';
-        bold = true;
+      if (c === idxRet) {
+        fg = f.tieneRetencion ? '15803D' : '64748B';
+        bold = f.tieneRetencion;
       }
       setCellStyle(ws, r, c, cellStyle({ align, bold, zebra, numFmt, fg }));
     }
@@ -152,8 +168,8 @@ export function construirLibroResumenOcSvExcel(
 
   const totR = headerRowIdx + 1 + filas.length;
   for (let c = 0; c < headers.length; c++) {
-    const isNum = c === idxUsd || (incBs && c === idxUsd + 1);
-    const isLbl = c === idxUsd - 1;
+    const isNum = numCols.has(c);
+    const isLbl = c === idxNetoBs - 1;
     setCellStyle(ws, totR, c, cellStyle({
       align: isNum || isLbl ? 'right' : 'left',
       total: true,
@@ -161,23 +177,20 @@ export function construirLibroResumenOcSvExcel(
     }));
   }
 
-  // Anchos de columna cómodos
-  ws['!cols'] = headers.map((h, i) => {
-    if (i === idxTipo) return { wch: 7 };
-    if (h === 'Código') return { wch: 15 };
-    if (h === 'Fecha') return { wch: 12 };
-    if (h === 'Empresa') return { wch: 22 };
-    if (h === 'Proveedor') return { wch: 30 };
-    if (h === 'RIF') return { wch: 16 };
-    if (i === idxMat) return { wch: 46 };
-    if (h === 'Status') return { wch: 20 };
-    if (h === 'Factura') return { wch: 13 };
-    if (h === 'N° Factura') return { wch: 20 };
-    if (h === 'Monto (USD)') return { wch: 15 };
-    return { wch: 18 };
+  ws['!cols'] = headers.map((h) => {
+    if (h === 'Código OC - SV') return { wch: 16 };
+    if (h === 'Fecha de pago') return { wch: 14 };
+    if (h === 'Status') return { wch: 24 };
+    if (h === 'Nombre proveedor') return { wch: 30 };
+    if (h === 'RIF - CI') return { wch: 16 };
+    if (h === 'Materiales / Detalle') return { wch: 46 };
+    if (h === '¿Impuestos?') return { wch: 12 };
+    if (h === 'Detalle Imp.') return { wch: 14 };
+    if (h === 'Retención' || h === 'Factura') return { wch: 12 };
+    if (h === 'N° Factura / Obs.') return { wch: 22 };
+    return { wch: 17 };
   });
 
-  // AutoFilter en la tabla
   ws['!autofilter'] = {
     ref: XLSX.utils.encode_range({
       s: { r: headerRowIdx, c: 0 },
@@ -187,8 +200,6 @@ export function construirLibroResumenOcSvExcel(
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Resumen OC y SV');
-  // Evitar warning de unused en caso de futuro uso
-  void etiquetaFacturaResumen;
   return wb;
 }
 

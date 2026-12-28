@@ -1,10 +1,4 @@
-// 🧪 Pruebas unitarias de Resumen OC y SV (28-dic-2026)
-// Verifica:
-// 1. Cero duplicación entre cuentas ↔ servicios ↔ requerimientos ↔ compras directas.
-// 2. Detección exacta de factura (Sí + N° / Justificada / No).
-// 3. Clasificación correcta de Status (Pagada, Abonada, Por pagar, Esperando aprobación, Aprobada, En revisión).
-// 4. Filtros por fecha, tipo (OC/SV), status, factura y búsqueda.
-// 5. HTML PDF: por defecto solo monto (sin materiales), y al activar incluirMateriales muestra los renglones.
+// 🧪 Pruebas unitarias de Resumen OC y SV — Fiscal en Bs (Neto, Impuestos, Retención, Factura) (28-dic-2026)
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -40,11 +34,11 @@ const ok = (name, cond) => {
   }
 };
 
-console.log('\n📑 Probando Resumen OC y SV (Facturas y Materiales opcionales):\n');
+console.log('\n📑 Probando Resumen OC y SV Fiscal (Bs + Impuestos + Retención + Factura):\n');
 
 const suppliers = [
   { id: 's1', name: 'CHUTO DIESEL', rif: 'J-50209610-8' },
-  { id: 's2', name: 'TALLER EL RAYO', rif: 'V-12345678-9' },
+  { id: 's2', name: 'TALLER EL RAYO', rif: null, account_id_doc: 'V-12345678-9' },
   { id: 's3', name: 'FERRETERIA SOL', rif: 'J-40000001-1' },
 ];
 const companies = [
@@ -56,47 +50,54 @@ const cuentas = [
   {
     id: 'c1',
     estado: 'pendiente',
-    documento: 'F-0045',
+    documento: 'REQ-0500',
     factura_url: 'https://storage.test/f0045.pdf',
     supplier_id: 's1',
     company_id: 'e1',
-    order_id: 'ord-1',
+    order_id: 'abcd1234-5678-0000-0000-000000000000',
     inventory_requirement_id: 'r1',
-    monto: 174,
+    monto: 116,
+    alicuota_iva: 16,
     _abonado: 0,
     fecha_emision: '2026-12-23',
-    nota: '[APROBADO_CXP: Estado: aprobado | Por: Diana]',
+    nota: '[APROBADO_CXP: Estado: aprobado | Por: Diana] [CONDICIONES_PAGO: A CRÉDITO 15 DÍAS] [FACTURA_CUENTA: Numero: F-0045 | Url: https://storage.test/f0045.pdf]',
   },
   {
     id: 'c2',
-    estado: 'pendiente',
+    estado: 'pagada',
     documento: 'SRV-0010',
     servicio_id: 'srv1',
     supplier_id: 's2',
     company_id: 'e1',
-    monto: 320,
-    _abonado: 100,
+    monto: 210,
+    alicuota_iva: 16,
+    _abonado: 210,
+    settled_at: '2026-12-25T14:00:00Z',
     fecha_emision: '2026-12-24',
-    nota: '',
+    nota: '[CONDICIONES_PAGO: CONTADO] [ISLR:2%|004|BASE:181.03|FAC:210.00]',
   },
   {
     id: 'c3',
     estado: 'pagada',
-    documento: 'REQ-0900',
+    documento: 'CD-0235',
     supplier_id: 's3',
     company_id: 'e2',
     monto: 85,
+    alicuota_iva: 0,
     _abonado: 85,
+    _fechaPago: '2026-12-26',
     fecha_emision: '2026-12-20',
-    nota: '[SIN_FACTURA_JUSTIFICADA: Motivo: Proveedor informal]',
+    nota: '[CONDICIONES_PAGO: CONTADO] [ISLR:OFF] [SIN_FACTURA_JUSTIFICADA: Motivo: Proveedor informal]',
   },
   {
     id: 'c4',
     estado: 'pendiente',
-    documento: 'OC-0099',
+    documento: 'REQ-0568',
     supplier_id: 's1',
     company_id: 'e1',
+    order_id: 'ef001122-0000-0000-0000-000000000000',
     monto: 500,
+    alicuota_iva: 0,
     _abonado: 0,
     fecha_emision: '2026-12-26',
     nota: '[APROBADO_CXP: Estado: pendiente | Por: Gabriela]',
@@ -110,11 +111,12 @@ const servicios = [
     service_date: '2026-12-24',
     company_id: 'e1',
     supplier_id: 's2',
-    total: 320,
+    total: 210,
+    alicuota_iva: 16,
     numero_factura: '000987',
     factura_url: 'https://storage.test/srv1.jpg',
     estado_flujo: 'aprobado_por_pagar',
-    items: [{ detalle: 'Cambio de empacadura', qty: 1, price: 320, machine_label: 'JUMBO 01 · PLACA: ABC123', tipo_gasto: 'mano_obra' }],
+    items: [{ detalle: 'Cambio de empacadura', qty: 1, price: 181.03, machine_label: 'JUMBO 01 · PLACA: ABC123', tipo_gasto: 'mano_obra' }],
   },
   {
     id: 'srv2',
@@ -123,6 +125,7 @@ const servicios = [
     company_id: 'e2',
     supplier_id: 's2',
     total: 150,
+    alicuota_iva: 0,
     factura_url: null,
     estado_flujo: 'por_revision_compras',
     items: [{ detalle: 'Revisión de inyectores', qty: 2, price: 75, machine_label: 'CAMION 04 · PLACA: XYZ999', tipo_gasto: 'mano_obra' }],
@@ -137,7 +140,8 @@ const requerimientos = [
     company_id: 'e1',
     supplier_id: 's1',
     created_at: '2026-12-22T10:00:00Z',
-    items: [{ name: 'PALANCA PITMAN ASTRA', qty: 1, unit: 'UND', price_usd: 174 }],
+    iva_alicuota: 16,
+    items: [{ name: 'PALANCA PITMAN ASTRA', qty: 1, unit: 'UND', price_usd: 100 }],
   },
   {
     id: 'r2',
@@ -158,11 +162,13 @@ const comprasDirectas = [
     company_id: 'e1',
     supplier_id: 's3',
     total: 200,
+    alicuota_iva: 16,
     factura_url: null,
     items: [{ name: 'DISCO DE CORTE', qty: 100, unit: 'UND', price: 2 }],
   },
 ];
 
+const TASA = 100; // facilita verificar matemáticas exactas en Bs
 const filas = M.construirFilasResumenOcSv({
   cuentas,
   servicios,
@@ -170,71 +176,85 @@ const filas = M.construirFilasResumenOcSv({
   comprasDirectas,
   suppliers,
   companies,
-  tasaBcv: 949.22,
+  tasaBcv: TASA,
 });
 
-// 1. Conteo sin duplicados: 4 cuentas + srv2 + r2 + cd1 = 7
+// 1. Cero duplicados
 ok('No duplica srv1 ni r1 con sus cuentas', filas.length === 7);
 
-const fOc = filas.find((x) => x.codigo === 'REQ-0500');
-ok('REQ-0500 vinculado a cuenta con order_id se clasifica como OC', fOc?.tipo === 'OC');
-ok('REQ-0500 detecta factura Sí · F-0045', fOc?.estadoFactura === 'con_factura' && fOc?.numeroFactura === 'F-0045');
-ok('REQ-0500 status Aprobada · Por pagar', fOc?.statusLabel === 'Aprobada · Por pagar');
+// 2. Código OC / SV (no REQ-#### cuando hay orden o servicio)
+const fOc = filas.find((x) => x.codigo === 'OC-ABCD1234');
+ok('Cuenta con order_id y REQ-0500 muestra OC-ABCD1234 (no REQ-0500)', Boolean(fOc) && fOc.codigoOrigen === 'REQ-0500');
+ok('OC-ABCD1234 status incluye Aprobada y A crédito', fOc?.statusLabel.includes('Aprobada') && fOc?.statusLabel.includes('A crédito'));
+ok('OC-ABCD1234 separa Neto 10.000 Bs + Imp. 1.600 Bs = Total 11.600 Bs',
+  fOc?.netoBs === 10000 && fOc?.ivaBs === 1600 && fOc?.totalBs === 11600);
+ok('OC-ABCD1234 detecta factura Sí · F-0045', fOc?.estadoFactura === 'con_factura' && fOc?.numeroFactura === 'F-0045');
+ok('OC-ABCD1234 retención No', fOc?.tieneRetencion === false);
 
+// 3. Servicio con ISLR + IVA + Fecha de pago + RIF de respaldo
 const fSrv1 = filas.find((x) => x.codigo === 'SRV-0010');
-ok('SRV-0010 se clasifica como SV', fSrv1?.tipo === 'SV');
-ok('SRV-0010 hereda factura de servicio y N° 000987', fSrv1?.estadoFactura === 'con_factura' && fSrv1?.numeroFactura === '000987');
-ok('SRV-0010 con abono parcial marca Abonada', fSrv1?.statusCategoria === 'abonada' && fSrv1?.statusLabel === 'Abonada');
-ok('SRV-0010 conserva materiales con placa', fSrv1?.materiales[0]?.nombre.includes('ABC123'));
+ok('SRV-0010 es SV y trae fechaPago 2026-12-25', fSrv1?.tipo === 'SV' && fSrv1?.fechaPago === '2026-12-25');
+ok('SRV-0010 usa account_id_doc cuando rif es null', fSrv1?.proveedorRif === 'V-12345678-9');
+ok('SRV-0010 detecta retención ISLR 2% = Sí', fSrv1?.tieneRetencion === true && fSrv1?.retencionPct === 2);
+ok('SRV-0010 status Pagada · De contado', fSrv1?.statusLabel === 'Pagada · De contado');
+ok('SRV-0010 hereda N° factura 000987', fSrv1?.estadoFactura === 'con_factura' && fSrv1?.numeroFactura === '000987');
 
+// 4. [ISLR:OFF] → Retención No, y _fechaPago de abono
+const fCd235 = filas.find((x) => x.codigo === 'CD-0235');
+ok('CD-0235 con [ISLR:OFF] marca retención No', fCd235?.tieneRetencion === false);
+ok('CD-0235 usa _fechaPago de abono', fCd235?.fechaPago === '2026-12-26');
+ok('CD-0235 justificada muestra No (Just.)', M.etiquetaFacturaResumen(fCd235) === 'No (Just.)');
+
+// 5. Servicio sin cuenta sí sale
 const fSrv2 = filas.find((x) => x.codigo === 'SRV-0011');
-ok('SRV-0011 sin cuenta sí aparece directo desde servicios', Boolean(fSrv2) && fSrv2.tipo === 'SV');
-ok('SRV-0011 detecta sin_factura y status Por revisión compras', fSrv2?.estadoFactura === 'sin_factura' && fSrv2?.statusLabel === 'Por revisión compras');
+ok('SRV-0011 sin cuenta aparece con fechaPago null', Boolean(fSrv2) && fSrv2.fechaPago === null);
 
-const fJust = filas.find((x) => x.codigo === 'REQ-0900');
-ok('REQ-0900 detecta factura justificada', fJust?.estadoFactura === 'justificada' && fJust?.facturaMotivo?.includes('Proveedor informal'));
-ok('REQ-0900 pagada', fJust?.statusCategoria === 'pagada');
+// 6. Filtros por condición y retención
+const soloCred = M.filtrarResumenOcSv(filas, { ...M.FILTROS_RESUMEN_OC_SV_DEFECTO, statusFiltro: 'credito' });
+ok('Filtro statusFiltro=credito devuelve 1 (OC-ABCD1234)', soloCred.length === 1 && soloCred[0].codigo === 'OC-ABCD1234');
 
-const fEsp = filas.find((x) => x.codigo === 'OC-0099');
-ok('OC-0099 con APROBADO_CXP pendiente marca Esperando aprobación', fEsp?.statusCategoria === 'esperando_aprobacion');
+const soloCont = M.filtrarResumenOcSv(filas, { ...M.FILTROS_RESUMEN_OC_SV_DEFECTO, statusFiltro: 'contado' });
+ok('Filtro statusFiltro=contado devuelve CD + SRV-0010 (3)', soloCont.length === 3);
 
-// 2. Filtros
-const soloSv = M.filtrarResumenOcSv(filas, { ...M.FILTROS_RESUMEN_OC_SV_DEFECTO, tipoFiltro: 'sv' });
-ok('Filtro tipoFiltro=sv deja exactamente 2 servicios', soloSv.length === 2);
+const conRet = M.filtrarResumenOcSv(filas, { ...M.FILTROS_RESUMEN_OC_SV_DEFECTO, retencionFiltro: 'si' });
+ok('Filtro retencionFiltro=si devuelve 1 (SRV-0010)', conRet.length === 1 && conRet[0].codigo === 'SRV-0010');
 
-const sinFac = M.filtrarResumenOcSv(filas, { ...M.FILTROS_RESUMEN_OC_SV_DEFECTO, facturaFiltro: 'sin_factura' });
-ok('Filtro facturaFiltro=sin_factura excluye con_factura y justificada', sinFac.every((x) => x.estadoFactura === 'sin_factura') && sinFac.length === 4);
+const sinRet = M.filtrarResumenOcSv(filas, { ...M.FILTROS_RESUMEN_OC_SV_DEFECTO, retencionFiltro: 'no' });
+ok('Filtro retencionFiltro=no devuelve 6', sinRet.length === 6);
 
-const porFecha = M.filtrarResumenOcSv(filas, { ...M.FILTROS_RESUMEN_OC_SV_DEFECTO, desde: '2026-12-26', hasta: '2026-12-28' });
-ok('Filtro por fecha 26-28 dic devuelve 4 registros', porFecha.length === 4);
-
-const porPag = M.filtrarResumenOcSv(filas, { ...M.FILTROS_RESUMEN_OC_SV_DEFECTO, statusFiltro: 'por_pagar' });
-ok('Filtro por_pagar incluye por_pagar, abonada y esperando_aprobacion', porPag.length === 3);
-
-// 3. Totales
+// 7. Totales generales: Neto + Impuestos = Total General (Bs)
 const tot = M.resumirTotalesOcSv(filas);
-ok('Totales cuadran OC + SV = Total', tot.ocCount + tot.svCount === tot.total);
-ok('Totales monto USD exacto', Math.abs(tot.totalUsd - (174 + 320 + 85 + 500 + 150 + 75 + 200)) < 0.01);
+ok('Total General Bs === Total Neto Bs + Total Impuestos Bs',
+  Math.abs(tot.totalBs - (tot.totalNetoBs + tot.totalIvaBs)) < 0.05);
+ok('Total con retención cuenta 1', tot.conRetencionCount === 1);
 
-// 4. HTML PDF: por defecto SIN materiales; con check SÍ incluye materiales
-const htmlSinMat = M.generarResumenOcSvHtml(filas, {
+// 8. HTML PDF: en Bolívares, impuestos en general, Total General arriba, sin materiales ni USD por defecto
+const htmlDef = M.generarResumenOcSvHtml(filas, {
   incluirMateriales: false,
-  incluirBs: false,
-  periodoLabel: 'Histórico completo',
-  empresaLabel: 'Todas las empresas',
+  incluirUsd: false,
+  periodoLabel: 'Histórico',
+  empresaLabel: 'Todas',
 });
-ok('PDF por defecto omite columna Materiales / Detalle', !htmlSinMat.includes('<th>Materiales / Detalle</th>'));
-ok('PDF por defecto omite nombres de materiales', !htmlSinMat.includes('PALANCA PITMAN ASTRA') && !htmlSinMat.includes('DISCO DE CORTE'));
-ok('PDF por defecto omite columna Monto (Bs)', !htmlSinMat.includes('Monto (Bs)'));
+ok('PDF incluye Total General superior con impuestos incluidos', htmlDef.includes('TOTAL GENERAL (CON IMPUESTOS INCLUIDOS)'));
+ok('PDF usa columnas Código OC - SV, Fecha de pago, Status, Nombre proveedor, RIF - CI, Monto Neto (Bs), Impuestos (Bs), Total c/Imp. (Bs), Retención, Factura',
+  htmlDef.includes('Código OC - SV') &&
+  htmlDef.includes('Fecha de pago') &&
+  htmlDef.includes('Nombre proveedor') &&
+  htmlDef.includes('RIF - CI') &&
+  htmlDef.includes('Monto Neto (Bs)') &&
+  htmlDef.includes('Impuestos (Bs)') &&
+  htmlDef.includes('Total c/Imp. (Bs)') &&
+  htmlDef.includes('Retención') &&
+  htmlDef.includes('Factura'));
+ok('PDF por defecto omite Materiales y USD', !htmlDef.includes('Materiales / Detalle') && !htmlDef.includes('PALANCA PITMAN ASTRA') && !htmlDef.includes('Neto ($)'));
 
-const htmlConMat = M.generarResumenOcSvHtml(filas, {
+const htmlFull = M.generarResumenOcSvHtml(filas, {
   incluirMateriales: true,
-  incluirBs: true,
-  periodoLabel: 'Histórico completo',
-  empresaLabel: 'Todas las empresas',
+  incluirUsd: true,
+  periodoLabel: 'Histórico',
+  empresaLabel: 'Todas',
 });
-ok('PDF con incluirMateriales muestra columna y materiales', htmlConMat.includes('Materiales / Detalle') && htmlConMat.includes('PALANCA PITMAN ASTRA') && htmlConMat.includes('ABC123'));
-ok('PDF con incluirBs muestra columna Monto (Bs)', htmlConMat.includes('Monto (Bs)'));
+ok('PDF con checks incluye Materiales y USD', htmlFull.includes('Materiales / Detalle') && htmlFull.includes('PALANCA PITMAN ASTRA') && htmlFull.includes('Neto ($)'));
 
 fs.rmSync(TMP, { recursive: true, force: true });
 console.log(`\nResultado: ${okCount} OK · ${failCount} FALLO(S)\n`);

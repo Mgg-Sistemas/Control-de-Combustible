@@ -1,8 +1,9 @@
-// 📑 RESUMEN DE OC Y SV (Órdenes de Compra y Servicios) — Con estado de factura y materiales opcionales.
+// 📑 RESUMEN DE OC Y SV (Órdenes de Compra y Servicios) — Fiscal en Bs (Neto + IVA + Retención + Factura).
 // Lógica 100% pura (sin React ni Supabase) para probarla directo en Node.
 
 export type TipoResumenOcSv = 'OC' | 'REQ' | 'CD' | 'SV';
 export type EstadoFacturaOcSv = 'con_factura' | 'sin_factura' | 'justificada';
+export type CondicionPagoOcSv = 'contado' | 'credito' | 'no_definida';
 export type CategoriaStatusOcSv =
   | 'pagada'
   | 'abonada'
@@ -22,21 +23,44 @@ export interface MaterialResumenOcSv {
 export interface FilaResumenOcSv {
   id: string;
   tipo: TipoResumenOcSv;
+  /** Código OC o SV (prioriza SRV-####, CD-####, OC-...; evita REQ-#### cuando hay orden/servicio). */
   codigo: string;
-  fecha: string; // YYYY-MM-DD
+  /** Referencia de requerimiento origen si difiere de `codigo` (opcional, solo informativo). */
+  codigoOrigen?: string | null;
+  fecha: string; // YYYY-MM-DD (emisión / registro)
+  fechaPago: string | null; // YYYY-MM-DD (fecha en que se realizó el pago)
   empresaId?: string | null;
   empresaNombre: string;
   proveedor: string;
   proveedorRif?: string | null;
+  condicionPago: CondicionPagoOcSv;
   statusCategoria: CategoriaStatusOcSv;
+  /** Ej: "Aprobada · De contado", "Por pagar · A crédito", "Pagada · De contado". */
   statusLabel: string;
   estadoFactura: EstadoFacturaOcSv;
   numeroFactura?: string | null;
   facturaMotivo?: string | null;
+  /** Retención ISLR aplicada (Sí / No). */
+  tieneRetencion: boolean;
+  retencionPct?: number | null;
+  retencionBs?: number | null;
+  retencionUsd?: number | null;
+  /** Impuestos y montos separados (en Bs como moneda principal y USD opcional). */
+  llevaIva: boolean;
+  alicuotaIva: number;
+  /** Etiqueta general del impuesto aplicado (ej. "IVA 16%", "IGTF 3%", "Sin impuestos"). */
+  impuestoLabel?: string;
+  netoBs: number;
+  ivaBs: number;
+  totalBs: number;
+  netoUsd: number;
+  ivaUsd: number;
+  totalUsd: number;
+  /** Alias de compatibilidad para código existente */
   montoUsd: number;
+  montoBs: number;
   abonadoUsd: number;
   saldoUsd: number;
-  montoBs?: number | null;
   materiales: MaterialResumenOcSv[];
 }
 
@@ -45,16 +69,19 @@ export interface FiltrosResumenOcSv {
   hasta?: string;
   empresaId?: string;
   tipoFiltro: 'todas' | 'oc' | 'sv';
-  statusFiltro: 'todos' | 'pagadas' | 'por_pagar' | 'aprobadas' | 'en_revision';
+  statusFiltro: 'todos' | 'aprobadas' | 'contado' | 'credito' | 'por_pagar' | 'pagadas' | 'en_revision';
   facturaFiltro: 'todas' | EstadoFacturaOcSv;
+  retencionFiltro?: 'todas' | 'si' | 'no';
   busqueda?: string;
 }
 
 export interface OpcionesSalidaResumenOcSv {
-  /** Por defecto false: solo muestra monto. Al activar agrega materiales/renglones. */
+  /** Por defecto false: solo muestra montos. Al activar agrega materiales/renglones. */
   incluirMateriales: boolean;
-  /** Por defecto false: muestra solo USD. Al activar agrega equivalente en Bs. */
-  incluirBs: boolean;
+  /** Por defecto false: el interés principal es en Bolívares (Bs). Al activar añade columnas en $ USD. */
+  incluirUsd: boolean;
+  /** Alias opcional legado (ignorado en favor de Bs siempre visible). */
+  incluirBs?: boolean;
   periodoLabel: string;
   empresaLabel: string;
   filtrosTexto?: string;
@@ -64,18 +91,29 @@ export interface OpcionesSalidaResumenOcSv {
 
 export interface TotalesResumenOcSv {
   total: number;
-  totalUsd: number;
+  totalNetoBs: number;
+  totalIvaBs: number;
   totalBs: number;
+  totalNetoUsd: number;
+  totalIvaUsd: number;
+  totalUsd: number;
+  totalRetencionBs: number;
   ocCount: number;
+  ocBs: number;
   ocUsd: number;
   svCount: number;
+  svBs: number;
   svUsd: number;
   conFacturaCount: number;
+  conFacturaBs: number;
   conFacturaUsd: number;
   sinFacturaCount: number;
+  sinFacturaBs: number;
   sinFacturaUsd: number;
   justificadaCount: number;
+  justificadaBs: number;
   justificadaUsd: number;
+  conRetencionCount: number;
 }
 
 export const FILTROS_RESUMEN_OC_SV_DEFECTO: FiltrosResumenOcSv = {
@@ -85,6 +123,7 @@ export const FILTROS_RESUMEN_OC_SV_DEFECTO: FiltrosResumenOcSv = {
   tipoFiltro: 'todas',
   statusFiltro: 'todos',
   facturaFiltro: 'todas',
+  retencionFiltro: 'todas',
   busqueda: '',
 };
 
@@ -140,7 +179,7 @@ function tieneUrlFacturaEnTexto(texto?: string | null): boolean {
   return false;
 }
 
-/** Extrae el N° de factura desde los bloques `[FACTURA_CUENTA: Numero: ...]` si existe. */
+/** Extrae el N° de factura desde `[FACTURA_CUENTA: Numero: ...]`. */
 function extraerNumeroFacturaDeTexto(texto?: string | null): string | null {
   if (!texto) return null;
   const re = /\[(?:FACTURA_CUENTA|FACTURA PROVEEDOR):\s*([^\]]+)\]/gi;
@@ -177,6 +216,91 @@ function extraerEstadoAprobacionCxp(nota?: string | null): 'aprobado' | 'pendien
   if (est === 'rechazado' || est === 'devuelto') return 'rechazado';
   if (est === 'pendiente') return 'pendiente';
   return null;
+}
+
+/** Extrae alícuota IVA desde `[IVA_CUENTA: 16]`. */
+function extraerIvaDeNota(nota?: string | null): number | null {
+  if (!nota) return null;
+  const m = String(nota).match(/\[IVA_CUENTA:\s*(\d+(?:[.,]\d+)?)\s*\]/i);
+  if (!m?.[1]) return null;
+  const v = Number(m[1].replace(',', '.'));
+  return Number.isFinite(v) && v >= 0 ? v : null;
+}
+
+/** Extrae condición de pago (Contado / Crédito) desde notas/tags. */
+export function detectarCondicionPagoOcSv(textos: ReadonlyArray<string | null | undefined>, esCd = false): CondicionPagoOcSv {
+  for (const raw of textos) {
+    if (!raw) continue;
+    const m = String(raw).match(/\[CONDICIONES_PAGO:\s*([^\]]*)\]/i);
+    const foco = normTxt(m?.[1] || raw);
+    if (/\bcredit/.test(foco)) return 'credito';
+    if (/\bcontad/.test(foco)) return 'contado';
+  }
+  return esCd ? 'contado' : 'no_definida';
+}
+
+/** Detecta si tiene retención ISLR activa (respetando `[ISLR:OFF]`). */
+export function detectarRetencionIslr(textos: ReadonlyArray<string | null | undefined>): {
+  activo: boolean;
+  pct: number | null;
+} {
+  for (const raw of textos) {
+    if (!raw) continue;
+    const s = String(raw);
+    if (/\[ISLR:\s*OFF\s*\]/i.test(s)) return { activo: false, pct: null };
+    const m = s.match(/\[ISLR:\s*(\d+(?:[.,]\d+)?)\s*%/i);
+    if (m?.[1]) {
+      const pct = Number(m[1].replace(',', '.'));
+      if (Number.isFinite(pct) && pct > 0) return { activo: true, pct };
+    }
+    const m2 = s.match(/\[ISLR_RETENCION:[^\]]*pct\s*[:=]\s*(\d+(?:[.,]\d+)?)/i);
+    if (m2?.[1]) {
+      const pct = Number(m2[1].replace(',', '.'));
+      if (Number.isFinite(pct) && pct > 0) return { activo: true, pct };
+    }
+  }
+  return { activo: false, pct: null };
+}
+
+/** Desglosa Neto / IVA / Total respetando ítems exentos cuando existen. */
+export function desglosarNetoIva(params: {
+  total: number;
+  alicuotaIva: number;
+  items?: ReadonlyArray<any> | null;
+}): { neto: number; iva: number; total: number; llevaIva: boolean } {
+  const total = r2(Math.max(0, Number(params.total) || 0));
+  const aliq = Number(params.alicuotaIva) > 0 ? Number(params.alicuotaIva) : 0;
+  if (!(aliq > 0) || total <= 0) {
+    return { neto: total, iva: 0, total, llevaIva: false };
+  }
+
+  // Si tenemos los renglones con marca `exento`, calculamos la proporción gravable exacta
+  if (Array.isArray(params.items) && params.items.length > 0) {
+    let baseGrav = 0;
+    let exento = 0;
+    for (const it of params.items) {
+      const qty = Number(it.qty) || 1;
+      const u = Number(it.price_usd ?? it.est_price ?? it.price) || 0;
+      const lin = qty * u;
+      if (lin <= 0) continue;
+      if (it.exento) exento += lin;
+      else baseGrav += lin;
+    }
+    const sumaItems = baseGrav + exento;
+    if (sumaItems > 0) {
+      const totalConIvaItems = baseGrav * (1 + aliq / 100) + exento;
+      if (totalConIvaItems > 0) {
+        const factor = total / totalConIvaItems;
+        const iva = r2(baseGrav * (aliq / 100) * factor);
+        const neto = r2(Math.max(0, total - iva));
+        return { neto, iva, total, llevaIva: iva > 0 };
+      }
+    }
+  }
+
+  const neto = r2(total / (1 + aliq / 100));
+  const iva = r2(total - neto);
+  return { neto, iva, total, llevaIva: iva > 0 };
 }
 
 const pareceCodigoOrden = (doc?: string | null): boolean =>
@@ -227,7 +351,7 @@ export function etiquetaFacturaResumen(f: Pick<FilaResumenOcSv, 'estadoFactura' 
   if (f.estadoFactura === 'con_factura') {
     return f.numeroFactura ? `Sí · ${f.numeroFactura}` : 'Sí';
   }
-  if (f.estadoFactura === 'justificada') return 'Justificada';
+  if (f.estadoFactura === 'justificada') return 'No (Just.)';
   return 'No';
 }
 
@@ -238,13 +362,26 @@ export function etiquetaTipoResumen(t: TipoResumenOcSv): string {
   return 'OC';
 }
 
-/** Construye una lista unificada, sin duplicados, de OC, REQ, CD y SV. */
+/** Construye etiqueta legible de status combinando estado real + condición (De contado / A crédito). */
+function armarStatusLabel(base: string, cond: CondicionPagoOcSv): string {
+  if (cond === 'contado' && !/contado/i.test(base)) return `${base} · De contado`;
+  if (cond === 'credito' && !/cr[eé]dito/i.test(base)) return `${base} · A crédito`;
+  return base;
+}
+
+/** Construye una lista unificada, sin duplicados, de OC, REQ, CD y SV con IVA y Retención. */
 export function construirFilasResumenOcSv(input: {
   cuentas: ReadonlyArray<any>;
   servicios: ReadonlyArray<any>;
   requerimientos: ReadonlyArray<any>;
   comprasDirectas: ReadonlyArray<any>;
-  suppliers: ReadonlyArray<{ id: string; name?: string | null; rif?: string | null }>;
+  suppliers: ReadonlyArray<{
+    id: string;
+    name?: string | null;
+    rif?: string | null;
+    account_id_doc?: string | null;
+    pago_movil_id?: string | null;
+  }>;
   companies: ReadonlyArray<{ id: string; name?: string | null }>;
   tasaBcv?: number | null;
   resolverEmpresaCuenta?: (c: any) => { id: string | null; name: string };
@@ -261,12 +398,17 @@ export function construirFilasResumenOcSv(input: {
   }
   const cdMap = new Map(input.comprasDirectas.map((cd) => [cd.id, cd]));
 
-  // Indexar abonos si vienen pre-calculados como `_abonado`
   const reqProcesados = new Set<string>();
   const srvProcesados = new Set<string>();
   const cdProcesados = new Set<string>();
   const filas: FilaResumenOcSv[] = [];
   const tasaRef = Number(input.tasaBcv) || 0;
+
+  const rifDeSup = (sup: any): string | null => {
+    if (!sup) return null;
+    const r = String(sup.rif || sup.account_id_doc || sup.pago_movil_id || '').trim();
+    return r || null;
+  };
 
   const mapItemsReqOCd = (items: any): MaterialResumenOcSv[] =>
     (Array.isArray(items) ? items : []).map((it: any) => {
@@ -294,7 +436,7 @@ export function construirFilasResumenOcSv(input: {
       };
     });
 
-  // 1) Cuentas por pagar (no anuladas) — fuente primaria de estado de pago
+  // 1) Cuentas por pagar (no anuladas)
   for (const c of input.cuentas) {
     if (String(c.estado || '').toLowerCase() === 'anulada') continue;
 
@@ -334,47 +476,83 @@ export function construirFilasResumenOcSv(input: {
       ? input.resolverEmpresaCuenta(c)
       : { id: c.company_id || null, name: (c.company_id ? compMap.get(c.company_id) : null) || 'S.O.S LA GUAIRA' };
 
-    const montoUsd = r2(Number(c.monto) || 0);
+    const totalUsd = r2(Number(c.monto) || 0);
     const abonadoUsd = r2(Number(c._abonado) || 0);
     const estadoNorm = String(c.estado || '').toLowerCase().trim();
-    const estaPagada = estadoNorm === 'pagada' || Boolean(c.settled_at) || (montoUsd > 0 && abonadoUsd >= montoUsd - 0.01);
-    const saldoUsd = estaPagada ? 0 : Math.max(0, r2(montoUsd - abonadoUsd));
+    const estaPagada = estadoNorm === 'pagada' || Boolean(c.settled_at) || (totalUsd > 0 && abonadoUsd >= totalUsd - 0.01);
+    const saldoUsd = estaPagada ? 0 : Math.max(0, r2(totalUsd - abonadoUsd));
 
+    const esCd = Boolean(cdVinc || cdId || /^CD-/i.test(String(c.documento || '')));
+    const cond = detectarCondicionPagoOcSv([c.nota, srvVinc?.note, cdVinc?.note, reqVinc?.observaciones], esCd);
     const apEstado = extraerEstadoAprobacionCxp(c.nota);
+
     let statusCategoria: CategoriaStatusOcSv = 'por_pagar';
-    let statusLabel = 'Por pagar';
+    let baseStatus = 'Por pagar';
     if (estaPagada) {
       statusCategoria = 'pagada';
-      statusLabel = 'Pagada';
+      baseStatus = 'Pagada';
     } else if (abonadoUsd > 0.01) {
       statusCategoria = 'abonada';
-      statusLabel = 'Abonada';
+      baseStatus = 'Abonada';
     } else if (apEstado === 'pendiente') {
       statusCategoria = 'esperando_aprobacion';
-      statusLabel = 'Esperando aprobación';
+      baseStatus = 'Esperando aprobación';
     } else if (apEstado === 'aprobado') {
       statusCategoria = 'por_pagar';
-      statusLabel = 'Aprobada · Por pagar';
+      baseStatus = 'Aprobada · Por pagar';
     }
 
     let tipo: TipoResumenOcSv = 'OC';
     if (srvVinc || /^SRV-/i.test(String(c.documento || ''))) tipo = 'SV';
-    else if (cdVinc || cdId || /^CD-/i.test(String(c.documento || ''))) tipo = 'CD';
+    else if (esCd) tipo = 'CD';
     else if (reqVinc && !c.order_id) tipo = 'REQ';
 
-    const codigo =
-      srvVinc?.code ||
-      cdVinc?.code ||
-      reqVinc?.code ||
-      (c.documento && String(c.documento).trim()) ||
-      (c.order_id ? `OC-${String(c.order_id).slice(0, 8).toUpperCase()}` : `CXP-${String(c.id).slice(0, 6).toUpperCase()}`);
+    // Código OC / SV (evitar REQ-#### cuando exista orden de compra, CD o servicio)
+    const docTrim = String(c.documento || '').trim();
+    let codigo = '';
+    let codigoOrigen: string | null = null;
+    if (srvVinc?.code) {
+      codigo = srvVinc.code;
+    } else if (cdVinc?.code) {
+      codigo = cdVinc.code;
+      codigoOrigen = reqVinc?.code || null;
+    } else if (/^CD-|^SRV-|^OC-/i.test(docTrim)) {
+      codigo = docTrim;
+      codigoOrigen = reqVinc?.code && reqVinc.code !== docTrim ? reqVinc.code : null;
+    } else if (c.order_id) {
+      codigo = `OC-${String(c.order_id).slice(0, 8).toUpperCase()}`;
+      codigoOrigen = reqVinc?.code || (docTrim || null);
+    } else if (reqVinc?.code) {
+      codigo = reqVinc.code;
+    } else {
+      codigo = docTrim || `CXP-${String(c.id).slice(0, 6).toUpperCase()}`;
+    }
 
     const fecha = String(
       srvVinc?.service_date || c.fecha_emision || c.settled_at || reqVinc?.created_at || c.created_at || '',
     ).slice(0, 10);
 
+    const fechaPagoRaw = c.settled_at || (estaPagada || abonadoUsd > 0 ? c._fechaPago || null : null);
+    const fechaPago = fechaPagoRaw ? String(fechaPagoRaw).slice(0, 10) : null;
+
     const bsCalc = input.calcularBsCuentaFn ? input.calcularBsCuentaFn(c, reqVinc) : null;
-    const montoBs = bsCalc && bsCalc > 0 ? r2(bsCalc) : tasaRef > 0 ? r2(montoUsd * tasaRef) : null;
+    const totalBs = r2(bsCalc && bsCalc > 0 ? bsCalc : tasaRef > 0 ? totalUsd * tasaRef : 0);
+
+    const aliq =
+      (Number(c.alicuota_iva) > 0 ? Number(c.alicuota_iva) : null) ??
+      extraerIvaDeNota(c.nota) ??
+      (Number(srvVinc?.alicuota_iva) > 0 ? Number(srvVinc.alicuota_iva) : null) ??
+      (Number(cdVinc?.alicuota_iva) > 0 ? Number(cdVinc.alicuota_iva) : null) ??
+      (Number(reqVinc?.iva_alicuota) > 0 ? Number(reqVinc.iva_alicuota) : null) ??
+      0;
+
+    const rawItems = srvVinc?.items ?? cdVinc?.items ?? reqVinc?.items ?? null;
+    const desgUsd = desglosarNetoIva({ total: totalUsd, alicuotaIva: aliq, items: rawItems });
+    const desgBs = desglosarNetoIva({ total: totalBs, alicuotaIva: aliq, items: rawItems });
+
+    const ret = detectarRetencionIslr([c.nota, srvVinc?.note, cdVinc?.note, reqVinc?.observaciones]);
+    const retUsd = ret.activo && ret.pct ? r2((desgUsd.neto * ret.pct) / 100) : 0;
+    const retBs = ret.activo && ret.pct ? r2((desgBs.neto * ret.pct) / 100) : 0;
 
     const factura = resolverEstadoFactura({
       facturaUrls: [c.factura_url, srvVinc?.factura_url, cdVinc?.factura_url],
@@ -390,32 +568,48 @@ export function construirFilasResumenOcSv(input: {
         : reqVinc && Array.isArray(reqVinc.items) && reqVinc.items.length > 0
           ? mapItemsReqOCd(reqVinc.items)
           : c.concepto
-            ? [{ nombre: String(c.concepto).trim(), cantidad: 1, unidad: 'u.', subtotalUsd: montoUsd }]
+            ? [{ nombre: String(c.concepto).trim(), cantidad: 1, unidad: 'u.', subtotalUsd: totalUsd }]
             : [];
 
     filas.push({
       id: c.id,
       tipo,
       codigo,
+      codigoOrigen,
       fecha: fecha || '—',
+      fechaPago,
       empresaId: empRes.id,
       empresaNombre: empRes.name || 'S.O.S LA GUAIRA',
       proveedor: sup?.name || String(c.contraparte || '').trim() || 'Sin proveedor',
-      proveedorRif: sup?.rif || null,
+      proveedorRif: rifDeSup(sup),
+      condicionPago: cond,
       statusCategoria,
-      statusLabel,
+      statusLabel: armarStatusLabel(baseStatus, cond),
       estadoFactura: factura.estado,
       numeroFactura: factura.numeroFactura,
       facturaMotivo: factura.motivo,
-      montoUsd,
-      abonadoUsd: estaPagada ? montoUsd : abonadoUsd,
+      tieneRetencion: ret.activo,
+      retencionPct: ret.pct,
+      retencionBs: ret.activo ? retBs : null,
+      retencionUsd: ret.activo ? retUsd : null,
+      llevaIva: desgBs.llevaIva || desgUsd.llevaIva,
+      alicuotaIva: aliq,
+      impuestoLabel: desgBs.llevaIva || desgUsd.llevaIva ? `IVA ${aliq}%` : 'Sin impuestos',
+      netoBs: desgBs.neto,
+      ivaBs: desgBs.iva,
+      totalBs,
+      netoUsd: desgUsd.neto,
+      ivaUsd: desgUsd.iva,
+      totalUsd,
+      montoUsd: totalUsd,
+      montoBs: totalBs,
+      abonadoUsd: estaPagada ? totalUsd : abonadoUsd,
       saldoUsd,
-      montoBs,
       materiales,
     });
   }
 
-  // 2) Servicios (SV) que aún NO tienen cuenta en Por Pagar
+  // 2) Servicios (SV) sin cuenta en Por Pagar
   for (const s of input.servicios) {
     if (srvProcesados.has(s.id)) continue;
     const estFlujo = String(s.estado_flujo || '').toLowerCase();
@@ -423,23 +617,31 @@ export function construirFilasResumenOcSv(input: {
 
     const sup = s.supplier_id ? supMap.get(s.supplier_id) : null;
     const empNombre = (s.company_id ? compMap.get(s.company_id) : null) || 'S.O.S LA GUAIRA';
-    const montoUsd = r2(Number(s.total) || 0);
+    const totalUsd = r2(Number(s.total) || 0);
+    const totalBs = r2(tasaRef > 0 ? totalUsd * tasaRef : 0);
     const fecha = String(s.service_date || s.created_at || '').slice(0, 10);
+    const cond = detectarCondicionPagoOcSv([s.note], false);
+    const aliq = Number(s.alicuota_iva) > 0 ? Number(s.alicuota_iva) : 0;
+    const desgUsd = desglosarNetoIva({ total: totalUsd, alicuotaIva: aliq, items: s.items });
+    const desgBs = desglosarNetoIva({ total: totalBs, alicuotaIva: aliq, items: s.items });
+    const ret = detectarRetencionIslr([s.note]);
+    const retUsd = ret.activo && ret.pct ? r2((desgUsd.neto * ret.pct) / 100) : 0;
+    const retBs = ret.activo && ret.pct ? r2((desgBs.neto * ret.pct) / 100) : 0;
 
     let statusCategoria: CategoriaStatusOcSv = 'en_revision';
-    let statusLabel = 'En revisión';
+    let baseStatus = 'En revisión';
     if (estFlujo === 'aprobado_por_pagar') {
       statusCategoria = 'aprobada';
-      statusLabel = 'Aprobada';
+      baseStatus = 'Aprobada';
     } else if (estFlujo === 'observado_por_compras') {
       statusCategoria = 'en_revision';
-      statusLabel = 'Observada';
+      baseStatus = 'Observada';
     } else if (estFlujo === 'por_revision_compras') {
       statusCategoria = 'en_revision';
-      statusLabel = 'Por revisión compras';
+      baseStatus = 'Por revisión compras';
     } else {
       statusCategoria = 'en_revision';
-      statusLabel = 'Registrado (sin enviar a CXP)';
+      baseStatus = 'Registrado';
     }
 
     const factura = resolverEstadoFactura({
@@ -453,19 +655,34 @@ export function construirFilasResumenOcSv(input: {
       tipo: 'SV',
       codigo: s.code || 'SRV-S/C',
       fecha: fecha || '—',
+      fechaPago: null,
       empresaId: s.company_id || null,
       empresaNombre: empNombre,
       proveedor: sup?.name || 'Sin proveedor',
-      proveedorRif: sup?.rif || null,
+      proveedorRif: rifDeSup(sup),
+      condicionPago: cond,
       statusCategoria,
-      statusLabel,
+      statusLabel: armarStatusLabel(baseStatus, cond),
       estadoFactura: factura.estado,
       numeroFactura: factura.numeroFactura,
       facturaMotivo: factura.motivo,
-      montoUsd,
+      tieneRetencion: ret.activo,
+      retencionPct: ret.pct,
+      retencionBs: ret.activo ? retBs : null,
+      retencionUsd: ret.activo ? retUsd : null,
+      llevaIva: desgBs.llevaIva || desgUsd.llevaIva,
+      alicuotaIva: aliq,
+      impuestoLabel: desgBs.llevaIva || desgUsd.llevaIva ? `IVA ${aliq}%` : 'Sin impuestos',
+      netoBs: desgBs.neto,
+      ivaBs: desgBs.iva,
+      totalBs,
+      netoUsd: desgUsd.neto,
+      ivaUsd: desgUsd.iva,
+      totalUsd,
+      montoUsd: totalUsd,
+      montoBs: totalBs,
       abonadoUsd: 0,
-      saldoUsd: montoUsd,
-      montoBs: tasaRef > 0 ? r2(montoUsd * tasaRef) : null,
+      saldoUsd: totalUsd,
       materiales: mapItemsSrv(s.items),
     });
   }
@@ -480,32 +697,39 @@ export function construirFilasResumenOcSv(input: {
     const empNombre = (r.company_id ? compMap.get(r.company_id) : null) || 'S.O.S LA GUAIRA';
     const materiales = mapItemsReqOCd(r.items);
     const subtotal = materiales.reduce((acc, m) => acc + (m.subtotalUsd || 0), 0);
-    const iva = Number(r.iva_alicuota) || 0;
+    const aliq = Number(r.iva_alicuota) > 0 ? Number(r.iva_alicuota) : 0;
     const base = (Array.isArray(r.items) ? r.items : [])
       .filter((it: any) => !it.exento)
       .reduce((acc: number, it: any) => acc + (Number(it.qty) || 1) * (Number(it.price_usd ?? it.est_price ?? it.price) || 0), 0);
-    const montoUsd = r2(subtotal + (base * iva) / 100);
+    const totalUsd = r2(subtotal + (base * aliq) / 100);
+    const totalBs = r2(tasaRef > 0 ? totalUsd * tasaRef : 0);
+    const desgUsd = desglosarNetoIva({ total: totalUsd, alicuotaIva: aliq, items: r.items });
+    const desgBs = desglosarNetoIva({ total: totalBs, alicuotaIva: aliq, items: r.items });
+    const cond = detectarCondicionPagoOcSv([r.observaciones, r.note], false);
+    const ret = detectarRetencionIslr([r.observaciones, r.note]);
+    const retUsd = ret.activo && ret.pct ? r2((desgUsd.neto * ret.pct) / 100) : 0;
+    const retBs = ret.activo && ret.pct ? r2((desgBs.neto * ret.pct) / 100) : 0;
     const fecha = String(r.created_at || '').slice(0, 10);
 
     let statusCategoria: CategoriaStatusOcSv = 'en_revision';
-    let statusLabel = 'Pendiente (cotización)';
+    let baseStatus = 'En cotización';
     let pagada = false;
     if (st === 'pagado') {
       statusCategoria = 'pagada';
-      statusLabel = 'Pagada';
+      baseStatus = 'Pagada';
       pagada = true;
     } else if (st === 'recibido') {
       statusCategoria = 'recibida';
-      statusLabel = 'Recibida en almacén';
+      baseStatus = 'Recibida';
     } else if (st === 'aprobado') {
       statusCategoria = 'aprobada';
-      statusLabel = 'Aprobada';
+      baseStatus = 'Aprobada';
     } else if (st === 'aclaratoria') {
       statusCategoria = 'en_revision';
-      statusLabel = 'En aclaratoria';
+      baseStatus = 'En aclaratoria';
     } else if (st === 'pendiente_pago') {
       statusCategoria = 'por_pagar';
-      statusLabel = 'Por pagar';
+      baseStatus = 'Por pagar';
     }
 
     const factura = resolverEstadoFactura({
@@ -518,19 +742,34 @@ export function construirFilasResumenOcSv(input: {
       tipo: 'REQ',
       codigo: r.code || 'REQ-S/C',
       fecha: fecha || '—',
+      fechaPago: null,
       empresaId: r.company_id || null,
       empresaNombre: empNombre,
       proveedor: sup?.name || 'Sin proveedor asignado',
-      proveedorRif: sup?.rif || null,
+      proveedorRif: rifDeSup(sup),
+      condicionPago: cond,
       statusCategoria,
-      statusLabel,
+      statusLabel: armarStatusLabel(baseStatus, cond),
       estadoFactura: factura.estado,
       numeroFactura: factura.numeroFactura,
       facturaMotivo: factura.motivo,
-      montoUsd,
-      abonadoUsd: pagada ? montoUsd : 0,
-      saldoUsd: pagada ? 0 : montoUsd,
-      montoBs: tasaRef > 0 ? r2(montoUsd * tasaRef) : null,
+      tieneRetencion: ret.activo,
+      retencionPct: ret.pct,
+      retencionBs: ret.activo ? retBs : null,
+      retencionUsd: ret.activo ? retUsd : null,
+      llevaIva: desgBs.llevaIva || desgUsd.llevaIva,
+      alicuotaIva: aliq,
+      impuestoLabel: desgBs.llevaIva || desgUsd.llevaIva ? `IVA ${aliq}%` : 'Sin impuestos',
+      netoBs: desgBs.neto,
+      ivaBs: desgBs.iva,
+      totalBs,
+      netoUsd: desgUsd.neto,
+      ivaUsd: desgUsd.iva,
+      totalUsd,
+      montoUsd: totalUsd,
+      montoBs: totalBs,
+      abonadoUsd: pagada ? totalUsd : 0,
+      saldoUsd: pagada ? 0 : totalUsd,
       materiales,
     });
   }
@@ -541,8 +780,16 @@ export function construirFilasResumenOcSv(input: {
     if (input.esCompraDirectaAnuladaFn && input.esCompraDirectaAnuladaFn(cd)) continue;
     const sup = cd.supplier_id ? supMap.get(cd.supplier_id) : null;
     const empNombre = (cd.company_id ? compMap.get(cd.company_id) : null) || 'S.O.S LA GUAIRA';
-    const montoUsd = r2(Number(cd.total) || 0);
+    const totalUsd = r2(Number(cd.total) || 0);
+    const totalBs = r2(tasaRef > 0 ? totalUsd * tasaRef : 0);
     const fecha = String(cd.created_at || '').slice(0, 10);
+    const aliq = Number(cd.alicuota_iva) > 0 ? Number(cd.alicuota_iva) : 0;
+    const desgUsd = desglosarNetoIva({ total: totalUsd, alicuotaIva: aliq, items: cd.items });
+    const desgBs = desglosarNetoIva({ total: totalBs, alicuotaIva: aliq, items: cd.items });
+    const cond = detectarCondicionPagoOcSv([cd.note], true);
+    const ret = detectarRetencionIslr([cd.note]);
+    const retUsd = ret.activo && ret.pct ? r2((desgUsd.neto * ret.pct) / 100) : 0;
+    const retBs = ret.activo && ret.pct ? r2((desgBs.neto * ret.pct) / 100) : 0;
 
     const factura = resolverEstadoFactura({
       facturaUrls: [cd.factura_url],
@@ -554,24 +801,38 @@ export function construirFilasResumenOcSv(input: {
       tipo: 'CD',
       codigo: cd.code || 'CD-S/C',
       fecha: fecha || '—',
+      fechaPago: fecha || null,
       empresaId: cd.company_id || null,
       empresaNombre: empNombre,
       proveedor: sup?.name || 'Proveedor directo',
-      proveedorRif: sup?.rif || null,
+      proveedorRif: rifDeSup(sup),
+      condicionPago: cond,
       statusCategoria: 'pagada',
-      statusLabel: 'Pagada (Contado)',
+      statusLabel: armarStatusLabel('Pagada', cond),
       estadoFactura: factura.estado,
       numeroFactura: factura.numeroFactura,
       facturaMotivo: factura.motivo,
-      montoUsd,
-      abonadoUsd: montoUsd,
+      tieneRetencion: ret.activo,
+      retencionPct: ret.pct,
+      retencionBs: ret.activo ? retBs : null,
+      retencionUsd: ret.activo ? retUsd : null,
+      llevaIva: desgBs.llevaIva || desgUsd.llevaIva,
+      alicuotaIva: aliq,
+      impuestoLabel: desgBs.llevaIva || desgUsd.llevaIva ? `IVA ${aliq}%` : 'Sin impuestos',
+      netoBs: desgBs.neto,
+      ivaBs: desgBs.iva,
+      totalBs,
+      netoUsd: desgUsd.neto,
+      ivaUsd: desgUsd.iva,
+      totalUsd,
+      montoUsd: totalUsd,
+      montoBs: totalBs,
+      abonadoUsd: totalUsd,
       saldoUsd: 0,
-      montoBs: tasaRef > 0 ? r2(montoUsd * tasaRef) : null,
       materiales: mapItemsReqOCd(cd.items),
     });
   }
 
-  // Ordenar por fecha descendente, luego código descendente
   filas.sort((a, b) => {
     const fA = /^\d{4}-\d{2}-\d{2}$/.test(a.fecha) ? a.fecha : '';
     const fB = /^\d{4}-\d{2}-\d{2}$/.test(b.fecha) ? b.fecha : '';
@@ -582,15 +843,16 @@ export function construirFilasResumenOcSv(input: {
   return filas;
 }
 
-/** Filtra el resumen OC / SV según fecha, empresa, tipo, status, factura y búsqueda. */
+/** Filtra el resumen OC / SV según fecha, empresa, tipo, status, factura, retención y búsqueda. */
 export function filtrarResumenOcSv(
   filas: ReadonlyArray<FilaResumenOcSv>,
   filtros: FiltrosResumenOcSv,
 ): FilaResumenOcSv[] {
   const q = normTxt(filtros.busqueda);
   return filas.filter((f) => {
-    if (filtros.desde && /^\d{4}-\d{2}-\d{2}$/.test(f.fecha) && f.fecha < filtros.desde) return false;
-    if (filtros.hasta && /^\d{4}-\d{2}-\d{2}$/.test(f.fecha) && f.fecha > filtros.hasta) return false;
+    const fRef = /^\d{4}-\d{2}-\d{2}$/.test(f.fecha) ? f.fecha : '';
+    if (filtros.desde && fRef && fRef < filtros.desde) return false;
+    if (filtros.hasta && fRef && fRef > filtros.hasta) return false;
 
     if (filtros.empresaId && filtros.empresaId !== 'todas' && f.empresaId !== filtros.empresaId) {
       return false;
@@ -600,22 +862,28 @@ export function filtrarResumenOcSv(
     if (filtros.tipoFiltro === 'oc' && f.tipo === 'SV') return false;
 
     if (filtros.statusFiltro === 'pagadas' && f.statusCategoria !== 'pagada') return false;
+    if (filtros.statusFiltro === 'contado' && f.condicionPago !== 'contado') return false;
+    if (filtros.statusFiltro === 'credito' && f.condicionPago !== 'credito') return false;
     if (
       filtros.statusFiltro === 'por_pagar' &&
       !['por_pagar', 'abonada', 'esperando_aprobacion'].includes(f.statusCategoria)
     ) {
       return false;
     }
-    if (filtros.statusFiltro === 'aprobadas' && f.statusCategoria !== 'aprobada' && f.statusCategoria !== 'recibida') {
+    if (filtros.statusFiltro === 'aprobadas' && f.statusCategoria !== 'aprobada' && f.statusCategoria !== 'recibida' && !/aprobada/i.test(f.statusLabel)) {
       return false;
     }
     if (filtros.statusFiltro === 'en_revision' && f.statusCategoria !== 'en_revision') return false;
 
     if (filtros.facturaFiltro !== 'todas' && f.estadoFactura !== filtros.facturaFiltro) return false;
 
+    if (filtros.retencionFiltro === 'si' && !f.tieneRetencion) return false;
+    if (filtros.retencionFiltro === 'no' && f.tieneRetencion) return false;
+
     if (q) {
       const hay = [
         f.codigo,
+        f.codigoOrigen,
         f.proveedor,
         f.proveedorRif,
         f.empresaNombre,
@@ -630,43 +898,67 @@ export function filtrarResumenOcSv(
   });
 }
 
-/** Calcula los KPIs de resumen del subconjunto filtrado. */
+/** Calcula los KPIs de resumen (Total General con IVA incluido en la parte superior). */
 export function resumirTotalesOcSv(filas: ReadonlyArray<FilaResumenOcSv>): TotalesResumenOcSv {
   const out: TotalesResumenOcSv = {
     total: 0,
-    totalUsd: 0,
+    totalNetoBs: 0,
+    totalIvaBs: 0,
     totalBs: 0,
+    totalNetoUsd: 0,
+    totalIvaUsd: 0,
+    totalUsd: 0,
+    totalRetencionBs: 0,
     ocCount: 0,
+    ocBs: 0,
     ocUsd: 0,
     svCount: 0,
+    svBs: 0,
     svUsd: 0,
     conFacturaCount: 0,
+    conFacturaBs: 0,
     conFacturaUsd: 0,
     sinFacturaCount: 0,
+    sinFacturaBs: 0,
     sinFacturaUsd: 0,
     justificadaCount: 0,
+    justificadaBs: 0,
     justificadaUsd: 0,
+    conRetencionCount: 0,
   };
   for (const f of filas) {
     out.total += 1;
-    out.totalUsd = r2(out.totalUsd + f.montoUsd);
-    out.totalBs = r2(out.totalBs + (Number(f.montoBs) || 0));
+    out.totalNetoBs = r2(out.totalNetoBs + f.netoBs);
+    out.totalIvaBs = r2(out.totalIvaBs + f.ivaBs);
+    out.totalBs = r2(out.totalBs + f.totalBs);
+    out.totalNetoUsd = r2(out.totalNetoUsd + f.netoUsd);
+    out.totalIvaUsd = r2(out.totalIvaUsd + f.ivaUsd);
+    out.totalUsd = r2(out.totalUsd + f.totalUsd);
+    if (f.tieneRetencion) {
+      out.conRetencionCount += 1;
+      out.totalRetencionBs = r2(out.totalRetencionBs + (Number(f.retencionBs) || 0));
+    }
     if (f.tipo === 'SV') {
       out.svCount += 1;
-      out.svUsd = r2(out.svUsd + f.montoUsd);
+      out.svBs = r2(out.svBs + f.totalBs);
+      out.svUsd = r2(out.svUsd + f.totalUsd);
     } else {
       out.ocCount += 1;
-      out.ocUsd = r2(out.ocUsd + f.montoUsd);
+      out.ocBs = r2(out.ocBs + f.totalBs);
+      out.ocUsd = r2(out.ocUsd + f.totalUsd);
     }
     if (f.estadoFactura === 'con_factura') {
       out.conFacturaCount += 1;
-      out.conFacturaUsd = r2(out.conFacturaUsd + f.montoUsd);
+      out.conFacturaBs = r2(out.conFacturaBs + f.totalBs);
+      out.conFacturaUsd = r2(out.conFacturaUsd + f.totalUsd);
     } else if (f.estadoFactura === 'justificada') {
       out.justificadaCount += 1;
-      out.justificadaUsd = r2(out.justificadaUsd + f.montoUsd);
+      out.justificadaBs = r2(out.justificadaBs + f.totalBs);
+      out.justificadaUsd = r2(out.justificadaUsd + f.totalUsd);
     } else {
       out.sinFacturaCount += 1;
-      out.sinFacturaUsd = r2(out.sinFacturaUsd + f.montoUsd);
+      out.sinFacturaBs = r2(out.sinFacturaBs + f.totalBs);
+      out.sinFacturaUsd = r2(out.sinFacturaUsd + f.totalUsd);
     }
   }
   return out;
@@ -683,22 +975,16 @@ export function formatearMaterialesTexto(materiales: ReadonlyArray<MaterialResum
     .join('; ');
 }
 
-/** Genera el HTML listo para PDF del Resumen OC y SV. */
+/** Genera el HTML listo para PDF del Resumen OC y SV (en Bolívares por defecto + USD opcional + Materiales opcional). */
 export function generarResumenOcSvHtml(
   filas: ReadonlyArray<FilaResumenOcSv>,
   op: OpcionesSalidaResumenOcSv,
 ): string {
   const tot = resumirTotalesOcSv(filas);
   const incMat = Boolean(op.incluirMateriales);
-  const incBs = Boolean(op.incluirBs);
-  const tasaTxt = op.tasaBcv && op.tasaBcv > 0 ? `Tasa BCV: Bs ${fmtMontoResumen(op.tasaBcv)}` : '';
+  const incUsd = Boolean(op.incluirUsd);
+  const tasaTxt = op.tasaBcv && op.tasaBcv > 0 ? `Tasa BCV ref.: Bs ${fmtMontoResumen(op.tasaBcv)}` : '';
   const generadoEl = new Date().toLocaleString('es-VE');
-
-  const badgeTipo = (t: TipoResumenOcSv) => {
-    const bg = t === 'SV' ? '#EDE9FE' : t === 'CD' ? '#FEF3C7' : t === 'REQ' ? '#E0F2FE' : '#DCFCE7';
-    const fg = t === 'SV' ? '#6D28D9' : t === 'CD' ? '#B45309' : t === 'REQ' ? '#0369A1' : '#15803D';
-    return `<span class="badge" style="background:${bg};color:${fg}">${esc(etiquetaTipoResumen(t))}</span>`;
-  };
 
   const badgeStatus = (f: FilaResumenOcSv) => {
     let bg = '#F1F5F9';
@@ -711,20 +997,20 @@ export function generarResumenOcSvHtml(
     return `<span class="badge" style="background:${bg};color:${fg}">${esc(f.statusLabel)}</span>`;
   };
 
-  const badgeFactura = (f: FilaResumenOcSv) => {
-    if (f.estadoFactura === 'con_factura') {
-      const sub = f.numeroFactura ? `<div class="sub">${esc(f.numeroFactura)}</div>` : '';
-      return `<span class="badge" style="background:#DCFCE7;color:#15803D">✓ Sí</span>${sub}`;
+  const badgeSiNo = (si: boolean, extra?: string | null, warnLabel?: string) => {
+    if (si) {
+      return `<span class="badge" style="background:#DCFCE7;color:#15803D">Sí</span>${extra ? `<div class="sub">${esc(extra)}</div>` : ''}`;
     }
-    if (f.estadoFactura === 'justificada') {
-      const sub = f.facturaMotivo ? `<div class="sub">${esc(f.facturaMotivo)}</div>` : '';
-      return `<span class="badge" style="background:#FEF3C7;color:#B45309">Justificada</span>${sub}`;
+    if (warnLabel) {
+      return `<span class="badge" style="background:#FEF3C7;color:#B45309">${esc(warnLabel)}</span>${extra ? `<div class="sub">${esc(extra)}</div>` : ''}`;
     }
     return `<span class="badge" style="background:#FEE2E2;color:#B91C1C">No</span>`;
   };
 
+  const colCount = 10 + (incMat ? 1 : 0) + (incUsd ? 3 : 0);
+
   const rowsHtml = filas.length === 0
-    ? `<tr><td colspan="${7 + (incMat ? 1 : 0) + (incBs ? 1 : 0)}" style="text-align:center;padding:18px;color:#64748B">No hay órdenes ni servicios con los filtros seleccionados.</td></tr>`
+    ? `<tr><td colspan="${colCount}" style="text-align:center;padding:18px;color:#64748B">No hay órdenes ni servicios con los filtros seleccionados.</td></tr>`
     : filas.map((f, i) => {
         const matCell = incMat
           ? `<td class="mat">${
@@ -733,23 +1019,30 @@ export function generarResumenOcSvHtml(
                 : f.materiales.map((m) => `<div>• ${esc(m.nombre)} <span class="qty">(${esc(String(r2(m.cantidad)).replace('.', ','))} ${esc(m.unidad || 'u.')})</span></div>`).join('')
             }</td>`
           : '';
-        const bsCell = incBs
-          ? `<td class="num">${f.montoBs && f.montoBs > 0 ? `Bs ${fmtMontoResumen(f.montoBs)}` : '—'}</td>`
+        const ivaCell = f.llevaIva
+          ? `Bs ${fmtMontoResumen(f.ivaBs)}<div class="sub">Sí (${esc(f.impuestoLabel || `IVA ${f.alicuotaIva}%`)})</div>`
+          : `Bs 0,00<div class="sub">No</div>`;
+        const usdCells = incUsd
+          ? `<td class="num">$ ${fmtMontoResumen(f.netoUsd)}</td><td class="num">$ ${fmtMontoResumen(f.ivaUsd)}</td><td class="num">$ ${fmtMontoResumen(f.totalUsd)}</td>`
           : '';
+        const retExtra = f.tieneRetencion && f.retencionPct ? `ISLR ${f.retencionPct}%` : null;
         return `<tr class="${i % 2 === 1 ? 'zebra' : ''}">
-          <td class="ctr">${badgeTipo(f.tipo)}</td>
           <td class="cod">${esc(f.codigo)}</td>
-          <td class="ctr">${esc(fmtFechaCortaDmy(f.fecha))}</td>
-          <td><b>${esc(f.proveedor)}</b>${f.proveedorRif ? `<div class="sub">${esc(f.proveedorRif)}</div>` : ''}</td>
-          ${matCell}
+          <td class="ctr">${f.fechaPago ? esc(fmtFechaCortaDmy(f.fechaPago)) : '—'}</td>
           <td class="ctr">${badgeStatus(f)}</td>
-          <td class="ctr">${badgeFactura(f)}</td>
-          <td class="num">$ ${fmtMontoResumen(f.montoUsd)}</td>
-          ${bsCell}
+          <td><b>${esc(f.proveedor)}</b></td>
+          <td class="ctr">${esc(f.proveedorRif || '—')}</td>
+          ${matCell}
+          <td class="num">Bs ${fmtMontoResumen(f.netoBs)}</td>
+          <td class="num">${ivaCell}</td>
+          <td class="num">Bs ${fmtMontoResumen(f.totalBs)}</td>
+          ${usdCells}
+          <td class="ctr">${badgeSiNo(f.tieneRetencion, retExtra)}</td>
+          <td class="ctr">${badgeSiNo(f.estadoFactura === 'con_factura', f.numeroFactura || f.facturaMotivo, f.estadoFactura === 'justificada' ? 'No (Just.)' : undefined)}</td>
         </tr>`;
       }).join('');
 
-  const colSpanLabel = 6 + (incMat ? 1 : 0);
+  const spanBeforeMoney = 5 + (incMat ? 1 : 0);
 
   return `<!DOCTYPE html>
 <html lang="es">
@@ -757,37 +1050,41 @@ export function generarResumenOcSvHtml(
 <meta charset="utf-8" />
 <title>Resumen OC y SV</title>
 <style>
-  @page { size: landscape; margin: 10mm; }
+  @page { size: landscape; margin: 9mm; }
   * { box-sizing: border-box; }
-  body { font-family: Arial, Helvetica, sans-serif; color: #0F172A; margin: 0; font-size: 10px; }
-  .hdr { display: flex; align-items: center; justify-content: space-between; border-bottom: 3px solid #0284C7; padding-bottom: 8px; margin-bottom: 10px; }
+  body { font-family: Arial, Helvetica, sans-serif; color: #0F172A; margin: 0; font-size: 9.5px; }
+  .hdr { display: flex; align-items: center; justify-content: space-between; border-bottom: 3px solid #0284C7; padding-bottom: 6px; margin-bottom: 8px; }
   .hdr-l { display: flex; align-items: center; gap: 10px; }
-  .hdr img { height: 42px; width: auto; object-fit: contain; }
-  .hdr h1 { margin: 0; font-size: 16px; color: #0A2540; letter-spacing: 0.3px; }
-  .hdr .meta { font-size: 9.5px; color: #475569; margin-top: 2px; }
-  .hdr-r { text-align: right; font-size: 9px; color: #475569; }
-  .kpis { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: nowrap; }
-  .kpi { flex: 1; border: 1px solid #CBD5E1; border-top: 3px solid #0284C7; border-radius: 6px; padding: 6px 8px; background: #F8FAFC; }
+  .hdr img { height: 40px; width: auto; object-fit: contain; }
+  .hdr h1 { margin: 0; font-size: 15px; color: #0A2540; letter-spacing: 0.3px; }
+  .hdr .meta { font-size: 9px; color: #475569; margin-top: 2px; }
+  .hdr-r { text-align: right; font-size: 8.5px; color: #475569; }
+  .banner { background: #0A2540; color: #fff; border-radius: 6px; padding: 8px 12px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .banner .ttl { font-size: 9px; color: #bae6fd; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px; }
+  .banner .big { font-size: 17px; font-weight: 900; color: #FFFFFF; margin-top: 1px; }
+  .banner .bd { font-size: 9.5px; color: #E2E8F0; text-align: right; }
+  .kpis { display: flex; gap: 7px; margin-bottom: 8px; }
+  .kpi { flex: 1; border: 1px solid #CBD5E1; border-top: 3px solid #0284C7; border-radius: 5px; padding: 5px 7px; background: #F8FAFC; }
   .kpi.ok { border-top-color: #16A34A; }
   .kpi.warn { border-top-color: #DC2626; }
   .kpi.sv { border-top-color: #7C3AED; }
-  .kpi .lbl { font-size: 8px; font-weight: 700; color: #64748B; text-transform: uppercase; }
-  .kpi .val { font-size: 13px; font-weight: 900; color: #0A2540; margin-top: 2px; }
-  .kpi .sub { font-size: 8.5px; color: #475569; margin-top: 1px; }
+  .kpi .lbl { font-size: 7.5px; font-weight: 700; color: #64748B; text-transform: uppercase; }
+  .kpi .val { font-size: 12px; font-weight: 900; color: #0A2540; margin-top: 1px; }
+  .kpi .sub { font-size: 8px; color: #475569; }
   table { width: 100%; border-collapse: collapse; }
-  thead th { background: #0A2540; color: #FFFFFF; padding: 6px 5px; font-size: 9px; text-align: left; border: 1px solid #0A2540; }
+  thead th { background: #0A2540; color: #FFFFFF; padding: 5px 4px; font-size: 8.5px; text-align: left; border: 1px solid #0A2540; }
   thead th.ctr { text-align: center; }
   thead th.num { text-align: right; }
-  tbody td { padding: 5px; border: 1px solid #CBD5E1; vertical-align: top; font-size: 9.5px; }
+  tbody td { padding: 4px; border: 1px solid #CBD5E1; vertical-align: top; font-size: 8.8px; }
   tbody tr.zebra { background: #F8FAFC; }
   td.ctr { text-align: center; white-space: nowrap; }
   td.cod { font-weight: 800; color: #0A2540; white-space: nowrap; }
-  td.num { text-align: right; font-weight: 800; white-space: nowrap; }
-  td.mat { font-size: 8.5px; color: #334155; max-width: 260px; }
+  td.num { text-align: right; font-weight: 700; white-space: nowrap; }
+  td.mat { font-size: 8px; color: #334155; max-width: 240px; }
   .qty { color: #64748B; }
-  .sub { font-size: 8px; color: #64748B; margin-top: 1px; }
-  .badge { display: inline-block; padding: 2px 6px; border-radius: 99px; font-size: 8.5px; font-weight: 800; white-space: nowrap; }
-  tfoot td { background: #E0F2FE; border: 1px solid #0284C7; padding: 6px 5px; font-weight: 900; color: #0A2540; font-size: 10px; }
+  .sub { font-size: 7.5px; color: #64748B; margin-top: 1px; font-weight: 400; }
+  .badge { display: inline-block; padding: 1px 5px; border-radius: 99px; font-size: 7.8px; font-weight: 800; white-space: nowrap; }
+  tfoot td { background: #E0F2FE; border: 1px solid #0284C7; padding: 5px 4px; font-weight: 900; color: #0A2540; font-size: 9px; }
   tfoot td.num { text-align: right; white-space: nowrap; }
 </style>
 </head>
@@ -796,7 +1093,7 @@ export function generarResumenOcSvHtml(
     <div class="hdr-l">
       ${op.logoDataUri ? `<img src="${op.logoDataUri}" alt="Logo" />` : ''}
       <div>
-        <h1>RESUMEN DE ÓRDENES (OC) Y SERVICIOS (SV)</h1>
+        <h1>RESUMEN DE ÓRDENES DE COMPRA (OC) Y SERVICIOS (SV)</h1>
         <div class="meta"><b>Período:</b> ${esc(op.periodoLabel)} · <b>Empresa:</b> ${esc(op.empresaLabel)}${op.filtrosTexto ? ` · ${esc(op.filtrosTexto)}` : ''}</div>
       </div>
     </div>
@@ -806,26 +1103,42 @@ export function generarResumenOcSvHtml(
     </div>
   </div>
 
+  <!-- Total General con Impuestos incluidos en la parte superior para cuadrar con facturas -->
+  <div class="banner">
+    <div>
+      <div class="ttl">TOTAL GENERAL (CON IMPUESTOS INCLUIDOS) — PARA CUADRAR CON FACTURAS</div>
+      <div class="big">Bs ${fmtMontoResumen(tot.totalBs)}${incUsd ? ` &nbsp;·&nbsp; $ ${fmtMontoResumen(tot.totalUsd)}` : ''}</div>
+    </div>
+    <div class="bd">
+      <div>Monto Neto (sin imp.): <b>Bs ${fmtMontoResumen(tot.totalNetoBs)}</b></div>
+      <div>Total Impuestos: <b>Bs ${fmtMontoResumen(tot.totalIvaBs)}</b></div>
+      ${tot.conRetencionCount > 0 ? `<div>Retenciones ISLR (${tot.conRetencionCount}): <b>Bs ${fmtMontoResumen(tot.totalRetencionBs)}</b></div>` : ''}
+    </div>
+  </div>
+
   <div class="kpis">
-    <div class="kpi"><div class="lbl">Total Registros</div><div class="val">${tot.total}</div><div class="sub">$ ${fmtMontoResumen(tot.totalUsd)}</div></div>
-    <div class="kpi"><div class="lbl">OC / REQ / CD</div><div class="val">${tot.ocCount}</div><div class="sub">$ ${fmtMontoResumen(tot.ocUsd)}</div></div>
-    <div class="kpi sv"><div class="lbl">Servicios (SV)</div><div class="val">${tot.svCount}</div><div class="sub">$ ${fmtMontoResumen(tot.svUsd)}</div></div>
-    <div class="kpi ok"><div class="lbl">Con Factura</div><div class="val">${tot.conFacturaCount}</div><div class="sub">$ ${fmtMontoResumen(tot.conFacturaUsd)}</div></div>
-    <div class="kpi warn"><div class="lbl">Sin Factura</div><div class="val">${tot.sinFacturaCount}</div><div class="sub">$ ${fmtMontoResumen(tot.sinFacturaUsd)}${tot.justificadaCount > 0 ? ` · ${tot.justificadaCount} just.` : ''}</div></div>
+    <div class="kpi"><div class="lbl">Registros</div><div class="val">${tot.total}</div><div class="sub">OC/CD: ${tot.ocCount} · SV: ${tot.svCount}</div></div>
+    <div class="kpi sv"><div class="lbl">OC / CD</div><div class="val">Bs ${fmtMontoResumen(tot.ocBs)}</div><div class="sub">SV: Bs ${fmtMontoResumen(tot.svBs)}</div></div>
+    <div class="kpi ok"><div class="lbl">Con Factura (Sí)</div><div class="val">${tot.conFacturaCount}</div><div class="sub">Bs ${fmtMontoResumen(tot.conFacturaBs)}</div></div>
+    <div class="kpi warn"><div class="lbl">Sin Factura (No)</div><div class="val">${tot.sinFacturaCount + tot.justificadaCount}</div><div class="sub">Bs ${fmtMontoResumen(tot.sinFacturaBs + tot.justificadaBs)}${tot.justificadaCount > 0 ? ` (${tot.justificadaCount} just.)` : ''}</div></div>
+    <div class="kpi"><div class="lbl">Con Retención</div><div class="val">${tot.conRetencionCount}</div><div class="sub">Bs ${fmtMontoResumen(tot.totalRetencionBs)}</div></div>
   </div>
 
   <table>
     <thead>
       <tr>
-        <th class="ctr" style="width:48px">Tipo</th>
-        <th style="width:92px">Código</th>
-        <th class="ctr" style="width:70px">Fecha</th>
-        <th>Proveedor</th>
+        <th style="width:88px">Código OC - SV</th>
+        <th class="ctr" style="width:68px">Fecha de pago</th>
+        <th class="ctr" style="width:112px">Status</th>
+        <th>Nombre proveedor</th>
+        <th class="ctr" style="width:88px">RIF - CI</th>
         ${incMat ? '<th>Materiales / Detalle</th>' : ''}
-        <th class="ctr" style="width:118px">Status</th>
-        <th class="ctr" style="width:96px">Factura</th>
-        <th class="num" style="width:95px">Monto ($)</th>
-        ${incBs ? '<th class="num" style="width:105px">Monto (Bs)</th>' : ''}
+        <th class="num" style="width:86px">Monto Neto (Bs)</th>
+        <th class="num" style="width:88px">Impuestos (Bs)</th>
+        <th class="num" style="width:92px">Total c/Imp. (Bs)</th>
+        ${incUsd ? '<th class="num" style="width:66px">Neto ($)</th><th class="num" style="width:64px">Imp. ($)</th><th class="num" style="width:68px">Total ($)</th>' : ''}
+        <th class="ctr" style="width:64px">Retención</th>
+        <th class="ctr" style="width:74px">Factura</th>
       </tr>
     </thead>
     <tbody>
@@ -833,9 +1146,12 @@ export function generarResumenOcSvHtml(
     </tbody>
     <tfoot>
       <tr>
-        <td colspan="${colSpanLabel}" style="text-align:right">TOTAL (${tot.total} registros):</td>
-        <td class="num">$ ${fmtMontoResumen(tot.totalUsd)}</td>
-        ${incBs ? `<td class="num">Bs ${fmtMontoResumen(tot.totalBs)}</td>` : ''}
+        <td colspan="${spanBeforeMoney}" style="text-align:right">TOTAL GENERAL (${tot.total} registros):</td>
+        <td class="num">Bs ${fmtMontoResumen(tot.totalNetoBs)}</td>
+        <td class="num">Bs ${fmtMontoResumen(tot.totalIvaBs)}</td>
+        <td class="num">Bs ${fmtMontoResumen(tot.totalBs)}</td>
+        ${incUsd ? `<td class="num">$ ${fmtMontoResumen(tot.totalNetoUsd)}</td><td class="num">$ ${fmtMontoResumen(tot.totalIvaUsd)}</td><td class="num">$ ${fmtMontoResumen(tot.totalUsd)}</td>` : ''}
+        <td colspan="2" class="ctr">${tot.conRetencionCount} ret. · ${tot.conFacturaCount} fact.</td>
       </tr>
     </tfoot>
   </table>
