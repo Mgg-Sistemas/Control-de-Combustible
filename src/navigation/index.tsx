@@ -172,6 +172,10 @@ function HeaderHomeButton() {
         // Primero intenta volver a la pantalla anterior (p. ej. Tanques → menú Más);
         // si no hay a dónde volver (pantalla raíz de un tab), va al inicio permitido.
         if (navigation.canGoBack?.()) { navigation.goBack(); return; }
+        if (role === 'cocina' && !appRole) {
+          navigation.navigate('CocinaHome');
+          return;
+        }
         const parent = navigation.getParent?.();
         const homeTarget = tabsHomeRoute(role, appRole, canSee).name;
         (parent ?? navigation).navigate(homeTarget);
@@ -525,10 +529,18 @@ function InventarioStack() {
  *  para abrir "Comida" desde su propio botón. */
 function CocinaStack() {
   const screenHeader = useScreenHeader();
+  const { canCocinaSolicitudes } = useAuth();
   return (
     <Stack.Navigator screenOptions={{ ...screenHeader, headerLeft: () => <HeaderHomeButton /> }}>
       <Stack.Screen name="CocinaHome" component={CocinaScreen} options={{ headerShown: false }} />
       <Stack.Screen name="Comida" component={ComidaScreen} options={{ title: 'Distribución de comida' }} />
+      {canCocinaSolicitudes ? (
+        <Stack.Screen
+          name="SolicitudMaterial"
+          component={SolicitudMaterialScreen}
+          options={{ title: 'Solicitud de Material / Repuestos' }}
+        />
+      ) : null}
       <Stack.Screen name="Manual" component={ManualScreen} options={{ title: 'Manual / Ayuda' }} />
       <Stack.Screen name="Ajustes" component={AjustesScreen} options={{ title: 'Ajustes' }} />
     </Stack.Navigator>
@@ -943,7 +955,7 @@ const TREE_LINKING: Partial<Record<TreeKey, NonNullable<LinkingOptions<any>['con
   fabricacionPlanta: { PlantaKioskHome: 'kiosco-directo', Manual: 'manual' },
   conductor: { ConductorSurtir: 'surtir', Map: 'mapa', Equipos: 'catalogo' },
   asistencia: { AsistenciaHome: 'asistencia', AsistenciaCamiones: 'asistencia-camiones', DistribucionGuardias: 'distribucion-guardias', Manual: 'manual', Ajustes: 'ajustes' },
-  cocina: { CocinaHome: 'cocina', Comida: 'comida', Manual: 'manual', Ajustes: 'ajustes' },
+  cocina: { CocinaHome: 'cocina', Comida: 'comida', SolicitudMaterial: 'solicitud-material', Manual: 'manual', Ajustes: 'ajustes' },
   lavadoMaquinaria: { LavadoHome: 'lavado-maquinaria', Manual: 'manual', Ajustes: 'ajustes' },
   viajesCamiones: { ViajesHome: 'viajes-camiones-directo', Manual: 'manual', Ajustes: 'ajustes' },
 };

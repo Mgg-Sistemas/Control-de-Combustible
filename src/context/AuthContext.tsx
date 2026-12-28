@@ -7,6 +7,7 @@ import { enviarLatido, LATIDO_MS } from '../lib/actividadUsuarios';
 import { nameToEmail, validateName } from '../lib/username';
 import { UserRole, AppRole } from '../types/database';
 import { PermLevel, defaultLevel, maxLevel, MODULE_HEREDA_DE, nivelDeFicha, fichaDesdeFila, type FichaRol, type VistaTelefono } from '../lib/permissions';
+import { cocinaPuedeVerSolicitudesMaterial, MODULO_SOLICITUD_MATERIAL, nivelSolicitudesMaterialParaCocina } from '../lib/cocinaPermisos';
 import { logAudit } from '../lib/audit';
 import { clavesAProbar } from '../lib/password';
 import {
@@ -43,6 +44,8 @@ type AuthState = {
   moduleLevel: (moduleKey: string) => PermLevel;
   /** ¿el usuario puede ver/entrar al módulo? (nivel distinto de 'none'). */
   canSee: (moduleKey: string) => boolean;
+  /** 🍳📦 Acceso puntual de rol cocina a «Solicitud de material y repuestos» (solo si un admin lo concedió). */
+  canCocinaSolicitudes: boolean;
   /** 🏭 Centros de operaciones que un admin le asignó a esta persona (vacío = sin
    *  acceso por centro: rige el permiso del módulo). Con alguno, entra al módulo
    *  con control total, pero solo a esos centros (lo exige también la base). */
@@ -521,6 +524,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Permiso EXPLÍCITO por módulo que un admin le asignó a este usuario (matriz de
     // "Permisos por módulo"). Solo existe si el admin lo marcó (sin default aquí).
     const explicit = permissions[moduleKey];
+    // 🍳📦 Rol cocina: «solicitudes_material» nace CERRADO por defecto (solo se abre si un admin
+    //    lo concedió explícitamente a esa persona, rol personalizado o ficha). Así los demás usuarios
+    //    de cocina no ven Solicitudes ni cambian su comportamiento actual.
+    if (moduleKey === MODULO_SOLICITUD_MATERIAL && role === 'cocina') {
+      const nivelCocina = nivelSolicitudesMaterialParaCocina({
+        role,
+        appRole,
+        explicit,
+        roleTemplate,
+      });
+      if (nivelCocina !== null) return nivelCocina;
+    }
     // Módulo HEREDADO (ver MODULE_HEREDA_DE): 'servicio' salió de dividir
     // 'mantenimiento' en dos secciones. Si nadie le asignó un nivel propio —ni
     // por usuario ni por rol— toma el del módulo del que salió, para que la
@@ -559,6 +574,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return explicit ?? defaultLevel(moduleKey);
   };
   const canSee = (moduleKey: string) => moduleLevel(moduleKey) !== 'none';
+  const canCocinaSolicitudes = cocinaPuedeVerSolicitudesMaterial({
+    role,
+    appRole,
+    explicit: permissions[MODULO_SOLICITUD_MATERIAL],
+    roleTemplate,
+  });
 
   return (
     <AuthContext.Provider
@@ -579,6 +600,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         rememberBiometricSession,
         moduleLevel,
         canSee,
+        canCocinaSolicitudes,
         copSitiosAsignados,
         signIn,
         signInWithCedula,

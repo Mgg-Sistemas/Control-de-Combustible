@@ -16,6 +16,7 @@ import { supabase } from '../lib/supabase';
 import { norm, cmpText } from '../lib/text';
 import { Profile, UserRole, AppRole } from '../types/database';
 import { MODULES, PermLevel, defaultLevel, maxLevel, roleLabel, ROLE_DESC } from '../lib/permissions';
+import { defaultLevelParaRolEnUsuarios } from '../lib/cocinaPermisos';
 import { spacing, radius, AppColors } from '../theme';
 import { useTheme } from '../theme/ThemeContext';
 import { useConfirm } from '../components/ConfirmProvider';
@@ -1300,7 +1301,8 @@ function EditUserForm({
               </>
             )}
             {MODULES.map((mod) => {
-              const cur = perms[mod.key] ?? defaultLevel(mod.key);
+              const rolBaseSel = sel.kind === 'base' ? sel.role : user.role;
+              const cur = perms[mod.key] ?? defaultLevelParaRolEnUsuarios(rolBaseSel, mod.key, defaultLevel(mod.key));
               return (
                 <View key={mod.key} style={{ marginTop: 6 }}>
                   <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600' }}>{mod.label}</Text>

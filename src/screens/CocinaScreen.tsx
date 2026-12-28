@@ -108,7 +108,7 @@ type Person = {
  */
 export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation }: { initialEmployeeId?: string; onConsumed?: () => void; navigation?: any } = {}) {
   const { colors } = useTheme();
-  const { session, signOut, moduleLevel, role, fullName } = useAuth();
+  const { session, signOut, moduleLevel, role, fullName, canCocinaSolicitudes } = useAuth();
   const uid = session?.user?.id ?? '';
   // Crear contactos es de «escritura o full en Distribución de comida» (decisión del
   // cliente, 21-sep-2026). Verificarse con el carnet de cocina habilita a REPARTIR,
@@ -648,6 +648,21 @@ export default function CocinaScreen({ initialEmployeeId, onConsumed, navigation
               <View style={{ flex: 1 }}>
                 <Text style={{ fontWeight: '800', color: colors.text, fontSize: 14 }}>Distribución de comida</Text>
                 <Text style={{ color: colors.muted, fontSize: 11 }}>Ver comidas, hielo y agua por día, carnet e histórico</Text>
+              </View>
+              <Text style={{ color: colors.primary, fontSize: 20, fontWeight: '800' }}>›</Text>
+            </View>
+          </Card>
+        </TouchableOpacity>
+      ) : null}
+
+      {navigation && canCocinaSolicitudes ? (
+        <TouchableOpacity onPress={() => navigation.navigate('SolicitudMaterial')} activeOpacity={0.8}>
+          <Card>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md }}>
+              <Text style={{ fontSize: 22 }}>📦</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontWeight: '800', color: colors.text, fontSize: 14 }}>Solicitud de material y repuestos</Text>
+                <Text style={{ color: colors.muted, fontSize: 11 }}>Crear requerimientos de insumos/materiales y ver mis solicitudes</Text>
               </View>
               <Text style={{ color: colors.primary, fontSize: 20, fontWeight: '800' }}>›</Text>
             </View>

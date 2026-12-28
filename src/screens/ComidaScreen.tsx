@@ -54,6 +54,7 @@ import { cargarAsignacionesEncargadoEmpleados } from '../lib/comidaEncargadosDb'
 import { useEmpresasOcultasComida } from '../lib/comidaEmpresasOcultasDb';
 import { visiblesEnCocina } from '../lib/comidaEmpresasOcultas';
 import { EmpresasOcultasCocina } from '../components/EmpresasOcultasCocina';
+import { CocinaNavSwitcher } from '../components/CocinaNavSwitcher';
 import {
   ClaveDesgloseHero,
   PestanaComida,
@@ -1184,6 +1185,7 @@ export default function ComidaScreen() {
       ) : null}
 
       <SectionTitle>🍽️ Cocina y Distribución de comida</SectionTitle>
+      <CocinaNavSwitcher active="comida" />
 
       {/* Opción 1: pestañas 100% simétricas (4 iguales en 1 fila en PC/tablet, 2×2 exacto en teléfono) */}
       {(() => {

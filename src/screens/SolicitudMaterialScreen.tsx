@@ -19,6 +19,7 @@ import {
 } from 'react-native';
 import { Screen, Card, SectionTitle, EmptyState, Badge, SkeletonList } from '../components/ui';
 import { ConfigBanner } from '../components/ConfigBanner';
+import { CocinaNavSwitcher } from '../components/CocinaNavSwitcher';
 import { IslrRetencionField } from '../components/IslrRetencionField';
 import {
   CONCEPTO_ISLR_SERVICIO_DEFAULT,
@@ -1438,6 +1439,7 @@ export default function SolicitudMaterialScreen() {
   return (
     <Screen>
       <ConfigBanner />
+      <CocinaNavSwitcher active="solicitudes" />
 
       {/* ── Switcher de Pestañas ────────────────────────────────────────────── */}
       <View
