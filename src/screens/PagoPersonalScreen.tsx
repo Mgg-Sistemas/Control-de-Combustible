@@ -6,7 +6,7 @@ import { DateField } from '../components/DateField';
 import {
   avisoRecalcular, cambiaElRango, hayCambios, limpioNombre, validarPeriodo,
 } from '../lib/periodoNomina';
-import { supabase } from '../lib/supabase';
+import { supabase, selectAllRows } from '../lib/supabase';
 import { exportPdf, pdfDocument } from '../lib/pdf';
 import { exportPagoPersonalXlsx } from '../lib/staffXlsx';
 import { useAuth } from '../context/AuthContext';
@@ -81,6 +81,13 @@ import {
   nombreEmpresaNominaDe,
   type EmpresaMembretePago,
 } from '../lib/pagoPersonalReportePdf';
+import {
+  extraerCatalogoInactivos,
+  filtrarCatalogoInactivos,
+  nombreCompletoInactivo,
+  resumirApartadoInactivos,
+  type EmpleadoInactivoCatalogo,
+} from '../lib/nominaApartadoInactivos';
 import { spacing, radius } from '../theme';
 import { useTheme } from '../theme/ThemeContext';
 import { PAGO_STATUS_META } from '../lib/statusMeta';
@@ -337,6 +344,9 @@ export default function PagoPersonalScreen() {
   // sentido verlo completo, incluidos los desincorporados después de cargarlo.
   const [personaQuery, setPersonaQuery] = useState('');
   const [estadoSel, setEstadoSel] = useState<EstadoFiltro>('activos');
+  // 🚫 Apartado de Inactivos (misma carpeta de Empleados, accesible directo dentro del período)
+  const [inactivosCatalogo, setInactivosCatalogo] = useState<EmpleadoInactivoCatalogo[]>([]);
+  const [inactivoGrupoSel, setInactivoGrupoSel] = useState<string>('todos');
   const [gruposConfig, setGruposConfig] = useState<GrupoApartadoConfig[]>(DEFAULT_GRUPOS_APARTADOS);
   const [mapaCartasLocal, setMapaCartasLocal] = useState<MapaCartasBancoTercero>({});
   const [mapaCargaLocal, setMapaCargaLocal] = useState<MapaCargaFamiliar>({});
@@ -618,10 +628,28 @@ export default function PagoPersonalScreen() {
     }
 
     setItems(finalList);
-    // Empleados ACTIVOS que aún NO están en este período (para avisar y poder incluir a TODOS).
-    const { data: actives } = await supabase.from('employees').select('id').eq('status', 'activo');
+    // Empleados ACTIVOS que aún NO están en este período + catálogo de Apartado de Inactivos (misma regla que Empleados).
+    const [{ data: actives }, allEmpRows] = await Promise.all([
+      supabase.from('employees').select('id').eq('status', 'activo'),
+      selectAllRows(
+        'employees',
+        `${EMP_COLS}, status, department, grupo, payroll_company_id, payroll_company:payroll_company_id(name)`,
+      ).catch(() => [] as any[]),
+    ]);
     const have = new Set(finalList.map((i) => i.employee_id));
     setFaltantesCount((actives ?? []).filter((e: any) => !have.has(e.id)).length);
+    setInactivosCatalogo(
+      extraerCatalogoInactivos(
+        ((allEmpRows as any[]) ?? []).map((e: any) => {
+          const embName = Array.isArray(e.payroll_company) ? e.payroll_company[0]?.name : e.payroll_company?.name;
+          const pcName = embName || (e.payroll_company_id ? (payrollCompanies ?? []).find((c) => c.id === e.payroll_company_id)?.name : null);
+          return {
+            ...e,
+            payroll_company_name: pcName && !String(pcName).startsWith('__') ? String(pcName) : null,
+          };
+        }),
+      ),
+    );
 
     setItemEmployeeStatus(new Map((empStatus ?? []).map((e: any) => [e.id, e.status])));
     const grupos = new Map<string, GrupoApartado>();
@@ -649,7 +677,7 @@ export default function PagoPersonalScreen() {
     setStatusLoaded(true);
     setItemsLoading(false);
   };
-  const openDetail = (p: StaffPayPeriod) => { setSel(p); setSelFolderPickerOpen(false); setItems([]); setPays([]); setItemEmployeeStatus(new Map()); setItemEmployeeGrupo(new Map()); setItemEmployeeDepto(new Map()); setItemEmployeeEmpresaNomina(new Map()); setStatusLoaded(false); setEstadoSel(p.status === 'borrador' ? 'activos' : 'todos'); setEmpresaSel(new Set()); setEmpresaOpen(false); setCargoSel(new Set()); setCargoOpen(false); setDeptoSel(new Set()); setDeptoOpen(false); setFiltroCargaPer('todos'); setFiltroHijosPer('todos'); setFamiliaPerOpen(false); setItemSelIds(new Set()); loadDetail(p); };
+  const openDetail = (p: StaffPayPeriod) => { setSel(p); setSelFolderPickerOpen(false); setItems([]); setPays([]); setInactivosCatalogo([]); setInactivoGrupoSel('todos'); setItemEmployeeStatus(new Map()); setItemEmployeeGrupo(new Map()); setItemEmployeeDepto(new Map()); setItemEmployeeEmpresaNomina(new Map()); setStatusLoaded(false); setEstadoSel(p.status === 'borrador' ? 'activos' : 'todos'); setEmpresaSel(new Set()); setEmpresaOpen(false); setCargoSel(new Set()); setCargoOpen(false); setDeptoSel(new Set()); setDeptoOpen(false); setFiltroCargaPer('todos'); setFiltroHijosPer('todos'); setFamiliaPerOpen(false); setItemSelIds(new Set()); loadDetail(p); };
   // El detalle (renglones, abonos y estado de empleados) se carga aparte con
   // supabase.from() directo (no useTable), así que se sincroniza en vivo aquí.
   useRealtimeRefresh(['staff_pay_items', 'staff_pay_payments', 'employees', 'payroll_companies'], () => { if (sel) loadDetail(sel); });
@@ -1775,12 +1803,62 @@ export default function PagoPersonalScreen() {
     return counts;
   }, [items, itemEmployeeStatus, statusLoaded, itemEmployeeGrupo, gruposConfig]);
 
+  const enVistaApartadoInactivos = estadoSel === 'apartado_inactivos';
+  const enPeriodoEmpIds = useMemo(
+    () => new Set(items.map((i) => i.employee_id).filter((id): id is string => !!id)),
+    [items],
+  );
+  const deptoDeEmpleadoInactivo = useCallback(
+    (e: EmpleadoInactivoCatalogo) => {
+      const deptFicha = (e.department || '').trim();
+      if (deptFicha) {
+        const inferidoCargo = deptsSinTab.de(e.cargo, null);
+        const canonFicha = deptsSinTab.de(null, deptFicha);
+        if (canonFicha !== SIN_DEPARTAMENTO && canonFicha !== inferidoCargo) {
+          return depts.de(null, deptFicha);
+        }
+      }
+      return depts.de(e.cargo, deptFicha || null);
+    },
+    [depts, deptsSinTab],
+  );
+  const resumenApartadoInac = useMemo(
+    () =>
+      resumirApartadoInactivos({
+        inactivos: inactivosCatalogo,
+        gruposConfig,
+        enPeriodoEmployeeIds: enPeriodoEmpIds,
+        deptoDeEmpleado: deptoDeEmpleadoInactivo,
+      }),
+    [inactivosCatalogo, gruposConfig, enPeriodoEmpIds, deptoDeEmpleadoInactivo],
+  );
+  const apartadoInacFiltrado = useMemo(
+    () =>
+      filtrarCatalogoInactivos({
+        inactivos: inactivosCatalogo,
+        grupoDeId: resumenApartadoInac.grupoDeId,
+        inactivoGrupoSel,
+        enPeriodoEmployeeIds: enPeriodoEmpIds,
+        empresaSel,
+        deptoSel,
+        cargoSel,
+        query: personaQuery,
+        cargoOf,
+        deptoDeEmpleado: deptoDeEmpleadoInactivo,
+      }),
+    [inactivosCatalogo, resumenApartadoInac.grupoDeId, inactivoGrupoSel, enPeriodoEmpIds, empresaSel, deptoSel, cargoSel, personaQuery, cargoOf, deptoDeEmpleadoInactivo],
+  );
+
   // Cargos presentes en la pestaña activa del período (para el filtro) y personal ya filtrado.
   const cargosDisponibles = useMemo(() => {
     const m = new Map<string, number>();
-    itemsPorEstado.forEach((it) => { const d = cargoOf(it.cargo); m.set(d, (m.get(d) ?? 0) + 1); });
+    if (enVistaApartadoInactivos) {
+      inactivosCatalogo.forEach((e) => { const d = cargoOf(e.cargo); m.set(d, (m.get(d) ?? 0) + 1); });
+    } else {
+      itemsPorEstado.forEach((it) => { const d = cargoOf(it.cargo); m.set(d, (m.get(d) ?? 0) + 1); });
+    }
     return [...m.entries()].map(([cargo, count]) => ({ cargo, count })).sort((a, b) => cmpText(a.cargo, b.cargo));
-  }, [itemsPorEstado, cargoOf]);
+  }, [enVistaApartadoInactivos, inactivosCatalogo, itemsPorEstado, cargoOf]);
 
   // DEPARTAMENTO de un renglón. Se resuelve en vivo con el tabulador (por cargo) y la
   // ficha (por persona). Si en la ficha del empleado se asignó explícitamente un área/departamento
@@ -1806,17 +1884,24 @@ export default function PagoPersonalScreen() {
     [itemEmployeeEmpresaNomina],
   );
   const empresasDisponibles = useMemo(
-    () => contarEmpresasNominaDisponibles(itemsPorEstado, empresaDe),
-    [itemsPorEstado, empresaDe],
+    () =>
+      enVistaApartadoInactivos
+        ? contarEmpresasNominaDisponibles(inactivosCatalogo, (e) => nombreEmpresaNominaDe(e.payroll_company_name))
+        : contarEmpresasNominaDisponibles(itemsPorEstado, empresaDe),
+    [enVistaApartadoInactivos, inactivosCatalogo, itemsPorEstado, empresaDe],
   );
 
   // Departamentos presentes en la pestaña activa del período, en el ORDEN de la jerarquía (no A→Z) para
   // que el filtro y el Excel se lean igual.
   const deptosDisponibles = useMemo(() => {
     const m = new Map<string, number>();
-    itemsPorEstado.forEach((it) => { const d = deptoDe(it); m.set(d, (m.get(d) ?? 0) + 1); });
+    if (enVistaApartadoInactivos) {
+      inactivosCatalogo.forEach((e) => { const d = deptoDeEmpleadoInactivo(e); m.set(d, (m.get(d) ?? 0) + 1); });
+    } else {
+      itemsPorEstado.forEach((it) => { const d = deptoDe(it); m.set(d, (m.get(d) ?? 0) + 1); });
+    }
     return depts.orden(m.keys()).map((depto) => ({ depto, count: m.get(depto) ?? 0 }));
-  }, [itemsPorEstado, deptoDe, depts]);
+  }, [enVistaApartadoInactivos, inactivosCatalogo, deptoDeEmpleadoInactivo, itemsPorEstado, deptoDe, depts]);
 
   const criterioFamiliaPer = useMemo<CriterioFiltroFamilia>(
     () => ({ carga: filtroCargaPer, hijos: filtroHijosPer }),
@@ -1829,6 +1914,11 @@ export default function PagoPersonalScreen() {
   );
 
   const itemsShown = useMemo(() => {
+    if (enVistaApartadoInactivos) {
+      return items
+        .filter((it) => !!it.employee_id && apartadoInacFiltrado.enPeriodoIds.has(it.employee_id))
+        .filter((it) => cumpleFiltroCargaFamiliarEHijos(cargaFamiliarDeItem(it), criterioFamiliaPer));
+    }
     const nq = norm(personaQuery);
     return filtrarItemsPorEmpresasNomina(items, empresaSel, empresaDe)
       .filter((it) => !cargoSel.size || cargoSel.has(cargoOf(it.cargo)))
@@ -1840,7 +1930,7 @@ export default function PagoPersonalScreen() {
       //    "sin estado" se trataba como "pasa todos los filtros", así que los renglones
       //    sin ficha salían a la vez en Activos y en Inactivos/Desincorporados.
       .filter((it) => pasaFiltroEstado(it.employee_id, estadoSel, itemEmployeeStatus, statusLoaded, itemEmployeeGrupo));
-  }, [items, empresaSel, empresaDe, cargoSel, deptoSel, deptoDe, cargoOf, cargaFamiliarDeItem, criterioFamiliaPer, personaQuery, estadoSel, itemEmployeeStatus, itemEmployeeGrupo, statusLoaded]);
+  }, [enVistaApartadoInactivos, apartadoInacFiltrado.enPeriodoIds, items, empresaSel, empresaDe, cargoSel, deptoSel, deptoDe, cargoOf, cargaFamiliarDeItem, criterioFamiliaPer, personaQuery, estadoSel, itemEmployeeStatus, itemEmployeeGrupo, statusLoaded]);
 
   const totalMostrado = useMemo(
     () => (sel ? round2(itemsShown.reduce((s, it) => s + Number(it.total || 0), 0)) : 0),
@@ -1851,16 +1941,20 @@ export default function PagoPersonalScreen() {
   // (checkbox), solo esos; si no, lo que dejen pasar el filtro de estado/grupo, empresa,
   // departamento, cargo y carga familiar/hijos, que se combinan con Y.
   const baseDocumentos = useCallback(() => {
+    if (itemSelIds.size) return items.filter((it) => itemSelIds.has(it.id));
+    if (enVistaApartadoInactivos) {
+      return items
+        .filter((it) => !!it.employee_id && apartadoInacFiltrado.enPeriodoIds.has(it.employee_id))
+        .filter((it) => cumpleFiltroCargaFamiliarEHijos(cargaFamiliarDeItem(it), criterioFamiliaPer));
+    }
     const nq = norm(personaQuery);
-    return itemSelIds.size
-      ? items.filter((it) => itemSelIds.has(it.id))
-      : filtrarItemsPorEmpresasNomina(items, empresaSel, empresaDe)
-        .filter((it) => pasaFiltroEstado(it.employee_id, estadoSel, itemEmployeeStatus, statusLoaded, itemEmployeeGrupo))
-        .filter((it) => !deptoSel.size || deptoSel.has(deptoDe(it)))
-        .filter((it) => !cargoSel.size || cargoSel.has(cargoOf(it.cargo)))
-        .filter((it) => cumpleFiltroCargaFamiliarEHijos(cargaFamiliarDeItem(it), criterioFamiliaPer))
-        .filter((it) => !nq || norm(it.person_name).includes(nq) || norm(it.cedula ?? '').includes(nq) || norm(it.cargo ?? '').includes(nq));
-  }, [items, itemSelIds, empresaSel, empresaDe, estadoSel, itemEmployeeStatus, statusLoaded, itemEmployeeGrupo, deptoSel, cargoSel, deptoDe, cargoOf, cargaFamiliarDeItem, criterioFamiliaPer, personaQuery]);
+    return filtrarItemsPorEmpresasNomina(items, empresaSel, empresaDe)
+      .filter((it) => pasaFiltroEstado(it.employee_id, estadoSel, itemEmployeeStatus, statusLoaded, itemEmployeeGrupo))
+      .filter((it) => !deptoSel.size || deptoSel.has(deptoDe(it)))
+      .filter((it) => !cargoSel.size || cargoSel.has(cargoOf(it.cargo)))
+      .filter((it) => cumpleFiltroCargaFamiliarEHijos(cargaFamiliarDeItem(it), criterioFamiliaPer))
+      .filter((it) => !nq || norm(it.person_name).includes(nq) || norm(it.cedula ?? '').includes(nq) || norm(it.cargo ?? '').includes(nq));
+  }, [items, itemSelIds, enVistaApartadoInactivos, apartadoInacFiltrado.enPeriodoIds, empresaSel, empresaDe, estadoSel, itemEmployeeStatus, statusLoaded, itemEmployeeGrupo, deptoSel, cargoSel, deptoDe, cargoOf, cargaFamiliarDeItem, criterioFamiliaPer, personaQuery]);
 
   // Qué filtro se aplicó, escrito al pie del documento. Sin esta nota, una nómina
   // filtrada y una completa salen idénticas en papel, y no hay cómo saber que falta
@@ -1869,7 +1963,11 @@ export default function PagoPersonalScreen() {
     if (itemSelIds.size) return ` · Selección manual (${itemSelIds.size})`;
     const partes: string[] = [];
     if (estadoSel !== 'todos' && estadoSel !== 'activos') {
-      const grpLbl = estadoSel === 'plantilla' ? 'Plantilla base' : estadoSel === 'inactivos' ? 'Inactivos/Desincorporados' : (gruposConfig.find((g) => g.id === estadoSel)?.label ?? estadoSel);
+      const grpLbl = estadoSel === 'plantilla'
+        ? 'Plantilla base'
+        : estadoSel === 'inactivos' || estadoSel === 'apartado_inactivos'
+          ? 'Apartado de Inactivos'
+          : (gruposConfig.find((g) => g.id === estadoSel)?.label ?? estadoSel);
       partes.push(`Grupo/Estado: ${grpLbl}`);
     }
     if (empresaSel.size) partes.push(`Empresa(s): ${[...empresaSel].sort((a, b) => cmpText(a, b)).join(', ')}`);
@@ -3081,7 +3179,70 @@ export default function PagoPersonalScreen() {
                     </TouchableOpacity>
                   );
                 })}
+                {/* 🚫 APARTADO DE INACTIVOS (réplica exacta de Empleados): acceso directo a todos los inactivos/desincorporados */}
+                <TouchableOpacity
+                  onPress={() => {
+                    setEstadoSel('apartado_inactivos');
+                    setInactivoGrupoSel('todos');
+                  }}
+                  style={{
+                    borderRadius: radius.pill,
+                    borderWidth: 1.5,
+                    borderColor: colors.danger,
+                    backgroundColor: enVistaApartadoInactivos ? colors.danger : 'rgba(220,38,38,0.1)',
+                    paddingHorizontal: spacing.md,
+                    paddingVertical: spacing.xs,
+                  }}
+                >
+                  <Text style={{ color: enVistaApartadoInactivos ? '#fff' : colors.danger, fontWeight: '900', fontSize: 13 }}>
+                    🚫 Inactivos · {resumenApartadoInac.total}
+                  </Text>
+                </TouchableOpacity>
               </View>
+
+              {/* Banner y sub-filtros por carpeta/grupo de origen cuando se abre «🚫 Inactivos» */}
+              {enVistaApartadoInactivos ? (
+                <View style={{ backgroundColor: 'rgba(220,38,38,0.08)', borderWidth: 1, borderColor: colors.danger, borderRadius: radius.md, padding: spacing.sm, marginBottom: spacing.sm }}>
+                  <Text style={{ color: colors.danger, fontWeight: '900', fontSize: 13 }}>
+                    🚫 Apartado de Inactivos ({resumenApartadoInac.total})
+                  </Text>
+                  <Text style={{ color: colors.text, fontSize: 11.5, marginTop: 2, marginBottom: spacing.xs }}>
+                    Personal inactivo/desincorporado de Empleados. No suma al total del período salvo que lo incluyas con «＋ Incluir en período».
+                  </Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                    {(
+                      [
+                        { id: 'todos', label: 'Todos los inactivos', count: resumenApartadoInac.total },
+                        ...(resumenApartadoInac.enPeriodo > 0 ? [{ id: '__en_periodo__', label: 'Ya en este período', count: resumenApartadoInac.enPeriodo }] : []),
+                        { id: '__ninguno__', label: 'Plantilla general', count: resumenApartadoInac.sinGrupo },
+                        ...gruposConfig
+                          .filter((g) => (resumenApartadoInac.porGrupo[g.id] ?? 0) > 0)
+                          .map((g) => ({ id: g.id, label: g.label, count: resumenApartadoInac.porGrupo[g.id] ?? 0 })),
+                      ]
+                    ).map((sg) => {
+                      const on = inactivoGrupoSel === sg.id;
+                      return (
+                        <TouchableOpacity
+                          key={sg.id}
+                          onPress={() => setInactivoGrupoSel(sg.id)}
+                          style={{
+                            borderRadius: radius.pill,
+                            borderWidth: 1,
+                            borderColor: on ? colors.danger : colors.border,
+                            backgroundColor: on ? colors.danger : colors.surface,
+                            paddingHorizontal: spacing.sm + 2,
+                            paddingVertical: 4,
+                          }}
+                        >
+                          <Text style={{ color: on ? '#fff' : colors.text, fontWeight: '700', fontSize: 11.5 }}>
+                            {sg.label} ({sg.count})
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
 
               {/* Filtro por EMPRESA de nómina: mismo desplegable con casillas que
                   departamento y cargo, combinable con Y para la lista, Excel, PDF y recibos. */}
@@ -3269,9 +3430,9 @@ export default function PagoPersonalScreen() {
 
               {itemsLoading ? (
                 <Loading />
-              ) : items.length === 0 ? (
+              ) : !enVistaApartadoInactivos && items.length === 0 ? (
                 <EmptyState title="Sin personal" subtitle="No hay empleados activos en esta empresa. Agrégalos en Empleados y usa “Personal faltante”." />
-              ) : itemsShown.length === 0 ? (
+              ) : !enVistaApartadoInactivos && itemsShown.length === 0 ? (
                 // Antes esto era un CALLEJÓN SIN SALIDA: al filtrar por
                 // "Inactivos/Desincorporados" en un período donde nadie lo está, salía
                 // "Sin resultados" y ahí se acababa — sin forma de llegar a la gente que
@@ -3306,26 +3467,28 @@ export default function PagoPersonalScreen() {
                   {/* Selección manual (checkbox por persona) para exportar SOLO esos al
                       Excel — "Seleccionar todos" marca los que están VISIBLES ahora mismo
                       (respeta cargo/nombre/estado filtrados), no el período completo. */}
-                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.xs }}>
-                    <TouchableOpacity
-                      onPress={() => setItemSelIds((prev) => (itemsShown.every((it) => prev.has(it.id)) ? new Set() : new Set(itemsShown.map((it) => it.id))))}
-                      style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
-                    >
-                      <View style={{ width: 20, height: 20, borderRadius: 5, borderWidth: 2, borderColor: itemsShown.every((it) => itemSelIds.has(it.id)) ? colors.primary : colors.border, backgroundColor: itemsShown.every((it) => itemSelIds.has(it.id)) ? colors.primary : 'transparent', alignItems: 'center', justifyContent: 'center' }}>
-                        {itemsShown.every((it) => itemSelIds.has(it.id)) ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 12 }}>✓</Text> : null}
-                      </View>
-                      <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>Seleccionar todos ({itemsShown.length})</Text>
-                    </TouchableOpacity>
-                    {itemSelIds.size > 0 ? (
-                      // "Desmarcar", NO "quitar": esto solo limpia las casillas del Excel y el
-                      // PDF, no saca a nadie del período. Se llamaba "✕ Quitar selección" y el
-                      // cliente lo tocaba creyendo que sacaba gente (19-ago-2026). Para sacar a
-                      // alguien de verdad está "🗑️ Quitar del período" dentro de ✎ Editar.
-                      <TouchableOpacity onPress={() => setItemSelIds(new Set())}>
-                        <Text style={{ color: colors.brandText, fontWeight: '700', fontSize: 12 }}>✕ Desmarcar todos ({itemSelIds.size})</Text>
+                  {itemsShown.length > 0 ? (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.xs }}>
+                      <TouchableOpacity
+                        onPress={() => setItemSelIds((prev) => (itemsShown.every((it) => prev.has(it.id)) ? new Set() : new Set(itemsShown.map((it) => it.id))))}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
+                      >
+                        <View style={{ width: 20, height: 20, borderRadius: 5, borderWidth: 2, borderColor: itemsShown.every((it) => itemSelIds.has(it.id)) ? colors.primary : colors.border, backgroundColor: itemsShown.every((it) => itemSelIds.has(it.id)) ? colors.primary : 'transparent', alignItems: 'center', justifyContent: 'center' }}>
+                          {itemsShown.every((it) => itemSelIds.has(it.id)) ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 12 }}>✓</Text> : null}
+                        </View>
+                        <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>Seleccionar todos ({itemsShown.length})</Text>
                       </TouchableOpacity>
-                    ) : null}
-                  </View>
+                      {itemSelIds.size > 0 ? (
+                        // "Desmarcar", NO "quitar": esto solo limpia las casillas del Excel y el
+                        // PDF, no saca a nadie del período. Se llamaba "✕ Quitar selección" y el
+                        // cliente lo tocaba creyendo que sacaba gente (19-ago-2026). Para sacar a
+                        // alguien de verdad está "🗑️ Quitar del período" dentro de ✎ Editar.
+                        <TouchableOpacity onPress={() => setItemSelIds(new Set())}>
+                          <Text style={{ color: colors.brandText, fontWeight: '700', fontSize: 12 }}>✕ Desmarcar todos ({itemSelIds.size})</Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+                  ) : null}
                   {itemsShown.map((it) => {
                     const pagado = paidOf(it.id); const saldo = saldoOf(it);
                     const abonos = pays.filter((p) => p.item_id === it.id);
@@ -3496,6 +3659,77 @@ export default function PagoPersonalScreen() {
                       </Card>
                     );
                   })}
+
+                  {/* Lista del «🚫 Apartado de Inactivos» que todavía NO están incluidos en este período */}
+                  {enVistaApartadoInactivos ? (
+                    apartadoInacFiltrado.fueraDePeriodo.length === 0 && itemsShown.length === 0 ? (
+                      <EmptyState
+                        title="Sin inactivos con esos filtros"
+                        subtitle="Prueba limpiar la búsqueda o los filtros de empresa, departamento, cargo o subgrupo."
+                      />
+                    ) : apartadoInacFiltrado.fueraDePeriodo.length > 0 ? (
+                      <View style={{ marginTop: itemsShown.length > 0 ? spacing.sm : 0 }}>
+                        <Text style={{ color: colors.muted, fontWeight: '800', fontSize: 12, marginBottom: spacing.xs }}>
+                          🚫 En Apartado de Inactivos (fuera de este período: {apartadoInacFiltrado.fueraDePeriodo.length})
+                        </Text>
+                        {apartadoInacFiltrado.fueraDePeriodo.slice(0, 150).map((emp) => {
+                          const depEmp = deptoDeEmpleadoInactivo(emp);
+                          const nombreEmp = nombreCompletoInactivo(emp);
+                          const stLbl = String(emp.status || 'inactivo').toLowerCase() === 'suspendido' ? 'Suspendido' : 'Inactivo';
+                          return (
+                            <Card key={`inac-${emp.id}`}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, flexWrap: 'wrap' }}>
+                                <View style={{ flex: 1, minWidth: 180 }}>
+                                  <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 14.5 }}>{nombreEmp}</Text>
+                                    <Badge label={stLbl} tone="danger" />
+                                  </View>
+                                  <Text style={{ color: colors.muted, fontSize: 12, marginTop: 1 }}>
+                                    {[emp.cargo || 'Sin cargo', emp.cedula ? `C.I. ${emp.cedula}` : null].filter(Boolean).join(' · ')}
+                                  </Text>
+                                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                                    {depEmp && depEmp !== SIN_DEPARTAMENTO ? (
+                                      <View style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}>
+                                        <Text style={{ color: colors.brandText, fontSize: 10.5, fontWeight: '700' }}>🏛️ {depEmp}</Text>
+                                      </View>
+                                    ) : null}
+                                    {emp.payroll_company_name ? (
+                                      <View style={{ backgroundColor: colors.primary + '18', borderWidth: 1, borderColor: colors.primary + '55', borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}>
+                                        <Text style={{ color: colors.brandText, fontSize: 10.5, fontWeight: '800' }}>🏢 {emp.payroll_company_name}</Text>
+                                      </View>
+                                    ) : null}
+                                    {Number(emp.precio_dia) > 0 ? (
+                                      <View style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}>
+                                        <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '700' }}>☀️ {usd(Number(emp.precio_dia))}/d</Text>
+                                      </View>
+                                    ) : null}
+                                  </View>
+                                </View>
+                                {!readOnly ? (
+                                  <TouchableOpacity
+                                    disabled={busy}
+                                    onPress={() => agregarPersona(emp)}
+                                    style={{ backgroundColor: colors.primary, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radius.md, opacity: busy ? 0.6 : 1 }}
+                                  >
+                                    <Text style={{ color: colors.primaryContrast, fontWeight: '800', fontSize: 12 }}>
+                                      ＋ Incluir en período
+                                    </Text>
+                                  </TouchableOpacity>
+                                ) : (
+                                  <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '700' }}>🔒 Reabre para incluir</Text>
+                                )}
+                              </View>
+                            </Card>
+                          );
+                        })}
+                        {apartadoInacFiltrado.fueraDePeriodo.length > 150 ? (
+                          <Text style={{ color: colors.muted, fontSize: 11.5, textAlign: 'center', marginVertical: spacing.xs }}>
+                            Mostrando 150 de {apartadoInacFiltrado.fueraDePeriodo.length}. Usa el buscador o los filtros de empresa/departamento/cargo para afinar.
+                          </Text>
+                        ) : null}
+                      </View>
+                    ) : null
+                  ) : null}
                 </>
               )}
 
