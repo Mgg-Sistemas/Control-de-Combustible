@@ -606,6 +606,7 @@ export function CompraContadoAccionesBlock({
   const [facArchivos, setFacArchivos] = useState<ArchivoSoporte[]>([]);
   const [facNumero, setFacNumero] = useState('');
   const [facFecha, setFacFecha] = useState(hoy);
+  const [facNota, setFacNota] = useState('');
   const [subiendoFac, setSubiendoFac] = useState(false);
   const [guardandoFac, setGuardandoFac] = useState(false);
 
@@ -613,6 +614,7 @@ export function CompraContadoAccionesBlock({
     setFacArchivos(listaFacturas);
     setFacNumero(facInfo?.numero || c.code || '');
     setFacFecha(facInfo?.fecha || (c.created_at || hoy).slice(0, 10));
+    setFacNota(facInfo?.nota || '');
     setFacModalOpen(true);
   };
 
@@ -653,6 +655,7 @@ export function CompraContadoAccionesBlock({
     try {
       const ahora = new Date().toISOString();
       const primero = facArchivos[0];
+      const notaFacLimpia = facNota.trim();
       const payloadFac = {
         numero: facNumero.trim().toUpperCase() || c.code || 'CONTADO',
         empresa: supplierName,
@@ -663,6 +666,7 @@ export function CompraContadoAccionesBlock({
         archivos: facArchivos,
         subidaPor: autorActual,
         subidaAt: ahora,
+        nota: notaFacLimpia || null,
       };
       const evFac = {
         tipo: 'factura_adjuntada' as const,
@@ -671,7 +675,7 @@ export function CompraContadoAccionesBlock({
         usuarioId: uid,
         origen: 'por_pagar' as const,
         titulo: `🧾 Factura adjuntada (${facArchivos.length} archivo${facArchivos.length > 1 ? 's' : ''})`,
-        detalle: `Nº: ${payloadFac.numero} · Proveedor: ${supplierName}`,
+        detalle: `Nº: ${payloadFac.numero} · Proveedor: ${supplierName}${notaFacLimpia ? ` · Nota: ${notaFacLimpia}` : ''}`,
       };
 
       let notaCd = quitarSinFacturaJustificadaEnNota(c.note);
@@ -3057,6 +3061,25 @@ export function CompraContadoAccionesBlock({
         </View>
       ) : null}
 
+      {facInfo?.nota ? (
+        <View
+          style={{
+            marginTop: 4,
+            backgroundColor: colors.surfaceAlt,
+            borderWidth: 1,
+            borderColor: colors.border,
+            borderLeftWidth: 3,
+            borderLeftColor: colors.brand,
+            borderRadius: radius.sm,
+            paddingHorizontal: spacing.sm,
+            paddingVertical: 6,
+          }}
+        >
+          <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800' }}>📝 NOTA DE FACTURA</Text>
+          <Text style={{ color: colors.text, fontSize: 12, marginTop: 2 }}>{facInfo.nota}</Text>
+        </View>
+      ) : null}
+
       {/* Historial de Abonos registrados */}
       {abonosCuenta.length > 0 ? (
         <View style={{ paddingTop: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border, gap: 3 }}>
@@ -3396,6 +3419,32 @@ export function CompraContadoAccionesBlock({
                 </Text>
               </TouchableOpacity>
             </View>
+
+            <Card style={{ marginTop: spacing.md }}>
+              <Text style={{ color: colors.muted, fontSize: 12, fontWeight: '700', marginBottom: 4 }}>
+                📝 Nota u observación de la factura (opcional)
+              </Text>
+              <TextInput
+                value={facNota}
+                onChangeText={setFacNota}
+                placeholder="Ej. Aclaratoria sobre IVA, retención, entrega parcial o detalle del comprobante…"
+                placeholderTextColor={colors.muted}
+                multiline
+                style={{
+                  minHeight: 84,
+                  backgroundColor: colors.surfaceAlt,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  borderRadius: radius.md,
+                  padding: spacing.sm,
+                  color: colors.text,
+                  textAlignVertical: 'top',
+                }}
+              />
+              <Text style={{ color: colors.muted, fontSize: 11, marginTop: 4 }}>
+                Se guarda asociada a esta factura en Compras de Contado, en el histórico de movimientos y en Por Pagar.
+              </Text>
+            </Card>
           </ScrollView>
         </Screen>
       </Modal>
