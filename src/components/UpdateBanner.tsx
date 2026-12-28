@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, TouchableOpacity, Platform } from 'react-native';
-import { isUpdateAvailable, forceReloadLatest } from '../lib/version';
+import { isUpdateAvailable, forceReloadLatest, limpiarUrlCacheBustEnNavegador } from '../lib/version';
 
 /**
  * Barra flotante que avisa cuando hay una versión nueva desplegada. En vez de
@@ -13,6 +13,9 @@ export function UpdateBanner() {
 
   useEffect(() => {
     if (Platform.OS !== 'web') return;
+    // Una vez cargado el bundle nuevo, quitamos `?_v=...` (o `?v=<timestamp>` de
+    // ErrorBoundary) de la barra de direcciones sin recargar ni perder params/hash.
+    limpiarUrlCacheBustEnNavegador();
     let alive = true;
     const check = async () => {
       const upd = await isUpdateAvailable();

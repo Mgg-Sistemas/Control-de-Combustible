@@ -88,6 +88,60 @@ export function consumeSoftReload(): boolean {
   }
 }
 
+/** Parámetros temporales de cache-busting usados al forzar recarga de versión. */
+const CACHE_BUST_PARAMS = ['_v', 'v', '_t', '_cb', '_reload'] as const;
+
+/**
+ * Elimina parámetros temporales de cache-busting (`_v`, `v=<timestamp>`, `_t`,
+ * `_cb`, `_reload`) de una URL, preservando `pathname`, otros query params
+ * legítimos y el `#hash`. Devuelve `null` si no había nada que limpiar.
+ *
+ * `v` solo se elimina si está vacío o es un timestamp numérico (≥ 10 dígitos),
+ * para no afectar parámetros legítimos como `?v=detalle`.
+ */
+export function limpiarUrlCacheBust(href: string): string | null {
+  try {
+    const raw = String(href ?? '');
+    if (!raw) return null;
+    const u = new URL(raw, 'https://soslaguaira.com');
+    let cambio = false;
+    for (const k of CACHE_BUST_PARAMS) {
+      if (!u.searchParams.has(k)) continue;
+      if (k === 'v') {
+        const val = u.searchParams.get(k) ?? '';
+        if (val !== '' && !/^\d{10,}$/.test(val)) continue;
+      }
+      u.searchParams.delete(k);
+      cambio = true;
+    }
+    if (!cambio) return null;
+    const qs = u.searchParams.toString();
+    return `${u.pathname}${qs ? `?${qs}` : ''}${u.hash || ''}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Limpia `_v` (y equivalentes temporales de cache-busting) de la barra de
+ * direcciones usando `history.replaceState`, sin recargar ni perder otros
+ * parámetros ni el `#hash`. Devuelve `true` si actualizó la URL visible.
+ */
+export function limpiarUrlCacheBustEnNavegador(win: any = globalThis): boolean {
+  if (Platform.OS !== 'web') return false;
+  try {
+    const loc = win?.location;
+    const hist = win?.history;
+    if (!loc?.href || typeof hist?.replaceState !== 'function') return false;
+    const limpia = limpiarUrlCacheBust(loc.href);
+    if (!limpia) return false;
+    hist.replaceState(null, '', limpia);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * ¿Hay una versión más nueva publicada que la que corre el usuario? (para la barra
  * ACTUALIZAR). Solo en web y cuando el bundle trae un BUILD_ID real.
