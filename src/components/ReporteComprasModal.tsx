@@ -349,8 +349,8 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
         if (ambito !== 'directas' && ambito !== 'cuentas') {
           for (const r of requerimientos) {
             if (reqIdsProcesados.has(r.id)) continue; // Evitar duplicar con la cuenta
-            // Excluir estrictamente requerimientos no activos (rechazados, anulados, cancelados o borradores)
-            if (r.status === 'rechazado' || r.status === 'anulado' || r.status === 'cancelado' || r.status === 'borrador') {
+            // Excluir estrictamente requerimientos no activos (rechazados, anulados, cancelados, borradores o ya pasados a Compra de Contado)
+            if (r.status === 'rechazado' || r.status === 'anulado' || r.status === 'cancelado' || r.status === 'borrador' || r.status === 'enviado_contado') {
               continue;
             }
 
@@ -471,6 +471,7 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
           servicios,
           requerimientos,
           comprasDirectas: directPurchases,
+          orders,
           suppliers,
           companies,
           tasaBcv: tasaResumenRef,

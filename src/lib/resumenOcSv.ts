@@ -375,6 +375,7 @@ export function construirFilasResumenOcSv(input: {
   servicios: ReadonlyArray<any>;
   requerimientos: ReadonlyArray<any>;
   comprasDirectas: ReadonlyArray<any>;
+  orders?: ReadonlyArray<{ id: string; inventory_requirement_id?: string | null }>;
   suppliers: ReadonlyArray<{
     id: string;
     name?: string | null;
@@ -397,6 +398,12 @@ export function construirFilasResumenOcSv(input: {
     if (s.code) srvPorCodigo.set(String(s.code).trim().toUpperCase(), s);
   }
   const cdMap = new Map(input.comprasDirectas.map((cd) => [cd.id, cd]));
+  const poPorReqId = new Map<string, string>();
+  for (const po of input.orders ?? []) {
+    if (po?.id && po.inventory_requirement_id && !poPorReqId.has(po.inventory_requirement_id)) {
+      poPorReqId.set(po.inventory_requirement_id, po.id);
+    }
+  }
 
   const reqProcesados = new Set<string>();
   const srvProcesados = new Set<string>();
@@ -691,7 +698,13 @@ export function construirFilasResumenOcSv(input: {
   for (const r of input.requerimientos) {
     if (reqProcesados.has(r.id)) continue;
     const st = String(r.status || '').toLowerCase();
-    if (['rechazado', 'anulado', 'cancelado', 'borrador'].includes(st)) continue;
+    // Excluir rechazados/anulados/cancelados/borradores y los ya convertidos a Compra de Contado (CD-####)
+    if (['rechazado', 'anulado', 'cancelado', 'borrador', 'enviado_contado'].includes(st)) continue;
+
+    const poIdVinc = poPorReqId.get(r.id) || null;
+    const tipoReq: TipoResumenOcSv = poIdVinc ? 'OC' : 'REQ';
+    const codigoReq = poIdVinc ? `OC-${String(poIdVinc).slice(0, 8).toUpperCase()}` : (r.code || 'REQ-S/C');
+    const codigoOrigenReq = poIdVinc ? (r.code || null) : null;
 
     const sup = r.supplier_id ? supMap.get(r.supplier_id) : null;
     const empNombre = (r.company_id ? compMap.get(r.company_id) : null) || 'S.O.S LA GUAIRA';
@@ -739,8 +752,9 @@ export function construirFilasResumenOcSv(input: {
 
     filas.push({
       id: `req-${r.id}`,
-      tipo: 'REQ',
-      codigo: r.code || 'REQ-S/C',
+      tipo: tipoReq,
+      codigo: codigoReq,
+      codigoOrigen: codigoOrigenReq,
       fecha: fecha || '—',
       fechaPago: null,
       empresaId: r.company_id || null,

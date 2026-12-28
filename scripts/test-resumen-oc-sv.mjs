@@ -152,6 +152,29 @@ const requerimientos = [
     created_at: '2026-12-28T08:00:00Z',
     items: [{ name: 'TORNILLOS HEXAGONALES', qty: 50, unit: 'UND', price_usd: 1.5 }],
   },
+  {
+    id: 'r3',
+    code: 'REQ-0502',
+    status: 'recibido',
+    company_id: 'e2',
+    supplier_id: 's3',
+    created_at: '2026-12-27T08:00:00Z',
+    items: [{ name: 'GRASA LITIO', qty: 5, unit: 'UND', price_usd: 10 }],
+  },
+  {
+    id: 'r4',
+    code: 'REQ-0570',
+    status: 'enviado_contado',
+    company_id: 'e1',
+    supplier_id: 's3',
+    created_at: '2026-12-25T08:00:00Z',
+    items: [{ name: 'DISCO DE CORTE', qty: 100, unit: 'UND', price_usd: 2 }],
+  },
+];
+
+const orders = [
+  { id: '99887766-1122-3344-5566-77889900aabb', inventory_requirement_id: 'r3' },
+  { id: '11223344-5566-7788-9900-aabbccddeeff', inventory_requirement_id: 'r4' },
 ];
 
 const comprasDirectas = [
@@ -174,13 +197,17 @@ const filas = M.construirFilasResumenOcSv({
   servicios,
   requerimientos,
   comprasDirectas,
+  orders,
   suppliers,
   companies,
   tasaBcv: TASA,
 });
 
-// 1. Cero duplicados
-ok('No duplica srv1 ni r1 con sus cuentas', filas.length === 7);
+// 1. Cero duplicados (r4 enviado_contado se excluye para no duplicar con CD-0223)
+ok('No duplica srv1 ni r1 ni r4 (enviado_contado)', filas.length === 8);
+ok('REQ-0570 (enviado_contado) NO aparece duplicado', !filas.some((x) => x.codigo === 'REQ-0570' || x.codigoOrigen === 'REQ-0570'));
+const fRecPo = filas.find((x) => x.codigo === 'OC-99887766');
+ok('REQ recibido sin cuenta pero con purchase_order muestra OC-99887766', Boolean(fRecPo) && fRecPo.tipo === 'OC' && fRecPo.codigoOrigen === 'REQ-0502');
 
 // 2. Código OC / SV (no REQ-#### cuando hay orden o servicio)
 const fOc = filas.find((x) => x.codigo === 'OC-ABCD1234');
@@ -220,7 +247,7 @@ const conRet = M.filtrarResumenOcSv(filas, { ...M.FILTROS_RESUMEN_OC_SV_DEFECTO,
 ok('Filtro retencionFiltro=si devuelve 1 (SRV-0010)', conRet.length === 1 && conRet[0].codigo === 'SRV-0010');
 
 const sinRet = M.filtrarResumenOcSv(filas, { ...M.FILTROS_RESUMEN_OC_SV_DEFECTO, retencionFiltro: 'no' });
-ok('Filtro retencionFiltro=no devuelve 6', sinRet.length === 6);
+ok('Filtro retencionFiltro=no devuelve 7', sinRet.length === 7);
 
 // 7. Totales generales: Neto + Impuestos = Total General (Bs)
 const tot = M.resumirTotalesOcSv(filas);
