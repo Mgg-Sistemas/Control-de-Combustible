@@ -69,6 +69,16 @@ import {
   type ItemReciboPagoPersonal,
   type RecibosPorHoja,
 } from '../lib/nominaRecibosLote';
+import {
+  EMPRESAS_MEMBRETE_PAGO,
+  OPCIONES_REPORTE_PAGO_DEFAULT,
+  SIN_EMPRESA_NOMINA,
+  construirReportePagoPersonalPdf,
+  contarEmpresasNominaDisponibles,
+  filtrarItemsPorEmpresasNomina,
+  nombreEmpresaNominaDe,
+  type EmpresaMembretePago,
+} from '../lib/pagoPersonalReportePdf';
 import { spacing, radius } from '../theme';
 import { useTheme } from '../theme/ThemeContext';
 import { PAGO_STATUS_META } from '../lib/statusMeta';
@@ -291,10 +301,19 @@ export default function PagoPersonalScreen() {
   const [cargoOpen, setCargoOpen] = useState(false);
   const toggleCargo = (d: string) => setCargoSel((prev) => { const n = new Set(prev); n.has(d) ? n.delete(d) : n.add(d); return n; });
   // Filtro por DEPARTAMENTO, con las mismas reglas que el de cargo: varios a la vez,
-  // vacío = todos, y se combinan entre sí con Y (departamento Y cargo), no con O.
+  // vacío = todos, y se combinan entre sí con Y (empresa Y departamento Y cargo), no con O.
   const [deptoSel, setDeptoSel] = useState<Set<string>>(new Set());
   const [deptoOpen, setDeptoOpen] = useState(false);
   const toggleDepto = (d: string) => setDeptoSel((prev) => { const n = new Set(prev); n.has(d) ? n.delete(d) : n.add(d); return n; });
+  // Filtro por EMPRESA de nómina (`employees.payroll_company_id`). Vacío = todas.
+  const [empresaSel, setEmpresaSel] = useState<Set<string>>(new Set());
+  const [empresaOpen, setEmpresaOpen] = useState(false);
+  const toggleEmpresa = (e: string) => setEmpresaSel((prev) => { const n = new Set(prev); n.has(e) ? n.delete(e) : n.add(e); return n; });
+  // Configurador del Reporte PDF (empresa en encabezado, columna %, ocultar/mostrar Pagado y Saldo)
+  const [reporteModalOpen, setReporteModalOpen] = useState(false);
+  const [repEmpresaMembrete, setRepEmpresaMembrete] = useState<EmpresaMembretePago>(OPCIONES_REPORTE_PAGO_DEFAULT.empresaMembrete);
+  const [repMostrarPagadoSaldo, setRepMostrarPagadoSaldo] = useState<boolean>(OPCIONES_REPORTE_PAGO_DEFAULT.mostrarPagadoYSaldo);
+  const [repMostrarPct, setRepMostrarPct] = useState<boolean>(OPCIONES_REPORTE_PAGO_DEFAULT.mostrarPorcentaje);
   // Buscador por nombre + filtro por estado ACTUAL del empleado, dentro de la vista de detalle
   // del período (mismo patrón que PagoPorPersona). Default 'todos': un período ya cerrado tiene
   // sentido verlo completo, incluidos los desincorporados después de cargarlo.
@@ -612,7 +631,7 @@ export default function PagoPersonalScreen() {
     setStatusLoaded(true);
     setItemsLoading(false);
   };
-  const openDetail = (p: StaffPayPeriod) => { setSel(p); setSelFolderPickerOpen(false); setItems([]); setPays([]); setItemEmployeeStatus(new Map()); setItemEmployeeGrupo(new Map()); setItemEmployeeDepto(new Map()); setItemEmployeeEmpresaNomina(new Map()); setStatusLoaded(false); setEstadoSel(p.status === 'borrador' ? 'activos' : 'todos'); setCargoSel(new Set()); setCargoOpen(false); setDeptoSel(new Set()); setDeptoOpen(false); setFiltroCargaPer('todos'); setFiltroHijosPer('todos'); setFamiliaPerOpen(false); setItemSelIds(new Set()); loadDetail(p); };
+  const openDetail = (p: StaffPayPeriod) => { setSel(p); setSelFolderPickerOpen(false); setItems([]); setPays([]); setItemEmployeeStatus(new Map()); setItemEmployeeGrupo(new Map()); setItemEmployeeDepto(new Map()); setItemEmployeeEmpresaNomina(new Map()); setStatusLoaded(false); setEstadoSel(p.status === 'borrador' ? 'activos' : 'todos'); setEmpresaSel(new Set()); setEmpresaOpen(false); setCargoSel(new Set()); setCargoOpen(false); setDeptoSel(new Set()); setDeptoOpen(false); setFiltroCargaPer('todos'); setFiltroHijosPer('todos'); setFamiliaPerOpen(false); setItemSelIds(new Set()); loadDetail(p); };
   // El detalle (renglones, abonos y estado de empleados) se carga aparte con
   // supabase.from() directo (no useTable), así que se sincroniza en vivo aquí.
   useRealtimeRefresh(['staff_pay_items', 'staff_pay_payments', 'employees', 'payroll_companies'], () => { if (sel) loadDetail(sel); });
@@ -1224,82 +1243,34 @@ export default function PagoPersonalScreen() {
     await exportPdf(html, `Recibos (${finales.length}) - ${sel.name}`);
   };
 
-  // ── PDF: reporte del período ────────────────────────────────────────────────
+  // ── PDF: reporte del período (configurable: empresa, %, Pagado/Saldo) ───────
   const reportePdf = async () => {
     if (!sel) return;
-    const tasaP = tasaDePeriodo(sel);
-    const cellBimo = (m: number) =>
-      tasaP
-        ? `${usd(m)}<br/><span style="font-size:9.5px;color:#0F766E;font-weight:700">${fmtMontoVes(calcularVesDesdeUsd(m, tasaP))}</span>`
-        : usd(m);
     const base = baseDocumentos();
-    const rowFor = (it: StaffPayItem) => {
-      const pagado = paidOf(it.id); const saldo = saldoOf(it);
-      const hExt = horasExtrasEfectivas(it, sel.mode, sel.status);
-      const pExt = precioHoraExtraOf(it);
-      const mExt = montoHorasExtrasOf(it, sel.mode, sel.status);
-      const dev = devengadoOf(it, sel.mode, sel.status);
-      const basePrecioCell = sel.mode === 'dia'
-        ? `☀️ ${usd(Number(it.precio_dia) || 0)}<br/>🌙 ${usd(nightPrice(it))}`
-        : usd(priceOf(it, sel.mode));
-      const baseCantCell = sel.mode === 'dia'
-        ? `☀️ ${Number(it.dias) || 0}<br/>🌙 ${nightQty(it)}`
-        : `${qtyOf(it, sel.mode)} ${UNIT[sel.mode]}`;
-      const precioCell = mExt > 0
-        ? `${basePrecioCell}<br/><span style="color:#0369A1;font-weight:700">⏱️ H.Ext: ${usd(pExt)}</span>`
-        : basePrecioCell;
-      const cantCell = mExt > 0
-        ? `${baseCantCell}<br/><span style="color:#0369A1;font-weight:700">⏱️ ${hExt} h ext.</span>`
-        : baseCantCell;
-      const devCell = mExt > 0
-        ? `${cellBimo(dev)}<br/><span style="font-size:9px;color:#0369A1;font-weight:700">incl. H.Ext: ${usd(mExt)}</span>`
-        : cellBimo(dev);
-      return `<tr><td>${escHtmlNomina(it.person_name)}</td><td>${escHtmlNomina(it.cargo || '—')}</td>` +
-        `<td style="text-align:right">${precioCell}</td>` +
-        `<td style="text-align:center">${cantCell}</td>` +
-        `<td style="text-align:right">${devCell}</td>` +
-        `<td style="text-align:right">${usd(sumLines(it.bonos))}</td>` +
-        `<td style="text-align:right">${usd(sumLines(it.deducciones))}</td>` +
-        `<td style="text-align:right;font-weight:800">${cellBimo(it.total)}</td>` +
-        `<td style="text-align:right;color:#087443">${cellBimo(pagado)}</td>` +
-        `<td style="text-align:right;font-weight:700">${cellBimo(saldo)}</td></tr>`;
-    };
-    // Agrupa por CARGO. Cada cargo: sus personas + subtotal.
-    const byCargo = new Map<string, StaffPayItem[]>();
-    base.forEach((it) => { const d = cargoOf(it.cargo); if (!byCargo.has(d)) byCargo.set(d, []); byCargo.get(d)!.push(it); });
-    const cargos = [...byCargo.keys()].sort((a, b) => cmpText(a, b));
-    const secciones = cargos.map((d) => {
-      const list = byCargo.get(d)!.slice().sort((a, b) => cmpText(a.person_name, b.person_name));
-      const sub = round2(list.reduce((s, it) => s + Number(it.total), 0));
-      const subPag = round2(list.reduce((s, it) => s + paidOf(it.id), 0));
-      const subSal = round2(list.reduce((s, it) => s + saldoOf(it), 0));
-      return `<tr class="depto"><td colspan="10">💼 ${d} — ${list.length} persona(s)</td></tr>
-        ${list.map(rowFor).join('')}
-        <tr class="sub"><td colspan="7" style="text-align:right">Subtotal ${d}</td>
-          <td style="text-align:right">${cellBimo(sub)}</td><td style="text-align:right">${cellBimo(subPag)}</td><td style="text-align:right">${cellBimo(subSal)}</td></tr>`;
-    }).join('');
-    const total = round2(base.reduce((s, it) => s + Number(it.total), 0));
-    const pagadoT = round2(base.reduce((s, it) => s + paidOf(it.id), 0));
-    const saldoT = round2(base.reduce((s, it) => s + saldoOf(it), 0));
-    const filtroNote = notaFiltro();
-    const html = pdfDocument({
-      title: 'Control de pago a personal',
-      subtitle: `${companyName(sel.company_id)} · ${sel.name} · ${TYPE_LABEL[sel.period_type]} ${fmtDMY(sel.date_from)} → ${fmtDMY(sel.date_to)} · ${MODE_LABEL[sel.mode]}${tasaP ? ` · Tasa: ${fmtTasaCambio(tasaP)}/US$` : ''}${filtroNote}`,
-      extraCss: `table{width:100%;border-collapse:collapse;margin-top:12px;font-size:11px}
-        th,td{border:1px solid #ccc;padding:5px 7px;text-align:left} th{background:#1E3A5F;color:#fff}
-        tr.depto td{background:#1E3A5F;color:#fff;font-weight:800;text-transform:uppercase}
-        tr.sub td{background:#EEF2F7;font-weight:700}
-        tfoot td{background:#DDE6F0;font-weight:800}`,
-      body: `
-        <table><thead><tr><th>Persona</th><th>Cargo</th><th style="text-align:right">Precio</th><th style="text-align:center">Cant.</th>
-          <th style="text-align:right">Devengado</th><th style="text-align:right">Bonos</th><th style="text-align:right">Deducc.</th>
-          <th style="text-align:right">Total (USD/Bs)</th><th style="text-align:right">Pagado</th><th style="text-align:right">Saldo</th></tr></thead>
-        <tbody>${secciones || '<tr><td colspan="10" style="text-align:center">Sin personal</td></tr>'}</tbody>
-        <tfoot><tr><td colspan="7" style="text-align:right">TOTAL (${base.length} persona(s))${tasaP ? ` · Tasa ${fmtTasaCambio(tasaP)}/US$` : ''}</td>
-          <td style="text-align:right">${cellBimo(total)}</td><td style="text-align:right">${cellBimo(pagadoT)}</td><td style="text-align:right">${cellBimo(saldoT)}</td></tr>
-        </tfoot></table>`,
+    const doc = construirReportePagoPersonalPdf({
+      periodo: sel,
+      empresaPeriodo: companyName(sel.company_id),
+      items: base,
+      tasaPeriodo: tasaDePeriodo(sel),
+      cargoOf,
+      paidOf,
+      saldoOf,
+      filtroNote: notaFiltro(),
+      opciones: {
+        empresaMembrete: repEmpresaMembrete,
+        mostrarPagadoYSaldo: repMostrarPagadoSaldo,
+        mostrarPorcentaje: repMostrarPct,
+      },
     });
-    await exportPdf(html, `Pago personal - ${sel.name}`);
+    const html = pdfDocument({
+      title: doc.title,
+      subtitle: doc.subtitle,
+      extraCss: doc.extraCss,
+      body: doc.body,
+      logos: doc.logos,
+    });
+    setReporteModalOpen(false);
+    await exportPdf(html, doc.fileName);
   };
 
   // ── Excel: pagos del período abierto ────────────────────────────────────────
@@ -1805,6 +1776,16 @@ export default function PagoPersonalScreen() {
     },
     [depts, deptsSinTab, itemEmployeeDepto],
   );
+  // Empresa de nómina de cada renglón (`employees.payroll_company_id` → `payroll_companies.name`).
+  const empresaDe = useCallback(
+    (it: StaffPayItem) => nombreEmpresaNominaDe(it.employee_id ? itemEmployeeEmpresaNomina.get(it.employee_id) : null),
+    [itemEmployeeEmpresaNomina],
+  );
+  const empresasDisponibles = useMemo(
+    () => contarEmpresasNominaDisponibles(itemsPorEstado, empresaDe),
+    [itemsPorEstado, empresaDe],
+  );
+
   // Departamentos presentes en la pestaña activa del período, en el ORDEN de la jerarquía (no A→Z) para
   // que el filtro y el Excel se lean igual.
   const deptosDisponibles = useMemo(() => {
@@ -1825,7 +1806,7 @@ export default function PagoPersonalScreen() {
 
   const itemsShown = useMemo(() => {
     const nq = norm(personaQuery);
-    return items
+    return filtrarItemsPorEmpresasNomina(items, empresaSel, empresaDe)
       .filter((it) => !cargoSel.size || cargoSel.has(cargoOf(it.cargo)))
       .filter((it) => !deptoSel.size || deptoSel.has(deptoDe(it)))
       .filter((it) => cumpleFiltroCargaFamiliarEHijos(cargaFamiliarDeItem(it), criterioFamiliaPer))
@@ -1835,7 +1816,7 @@ export default function PagoPersonalScreen() {
       //    "sin estado" se trataba como "pasa todos los filtros", así que los renglones
       //    sin ficha salían a la vez en Activos y en Inactivos/Desincorporados.
       .filter((it) => pasaFiltroEstado(it.employee_id, estadoSel, itemEmployeeStatus, statusLoaded, itemEmployeeGrupo));
-  }, [items, cargoSel, deptoSel, deptoDe, cargoOf, cargaFamiliarDeItem, criterioFamiliaPer, personaQuery, estadoSel, itemEmployeeStatus, itemEmployeeGrupo, statusLoaded]);
+  }, [items, empresaSel, empresaDe, cargoSel, deptoSel, deptoDe, cargoOf, cargaFamiliarDeItem, criterioFamiliaPer, personaQuery, estadoSel, itemEmployeeStatus, itemEmployeeGrupo, statusLoaded]);
 
   const totalMostrado = useMemo(
     () => (sel ? round2(itemsShown.reduce((s, it) => s + Number(it.total || 0), 0)) : 0),
@@ -1843,19 +1824,19 @@ export default function PagoPersonalScreen() {
   );
 
   // Personal que sale en los DOCUMENTOS (Excel, reporte PDF y lote de recibos): si hay selección manual
-  // (checkbox), solo esos; si no, lo que dejen pasar el filtro de estado/grupo, el de
-  // departamento, el de cargo y el de carga familiar/hijos, que se combinan con Y.
+  // (checkbox), solo esos; si no, lo que dejen pasar el filtro de estado/grupo, empresa,
+  // departamento, cargo y carga familiar/hijos, que se combinan con Y.
   const baseDocumentos = useCallback(() => {
     const nq = norm(personaQuery);
     return itemSelIds.size
       ? items.filter((it) => itemSelIds.has(it.id))
-      : items
+      : filtrarItemsPorEmpresasNomina(items, empresaSel, empresaDe)
         .filter((it) => pasaFiltroEstado(it.employee_id, estadoSel, itemEmployeeStatus, statusLoaded, itemEmployeeGrupo))
         .filter((it) => !deptoSel.size || deptoSel.has(deptoDe(it)))
         .filter((it) => !cargoSel.size || cargoSel.has(cargoOf(it.cargo)))
         .filter((it) => cumpleFiltroCargaFamiliarEHijos(cargaFamiliarDeItem(it), criterioFamiliaPer))
         .filter((it) => !nq || norm(it.person_name).includes(nq) || norm(it.cedula ?? '').includes(nq) || norm(it.cargo ?? '').includes(nq));
-  }, [items, itemSelIds, estadoSel, itemEmployeeStatus, statusLoaded, itemEmployeeGrupo, deptoSel, cargoSel, deptoDe, cargoOf, cargaFamiliarDeItem, criterioFamiliaPer, personaQuery]);
+  }, [items, itemSelIds, empresaSel, empresaDe, estadoSel, itemEmployeeStatus, statusLoaded, itemEmployeeGrupo, deptoSel, cargoSel, deptoDe, cargoOf, cargaFamiliarDeItem, criterioFamiliaPer, personaQuery]);
 
   // Qué filtro se aplicó, escrito al pie del documento. Sin esta nota, una nómina
   // filtrada y una completa salen idénticas en papel, y no hay cómo saber que falta
@@ -1867,13 +1848,14 @@ export default function PagoPersonalScreen() {
       const grpLbl = estadoSel === 'plantilla' ? 'Plantilla base' : estadoSel === 'inactivos' ? 'Inactivos/Desincorporados' : (gruposConfig.find((g) => g.id === estadoSel)?.label ?? estadoSel);
       partes.push(`Grupo/Estado: ${grpLbl}`);
     }
+    if (empresaSel.size) partes.push(`Empresa(s): ${[...empresaSel].sort((a, b) => cmpText(a, b)).join(', ')}`);
     if (deptoSel.size) partes.push(`Departamento(s): ${depts.orden(deptoSel).join(', ')}`);
     if (cargoSel.size) partes.push(`Cargo(s): ${[...cargoSel].sort((a, b) => cmpText(a, b)).join(', ')}`);
     const famLbl = etiquetaFiltroCargaFamiliar(criterioFamiliaPer);
     if (famLbl) partes.push(famLbl);
     if (personaQuery.trim()) partes.push(`Búsqueda: «${personaQuery.trim()}»`);
     return partes.length ? ` · ${partes.join(' · ')}` : '';
-  }, [itemSelIds, estadoSel, gruposConfig, deptoSel, cargoSel, depts, criterioFamiliaPer, personaQuery]);
+  }, [itemSelIds, estadoSel, gruposConfig, empresaSel, deptoSel, cargoSel, depts, criterioFamiliaPer, personaQuery]);
 
   const chip = (on: boolean) => ({ borderRadius: radius.pill, borderWidth: 1, borderColor: on ? colors.primary : colors.border, backgroundColor: on ? colors.primary : colors.surfaceAlt, paddingHorizontal: spacing.md, paddingVertical: spacing.xs } as const);
   const chipTxt = (on: boolean) => ({ color: on ? colors.primaryContrast : colors.text, fontWeight: '700', fontSize: 13 } as const);
@@ -2949,7 +2931,7 @@ export default function PagoPersonalScreen() {
                 <TouchableOpacity onPress={exportarExcel} style={{ flexGrow: 1, flexBasis: 100, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.success }}>
                   <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>📥 Excel{itemSelIds.size ? ` (${itemSelIds.size})` : ''}</Text>
                 </TouchableOpacity>
-                <TouchableOpacity onPress={reportePdf} style={{ flexGrow: 1, flexBasis: 100, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.brand }}>
+                <TouchableOpacity onPress={() => setReporteModalOpen(true)} style={{ flexGrow: 1, flexBasis: 100, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.brand }}>
                   <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12 }}>⬇️ Reporte{itemSelIds.size ? ` (${itemSelIds.size})` : ''}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity onPress={recibosLotePdf} style={{ flexGrow: 1, flexBasis: 155, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: '#0F766E' }}>
@@ -3076,6 +3058,48 @@ export default function PagoPersonalScreen() {
                   );
                 })}
               </View>
+
+              {/* Filtro por EMPRESA de nómina: mismo desplegable con casillas que
+                  departamento y cargo, combinable con Y para la lista, Excel, PDF y recibos. */}
+              {empresasDisponibles.length > 0 ? (
+                <View style={{ marginBottom: spacing.sm }}>
+                  <TouchableOpacity
+                    onPress={() => setEmpresaOpen((v) => !v)}
+                    style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: empresaSel.size > 0 ? colors.primary : colors.border, borderRadius: radius.md, paddingHorizontal: spacing.md, paddingVertical: spacing.sm }}
+                  >
+                    <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>
+                      🏢 Filtrar por empresa{empresaSel.size > 0 ? ` (${empresaSel.size})` : ' (todas)'}
+                    </Text>
+                    <Text style={{ color: colors.brandText, fontWeight: '800' }}>{empresaOpen ? '▲' : '▼'}</Text>
+                  </TouchableOpacity>
+                  {empresaOpen ? (
+                    <View style={{ borderWidth: 1, borderTopWidth: 0, borderColor: colors.border, borderBottomLeftRadius: radius.md, borderBottomRightRadius: radius.md, padding: spacing.sm }}>
+                      {empresaSel.size > 0 ? (
+                        <TouchableOpacity onPress={() => setEmpresaSel(new Set())} style={{ alignSelf: 'flex-start', marginBottom: spacing.xs }}>
+                          <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '700' }}>✕ Limpiar ({empresaSel.size})</Text>
+                        </TouchableOpacity>
+                      ) : null}
+                      {empresasDisponibles.map((e) => {
+                        const on = empresaSel.has(e.empresa);
+                        return (
+                          <TouchableOpacity key={e.empresa} onPress={() => toggleEmpresa(e.empresa)} style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+                            <View style={{ width: 22, height: 22, borderRadius: 5, borderWidth: 2, borderColor: on ? colors.primary : colors.border, backgroundColor: on ? colors.primary : 'transparent', alignItems: 'center', justifyContent: 'center' }}>
+                              {on ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 13 }}>✓</Text> : null}
+                            </View>
+                            <Text style={{ color: colors.text, fontSize: 13, flex: 1 }} numberOfLines={1}>{e.empresa}</Text>
+                            <Text style={{ color: colors.muted, fontSize: 13, fontWeight: '700' }}>{e.count}</Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                      {empresasDisponibles.some((e) => e.empresa === SIN_EMPRESA_NOMINA) ? (
+                        <Text style={{ color: colors.muted, fontSize: 11, marginTop: spacing.xs }}>
+                          💡 A quienes figuran como "{SIN_EMPRESA_NOMINA}" se les asigna la empresa desde su ficha en Empleados.
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
 
               {/* Filtro por DEPARTAMENTO: mismo desplegable que el de cargo, y se
                   combinan con Y. Va PRIMERO porque es el corte más grueso —un
@@ -3315,9 +3339,12 @@ export default function PagoPersonalScreen() {
                                 </TouchableOpacity>
                               ) : null}
                               {empNominaName ? (
-                                <View style={{ backgroundColor: colors.primary + '18', borderWidth: 1, borderColor: colors.primary + '55', borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}>
+                                <TouchableOpacity
+                                  onPress={() => { if (!empresaSel.has(empNominaName)) toggleEmpresa(empNominaName); }}
+                                  style={{ backgroundColor: colors.primary + '18', borderWidth: 1, borderColor: colors.primary + '55', borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2 }}
+                                >
                                   <Text style={{ color: colors.brandText, fontSize: 10.5, fontWeight: '800' }}>🏢 {empNominaName}</Text>
-                                </View>
+                                </TouchableOpacity>
                               ) : null}
                               {(() => {
                                 const famIt = cargaFamiliarDeItem(it);
@@ -4053,6 +4080,120 @@ export default function PagoPersonalScreen() {
             <TouchableOpacity onPress={() => setArchivedFoldersOpen(false)} style={{ marginTop: spacing.md, padding: spacing.md, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surfaceAlt }}>
               <Text style={{ color: colors.text, fontWeight: '700' }}>Cerrar</Text>
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal: configurar Reporte PDF (empresa en encabezado, filtro por empresa, % y Pagado/Saldo) */}
+      <Modal visible={reporteModalOpen} transparent animationType="slide" onRequestClose={() => setReporteModalOpen(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
+          <View style={{ backgroundColor: colors.background, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, padding: spacing.lg, maxHeight: '85%' }}>
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 17, marginBottom: 4 }}>⬇️ Configurar Reporte PDF</Text>
+            {sel ? (() => {
+              const basePrev = baseDocumentos();
+              const totPrev = round2(basePrev.reduce((s, it) => s + (Number(it.total) || 0), 0));
+              const tasaPrev = tasaDePeriodo(sel);
+              return (
+                <ScrollView style={{ maxHeight: 460 }}>
+                  <View style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, marginBottom: spacing.md }}>
+                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>
+                      📋 {basePrev.length} persona(s) · Total {usd(totPrev)}{tasaPrev ? ` (${fmtMontoVes(calcularVesDesdeUsd(totPrev, tasaPrev))})` : ''}
+                    </Text>
+                    <Text style={{ color: colors.muted, fontSize: 11.5, marginTop: 2 }}>
+                      {itemSelIds.size > 0
+                        ? `Selección manual activa (${itemSelIds.size} casilla(s) marcada(s)).`
+                        : `Respeta los filtros activos en pantalla${notaFiltro() || ' (todo el período visible)'}.`}
+                    </Text>
+                  </View>
+
+                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
+                    1. 🏢 Empresa en el reporte
+                  </Text>
+                  <Text style={{ color: colors.muted, fontSize: 11.5, marginBottom: spacing.xs }}>
+                    Elige qué empresa figura en el encabezado del PDF.
+                  </Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.md }}>
+                    {EMPRESAS_MEMBRETE_PAGO.map((opt) => {
+                      const on = repEmpresaMembrete === opt.key;
+                      const label = opt.key === 'periodo' ? `🏛️ ${companyName(sel.company_id)} (por defecto)` : opt.chip;
+                      return (
+                        <TouchableOpacity key={opt.key} onPress={() => setRepEmpresaMembrete(opt.key)} style={chip(on)}>
+                          <Text style={chipTxt(on)}>{label}</Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+
+                  {itemSelIds.size === 0 && empresasDisponibles.length > 0 ? (
+                    <View style={{ marginBottom: spacing.md }}>
+                      <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
+                        2. 🔍 Filtrar personal por empresa
+                      </Text>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                        <TouchableOpacity onPress={() => setEmpresaSel(new Set())} style={chip(empresaSel.size === 0)}>
+                          <Text style={chipTxt(empresaSel.size === 0)}>Todas ({itemsPorEstado.length})</Text>
+                        </TouchableOpacity>
+                        {empresasDisponibles.map((e) => {
+                          const on = empresaSel.has(e.empresa);
+                          return (
+                            <TouchableOpacity key={e.empresa} onPress={() => toggleEmpresa(e.empresa)} style={chip(on)}>
+                              <Text style={chipTxt(on)}>🏢 {e.empresa} ({e.count})</Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  ) : null}
+
+                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
+                    {itemSelIds.size === 0 && empresasDisponibles.length > 0 ? '3.' : '2.'} 📊 Columnas del PDF
+                  </Text>
+
+                  <TouchableOpacity
+                    onPress={() => setRepMostrarPct((v) => !v)}
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border }}
+                  >
+                    <View style={{ width: 22, height: 22, borderRadius: 5, borderWidth: 2, borderColor: repMostrarPct ? colors.primary : colors.border, backgroundColor: repMostrarPct ? colors.primary : 'transparent', alignItems: 'center', justifyContent: 'center' }}>
+                      {repMostrarPct ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 13 }}>✓</Text> : null}
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>Incluir columna % (participación sobre el total)</Text>
+                      <Text style={{ color: colors.muted, fontSize: 11.5 }}>Muestra el porcentaje de cada persona, cada subtotal por cargo y el 100,00% en el total.</Text>
+                    </View>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    onPress={() => setRepMostrarPagadoSaldo((v) => !v)}
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: 8 }}
+                  >
+                    <View style={{ width: 22, height: 22, borderRadius: 5, borderWidth: 2, borderColor: repMostrarPagadoSaldo ? colors.primary : colors.border, backgroundColor: repMostrarPagadoSaldo ? colors.primary : 'transparent', alignItems: 'center', justifyContent: 'center' }}>
+                      {repMostrarPagadoSaldo ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 13 }}>✓</Text> : null}
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: colors.text, fontWeight: '700', fontSize: 13 }}>Incluir columnas Pagado y Saldo</Text>
+                      <Text style={{ color: colors.muted, fontSize: 11.5 }}>Desactivado por defecto para un reporte limpio sin columnas de abonos/saldo.</Text>
+                    </View>
+                  </TouchableOpacity>
+                </ScrollView>
+              );
+            })() : null}
+
+            <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md }}>
+              <TouchableOpacity
+                onPress={() => setReporteModalOpen(false)}
+                style={{ flex: 1, padding: spacing.md, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surfaceAlt }}
+              >
+                <Text style={{ color: colors.text, fontWeight: '700' }}>Cancelar</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={reportePdf}
+                style={{ flex: 2, padding: spacing.md, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.brand }}
+              >
+                <Text style={{ color: colors.brandContrast, fontWeight: '800' }}>
+                  📄 Generar Reporte PDF ({baseDocumentos().length})
+                </Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>
