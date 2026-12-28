@@ -161,11 +161,11 @@ export async function exportPdf(html: string, fileName?: string): Promise<boolea
   // Devuelve `true` si el usuario CONFIRMÓ (imprimió / guardó) y `false` si
   // CANCELÓ la vista previa (para no ejecutar efectos como descontar stock).
   const docTitle = resolvePdfTitle(html, fileName);
-  const htmlConTitulo = injectHtmlTitle(html, docTitle);
+  const htmlListo = injectCleanPrintCss(injectHtmlTitle(html, docTitle));
   if (Platform.OS === 'web') {
-    return await previewHtmlWeb(htmlConTitulo, docTitle);
+    return await previewHtmlWeb(htmlListo, docTitle);
   }
-  const { uri } = await Print.printToFileAsync({ html: htmlConTitulo });
+  const { uri } = await Print.printToFileAsync({ html: htmlListo });
   if (await Sharing.isAvailableAsync()) {
     await Sharing.shareAsync(uri, { mimeType: 'application/pdf', dialogTitle: docTitle });
   }
@@ -416,6 +416,70 @@ export function injectHtmlTitle(html: string, title: string): string {
   return `<!doctype html><html><head><meta charset="utf-8"/><title>${safe}</title></head><body>${s}</body></html>`;
 }
 
+/** Detecta formatos físicos pequeños (carnets 54mm o rollos térmicos 58/80mm)
+ *  donde agregar `padding: 10mm 12mm` al `body` arruinaría la medida real. */
+function esDocumentoPequenoOFijo(html: string): boolean {
+  const s = String(html ?? '');
+  const m = s.match(/@page\s*\{[^}]*\bsize\s*:\s*(\d+(?:\.\d+)?)\s*mm\b/i);
+  if (!m) return false;
+  const anchoMm = Number(m[1]);
+  return anchoMm > 0 && anchoMm <= 120;
+}
+
+/**
+ * Inyecta CSS global de impresión limpia para suprimir encabezados y pies de
+ * página nativos del navegador (fecha/hora, título, URL y numeración), incluso
+ * si el usuario deja activada la casilla «Encabezados y pies de página» en el
+ * diálogo de impresión.
+ *
+ * - Solo declara `margin: 0 !important` dentro de `@media print { @page ... }`
+ *   (nunca sobrescribe `size`), preservando intacta la orientación `landscape`
+ *   y los tamaños `letter` / `A4` / rollo / carnet.
+ * - También aplica `margin: 0 !important` a páginas nombradas (`@page <nombre>`).
+ * - Compensa el margen de hoja en `body` con `padding: 10mm 12mm; box-sizing: border-box;`
+ *   (excepto en carnets/tiques ≤120 mm para no deformar sus medidas físicas).
+ */
+export function injectCleanPrintCss(html: string): string {
+  const s = String(html ?? '');
+  if (/data-sos-clean-print=['"]1['"]/i.test(s)) return s;
+
+  const paginasNombradas = new Set<string>();
+  const reNamed = /@page\s+([A-Za-z_-][A-Za-z0-9_-]*)\s*\{/gi;
+  let mn: RegExpExecArray | null;
+  while ((mn = reNamed.exec(s)) !== null) {
+    const name = mn[1];
+    if (!/^(first|left|right|blank)$/i.test(name)) paginasNombradas.add(name);
+  }
+  const namedCss = Array.from(paginasNombradas)
+    .map((n) => `  @page ${n} { margin: 0 !important; }`)
+    .join('\n');
+
+  const esPequeno = esDocumentoPequenoOFijo(s);
+  const paddingCss = esPequeno
+    ? ''
+    : `\n  html, body {\n    margin: 0 !important;\n    box-sizing: border-box !important;\n  }\n  body {\n    padding: 10mm 12mm !important;\n    box-sizing: border-box !important;\n  }`;
+
+  const styleBlock =
+    `<style data-sos-clean-print="1">\n` +
+    `@media print {\n` +
+    `  @page {\n` +
+    `    margin: 0 !important;\n` +
+    `  }\n` +
+    (namedCss ? `${namedCss}\n` : '') +
+    `  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }` +
+    paddingCss +
+    `\n}\n` +
+    `</style>`;
+
+  if (/<\/head>/i.test(s)) {
+    return s.replace(/<\/head>/i, (m) => `${styleBlock}${m}`);
+  }
+  if (/<head(?:\s[^>]*)?>/i.test(s)) {
+    return s.replace(/<head(?:\s[^>]*)?>/i, (m) => `${m}${styleBlock}`);
+  }
+  return `<!doctype html><html><head><meta charset="utf-8"/>${styleBlock}</head><body>${s}</body></html>`;
+}
+
 /**
  * Ventana del sistema (web) con la VISTA PREVIA del documento y una barra con
  * "🖨️ Imprimir" y "Cancelar". El documento se renderiza en un iframe visible
@@ -483,7 +547,7 @@ function previewHtmlWeb(html: string, fileName?: string): Promise<boolean> {
     );
     const docTitle = resolvePdfTitle(html, fileName);
     const tituloOriginal: string = typeof d.title === 'string' ? d.title : '';
-    const htmlConTitulo = injectHtmlTitle(html, docTitle);
+    const htmlConTitulo = injectCleanPrintCss(injectHtmlTitle(html, docTitle));
     const textoBarraLista = `Vista previa · ${docTitle}`;
     barTitle.textContent = textoBarraLista;
     const aplicarTituloDocumento = () => {

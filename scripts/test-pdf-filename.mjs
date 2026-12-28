@@ -136,6 +136,49 @@ ok('Tras segundo afterprint, document.title vuelve a restaurarse', fakeTitle ===
 const resProm = await prom;
 ok('beforeprint confirma promesa con true', resProm === true);
 
+// 5. injectCleanPrintCss: suprime encabezados/pies del navegador y preserva size: landscape y carnets/tiques
+const htmlClean = P.injectCleanPrintCss('<!doctype html><html><head><style>@page { size: landscape; margin: 9mm; }</style></head><body><table></table></body></html>');
+ok('Inyecta @media print con @page { margin: 0 !important; }',
+  /@media print[\s\S]*@page\s*\{\s*margin:\s*0\s*!important;\s*\}/i.test(htmlClean));
+ok('Preserva intacto @page { size: landscape; } sin sobrescribir size',
+  htmlClean.includes('size: landscape;') && !/data-sos-clean-print="1"[\s\S]*?\bsize\s*:/i.test(htmlClean));
+ok('Agrega padding seguro 10mm 12mm en body al imprimir reportes estándar',
+  htmlClean.includes('padding: 10mm 12mm !important;') && htmlClean.includes('box-sizing: border-box !important;'));
+ok('Es idempotente (no duplica el <style data-sos-clean-print="1">)',
+  P.injectCleanPrintCss(htmlClean).split('data-sos-clean-print="1"').length === 2);
+
+const htmlNamed = P.injectCleanPrintCss('<html><head><style>@page portraitPage { size: letter portrait; margin: 16mm; } @page landscapePage { size: letter landscape; margin: 14mm; }</style></head><body></body></html>');
+ok('Suprime margin en páginas nombradas portraitPage y landscapePage sin tocar size',
+  htmlNamed.includes('@page portraitPage { margin: 0 !important; }') &&
+  htmlNamed.includes('@page landscapePage { margin: 0 !important; }'));
+
+const htmlCarnet = P.injectCleanPrintCss('<html><head><style>@page{size:54mm 86mm;margin:0}</style></head><body><div>Carnet</div></body></html>');
+ok('No agrega padding 10mm 12mm a carnets físicos de 54mm',
+  htmlCarnet.includes('margin: 0 !important;') && !htmlCarnet.includes('padding: 10mm 12mm !important;'));
+
+const htmlTique = P.injectCleanPrintCss('<html><head><style>@page{size:80mm 200mm;margin:4mm 4mm}</style></head><body><div>Ticket</div></body></html>');
+ok('No agrega padding 10mm 12mm a tiques térmicos de 80mm',
+  htmlTique.includes('margin: 0 !important;') && !htmlTique.includes('padding: 10mm 12mm !important;'));
+
+// Capturar HTML escrito en el iframe de vista previa web
+let writtenIframeHtml = '';
+const origCreate = fakeDoc.createElement.bind(fakeDoc);
+fakeDoc.createElement = (tag) => {
+  const el = origCreate(tag);
+  if (tag === 'iframe') {
+    el.contentWindow.document.write = (h) => { writtenIframeHtml = String(h); };
+  }
+  return el;
+};
+const promLimpio = P.exportPdf('<!doctype html><html><head><title></title><style>@page{size:landscape;margin:9mm}</style></head><body><h1>Resumen</h1></body></html>', 'Resumen-Limpio.pdf');
+(listeners['win:beforeprint'] || []).forEach((fn) => fn());
+await promLimpio;
+ok('Vista previa web (iframe) recibe título real + CSS @page margin 0 !important',
+  writtenIframeHtml.includes('<title>Resumen-Limpio</title>') &&
+  writtenIframeHtml.includes('data-sos-clean-print="1"') &&
+  writtenIframeHtml.includes('margin: 0 !important;') &&
+  writtenIframeHtml.includes('size:landscape'));
+
 globalThis.document = prevDoc;
 globalThis.addEventListener = prevAdd;
 globalThis.removeEventListener = prevRem;
