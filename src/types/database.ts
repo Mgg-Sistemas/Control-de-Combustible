@@ -784,6 +784,8 @@ export type PurchaseOrderStatus = 'borrador' | 'aprobada' | 'recibida' | 'anulad
 /** Orden de compra (nace de una solicitud aprobada). */
 export interface PurchaseOrder {
   id: string;
+  /** Correlativo oficial OC-YYYY-#### (asignado por trigger al aprobar/recibir; null en borrador/anulada). */
+  code?: string | null;
   request_id: string | null;
   supplier_id: string | null;
   company_id: string | null;

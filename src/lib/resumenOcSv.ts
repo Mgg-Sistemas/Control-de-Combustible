@@ -64,6 +64,8 @@ export interface FilaResumenOcSv {
   materiales: MaterialResumenOcSv[];
 }
 
+export type OrdenResumenOcSv = 'codigo' | 'fecha';
+
 export interface FiltrosResumenOcSv {
   desde?: string;
   hasta?: string;
@@ -73,6 +75,8 @@ export interface FiltrosResumenOcSv {
   facturaFiltro: 'todas' | EstadoFacturaOcSv;
   retencionFiltro?: 'todas' | 'si' | 'no';
   busqueda?: string;
+  /** Por defecto 'codigo' (orden numérico natural OC-2026-0001, 0002, ...). */
+  ordenarPor?: OrdenResumenOcSv;
 }
 
 export type ColumnaResumenOcSv =
@@ -217,6 +221,8 @@ export interface OpcionesSalidaResumenOcSv {
   incluirBs?: boolean;
   /** Orden personalizado de columnas (drag & drop). */
   ordenColumnas?: ReadonlyArray<ColumnaResumenOcSv>;
+  /** Orden de las filas al imprimir/exportar (por defecto 'codigo': orden numérico de OC / SV). */
+  ordenarPor?: OrdenResumenOcSv;
   periodoLabel: string;
   empresaLabel: string;
   filtrosTexto?: string;
@@ -260,7 +266,51 @@ export const FILTROS_RESUMEN_OC_SV_DEFECTO: FiltrosResumenOcSv = {
   facturaFiltro: 'todas',
   retencionFiltro: 'todas',
   busqueda: '',
+  ordenarPor: 'codigo',
 };
+
+/** Compara códigos de orden en orden numérico natural: OC-2026-0001..0304 -> CD- -> SRV- -> REQ-. */
+export function compararCodigoOcSv(a?: string | null, b?: string | null): number {
+  const parse = (raw?: string | null) => {
+    const s = String(raw ?? '').trim().toUpperCase();
+    const mOcYr = /^OC-(\d{4})-(\d+)$/.exec(s);
+    if (mOcYr) return { rank: 0, yr: Number(mOcYr[1]), num: Number(mOcYr[2]), raw: s };
+    const mOc = /^OC-(\d+)$/.exec(s);
+    if (mOc) return { rank: 0, yr: 0, num: Number(mOc[1]), raw: s };
+    if (s.startsWith('OC-')) return { rank: 0, yr: 9999, num: 999999999, raw: s };
+    const mCd = /^CD-(\d+)$/.exec(s);
+    if (mCd) return { rank: 1, yr: 0, num: Number(mCd[1]), raw: s };
+    const mSrv = /^(?:SRV|SV)-(\d+)$/.exec(s);
+    if (mSrv) return { rank: 2, yr: 0, num: Number(mSrv[1]), raw: s };
+    const mReq = /^REQ-(\d+)$/.exec(s);
+    if (mReq) return { rank: 3, yr: 0, num: Number(mReq[1]), raw: s };
+    return { rank: 4, yr: 0, num: 0, raw: s };
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  if (pa.rank !== pb.rank) return pa.rank - pb.rank;
+  if (pa.yr !== pb.yr) return pa.yr - pb.yr;
+  if (pa.num !== pb.num) return pa.num - pb.num;
+  return pa.raw.localeCompare(pb.raw, 'es');
+}
+
+export function ordenarFilasResumenOcSv(
+  filas: ReadonlyArray<FilaResumenOcSv>,
+  ordenarPor: OrdenResumenOcSv = 'codigo',
+): FilaResumenOcSv[] {
+  const copia = [...filas];
+  if (ordenarPor === 'fecha') {
+    copia.sort((a, b) => {
+      const fA = /^\d{4}-\d{2}-\d{2}$/.test(a.fecha) ? a.fecha : '';
+      const fB = /^\d{4}-\d{2}-\d{2}$/.test(b.fecha) ? b.fecha : '';
+      if (fA !== fB) return fB.localeCompare(fA);
+      return compararCodigoOcSv(a.codigo, b.codigo);
+    });
+    return copia;
+  }
+  copia.sort((a, b) => compararCodigoOcSv(a.codigo, b.codigo));
+  return copia;
+}
 
 const esc = (s: unknown) =>
   String(s ?? '')
@@ -510,7 +560,7 @@ export function construirFilasResumenOcSv(input: {
   servicios: ReadonlyArray<any>;
   requerimientos: ReadonlyArray<any>;
   comprasDirectas: ReadonlyArray<any>;
-  orders?: ReadonlyArray<{ id: string; inventory_requirement_id?: string | null }>;
+  orders?: ReadonlyArray<{ id: string; code?: string | null; inventory_requirement_id?: string | null }>;
   suppliers: ReadonlyArray<{
     id: string;
     name?: string | null;
@@ -533,10 +583,13 @@ export function construirFilasResumenOcSv(input: {
     if (s.code) srvPorCodigo.set(String(s.code).trim().toUpperCase(), s);
   }
   const cdMap = new Map(input.comprasDirectas.map((cd) => [cd.id, cd]));
-  const poPorReqId = new Map<string, string>();
+  const poPorId = new Map<string, { id: string; code?: string | null }>();
+  const poPorReqId = new Map<string, { id: string; code?: string | null }>();
   for (const po of input.orders ?? []) {
-    if (po?.id && po.inventory_requirement_id && !poPorReqId.has(po.inventory_requirement_id)) {
-      poPorReqId.set(po.inventory_requirement_id, po.id);
+    if (!po?.id) continue;
+    poPorId.set(po.id, po);
+    if (po.inventory_requirement_id && !poPorReqId.has(po.inventory_requirement_id)) {
+      poPorReqId.set(po.inventory_requirement_id, po);
     }
   }
 
@@ -649,8 +702,10 @@ export function construirFilasResumenOcSv(input: {
     else if (esCd) tipo = 'CD';
     else if (reqVinc && !c.order_id) tipo = 'REQ';
 
-    // Código OC / SV (evitar REQ-#### cuando exista orden de compra, CD o servicio)
+    // Código OC / SV (usa correlativo real OC-YYYY-#### de purchase_orders cuando existe; si no, CD-/SRV-/respaldo)
     const docTrim = String(c.documento || '').trim();
+    const poVinc = c.order_id ? poPorId.get(c.order_id) : (reqVinc ? poPorReqId.get(reqVinc.id) : null);
+    const poCode = poVinc?.code && String(poVinc.code).trim() ? String(poVinc.code).trim() : null;
     let codigo = '';
     let codigoOrigen: string | null = null;
     if (srvVinc?.code) {
@@ -658,6 +713,9 @@ export function construirFilasResumenOcSv(input: {
     } else if (cdVinc?.code) {
       codigo = cdVinc.code;
       codigoOrigen = reqVinc?.code || null;
+    } else if (poCode) {
+      codigo = poCode;
+      codigoOrigen = reqVinc?.code && reqVinc.code !== poCode ? reqVinc.code : (docTrim && docTrim !== poCode ? docTrim : null);
     } else if (/^CD-|^SRV-|^OC-/i.test(docTrim)) {
       codigo = docTrim;
       codigoOrigen = reqVinc?.code && reqVinc.code !== docTrim ? reqVinc.code : null;
@@ -836,10 +894,11 @@ export function construirFilasResumenOcSv(input: {
     // Excluir rechazados/anulados/cancelados/borradores y los ya convertidos a Compra de Contado (CD-####)
     if (['rechazado', 'anulado', 'cancelado', 'borrador', 'enviado_contado'].includes(st)) continue;
 
-    const poIdVinc = poPorReqId.get(r.id) || null;
-    const tipoReq: TipoResumenOcSv = poIdVinc ? 'OC' : 'REQ';
-    const codigoReq = poIdVinc ? `OC-${String(poIdVinc).slice(0, 8).toUpperCase()}` : (r.code || 'REQ-S/C');
-    const codigoOrigenReq = poIdVinc ? (r.code || null) : null;
+    const poVinc = poPorReqId.get(r.id) || null;
+    const poCode = poVinc?.code && String(poVinc.code).trim() ? String(poVinc.code).trim() : null;
+    const tipoReq: TipoResumenOcSv = poVinc ? 'OC' : 'REQ';
+    const codigoReq = poCode || (poVinc ? `OC-${String(poVinc.id).slice(0, 8).toUpperCase()}` : (r.code || 'REQ-S/C'));
+    const codigoOrigenReq = poVinc ? (r.code || null) : null;
 
     const sup = r.supplier_id ? supMap.get(r.supplier_id) : null;
     const empNombre = (r.company_id ? compMap.get(r.company_id) : null) || 'S.O.S LA GUAIRA';
@@ -982,23 +1041,16 @@ export function construirFilasResumenOcSv(input: {
     });
   }
 
-  filas.sort((a, b) => {
-    const fA = /^\d{4}-\d{2}-\d{2}$/.test(a.fecha) ? a.fecha : '';
-    const fB = /^\d{4}-\d{2}-\d{2}$/.test(b.fecha) ? b.fecha : '';
-    if (fA !== fB) return fB.localeCompare(fA);
-    return b.codigo.localeCompare(a.codigo);
-  });
-
-  return filas;
+  return ordenarFilasResumenOcSv(filas, 'codigo');
 }
 
-/** Filtra el resumen OC / SV según fecha, empresa, tipo, status, factura, retención y búsqueda. */
+/** Filtra y ordena el resumen OC / SV según fecha, empresa, tipo, status, factura, retención, búsqueda y criterio de orden. */
 export function filtrarResumenOcSv(
   filas: ReadonlyArray<FilaResumenOcSv>,
   filtros: FiltrosResumenOcSv,
 ): FilaResumenOcSv[] {
   const q = normTxt(filtros.busqueda);
-  return filas.filter((f) => {
+  const filtradas = filas.filter((f) => {
     const fRef = /^\d{4}-\d{2}-\d{2}$/.test(f.fecha) ? f.fecha : '';
     if (filtros.desde && fRef && fRef < filtros.desde) return false;
     if (filtros.hasta && fRef && fRef > filtros.hasta) return false;
@@ -1045,6 +1097,7 @@ export function filtrarResumenOcSv(
 
     return true;
   });
+  return ordenarFilasResumenOcSv(filtradas, filtros.ordenarPor ?? 'codigo');
 }
 
 /** Calcula los KPIs de resumen (Total General con IVA incluido en la parte superior). */
@@ -1129,7 +1182,8 @@ export function generarResumenOcSvHtml(
   filas: ReadonlyArray<FilaResumenOcSv>,
   op: OpcionesSalidaResumenOcSv,
 ): string {
-  const tot = resumirTotalesOcSv(filas);
+  const filasOrd = ordenarFilasResumenOcSv(filas, op.ordenarPor ?? 'codigo');
+  const tot = resumirTotalesOcSv(filasOrd);
   const incMat = Boolean(op.incluirMateriales);
   const incUsd = Boolean(op.incluirUsd);
   const cols = columnasVisiblesResumenOcSv(op.ordenColumnas, { incluirMateriales: incMat, incluirUsd: incUsd });
@@ -1167,7 +1221,7 @@ export function generarResumenOcSvHtml(
   const renderTd = (c: ColumnaResumenOcSv, f: FilaResumenOcSv): string => {
     switch (c) {
       case 'codigo':
-        return `<td class="cod">${esc(f.codigo)}</td>`;
+        return `<td class="cod">${esc(f.codigo)}${f.codigoOrigen && f.codigoOrigen !== f.codigo ? `<div class="sub">${esc(f.codigoOrigen)}</div>` : ''}</td>`;
       case 'fechaPago':
         return `<td class="ctr">${f.fechaPago ? esc(fmtFechaCortaDmy(f.fechaPago)) : '—'}</td>`;
       case 'proveedor':
@@ -1207,9 +1261,9 @@ export function generarResumenOcSvHtml(
     }
   };
 
-  const rowsHtml = filas.length === 0
+  const rowsHtml = filasOrd.length === 0
     ? `<tr><td colspan="${cols.length}" style="text-align:center;padding:18px;color:#64748B">No hay órdenes ni servicios con los filtros seleccionados.</td></tr>`
-    : filas.map((f, i) => `<tr class="${i % 2 === 1 ? 'zebra' : ''}">${cols.map((c) => renderTd(c, f)).join('')}</tr>`).join('');
+    : filasOrd.map((f, i) => `<tr class="${i % 2 === 1 ? 'zebra' : ''}">${cols.map((c) => renderTd(c, f)).join('')}</tr>`).join('');
 
   // Fila de totales alineada exactamente con el orden activo de columnas (funciona tras cualquier arrastre)
   const numericSet = new Set<ColumnaResumenOcSv>(['brutoBs', 'impuestosBs', 'netoBs', 'brutoUsd', 'impuestosUsd', 'netoUsd']);

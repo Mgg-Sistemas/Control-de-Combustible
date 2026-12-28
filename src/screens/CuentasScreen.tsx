@@ -4484,9 +4484,11 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         : (!provRaw || provRaw.toUpperCase() === 'PROVEEDOR') && desglose.length > 1
           ? `${desglose.length} PROVEEDORES (${desglose.map((d) => d.proveedor).join(' / ')})`
           : provRaw || 'PROVEEDOR';
+    const poCode = c.order_id ? (orders.find((o) => o.id === c.order_id)?.code?.trim() || null) : null;
     return {
       id: c.id,
-      orden: t?.reqCode || c.documento || ('CTA-' + String(c.id).slice(0, 8).toUpperCase()),
+      solicitud: poCode && t?.reqCode && t.reqCode !== poCode ? t.reqCode : null,
+      orden: poCode || t?.reqCode || c.documento || ('CTA-' + String(c.id).slice(0, 8).toUpperCase()),
       prioridad: (c as any).prioridad ?? req?.prioridad ?? null,
       proveedor: provResuelto,
       detalle: t?.tituloReq || c.concepto,
@@ -7366,7 +7368,14 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                   <Text style={{ color: colors.muted, fontSize: 13 }}>Abonado: {usd(c.abonado)}</Text>
                   <Text style={{ color: colors.brandText, fontSize: 14, fontWeight: '800', marginTop: 2, fontVariant: ['tabular-nums'] as any }}>Saldo: {usd(c.saldo)}</Text>
                   <Text style={{ color: colors.muted, fontSize: 12, marginTop: 4 }}>Emitida: {fmtFecha(c.fecha_emision)}</Text>
-                  {c.order_id ? <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>🧾 Atada a una orden de compra</Text> : null}
+                  {c.order_id ? (
+                    <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>
+                      🧾 {(() => {
+                        const ocCode = orders.find((o) => o.id === c.order_id)?.code?.trim();
+                        return ocCode ? `Orden de compra: ${ocCode}` : 'Atada a una orden de compra';
+                      })()}
+                    </Text>
+                  ) : null}
                   {c.traza?.almacenTexto ? (
                     <View style={{ marginTop: 6, padding: 8, borderRadius: radius.md, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}>
                       <Text style={{ color: colors.brandText, fontSize: 11, fontWeight: '800' }}>📦 ESTADO FÍSICO EN ALMACÉN / ENTREGA</Text>

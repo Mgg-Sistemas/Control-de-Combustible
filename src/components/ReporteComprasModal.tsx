@@ -59,6 +59,7 @@ import {
   type FilaResumenOcSv,
   type EstadoFacturaOcSv,
   type FiltrosResumenOcSv,
+  type OrdenResumenOcSv,
 } from '../lib/resumenOcSv';
 import { descargarResumenOcSvExcel } from '../lib/resumenOcSvExcel';
 import { useToast } from './ToastProvider';
@@ -89,6 +90,8 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
   // Por defecto SOLO montos en Bolívares (Bruto + Impuestos + Neto); USD y materiales se añaden con check opcional
   const [ocSvIncluirMateriales, setOcSvIncluirMateriales] = useState<boolean>(false);
   const [ocSvIncluirUsd, setOcSvIncluirUsd] = useState<boolean>(false);
+  // Por defecto ordenado por número real de orden de compra / servicio (OC-2026-0001, 0002, ...)
+  const [ocSvOrdenarPor, setOcSvOrdenarPor] = useState<OrdenResumenOcSv>('codigo');
   const [generandoExcel, setGenerandoExcel] = useState<boolean>(false);
   const [filasOcSvCargadas, setFilasOcSvCargadas] = useState<FilaResumenOcSv[]>([]);
 
@@ -257,8 +260,8 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
           // 8. Catálogo de Maquinaria (para regla de oro: PLACA obligatoria)
           supabase.from('machinery').select('id, code, plate, name'),
 
-          // 9. Órdenes de compra (columnas reales: purchase_orders no tiene `code`)
-          supabase.from('purchase_orders').select('id, company_id, supplier_id, created_at, note, status, inventory_requirement_id'),
+          // 9. Órdenes de compra (con correlativo oficial OC-YYYY-####)
+          supabase.from('purchase_orders').select('id, code, company_id, supplier_id, created_at, note, status, inventory_requirement_id'),
         ]);
 
         if (cancelado) return;
@@ -611,8 +614,9 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
         facturaFiltro: ocSvFactura,
         retencionFiltro: ocSvRetencion,
         busqueda: ocSvBusqueda,
+        ordenarPor: ocSvOrdenarPor,
       }),
-    [filasOcSvCargadas, desde, hasta, empresaSelId, ocSvTipo, ocSvStatus, ocSvFactura, ocSvRetencion, ocSvBusqueda],
+    [filasOcSvCargadas, desde, hasta, empresaSelId, ocSvTipo, ocSvStatus, ocSvFactura, ocSvRetencion, ocSvBusqueda, ocSvOrdenarPor],
   );
   const ocSvTotales = useMemo(() => resumirTotalesOcSv(ocSvFiltradas), [ocSvFiltradas]);
   const ocSvColumnasVisibles = useMemo(
@@ -652,6 +656,7 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
       incluirMateriales: ocSvIncluirMateriales,
       incluirUsd: ocSvIncluirUsd,
       ordenColumnas: ocSvColumnOrder,
+      ordenarPor: ocSvOrdenarPor,
       periodoLabel: periodoTexto,
       empresaLabel,
       filtrosTexto: partesFiltro.join(' · '),
@@ -1266,6 +1271,31 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
                         </Text>
                       </TouchableOpacity>
                     </View>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.xs, marginTop: 8 }}>
+                      <Text style={{ color: colors.muted, fontSize: 11, fontWeight: '800' }}>Ordenar filas:</Text>
+                      {([
+                        ['codigo', '🔢 Por N° de Orden (OC / SV)'],
+                        ['fecha', '📅 Por Fecha (recientes)'],
+                      ] as const).map(([k, lbl]) => {
+                        const on = ocSvOrdenarPor === k;
+                        return (
+                          <TouchableOpacity
+                            key={k}
+                            onPress={() => setOcSvOrdenarPor(k)}
+                            style={{
+                              paddingHorizontal: spacing.sm,
+                              paddingVertical: 5,
+                              borderRadius: radius.pill,
+                              backgroundColor: on ? '#0A2540' : colors.surfaceAlt,
+                              borderWidth: 1,
+                              borderColor: on ? '#0A2540' : colors.border,
+                            }}
+                          >
+                            <Text style={{ color: on ? '#FFFFFF' : colors.text, fontSize: 11, fontWeight: '700' }}>{lbl}</Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
                   </View>
 
                   {/* Total General superior para cuadrar con facturas */}
@@ -1596,7 +1626,14 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
                                     };
                                     switch (colKey) {
                                       case 'codigo':
-                                        return <td key={colKey} style={{ ...baseTd, fontWeight: 800, whiteSpace: 'nowrap' }}>{f.codigo}</td>;
+                                        return (
+                                          <td key={colKey} style={{ ...baseTd, fontWeight: 800, whiteSpace: 'nowrap' }}>
+                                            <div>{f.codigo}</div>
+                                            {f.codigoOrigen && f.codigoOrigen !== f.codigo ? (
+                                              <div style={{ fontSize: 9, color: colors.muted, fontWeight: 600 }}>{f.codigoOrigen}</div>
+                                            ) : null}
+                                          </td>
+                                        );
                                       case 'fechaPago':
                                         return <td key={colKey} style={{ ...baseTd, whiteSpace: 'nowrap' }}>{f.fechaPago ? fmtFechaCortaDmy(f.fechaPago) : '—'}</td>;
                                       case 'proveedor':
@@ -1720,7 +1757,10 @@ export function ReporteComprasModal({ visible, onClose, fechaInicioDefecto, fech
                             let colorTxt = colors.text;
                             let bold = false;
                             switch (colKey) {
-                              case 'codigo': val = f.codigo; bold = true; break;
+                              case 'codigo':
+                                val = f.codigoOrigen && f.codigoOrigen !== f.codigo ? `${f.codigo} (${f.codigoOrigen})` : f.codigo;
+                                bold = true;
+                                break;
                               case 'fechaPago': val = f.fechaPago ? fmtFechaCortaDmy(f.fechaPago) : '—'; colorTxt = colors.muted; break;
                               case 'proveedor': val = f.proveedor; bold = true; break;
                               case 'rif': val = f.proveedorRif || '—'; colorTxt = colors.muted; break;

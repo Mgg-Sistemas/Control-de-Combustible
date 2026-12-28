@@ -4,6 +4,7 @@ import {
   columnasVisiblesResumenOcSv,
   fmtFechaCortaDmy,
   formatearMaterialesTexto,
+  ordenarFilasResumenOcSv,
   resumirTotalesOcSv,
   type ColumnaResumenOcSv,
   type FilaResumenOcSv,
@@ -106,14 +107,18 @@ function specsParaColumna(col: ColumnaResumenOcSv): ExcelColSpec[] {
         },
         {
           header: 'N° Factura / Obs.',
-          width: 22,
+          width: 24,
           align: 'left',
-          value: (f) =>
-            f.estadoFactura === 'con_factura'
-              ? (f.numeroFactura || '')
-              : f.estadoFactura === 'justificada'
-                ? `Justificada: ${f.facturaMotivo || ''}`
-                : '',
+          value: (f) => {
+            const refReq = f.codigoOrigen && f.codigoOrigen !== f.codigo ? `Ref: ${f.codigoOrigen}` : '';
+            const facInfo =
+              f.estadoFactura === 'con_factura'
+                ? (f.numeroFactura || '')
+                : f.estadoFactura === 'justificada'
+                  ? `Justificada: ${f.facturaMotivo || ''}`
+                  : '';
+            return [facInfo, refReq].filter(Boolean).join(' · ');
+          },
         },
       ];
     case 'status':
@@ -125,7 +130,8 @@ export function construirLibroResumenOcSvExcel(
   filas: ReadonlyArray<FilaResumenOcSv>,
   op: OpcionesSalidaResumenOcSv,
 ): XLSX.WorkBook {
-  const tot = resumirTotalesOcSv(filas);
+  const filasOrd = ordenarFilasResumenOcSv(filas, op.ordenarPor ?? 'codigo');
+  const tot = resumirTotalesOcSv(filasOrd);
   const incMat = Boolean(op.incluirMateriales);
   const incUsd = Boolean(op.incluirUsd);
   const orderedCols = columnasVisiblesResumenOcSv(op.ordenColumnas, { incluirMateriales: incMat, incluirUsd: incUsd });
@@ -142,7 +148,7 @@ export function construirLibroResumenOcSvExcel(
     headers,
   ];
 
-  for (const f of filas) {
+  for (const f of filasOrd) {
     aoa.push(specs.map((s) => s.value(f)));
   }
 
@@ -173,7 +179,7 @@ export function construirLibroResumenOcSvExcel(
     setCellStyle(ws, headerRowIdx, c, HEADER_STYLE);
   }
 
-  filas.forEach((f, idx) => {
+  filasOrd.forEach((f, idx) => {
     const r = headerRowIdx + 1 + idx;
     const zebra = idx % 2 === 1;
     specs.forEach((s, c) => {
@@ -196,7 +202,7 @@ export function construirLibroResumenOcSvExcel(
     });
   });
 
-  const totR = headerRowIdx + 1 + filas.length;
+  const totR = headerRowIdx + 1 + filasOrd.length;
   specs.forEach((s, c) => {
     setCellStyle(ws, totR, c, cellStyle({
       align: s.isNum ? 'right' : s.kind === 'factura' || s.kind === 'retencion' ? 'center' : 'left',
@@ -210,7 +216,7 @@ export function construirLibroResumenOcSvExcel(
   ws['!autofilter'] = {
     ref: XLSX.utils.encode_range({
       s: { r: headerRowIdx, c: 0 },
-      e: { r: headerRowIdx + filas.length, c: specs.length - 1 },
+      e: { r: headerRowIdx + filasOrd.length, c: specs.length - 1 },
     }),
   };
 

@@ -173,8 +173,10 @@ const requerimientos = [
 ];
 
 const orders = [
-  { id: '99887766-1122-3344-5566-77889900aabb', inventory_requirement_id: 'r3' },
-  { id: '11223344-5566-7788-9900-aabbccddeeff', inventory_requirement_id: 'r4' },
+  { id: 'abcd1234-5678-0000-0000-000000000000', code: 'OC-2026-0010', inventory_requirement_id: 'r1' },
+  { id: 'ef001122-0000-0000-0000-000000000000', code: 'OC-2026-0002', inventory_requirement_id: null },
+  { id: '99887766-1122-3344-5566-77889900aabb', code: 'OC-2026-0001', inventory_requirement_id: 'r3' },
+  { id: '11223344-5566-7788-9900-aabbccddeeff', code: null, inventory_requirement_id: 'r4' },
 ];
 
 const comprasDirectas = [
@@ -206,12 +208,26 @@ const filas = M.construirFilasResumenOcSv({
 // 1. Cero duplicados (r4 enviado_contado se excluye para no duplicar con CD-0223)
 ok('No duplica srv1 ni r1 ni r4 (enviado_contado)', filas.length === 8);
 ok('REQ-0570 (enviado_contado) NO aparece duplicado', !filas.some((x) => x.codigo === 'REQ-0570' || x.codigoOrigen === 'REQ-0570'));
-const fRecPo = filas.find((x) => x.codigo === 'OC-99887766');
-ok('REQ recibido sin cuenta pero con purchase_order muestra OC-99887766', Boolean(fRecPo) && fRecPo.tipo === 'OC' && fRecPo.codigoOrigen === 'REQ-0502');
+const fRecPo = filas.find((x) => x.codigo === 'OC-2026-0001');
+ok('REQ recibido sin cuenta pero con purchase_order muestra su code real OC-2026-0001', Boolean(fRecPo) && fRecPo.tipo === 'OC' && fRecPo.codigoOrigen === 'REQ-0502');
 
-// 2. Código OC / SV (no REQ-#### cuando hay orden o servicio)
-const fOc = filas.find((x) => x.codigo === 'OC-ABCD1234');
-ok('Cuenta con order_id y REQ-0500 muestra OC-ABCD1234 (no REQ-0500)', Boolean(fOc) && fOc.codigoOrigen === 'REQ-0500');
+// 2. Código OC / SV real (OC-YYYY-####) + REQ origen guardado + orden numérico natural
+const fOc = filas.find((x) => x.codigo === 'OC-2026-0010');
+ok('Cuenta con order_id usa correlativo real OC-2026-0010 y conserva REQ-0500', Boolean(fOc) && fOc.codigoOrigen === 'REQ-0500');
+ok('Orden por defecto es numérico por N° de orden (OC-2026-0001, OC-2026-0002, OC-2026-0010 antes de CD y SRV)',
+  filas[0]?.codigo === 'OC-2026-0001' &&
+  filas[1]?.codigo === 'OC-2026-0002' &&
+  filas[2]?.codigo === 'OC-2026-0010' &&
+  filas[3]?.codigo === 'CD-0223' &&
+  filas[4]?.codigo === 'CD-0235' &&
+  filas[5]?.codigo === 'SRV-0010');
+ok('PDF muestra el REQ-0500 debajo de OC-2026-0010',
+  M.generarResumenOcSvHtml(filas, {
+    incluirMateriales: false,
+    incluirUsd: false,
+    periodoLabel: 'Histórico',
+    empresaLabel: 'Todas',
+  }).includes('OC-2026-0010<div class="sub">REQ-0500</div>'));
 ok('OC-ABCD1234 status incluye Aprobada y A crédito', fOc?.statusLabel.includes('Aprobada') && fOc?.statusLabel.includes('A crédito'));
 ok('OC-ABCD1234 separa Neto 10.000 Bs + Imp. 1.600 Bs = Total 11.600 Bs',
   fOc?.netoBs === 10000 && fOc?.ivaBs === 1600 && fOc?.totalBs === 11600);
@@ -238,7 +254,7 @@ ok('SRV-0011 sin cuenta aparece con fechaPago null', Boolean(fSrv2) && fSrv2.fec
 
 // 6. Filtros por condición y retención
 const soloCred = M.filtrarResumenOcSv(filas, { ...M.FILTROS_RESUMEN_OC_SV_DEFECTO, statusFiltro: 'credito' });
-ok('Filtro statusFiltro=credito devuelve 1 (OC-ABCD1234)', soloCred.length === 1 && soloCred[0].codigo === 'OC-ABCD1234');
+ok('Filtro statusFiltro=credito devuelve 1 (OC-2026-0010)', soloCred.length === 1 && soloCred[0].codigo === 'OC-2026-0010');
 
 const soloCont = M.filtrarResumenOcSv(filas, { ...M.FILTROS_RESUMEN_OC_SV_DEFECTO, statusFiltro: 'contado' });
 ok('Filtro statusFiltro=contado devuelve CD + SRV-0010 (3)', soloCont.length === 3);
