@@ -135,7 +135,7 @@ export function limpiarUrlCacheBustEnNavegador(win: any = globalThis): boolean {
     if (!loc?.href || typeof hist?.replaceState !== 'function') return false;
     const limpia = limpiarUrlCacheBust(loc.href);
     if (!limpia) return false;
-    hist.replaceState(null, '', limpia);
+    hist.replaceState(hist.state ?? null, '', limpia);
     return true;
   } catch {
     return false;

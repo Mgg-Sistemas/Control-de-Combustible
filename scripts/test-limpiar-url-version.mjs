@@ -92,6 +92,22 @@ const r2 = V.limpiarUrlCacheBustEnNavegador(fakeWin);
 ok('Segunda llamada sobre URL ya limpia NO vuelve a llamar replaceState ni recargar',
   r2 === false && replaceCalls === 1 && reloadCalls === 0);
 
+// Preserva history.state existente de React Navigation (botón Atrás/Adelante)
+let savedState = null;
+const fakeWinConEstado = {
+  location: { href: 'https://soslaguaira.com/compras?_v=1798473027145' },
+  history: {
+    state: { navKey: 'compras-1' },
+    replaceState(st, _t, url) {
+      savedState = st;
+      fakeWinConEstado.location.href = `https://soslaguaira.com${url}`;
+    },
+  },
+};
+const r3 = V.limpiarUrlCacheBustEnNavegador(fakeWinConEstado);
+ok('Preserva history.state existente al limpiar la URL (no rompe Atrás/Adelante)',
+  r3 === true && savedState?.navKey === 'compras-1' && fakeWinConEstado.location.href === 'https://soslaguaira.com/compras');
+
 // 4. Comprobación estática: forceReloadLatest sigue usando _v para saltar caché
 const rawVersion = fs.readFileSync(path.join(ROOT, 'src/lib/version.ts'), 'utf8');
 ok('Mecanismo de recarga automática (forceReloadLatest) sigue usando _v intacto',
