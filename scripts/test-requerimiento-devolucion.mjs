@@ -20,6 +20,12 @@ function loadTs(relOrAbsPath) {
   const localRequire = (spec) => {
     if (spec === 'react-native') return { Platform: { OS: 'web' } };
     if (spec.startsWith('expo-')) return {};
+    if (spec === './supabase' || spec.endsWith('/supabase')) {
+      return { supabase: { from: (...args) => globalThis.__mockSupabase.from(...args) } };
+    }
+    if (spec === './tableCache' || spec.endsWith('/tableCache')) {
+      return { invalidateTableCache: (t) => globalThis.__invalidatedTables?.push(t) };
+    }
     if (spec.startsWith('.')) return loadTs(path.resolve(path.dirname(full), spec));
     throw new Error(`Unexpected external import in test: ${spec}`);
   };
@@ -27,6 +33,8 @@ function loadTs(relOrAbsPath) {
     module: mod,
     exports: mod.exports,
     require: localRequire,
+    globalThis,
+    Promise,
     console,
     Map,
     Set,
@@ -180,6 +188,179 @@ check(
       !DEV.coincideCuentaConRequerimiento({ id: 'c7', tipo: 'por_cobrar', inventory_requirement_id: 'req-574' }, req, ordenesIds),
   );
   check('numeroReqDeCodigo extrae entero sin ceros', DEV.numeroReqDeCodigo('REQ-0574') === '574');
+}
+
+// 8) Regresión real de ejecutarDevolucionPorPagarARequerimiento (sin columna recibo_url + casos REQ-0452 y REQ-0497)
+const EJEC = loadTs('src/lib/ejecutarDevolucionReq.ts');
+const REAL_CUENTAS_COLS = new Set([
+  'id', 'tipo', 'contraparte', 'supplier_id', 'company_id', 'order_id', 'concepto',
+  'documento', 'monto', 'moneda', 'fecha_emision', 'fecha_vencimiento', 'estado',
+  'nota', 'created_by', 'created_at', 'updated_at', 'settled_by', 'settled_at',
+  'hose_service_id', 'inventory_requirement_id', 'client_id', 'sale_id', 'factura_url',
+  'prioridad', 'presupuesto_files', 'alicuota_iva', 'aprobado_por', 'aprobado_por_nombre',
+  'aprobado_at', 'plan_pago', 'servicio_id', 'machinery_id', 'vehicle_id',
+  'equipos_desglose', 'comida_factura_id', 'code',
+]);
+
+function crearMockSupabase(estadoInicial, opts = {}) {
+  const db = JSON.parse(JSON.stringify(estadoInicial));
+  const invalidColErrors = [];
+  const ordenesActualizadas = [];
+  const cuentasActualizadas = [];
+  const makeBuilder = (table) => {
+    let op = 'select';
+    let patch = null;
+    let filters = [];
+    let selectedCols = null;
+    const exec = () => {
+      if (table === 'cuentas' && op === 'select' && selectedCols) {
+        const cols = selectedCols.split(',').map((c) => c.trim()).filter(Boolean);
+        for (const c of cols) {
+          if (c !== '*' && !REAL_CUENTAS_COLS.has(c)) {
+            const msg = `column cuentas.${c} does not exist`;
+            invalidColErrors.push(msg);
+            return { data: null, error: { message: msg } };
+          }
+        }
+      }
+      const rows = (db[table] || []).filter((r) => filters.every((f) => f(r)));
+      if (op === 'select') return { data: rows.map((r) => ({ ...r })), error: null };
+      if (op === 'update') {
+        if (table === 'cuentas' && opts.rlsBloqueaCuentas) return { data: [], error: null };
+        rows.forEach((r) => {
+          Object.assign(r, patch);
+          if (table === 'cuentas') cuentasActualizadas.push(r.id);
+          if (table === 'purchase_orders') ordenesActualizadas.push(r.id);
+        });
+        return { data: rows.map((r) => ({ id: r.id })), error: null };
+      }
+      return { data: [], error: null };
+    };
+    const b = {
+      select(cols) { selectedCols = cols || '*'; return b; },
+      update(p) { op = 'update'; patch = p; return b; },
+      eq(k, v) { filters.push((r) => r[k] === v); return b; },
+      neq(k, v) { filters.push((r) => r[k] !== v); return b; },
+      in(k, arr) { filters.push((r) => arr.includes(r[k])); return b; },
+      or(expr) {
+        // Evaluación simple para documento.ilike.%REQ-%N%
+        const m = String(expr || '').match(/%REQ-%(\d+)%/i);
+        if (m) {
+          const re = new RegExp(`REQ-0*${m[1]}\\b`, 'i');
+          filters.push((r) => re.test(`${r.documento || ''} ${r.concepto || ''} ${r.nota || ''}`));
+        }
+        return b;
+      },
+      maybeSingle() { const res = exec(); return Promise.resolve({ data: res.data?.[0] ?? null, error: res.error }); },
+      then(resolve, reject) { return Promise.resolve(exec()).then(resolve, reject); },
+    };
+    return b;
+  };
+  return {
+    supabase: { from: (t) => makeBuilder(t) },
+    db,
+    invalidColErrors,
+    cuentasActualizadas,
+    ordenesActualizadas,
+  };
+}
+
+// 8a) Caso REQ-0452: req ya 'pendiente', orden ya 'anulada', cuenta sigue 'pendiente' en Por Pagar
+{
+  globalThis.__invalidatedTables = [];
+  const mock = crearMockSupabase({
+    inventory_requirements: [{ id: 'req-452', code: 'REQ-0452', status: 'pendiente', items: [{ name: 'Item', qty: 1, est_price: 2305.6 }], supplier_id: 's1', observaciones: '' }],
+    purchase_orders: [{ id: 'po-452', inventory_requirement_id: 'req-452', status: 'anulada' }],
+    cuentas: [{ id: 'cta-452', tipo: 'por_pagar', estado: 'pendiente', inventory_requirement_id: 'req-452', order_id: 'po-452', nota: '', documento: '', concepto: 'REQ-0452' }],
+    cuenta_abonos: [],
+  });
+  globalThis.__mockSupabase = mock.supabase;
+  const res = await EJEC.ejecutarDevolucionPorPagarARequerimiento({
+    req: mock.db.inventory_requirements[0],
+    cuentaIdHint: 'cta-452',
+    tienePermiso: true,
+    motivo: 'Gabriela debe buscar mejores precios',
+    desmarcarCotizacionElegida: true,
+    limpiarPreciosYProveedor: true,
+    actorNombre: 'Admin',
+    actorId: 'u1',
+    fechaIso: '2026-12-28T20:00:00Z',
+  });
+  check('REQ-0452: no consulta columnas inexistentes (sin recibo_url)', mock.invalidColErrors.length === 0, mock.invalidColErrors.join('; '));
+  check('REQ-0452: devuelve ok=true, anula cuenta y no toca orden ya anulada', res.ok === true && res.cuentasAnuladas === 1 && mock.db.cuentas[0].estado === 'anulada' && mock.ordenesActualizadas.length === 0, JSON.stringify(res));
+  check('REQ-0452: limpia proveedor y precios cuando se marca la opción', mock.db.inventory_requirements[0].supplier_id === null && mock.db.inventory_requirements[0].items[0].est_price === 0);
+}
+
+// 8b) Caso REQ-0497: req 'aprobado', orden 'aprobada', cuenta 'pendiente' en Por Pagar
+{
+  globalThis.__invalidatedTables = [];
+  const mock = crearMockSupabase({
+    inventory_requirements: [{ id: 'req-497', code: 'REQ-0497', status: 'aprobado', items: [{ name: 'Item', qty: 1, est_price: 121.8 }], supplier_id: 's1', observaciones: '' }],
+    purchase_orders: [{ id: 'po-497', inventory_requirement_id: 'req-497', status: 'aprobada', code: 'OC-2026-0272' }],
+    cuentas: [{ id: 'cta-497', tipo: 'por_pagar', estado: 'pendiente', inventory_requirement_id: 'req-497', order_id: 'po-497', nota: '', documento: '', concepto: 'REQ-0497' }],
+    cuenta_abonos: [],
+  });
+  globalThis.__mockSupabase = mock.supabase;
+  const res = await EJEC.ejecutarDevolucionPorPagarARequerimiento({
+    req: mock.db.inventory_requirements[0],
+    cuentaIdHint: 'cta-497',
+    tienePermiso: true,
+    motivo: 'Eliezer debe averiguar si se necesita todavía',
+    desmarcarCotizacionElegida: true,
+    limpiarPreciosYProveedor: false,
+    actorNombre: 'Admin',
+    actorId: 'u1',
+    fechaIso: '2026-12-28T20:00:00Z',
+  });
+  check('REQ-0497: anula cuenta, anula OC-2026-0272 y vuelve req a pendiente', res.ok === true && mock.db.cuentas[0].estado === 'anulada' && mock.db.purchase_orders[0].status === 'anulada' && mock.db.inventory_requirements[0].status === 'pendiente', JSON.stringify(res));
+  check('REQ-0497: invalida caché de inventory_requirements, cuentas y purchase_orders',
+    globalThis.__invalidatedTables.includes('inventory_requirements') &&
+    globalThis.__invalidatedTables.includes('cuentas') &&
+    globalThis.__invalidatedTables.includes('purchase_orders'));
+}
+
+// 8c) Bloquea si la nota trae [RECIBO_PAGO:...] aunque no exista columna recibo_url
+{
+  const mock = crearMockSupabase({
+    inventory_requirements: [{ id: 'req-rec', code: 'REQ-0999', status: 'aprobado', items: [], supplier_id: 's1', observaciones: '' }],
+    purchase_orders: [{ id: 'po-rec', inventory_requirement_id: 'req-rec', status: 'aprobada' }],
+    cuentas: [{ id: 'cta-rec', tipo: 'por_pagar', estado: 'pendiente', inventory_requirement_id: 'req-rec', nota: '[RECIBO_PAGO: Url: https://x/r.pdf | Tipo: pdf | Nombre: recibo.pdf | Fecha: 2026-12-28 | Ref: 123 | SubidoPor: Ana | SubidoAt: 2026-12-28T10:00:00Z]', documento: '', concepto: 'REQ-0999' }],
+    cuenta_abonos: [],
+  });
+  globalThis.__mockSupabase = mock.supabase;
+  const res = await EJEC.ejecutarDevolucionPorPagarARequerimiento({
+    req: mock.db.inventory_requirements[0],
+    tienePermiso: true,
+    motivo: 'Intento con comprobante',
+    desmarcarCotizacionElegida: false,
+    limpiarPreciosYProveedor: false,
+    actorNombre: 'Admin',
+    actorId: 'u1',
+    fechaIso: '2026-12-28T20:00:00Z',
+  });
+  check('Bloquea devolución si cuentas.nota trae comprobante [RECIBO_PAGO:...]', res.ok === false && /comprobante/i.test(res.error || ''), JSON.stringify(res));
+}
+
+// 8d) RLS silenciosa (0 filas actualizadas) se reporta como error visible
+{
+  const mock = crearMockSupabase({
+    inventory_requirements: [{ id: 'req-rls', code: 'REQ-0888', status: 'aprobado', items: [], supplier_id: 's1', observaciones: '' }],
+    purchase_orders: [],
+    cuentas: [{ id: 'cta-rls', tipo: 'por_pagar', estado: 'pendiente', inventory_requirement_id: 'req-rls', nota: '', documento: '', concepto: 'REQ-0888' }],
+    cuenta_abonos: [],
+  }, { rlsBloqueaCuentas: true });
+  globalThis.__mockSupabase = mock.supabase;
+  const res = await EJEC.ejecutarDevolucionPorPagarARequerimiento({
+    req: mock.db.inventory_requirements[0],
+    tienePermiso: true,
+    motivo: 'Prueba bloqueo RLS',
+    desmarcarCotizacionElegida: false,
+    limpiarPreciosYProveedor: false,
+    actorNombre: 'SinPermiso',
+    actorId: 'u2',
+    fechaIso: '2026-12-28T20:00:00Z',
+  });
+  check('Si RLS devuelve 0 filas al anular cuenta, retorna error visible', res.ok === false && /permiso|sacar la cuenta/i.test(res.error || ''), JSON.stringify(res));
 }
 
 console.log(`test-requerimiento-devolucion: ${ok} ok, ${fail} fail`);

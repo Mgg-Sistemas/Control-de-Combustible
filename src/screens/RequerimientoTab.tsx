@@ -581,7 +581,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
     ascending: false,
   });
   // Correlativos oficiales OC-YYYY-#### (asignados al aprobar/recibir en purchase_orders)
-  const { data: purchaseOrdersData } = useTable<Pick<PurchaseOrder, 'id' | 'code' | 'inventory_requirement_id' | 'status'>>('purchase_orders', {
+  const { data: purchaseOrdersData, refetch: refetchPurchaseOrders } = useTable<Pick<PurchaseOrder, 'id' | 'code' | 'inventory_requirement_id' | 'status'>>('purchase_orders', {
     select: 'id, code, inventory_requirement_id, status',
     orderBy: 'created_at',
     ascending: false,
@@ -4264,6 +4264,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       setDevolverReqTarget(null);
       refetch();
       refetchCuentas();
+      refetchPurchaseOrders();
       const nCtas = res.cuentasAnuladas ?? 0;
       toast.success(
         nCtas > 0

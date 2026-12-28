@@ -547,7 +547,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const notasEsperaPorCuenta = useMemo(() => notasPorCuenta(notasEspera), [notasEspera]);
   const { data: suppliers, refetch: refetchSuppliers } = useTable<Supplier>('suppliers', { orderBy: 'name' });
   const { data: companies } = useTable<Company>('companies', { orderBy: 'name' });
-  const { data: orders } = useTable<PurchaseOrder>('purchase_orders', {
+  const { data: orders, refetch: refetchOrders } = useTable<PurchaseOrder>('purchase_orders', {
     orderBy: 'created_at',
     ascending: false,
     enabled: tipo === 'por_pagar',
@@ -582,6 +582,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
     invalidateTableCache('inventory_requirements');
     invalidateTableCache('cuentas');
     invalidateTableCache('cuenta_abonos');
+    invalidateTableCache('purchase_orders');
   };
   // 💱 05-nov-2026: En Por Pagar los requerimientos SIEMPRE se actualizan a la tasa del día de hoy
   //    por defecto (`usarTasaEseDiaGlobal = false`), con un botón enorme global y por tarjeta para
@@ -2346,6 +2347,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       setMarcadas(new Set());
       invalidarCachesSyncCompras();
       refetchRequirements();
+      refetchOrders();
       refetch();
       toast.success(`✅ ${aprobadasOk} cuenta(s) autorizada(s) por ${aprobadorNombre}.`);
     }
@@ -3233,6 +3235,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       setDetalleModalId(null);
       invalidarCachesSyncCompras();
       refetchRequirements();
+      refetchOrders();
       refetch();
       toast.success(
         (res.cuentasAnuladas ?? 0) > 0

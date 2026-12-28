@@ -23,7 +23,6 @@ type CuentaMin = {
   tipo?: string | null;
   estado?: string | null;
   nota?: string | null;
-  recibo_url?: string | null;
   inventory_requirement_id?: string | null;
   order_id?: string | null;
   documento?: string | null;
@@ -55,11 +54,14 @@ export async function ejecutarDevolucionPorPagarARequerimiento(
   const { req, cuentaIdHint } = p;
 
   // 0) Leer requerimiento fresco por si venía desactualizado desde otra pestaña
-  const { data: reqVivo } = await supabase
+  const { data: reqVivo, error: errReqVivo } = await supabase
     .from('inventory_requirements')
     .select('id, code, status, observaciones, items, supplier_id')
     .eq('id', req.id)
     .maybeSingle();
+  if (errReqVivo) {
+    return { ok: false, error: 'No se pudo consultar el estado actual del requerimiento: ' + errReqVivo.message };
+  }
 
   const reqActual = (reqVivo ? { ...req, ...reqVivo } : req) as InventoryRequirement;
 
@@ -75,7 +77,9 @@ export async function ejecutarDevolucionPorPagarARequerimiento(
   const ordenesIds = ordenesLista.map((o) => o.id);
 
   // 2) Buscar TODAS las cuentas activas posiblemente vinculadas al requerimiento
-  const colsCta = 'id, tipo, estado, nota, recibo_url, inventory_requirement_id, order_id, documento, concepto';
+  //    (Los comprobantes de pago viven en `cuentas.nota` como [RECIBO_PAGO:...];
+  //    NO existe la columna `cuentas.recibo_url` en producción.)
+  const colsCta = 'id, tipo, estado, nota, inventory_requirement_id, order_id, documento, concepto';
   const consultas: PromiseLike<{ data: any[] | null; error: any }>[] = [
     supabase
       .from('cuentas')
@@ -154,7 +158,7 @@ export async function ejecutarDevolucionPorPagarARequerimiento(
 
   const ctaPagada = ctas.find((c) => c.estado === 'pagada');
   const ctaParcial = ctas.find((c) => c.estado === 'parcial');
-  const tieneComprobante = ctas.some((c) => Boolean(c.recibo_url) || Boolean(extraerReciboPagoCuenta(c as any)));
+  const tieneComprobante = ctas.some((c) => Boolean(extraerReciboPagoCuenta(c as any)));
   const ordenRecibida = ordenesLista.some((o) => o.status === 'recibida');
 
   const val = validarDevolucionPorPagarARequerimiento({
@@ -206,15 +210,24 @@ export async function ejecutarDevolucionPorPagarARequerimiento(
     cuentasAnuladas++;
   }
 
-  // 5) Anular órdenes de compra no recibidas asociadas
-  if (ordenesIds.length > 0) {
-    const { error: errOrdUpd } = await supabase
+  // 5) Anular órdenes de compra activas (no recibidas ni ya anuladas) asociadas
+  const ordenesParaAnular = ordenesLista.filter((o) => o.status !== 'recibida' && o.status !== 'anulada');
+  if (ordenesParaAnular.length > 0) {
+    const { data: updOrd, error: errOrdUpd } = await supabase
       .from('purchase_orders')
       .update({ status: 'anulada' })
-      .eq('inventory_requirement_id', reqActual.id)
-      .neq('status', 'recibida');
+      .in('id', ordenesParaAnular.map((o) => o.id))
+      .neq('status', 'recibida')
+      .neq('status', 'anulada')
+      .select('id');
     if (errOrdUpd) {
       return { ok: false, error: 'La cuenta se anuló, pero no se pudo anular la orden de compra: ' + errOrdUpd.message };
+    }
+    if (!updOrd || updOrd.length === 0) {
+      return {
+        ok: false,
+        error: 'La cuenta se anuló, pero no se pudo anular la orden de compra (sin permiso o ya cambió).',
+      };
     }
   }
 
