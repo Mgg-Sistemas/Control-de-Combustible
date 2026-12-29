@@ -89,6 +89,12 @@ import {
   type OrdenConsolidadoEmpresas,
 } from '../lib/pagoPersonalConsolidadoPdf';
 import {
+  construirReporteConsolidadoNominasPdf,
+  filtrarPeriodosParaConsolidado,
+  type ModoConsolidadoNominas,
+  type OrdenConsolidadoNominas,
+} from '../lib/pagoPersonalNominasConsolidadoPdf';
+import {
   extraerCatalogoInactivos,
   filtrarCatalogoInactivos,
   nombreCompletoInactivo,
@@ -355,6 +361,22 @@ export default function PagoPersonalScreen() {
   const [consOcultarEnCero, setConsOcultarEnCero] = useState<boolean>(false);
   const toggleConsGrupo = (id: string) =>
     setConsSelectedIds((prev) => {
+      const n = new Set(prev);
+      n.has(id) ? n.delete(id) : n.add(id);
+      return n;
+    });
+  // Configurador del Reporte Consolidado de Nóminas seleccionadas (vista «Por período»)
+  const [consNomModalOpen, setConsNomModalOpen] = useState(false);
+  const [consNomSelIds, setConsNomSelIds] = useState<Set<string>>(new Set());
+  const [consNomQuery, setConsNomQuery] = useState('');
+  const [consNomFolder, setConsNomFolder] = useState<'todas' | 'sueltos' | string>('todas');
+  const [consNomStatus, setConsNomStatus] = useState<'todos' | StaffPayPeriod['status']>('todos');
+  const [consNomMembrete, setConsNomMembrete] = useState<EmpresaMembretePago>('periodo');
+  const [consNomOrden, setConsNomOrden] = useState<OrdenConsolidadoNominas>('monto_desc');
+  const [consNomTitulo, setConsNomTitulo] = useState('');
+  const [consNomOcultarCero, setConsNomOcultarCero] = useState(false);
+  const toggleConsNomina = (id: string) =>
+    setConsNomSelIds((prev) => {
       const n = new Set(prev);
       n.has(id) ? n.delete(id) : n.add(id);
       return n;
@@ -2015,6 +2037,68 @@ export default function PagoPersonalScreen() {
     await exportPdf(html, doc.fileName);
   };
 
+  // ── Reporte Consolidado de Nóminas seleccionadas (lista «Por período») ─────
+  const abrirConsolidadoNominasModal = (opts?: { preseleccion?: Iterable<string>; carpetaInicial?: 'todas' | 'sueltos' | string; tituloSugerido?: string }) => {
+    const pre = opts?.preseleccion ? new Set(opts.preseleccion) : new Set(selectedPeriodIds);
+    setConsNomSelIds(pre);
+    setConsNomQuery('');
+    setConsNomFolder(opts?.carpetaInicial ?? (activeFolderTab === 'todos' ? 'todas' : activeFolderTab));
+    setConsNomStatus('todos');
+    setConsNomTitulo(opts?.tituloSugerido ?? '');
+    setConsNomOcultarCero(false);
+    setConsNomModalOpen(true);
+  };
+
+  const consNomCandidatos = useMemo(
+    () =>
+      filtrarPeriodosParaConsolidado({
+        periods: periodosTodosFiltrados.length && !periodQuery.trim() ? periodosTodosFiltrados : periods,
+        folderById,
+        query: consNomQuery,
+        folderFilter: consNomFolder,
+        statusFilter: consNomStatus,
+      }),
+    [periodosTodosFiltrados, periodQuery, periods, folderById, consNomQuery, consNomFolder, consNomStatus],
+  );
+
+  const consNomSeleccionados = useMemo(
+    () => periods.filter((p) => consNomSelIds.has(p.id)),
+    [periods, consNomSelIds],
+  );
+
+  const generarConsolidadoNominasPdf = async (modo: ModoConsolidadoNominas) => {
+    if (consNomSeleccionados.length === 0) {
+      toast.info('Selecciona al menos una nómina para generar el reporte consolidado.');
+      return;
+    }
+    const doc = construirReporteConsolidadoNominasPdf({
+      periods: consNomSeleccionados,
+      folderById,
+      resolverTasa: tasaDePeriodo,
+      empresaBase: EMPLEADOR,
+      opciones: {
+        modo,
+        empresaMembrete: consNomMembrete,
+        orden: consNomOrden,
+        tituloPersonalizado: consNomTitulo,
+        ocultarEnCero: consNomOcultarCero,
+      },
+    });
+    if (doc.filas.length === 0) {
+      toast.info('Ninguna de las nóminas seleccionadas cumple el filtro actual (ej. todas están en $0,00).');
+      return;
+    }
+    const html = pdfDocument({
+      title: doc.title,
+      subtitle: doc.subtitle,
+      extraCss: doc.extraCss,
+      body: doc.body,
+      logos: doc.logos,
+    });
+    setConsNomModalOpen(false);
+    await exportPdf(html, doc.fileName);
+  };
+
   // Departamentos presentes en la pestaña activa del período, en el ORDEN de la jerarquía (no A→Z) para
   // que el filtro y el Excel se lean igual.
   const deptosDisponibles = useMemo(() => {
@@ -2481,9 +2565,26 @@ export default function PagoPersonalScreen() {
             ) : null}
           </View>
 
-          {/* Acciones de organización y suma parcial (Agrupar / Sumar / Ordenar / Archivadas) */}
+          {/* Acciones de organización, suma parcial y reporte consolidado de nóminas */}
           {periods.length > 0 || (puedeTarifa && archivedFolders.length > 0) ? (
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm, alignItems: 'center' }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs + 2, marginBottom: spacing.sm, alignItems: 'center' }}>
+              {periods.length > 0 ? (
+                <TouchableOpacity
+                  onPress={() => abrirConsolidadoNominasModal()}
+                  style={{
+                    paddingHorizontal: spacing.md,
+                    paddingVertical: spacing.xs + 1,
+                    borderRadius: radius.pill,
+                    backgroundColor: '#4338CA',
+                    borderWidth: 1,
+                    borderColor: '#4338CA',
+                  }}
+                >
+                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
+                    📊 Reporte consolidado{selectedPeriodIds.size > 0 ? ` (${selectedPeriodIds.size})` : ''}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
               {periods.length > 1 ? (
                 <TouchableOpacity
                   onPress={() => {
@@ -2617,13 +2718,26 @@ export default function PagoPersonalScreen() {
               {selectedPeriodIds.size > 0 ? (
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
                   <TouchableOpacity
+                    onPress={() => abrirConsolidadoNominasModal({ preseleccion: selectedPeriodIds })}
+                    style={{
+                      backgroundColor: '#4338CA',
+                      paddingHorizontal: spacing.md,
+                      paddingVertical: 6,
+                      borderRadius: radius.md,
+                    }}
+                  >
+                    <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
+                      📊 Generar Reporte PDF ({selectedPeriodIds.size})
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
                     onPress={() => setSelectedPeriodIds(new Set())}
                     style={{
                       backgroundColor: colors.surface,
                       borderWidth: 1,
                       borderColor: '#0F766E',
                       paddingHorizontal: spacing.md,
-                      paddingVertical: 5,
+                      paddingVertical: 6,
                       borderRadius: radius.md,
                     }}
                   >
@@ -2773,34 +2887,57 @@ export default function PagoPersonalScreen() {
                             ) : null}
                           </View>
                         </View>
-                        {puedeTarifa ? (
+                        {puedeTarifa || grupoSel.items.length > 0 ? (
                           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.sm, paddingTop: spacing.xs, borderTopWidth: 1, borderTopColor: colors.border }}>
-                            <TouchableOpacity
-                              onPress={() => abrirIncluirEnCarpeta(f)}
-                              style={{
-                                paddingHorizontal: spacing.md,
-                                paddingVertical: 6,
-                                borderRadius: radius.pill,
-                                backgroundColor: acento + '18',
-                                borderWidth: 1,
-                                borderColor: acento,
-                              }}
-                            >
-                              <Text style={{ color: acento, fontWeight: '800', fontSize: 12 }}>＋ Incluir períodos</Text>
-                            </TouchableOpacity>
-                            <TouchableOpacity
-                              onPress={() => abrirEditarCarpeta(f)}
-                              style={{
-                                paddingHorizontal: spacing.md,
-                                paddingVertical: 6,
-                                borderRadius: radius.pill,
-                                backgroundColor: colors.surfaceAlt,
-                                borderWidth: 1,
-                                borderColor: colors.border,
-                              }}
-                            >
-                              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>✏️ Editar carpeta</Text>
-                            </TouchableOpacity>
+                            {grupoSel.items.length > 0 ? (
+                              <TouchableOpacity
+                                onPress={() =>
+                                  abrirConsolidadoNominasModal({
+                                    preseleccion: grupoSel.items.map((x) => x.id),
+                                    carpetaInicial: f.id,
+                                    tituloSugerido: `Consolidado ${f.name}`,
+                                  })
+                                }
+                                style={{
+                                  paddingHorizontal: spacing.md,
+                                  paddingVertical: 6,
+                                  borderRadius: radius.pill,
+                                  backgroundColor: '#4338CA',
+                                }}
+                              >
+                                <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>📊 Reporte carpeta ({grupoSel.items.length})</Text>
+                              </TouchableOpacity>
+                            ) : null}
+                            {puedeTarifa ? (
+                              <>
+                                <TouchableOpacity
+                                  onPress={() => abrirIncluirEnCarpeta(f)}
+                                  style={{
+                                    paddingHorizontal: spacing.md,
+                                    paddingVertical: 6,
+                                    borderRadius: radius.pill,
+                                    backgroundColor: acento + '18',
+                                    borderWidth: 1,
+                                    borderColor: acento,
+                                  }}
+                                >
+                                  <Text style={{ color: acento, fontWeight: '800', fontSize: 12 }}>＋ Incluir períodos</Text>
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                  onPress={() => abrirEditarCarpeta(f)}
+                                  style={{
+                                    paddingHorizontal: spacing.md,
+                                    paddingVertical: 6,
+                                    borderRadius: radius.pill,
+                                    backgroundColor: colors.surfaceAlt,
+                                    borderWidth: 1,
+                                    borderColor: colors.border,
+                                  }}
+                                >
+                                  <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>✏️ Editar carpeta</Text>
+                                </TouchableOpacity>
+                              </>
+                            ) : null}
                           </View>
                         ) : null}
                       </Card>
@@ -4916,6 +5053,290 @@ export default function PagoPersonalScreen() {
                 </>
               );
             })() : null}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal: Reporte General Consolidado de Nóminas seleccionadas (vista «Por período») */}
+      <Modal visible={consNomModalOpen} transparent animationType="slide" onRequestClose={() => setConsNomModalOpen(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
+          <View style={{ backgroundColor: colors.background, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, padding: spacing.lg, maxHeight: '92%' }}>
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 17, marginBottom: 4 }}>
+              📊 Reporte Consolidado de Nóminas
+            </Text>
+            <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.sm }}>
+              Selecciona las nóminas que quieres consolidar (de una misma carpeta o combinando varias). El PDF mostrará KPIs, barra porcentual y totales en USD y Bs.
+            </Text>
+            {(() => {
+              const selEfectivas = consNomSeleccionados.filter(
+                (p) => !consNomOcultarCero || round2(Number(p.total_amount) || 0) > 0,
+              );
+              const resumenSel = sumarPeriodosCarpeta(selEfectivas, tasaDePeriodo);
+              return (
+                <>
+                  {/* Resumen en vivo fijo arriba */}
+                  <View style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, marginBottom: spacing.sm }}>
+                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>
+                      📋 {resumenSel.cantidad} nómina(s) seleccionada(s) · Total {usd(resumenSel.totalUsd)}
+                      {resumenSel.conTasaCount > 0 ? ` (${fmtMontoVes(resumenSel.totalVes)})` : ''}
+                    </Text>
+                    <Text style={{ color: colors.muted, fontSize: 11.5, marginTop: 2 }}>
+                      {resumenSel.cantidad > 0
+                        ? `Los porcentajes (%) se calculan sobre ${usd(resumenSel.totalUsd)} = 100,00%.`
+                        : 'Marca al menos una nómina de la lista para habilitar el reporte.'}
+                    </Text>
+                  </View>
+
+                  <ScrollView style={{ maxHeight: 470 }} keyboardShouldPersistTaps="handled">
+                    {/* Buscador y filtros rápidos de carpeta / estado */}
+                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
+                      1. ✅ Seleccionar nóminas ({consNomSelIds.size} marcadas)
+                    </Text>
+                    <TextInput
+                      value={consNomQuery}
+                      onChangeText={setConsNomQuery}
+                      placeholder="🔎 Buscar nómina (ej. 2da quincena, Carbozulia, diciembre…)"
+                      placeholderTextColor={colors.muted}
+                      style={{ ...input, marginBottom: spacing.xs, paddingVertical: 7 }}
+                    />
+
+                    {/* Filtro rápido por carpeta */}
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: spacing.xs }}>
+                      <View style={{ flexDirection: 'row', gap: 6, paddingVertical: 2 }}>
+                        <TouchableOpacity onPress={() => setConsNomFolder('todas')} style={chip(consNomFolder === 'todas')}>
+                          <Text style={chipTxt(consNomFolder === 'todas')}>Todas ({periods.length})</Text>
+                        </TouchableOpacity>
+                        {activeFolders.map((f) => {
+                          const on = consNomFolder === f.id;
+                          return (
+                            <TouchableOpacity key={f.id} onPress={() => setConsNomFolder(f.id)} style={chip(on)}>
+                              <Text style={chipTxt(on)}>📁 {f.name}</Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                        {agrupadoCarpetas.totalPeriodosSueltos > 0 ? (
+                          <TouchableOpacity onPress={() => setConsNomFolder('sueltos')} style={chip(consNomFolder === 'sueltos')}>
+                            <Text style={chipTxt(consNomFolder === 'sueltos')}>📄 Sueltos</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                      </View>
+                    </ScrollView>
+
+                    {/* Filtro por estado + acciones rápidas */}
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.xs }}>
+                      {([
+                        { k: 'todos', l: 'Todos' },
+                        { k: 'pagada', l: 'Pagada' },
+                        { k: 'aprobada', l: 'Aprobada' },
+                        { k: 'borrador', l: 'Borrador' },
+                      ] as const).map((st) => {
+                        const on = consNomStatus === st.k;
+                        return (
+                          <TouchableOpacity
+                            key={st.k}
+                            onPress={() => setConsNomStatus(st.k)}
+                            style={{
+                              paddingHorizontal: spacing.sm + 2,
+                              paddingVertical: 4,
+                              borderRadius: radius.pill,
+                              borderWidth: 1,
+                              borderColor: on ? colors.primary : colors.border,
+                              backgroundColor: on ? colors.primary : colors.surfaceAlt,
+                            }}
+                          >
+                            <Text style={{ color: on ? colors.primaryContrast : colors.text, fontWeight: '700', fontSize: 11.5 }}>{st.l}</Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                      <TouchableOpacity
+                        onPress={() =>
+                          setConsNomSelIds((prev) => {
+                            const next = new Set(prev);
+                            consNomCandidatos.forEach((p) => next.add(p.id));
+                            return next;
+                          })
+                        }
+                        style={{ paddingHorizontal: spacing.sm + 2, paddingVertical: 4, borderRadius: radius.pill, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                      >
+                        <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>☑ Marcar visibles ({consNomCandidatos.length})</Text>
+                      </TouchableOpacity>
+                      {consNomSelIds.size > 0 ? (
+                        <TouchableOpacity
+                          onPress={() => setConsNomSelIds(new Set())}
+                          style={{ paddingHorizontal: spacing.sm + 2, paddingVertical: 4, borderRadius: radius.pill, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                        >
+                          <Text style={{ color: colors.muted, fontWeight: '700', fontSize: 11.5 }}>✕ Limpiar ({consNomSelIds.size})</Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+
+                    {/* Lista seleccionable de nóminas */}
+                    <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, marginBottom: spacing.md, overflow: 'hidden' }}>
+                      {consNomCandidatos.length === 0 ? (
+                        <Text style={{ color: colors.muted, fontSize: 12, textAlign: 'center', padding: spacing.md }}>
+                          No hay nóminas que coincidan con los filtros actuales.
+                        </Text>
+                      ) : (
+                        consNomCandidatos.map((p, idx) => {
+                          const on = consNomSelIds.has(p.id);
+                          const f = p.folder_id ? folderById.get(p.folder_id) : null;
+                          const fNombre = f && !f.archived ? f.name : null;
+                          const amt = round2(Number(p.total_amount) || 0);
+                          const tasaP = tasaDePeriodo(p);
+                          const pctPrev = on && resumenSel.totalUsd > 0 ? ((amt / resumenSel.totalUsd) * 100).toFixed(1) : null;
+                          const stMeta = PAGO_STATUS_META[p.status] ?? PAGO_STATUS_META.borrador;
+                          return (
+                            <TouchableOpacity
+                              key={p.id}
+                              onPress={() => toggleConsNomina(p.id)}
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: spacing.sm,
+                                paddingHorizontal: spacing.sm + 2,
+                                paddingVertical: 9,
+                                backgroundColor: on ? colors.primary + '12' : colors.surface,
+                                borderBottomWidth: idx < consNomCandidatos.length - 1 ? 1 : 0,
+                                borderBottomColor: colors.border,
+                              }}
+                            >
+                              <View
+                                style={{
+                                  width: 22,
+                                  height: 22,
+                                  borderRadius: 5,
+                                  borderWidth: 2,
+                                  borderColor: on ? colors.primary : colors.border,
+                                  backgroundColor: on ? colors.primary : 'transparent',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                }}
+                              >
+                                {on ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 13 }}>✓</Text> : null}
+                              </View>
+                              <View style={{ flex: 1 }}>
+                                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12.5 }} numberOfLines={1}>
+                                  {p.name}
+                                </Text>
+                                <Text style={{ color: colors.muted, fontSize: 11 }} numberOfLines={1}>
+                                  {fmtDMY(p.date_from)} → {fmtDMY(p.date_to)} · {stMeta.label}
+                                  {fNombre ? ` · 📁 ${fNombre}` : ''}
+                                </Text>
+                              </View>
+                              <View style={{ alignItems: 'flex-end' }}>
+                                <Text style={{ color: amt > 0 ? colors.success : colors.muted, fontWeight: '800', fontSize: 12.5, fontVariant: ['tabular-nums'] as any }}>
+                                  {usd(amt)}
+                                </Text>
+                                {pctPrev !== null ? (
+                                  <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11 }}>{pctPrev}%</Text>
+                                ) : tasaP ? (
+                                  <Text style={{ color: '#0F766E', fontWeight: '700', fontSize: 10.5 }}>
+                                    {fmtMontoVes(calcularVesDesdeUsd(amt, tasaP))}
+                                  </Text>
+                                ) : null}
+                              </View>
+                            </TouchableOpacity>
+                          );
+                        })
+                      )}
+                    </View>
+
+                    {/* Título opcional */}
+                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
+                      2. ✏️ Título del reporte (opcional)
+                    </Text>
+                    <TextInput
+                      value={consNomTitulo}
+                      onChangeText={setConsNomTitulo}
+                      placeholder="Ej. Cierre 2da Quincena de Diciembre (vacío = título estándar)"
+                      placeholderTextColor={colors.muted}
+                      style={{ ...input, marginBottom: spacing.md, paddingVertical: 7 }}
+                    />
+
+                    {/* Membrete */}
+                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
+                      3. 🏛️ Empresa en el membrete
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.md }}>
+                      {EMPRESAS_MEMBRETE_PAGO.map((opt) => {
+                        const on = consNomMembrete === opt.key;
+                        const label = opt.key === 'periodo' ? `🏛️ ${EMPLEADOR} (por defecto)` : opt.chip;
+                        return (
+                          <TouchableOpacity key={opt.key} onPress={() => setConsNomMembrete(opt.key)} style={chip(on)}>
+                            <Text style={chipTxt(on)}>{label}</Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+
+                    {/* Orden y opciones */}
+                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
+                      4. ⚙️ Orden y opciones
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.xs }}>
+                      <TouchableOpacity onPress={() => setConsNomOrden('monto_desc')} style={chip(consNomOrden === 'monto_desc')}>
+                        <Text style={chipTxt(consNomOrden === 'monto_desc')}>📉 Mayor a menor monto</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity onPress={() => setConsNomOrden('fecha_desc')} style={chip(consNomOrden === 'fecha_desc')}>
+                        <Text style={chipTxt(consNomOrden === 'fecha_desc')}>📅 Más recientes primero</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity onPress={() => setConsNomOrden('alfabetico')} style={chip(consNomOrden === 'alfabetico')}>
+                        <Text style={chipTxt(consNomOrden === 'alfabetico')}>🔤 A → Z</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => setConsNomOcultarCero((v) => !v)}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                          paddingHorizontal: spacing.sm + 2,
+                          paddingVertical: 6,
+                          borderRadius: radius.pill,
+                          borderWidth: 1,
+                          borderColor: consNomOcultarCero ? colors.primary : colors.border,
+                          backgroundColor: consNomOcultarCero ? colors.primary + '18' : colors.surfaceAlt,
+                        }}
+                      >
+                        <Text style={{ fontSize: 13, color: consNomOcultarCero ? colors.primary : colors.muted }}>
+                          {consNomOcultarCero ? '☑' : '☐'}
+                        </Text>
+                        <Text style={{ color: consNomOcultarCero ? colors.text : colors.muted, fontWeight: '700', fontSize: 12 }}>
+                          Ocultar nóminas en $0,00
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </ScrollView>
+
+                  {/* Botones de acción (Resumido y Detallado) */}
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.md }}>
+                    <TouchableOpacity
+                      onPress={() => setConsNomModalOpen(false)}
+                      style={{ flexGrow: 1, flexBasis: 95, minHeight: 44, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                    >
+                      <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12.5 }}>Cancelar</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => generarConsolidadoNominasPdf('resumido')}
+                      disabled={resumenSel.cantidad === 0}
+                      style={{ flexGrow: 1, flexBasis: 140, minHeight: 44, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.brand, opacity: resumenSel.cantidad === 0 ? 0.5 : 1 }}
+                    >
+                      <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12.5, textAlign: 'center' }}>
+                        📄 PDF Resumido ({resumenSel.cantidad})
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => generarConsolidadoNominasPdf('detallado')}
+                      disabled={resumenSel.cantidad === 0}
+                      style={{ flexGrow: 1, flexBasis: 145, minHeight: 44, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent, opacity: resumenSel.cantidad === 0 ? 0.5 : 1 }}
+                    >
+                      <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 12.5, textAlign: 'center' }}>
+                        📋 PDF Detallado ({resumenSel.cantidad})
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </>
+              );
+            })()}
           </View>
         </View>
       </Modal>
