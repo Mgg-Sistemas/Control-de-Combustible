@@ -95,6 +95,26 @@ import {
   type OrdenConsolidadoNominas,
 } from '../lib/pagoPersonalNominasConsolidadoPdf';
 import {
+  CSS_DISTRIBUCION_GT_LIC,
+  EMPRESAS_DISTRIBUCION_META,
+  MAPA_DISTRIBUCION_VACIO,
+  ORDEN_EMPRESAS_DISTRIBUCION,
+  agruparPorDistribucionGtLic,
+  claveNombrePersona,
+  construirPdfCombinadoGtLic,
+  extraerMapaDistribucionDeEmpresas,
+  renderBloqueDistribucionGtLic,
+  resolverEmpresaDistribucion,
+  type EmpresaDistribucionAsignable,
+  type EmpresaDistribucionKey,
+  type ItemConPeriodoDistribucion,
+  type MapaDistribucionGtLic,
+} from '../lib/nominaDistribucionEmpresas';
+import {
+  guardarMapaDistribucionGtLic,
+  leerMapaDistribucionGtLic,
+} from '../lib/nominaDistribucionEmpresasStorage';
+import {
   extraerCatalogoInactivos,
   filtrarCatalogoInactivos,
   nombreCompletoInactivo,
@@ -354,11 +374,24 @@ export default function PagoPersonalScreen() {
   };
   // Configurador del Reporte General Consolidado por Empresas / Grupos (modelo Distribución de Comida)
   const [consolidadoModalOpen, setConsolidadoModalOpen] = useState(false);
-  const [consCriterio, setConsCriterio] = useState<CriterioAgrupacionConsolidado>('grupos');
+  const [consCriterio, setConsCriterio] = useState<CriterioAgrupacionConsolidado | 'gt_lic'>('grupos');
   const [consSelectedIds, setConsSelectedIds] = useState<Set<string>>(new Set());
   const [consEmpresaMembrete, setConsEmpresaMembrete] = useState<EmpresaMembretePago>('periodo');
   const [consOrden, setConsOrden] = useState<OrdenConsolidadoEmpresas>('monto_desc');
   const [consOcultarEnCero, setConsOcultarEnCero] = useState<boolean>(false);
+  const [gtLicEmpSel, setGtLicEmpSel] = useState<Set<EmpresaDistribucionKey>>(new Set(['golden', 'compartidos', 'liccione', 'sin_asignar']));
+  const [gtLicProrrateo, setGtLicProrrateo] = useState<boolean>(false);
+  const [gtLicMostrarPC, setGtLicMostrarPC] = useState<boolean>(true);
+  const [gtLicEditorOpen, setGtLicEditorOpen] = useState<boolean>(false);
+  const [gtLicEditorQuery, setGtLicEditorQuery] = useState<string>('');
+  const [gtLicSaving, setGtLicSaving] = useState<boolean>(false);
+  const [mapaDistGtLicLocal, setMapaDistGtLicLocal] = useState<MapaDistribucionGtLic>(MAPA_DISTRIBUCION_VACIO);
+  const toggleGtLicEmp = (k: EmpresaDistribucionKey) =>
+    setGtLicEmpSel((prev) => {
+      const n = new Set(prev);
+      n.has(k) ? n.delete(k) : n.add(k);
+      return n;
+    });
   const toggleConsGrupo = (id: string) =>
     setConsSelectedIds((prev) => {
       const n = new Set(prev);
@@ -375,6 +408,9 @@ export default function PagoPersonalScreen() {
   const [consNomOrden, setConsNomOrden] = useState<OrdenConsolidadoNominas>('monto_desc');
   const [consNomTitulo, setConsNomTitulo] = useState('');
   const [consNomOcultarCero, setConsNomOcultarCero] = useState(false);
+  const [consNomConGtLic, setConsNomConGtLic] = useState(false);
+  const [consNomGtLicDetalle, setConsNomGtLicDetalle] = useState(true);
+  const [consNomBusy, setConsNomBusy] = useState(false);
   const toggleConsNomina = (id: string) =>
     setConsNomSelIds((prev) => {
       const n = new Set(prev);
@@ -408,6 +444,13 @@ export default function PagoPersonalScreen() {
     () => ({ ...mapaCargaLocal, ...extraerMapaCargaFamiliarDeEmpresas(payrollCompanies) }),
     [mapaCargaLocal, payrollCompanies]
   );
+  const mapaDistGtLic = useMemo<MapaDistribucionGtLic>(() => {
+    const remoto = extraerMapaDistribucionDeEmpresas(payrollCompanies);
+    return {
+      byEmployeeId: { ...mapaDistGtLicLocal.byEmployeeId, ...remoto.byEmployeeId },
+      byName: { ...mapaDistGtLicLocal.byName, ...remoto.byName },
+    };
+  }, [mapaDistGtLicLocal, payrollCompanies]);
   const cargaFamiliarDeItem = useCallback(
     (it: StaffPayItem) => (it.employee_id ? leerCargaFamiliarEmpleado({ id: it.employee_id }, mapaCargaFamiliar) : []),
     [mapaCargaFamiliar]
@@ -417,6 +460,7 @@ export default function PagoPersonalScreen() {
     leerGruposApartados().then(setGruposConfig);
     leerMapaCartasBancoTercero().then(setMapaCartasLocal);
     leerMapaCargaFamiliar().then(setMapaCargaLocal);
+    leerMapaDistribucionGtLic().then(setMapaDistGtLicLocal);
   }, []);
 
   // Crear período
@@ -1935,7 +1979,7 @@ export default function PagoPersonalScreen() {
 
   // Buckets disjuntos para el Reporte General Consolidado por Empresas / Grupos
   const gruposConsolidado = useMemo(() => {
-    if (!sel) return [];
+    if (!sel || consCriterio === 'gt_lic') return [];
     return construirGruposConsolidadoNomina({
       items,
       mode: sel.mode,
@@ -1950,9 +1994,58 @@ export default function PagoPersonalScreen() {
     });
   }, [sel, items, consCriterio, gruposConfig, itemEmployeeStatus, statusLoaded, itemEmployeeGrupo, empresaDe, cargoOf]);
 
+  // Buckets Golden Touch / Compartidos / Liccione para el período abierto
+  const entriesPeriodoActualGtLic = useMemo<ItemConPeriodoDistribucion[]>(() => {
+    if (!sel) return [];
+    const tasaP = tasaDePeriodo(sel);
+    const stP = (sel.status ?? 'borrador') as StatusPeriodoNomina;
+    return items.map((item) => ({
+      item,
+      periodName: sel.name,
+      mode: sel.mode,
+      status: stP,
+      tasa: tasaP,
+    }));
+  }, [sel, items, tasaDePeriodo]);
+
+  const bucketsGtLicActual = useMemo(
+    () =>
+      agruparPorDistribucionGtLic({
+        entries: entriesPeriodoActualGtLic,
+        empresaFichaDe: (it) => (it.employee_id ? itemEmployeeEmpresaNomina.get(it.employee_id) : null),
+        mapaGuardado: mapaDistGtLic,
+        soloConMonto: true,
+      }),
+    [entriesPeriodoActualGtLic, itemEmployeeEmpresaNomina, mapaDistGtLic],
+  );
+
+  const asignarEmpresaGtLicPersona = async (
+    it: Pick<StaffPayItem, 'employee_id' | 'person_name'>,
+    empresa: EmpresaDistribucionAsignable,
+  ) => {
+    const next: MapaDistribucionGtLic = {
+      byEmployeeId: { ...mapaDistGtLic.byEmployeeId },
+      byName: { ...mapaDistGtLic.byName },
+    };
+    if (it.employee_id) next.byEmployeeId[it.employee_id] = empresa;
+    const nk = claveNombrePersona(it.person_name);
+    if (nk) next.byName[nk] = empresa;
+    setMapaDistGtLicLocal(next);
+    setGtLicSaving(true);
+    const res = await guardarMapaDistribucionGtLic(next);
+    setGtLicSaving(false);
+    if (!res.ok && res.error) {
+      toast.info(res.error);
+    }
+  };
+
   const seleccionInicialConsolidado = useCallback(
     (lista: ReturnType<typeof construirGruposConsolidadoNomina>, criterio: CriterioAgrupacionConsolidado) => {
       if (criterio === 'grupos') {
+        const apartadosConMonto = lista.filter((g) => g.esGrupoApartado && g.totalUsd > 0);
+        if (apartadosConMonto.length > 0) return new Set(apartadosConMonto.map((g) => g.id));
+        const conMonto = lista.filter((g) => g.totalUsd > 0);
+        if (conMonto.length > 0) return new Set(conMonto.map((g) => g.id));
         const apartadosConGente = lista.filter((g) => g.esGrupoApartado && g.personas > 0);
         if (apartadosConGente.length > 0) return new Set(apartadosConGente.map((g) => g.id));
       }
@@ -1964,13 +2057,11 @@ export default function PagoPersonalScreen() {
 
   const abrirConsolidadoModal = () => {
     if (!sel) return;
-    const criterioInicial: CriterioAgrupacionConsolidado = 'grupos';
-    setConsCriterio(criterioInicial);
-    const listaInit = construirGruposConsolidadoNomina({
+    const listaGrupos = construirGruposConsolidadoNomina({
       items,
       mode: sel.mode,
       status: sel.status,
-      criterio: criterioInicial,
+      criterio: 'grupos',
       gruposConfig,
       statusById: itemEmployeeStatus,
       statusLoaded,
@@ -1978,14 +2069,26 @@ export default function PagoPersonalScreen() {
       empresaDe,
       cargoOf,
     });
-    setConsSelectedIds(seleccionInicialConsolidado(listaInit, criterioInicial));
+    const apartadosConMonto = listaGrupos.some((g) => g.esGrupoApartado && g.totalUsd > 0);
+    const plantillaConMonto = listaGrupos.some((g) => g.id === 'plantilla' && g.totalUsd > 0);
+    // Si es Nómina General (todo el monto vive en Plantilla base y los apartados están en $0),
+    // abrimos directo en Golden Touch / Compartidos / Liccione.
+    const criterioInicial: CriterioAgrupacionConsolidado | 'gt_lic' =
+      !apartadosConMonto && plantillaConMonto ? 'gt_lic' : 'grupos';
+    setConsCriterio(criterioInicial);
+    setConsSelectedIds(seleccionInicialConsolidado(listaGrupos, 'grupos'));
+    setGtLicEmpSel(new Set(['golden', 'compartidos', 'liccione', 'sin_asignar']));
     setConsOcultarEnCero(false);
     setConsolidadoModalOpen(true);
   };
 
-  const cambiarCriterioConsolidado = (nuevo: CriterioAgrupacionConsolidado) => {
+  const cambiarCriterioConsolidado = (nuevo: CriterioAgrupacionConsolidado | 'gt_lic') => {
     if (!sel || nuevo === consCriterio) return;
     setConsCriterio(nuevo);
+    if (nuevo === 'gt_lic') {
+      setGtLicEmpSel(new Set(['golden', 'compartidos', 'liccione', 'sin_asignar']));
+      return;
+    }
     const listaNueva = construirGruposConsolidadoNomina({
       items,
       mode: sel.mode,
@@ -2003,6 +2106,38 @@ export default function PagoPersonalScreen() {
 
   const consolidadoEmpresasPdf = async (modo: ModoConsolidadoEmpresas) => {
     if (!sel) return;
+    if (consCriterio === 'gt_lic') {
+      const docGt = construirPdfCombinadoGtLic({
+        periodos: [sel],
+        entries: entriesPeriodoActualGtLic,
+        empresaFichaDe: (it) => (it.employee_id ? itemEmployeeEmpresaNomina.get(it.employee_id) : null),
+        mapaGuardado: mapaDistGtLic,
+        cargoOf,
+        tasaReferencia: tasaDePeriodo(sel),
+        opciones: {
+          empresasIncluidas: gtLicEmpSel,
+          incluirDetallePersonal: modo === 'detallado',
+          incluirProrrateo5050: gtLicProrrateo,
+          mostrarPrecioYCant: gtLicMostrarPC,
+          saltoPaginaAntesDetalle: true,
+        },
+      });
+      if (docGt.totalPersonas === 0) {
+        toast.info('No hay personal con monto en las empresas seleccionadas (Golden Touch / Compartidos / Liccione).');
+        return;
+      }
+      const html = pdfDocument({
+        title: docGt.title,
+        subtitle: docGt.subtitle,
+        extraCss: docGt.extraCss,
+        body: docGt.body,
+        logos: docGt.logos,
+      });
+      setConsolidadoModalOpen(false);
+      await exportPdf(html, docGt.fileName);
+      return;
+    }
+
     if (consSelectedIds.size === 0) {
       toast.info('Selecciona al menos una empresa o grupo para generar el reporte consolidado.');
       return;
@@ -2046,6 +2181,9 @@ export default function PagoPersonalScreen() {
     setConsNomStatus('todos');
     setConsNomTitulo(opts?.tituloSugerido ?? '');
     setConsNomOcultarCero(false);
+    setConsNomConGtLic(false);
+    setConsNomGtLicDetalle(true);
+    setGtLicEmpSel(new Set(['golden', 'compartidos', 'liccione', 'sin_asignar']));
     setConsNomModalOpen(true);
   };
 
@@ -2071,6 +2209,137 @@ export default function PagoPersonalScreen() {
       toast.info('Selecciona al menos una nómina para generar el reporte consolidado.');
       return;
     }
+
+    if (consNomConGtLic) {
+      setConsNomBusy(true);
+      try {
+        const periodIds = consNomSeleccionados.map((p) => p.id);
+        const { data: rowsItems, error: errItems } = await supabase
+          .from('staff_pay_items')
+          .select('*')
+          .in('period_id', periodIds);
+        if (errItems) {
+          toast.error('No se pudo cargar el personal de las nóminas seleccionadas: ' + errItems.message);
+          return;
+        }
+        const rawItems = (rowsItems ?? []) as StaffPayItem[];
+        const empIds = Array.from(new Set(rawItems.map((i) => i.employee_id).filter((id): id is string => !!id)));
+        const empFichaMap = new Map<string, string>();
+        if (empIds.length > 0) {
+          const { data: empsData } = await supabase
+            .from('employees')
+            .select('id, payroll_company_id, payroll_company:payroll_company_id(name)')
+            .in('id', empIds);
+          (empsData ?? []).forEach((e: any) => {
+            const embName = Array.isArray(e.payroll_company) ? e.payroll_company[0]?.name : e.payroll_company?.name;
+            const pcName = embName || (e.payroll_company_id ? (payrollCompanies ?? []).find((c) => c.id === e.payroll_company_id)?.name : undefined);
+            if (pcName && !String(pcName).startsWith('__')) empFichaMap.set(e.id, String(pcName));
+          });
+        }
+        const periodById = new Map(consNomSeleccionados.map((p) => [p.id, p]));
+        const entries: ItemConPeriodoDistribucion[] = rawItems.map((it) => {
+          const per = periodById.get(it.period_id);
+          return {
+            item: it,
+            periodName: per?.name ?? 'Nómina',
+            mode: per?.mode ?? 'dia',
+            status: (per?.status ?? 'borrador') as StatusPeriodoNomina,
+            tasa: per ? tasaDePeriodo(per) : null,
+          };
+        });
+
+        const incluirDetalle = modo === 'detallado' && consNomGtLicDetalle;
+
+        // Si solo seleccionó 1 período con el check Golden/Liccione/Compartidos,
+        // armamos el PDF unificado limpio directo con los 3 informes combinados.
+        if (consNomSeleccionados.length === 1) {
+          const unico = consNomSeleccionados[0];
+          const docGt = construirPdfCombinadoGtLic({
+            titulo: consNomTitulo || undefined,
+            periodos: [unico],
+            entries,
+            empresaFichaDe: (it) => (it.employee_id ? empFichaMap.get(it.employee_id) : null),
+            mapaGuardado: mapaDistGtLic,
+            cargoOf,
+            tasaReferencia: tasaDePeriodo(unico),
+            opciones: {
+              empresasIncluidas: gtLicEmpSel,
+              incluirDetallePersonal: incluirDetalle,
+              incluirProrrateo5050: gtLicProrrateo,
+              mostrarPrecioYCant: gtLicMostrarPC,
+              saltoPaginaAntesDetalle: true,
+            },
+          });
+          if (docGt.totalPersonas === 0) {
+            toast.info('No hay personal con monto en las empresas seleccionadas para esa nómina.');
+            return;
+          }
+          const html = pdfDocument({
+            title: docGt.title,
+            subtitle: docGt.subtitle,
+            extraCss: docGt.extraCss,
+            body: docGt.body,
+            logos: docGt.logos,
+          });
+          setConsNomModalOpen(false);
+          await exportPdf(html, docGt.fileName);
+          return;
+        }
+
+        // Si seleccionó varias nóminas, combinamos la tabla consolidada de nóminas +
+        // el bloque unificado Golden Touch / Compartidos / Liccione en un mismo PDF.
+        const docBase = construirReporteConsolidadoNominasPdf({
+          periods: consNomSeleccionados,
+          folderById,
+          resolverTasa: tasaDePeriodo,
+          empresaBase: EMPLEADOR,
+          opciones: {
+            modo,
+            empresaMembrete: consNomMembrete,
+            orden: consNomOrden,
+            tituloPersonalizado: consNomTitulo,
+            ocultarEnCero: consNomOcultarCero,
+          },
+        });
+        if (docBase.filas.length === 0) {
+          toast.info('Ninguna de las nóminas seleccionadas cumple el filtro actual (ej. todas están en $0,00).');
+          return;
+        }
+        const buckets = agruparPorDistribucionGtLic({
+          entries,
+          empresaFichaDe: (it) => (it.employee_id ? empFichaMap.get(it.employee_id) : null),
+          mapaGuardado: mapaDistGtLic,
+          soloConMonto: true,
+        });
+        const bloqueGt = renderBloqueDistribucionGtLic({
+          buckets,
+          cargoOf,
+          encabezadoSeccion: '🤝 Distribución consolidada: Golden Touch · Compartidos · Liccione',
+          opciones: {
+            empresasIncluidas: gtLicEmpSel,
+            incluirDetallePersonal: incluirDetalle,
+            incluirProrrateo5050: gtLicProrrateo,
+            mostrarPrecioYCant: gtLicMostrarPC,
+            saltoPaginaAntesDetalle: false,
+            mostrarColumnaPeriodo: true,
+          },
+        });
+        const bodyCombinado = `${docBase.body}<div class="ch gt-page-break">${bloqueGt.html}</div>`;
+        const html = pdfDocument({
+          title: docBase.title,
+          subtitle: docBase.subtitle,
+          extraCss: `${docBase.extraCss}\n${CSS_DISTRIBUCION_GT_LIC}`,
+          body: bodyCombinado,
+          logos: { ...docBase.logos, golden: true },
+        });
+        setConsNomModalOpen(false);
+        await exportPdf(html, `${docBase.fileName} - Golden y Liccione`);
+      } finally {
+        setConsNomBusy(false);
+      }
+      return;
+    }
+
     const doc = construirReporteConsolidadoNominasPdf({
       periods: consNomSeleccionados,
       folderById,
@@ -4838,18 +5107,25 @@ export default function PagoPersonalScreen() {
             </Text>
             {sel ? (() => {
               const tasaCons = tasaDePeriodo(sel);
+              const esGtLic = consCriterio === 'gt_lic';
+              const gtSelBuckets = bucketsGtLicActual.filter((b) => gtLicEmpSel.has(b.key) && (b.renglones > 0 || b.key !== 'sin_asignar'));
+              const gtTotUsd = round2(gtSelBuckets.reduce((s, b) => s + b.totalUsd, 0));
+              const gtTotPers = gtSelBuckets.reduce((s, b) => s + b.personasUnicas, 0);
+
               const selList = gruposConsolidado.filter(
                 (g) => consSelectedIds.has(g.id) && (!consOcultarEnCero || g.totalUsd > 0),
               );
-              const totConsUsd = round2(selList.reduce((s, g) => s + g.totalUsd, 0));
-              const totConsPers = selList.reduce((s, g) => s + g.personas, 0);
+              const totConsUsd = esGtLic ? gtTotUsd : round2(selList.reduce((s, g) => s + g.totalUsd, 0));
+              const totConsPers = esGtLic ? gtTotPers : selList.reduce((s, g) => s + g.personas, 0);
+              const countBtn = esGtLic ? gtSelBuckets.filter((b) => b.personasUnicas > 0).length : selList.length;
+
               return (
                 <>
                   <ScrollView style={{ maxHeight: 470 }}>
                     {/* Resumen en vivo de la selección */}
                     <View style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, marginBottom: spacing.md }}>
                       <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>
-                        🏢 {selList.length} empresa(s) · 👥 {totConsPers} persona(s) · Total {usd(totConsUsd)}
+                        🏢 {countBtn} empresa(s) · 👥 {totConsPers} persona(s) · Total {usd(totConsUsd)}
                         {tasaCons ? ` (${fmtMontoVes(calcularVesDesdeUsd(totConsUsd, tasaCons))})` : ''}
                       </Text>
                       <Text style={{ color: colors.muted, fontSize: 11.5, marginTop: 2 }}>
@@ -4861,166 +5137,301 @@ export default function PagoPersonalScreen() {
                     <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
                       1. 🗂️ Agrupar consolidado por
                     </Text>
-                    <View style={{ flexDirection: 'row', gap: spacing.xs, marginBottom: spacing.md }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.md }}>
+                      <TouchableOpacity
+                        onPress={() => cambiarCriterioConsolidado('gt_lic')}
+                        style={{ flexGrow: 1, flexBasis: 170, ...chip(consCriterio === 'gt_lic'), alignItems: 'center' }}
+                      >
+                        <Text style={chipTxt(consCriterio === 'gt_lic')}>🤝 Golden / Liccione / Compartidos</Text>
+                      </TouchableOpacity>
                       <TouchableOpacity
                         onPress={() => cambiarCriterioConsolidado('grupos')}
-                        style={{ flex: 1, ...chip(consCriterio === 'grupos'), alignItems: 'center' }}
+                        style={{ flexGrow: 1, flexBasis: 140, ...chip(consCriterio === 'grupos'), alignItems: 'center' }}
                       >
                         <Text style={chipTxt(consCriterio === 'grupos')}>🏷️ Grupos de nómina</Text>
                       </TouchableOpacity>
                       <TouchableOpacity
                         onPress={() => cambiarCriterioConsolidado('empresa_ficha')}
-                        style={{ flex: 1, ...chip(consCriterio === 'empresa_ficha'), alignItems: 'center' }}
+                        style={{ flexGrow: 1, flexBasis: 140, ...chip(consCriterio === 'empresa_ficha'), alignItems: 'center' }}
                       >
                         <Text style={chipTxt(consCriterio === 'empresa_ficha')}>🏢 Empresa de ficha</Text>
                       </TouchableOpacity>
                     </View>
 
-                    {/* Selección de empresas / grupos */}
-                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
-                      2. ✅ Empresas / grupos a incluir ({consSelectedIds.size} de {gruposConsolidado.length})
-                    </Text>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.xs }}>
-                      <TouchableOpacity
-                        onPress={() => setConsSelectedIds(new Set(gruposConsolidado.map((g) => g.id)))}
-                        style={{ paddingHorizontal: spacing.sm + 2, paddingVertical: 5, borderRadius: radius.pill, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
-                      >
-                        <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>☑ Seleccionar todas</Text>
-                      </TouchableOpacity>
-                      {consCriterio === 'grupos' ? (
-                        <TouchableOpacity
-                          onPress={() => setConsSelectedIds(new Set(gruposConsolidado.filter((g) => g.esGrupoApartado).map((g) => g.id)))}
-                          style={{ paddingHorizontal: spacing.sm + 2, paddingVertical: 5, borderRadius: radius.pill, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
-                        >
-                          <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>🏷️ Solo grupos apartados</Text>
-                        </TouchableOpacity>
-                      ) : null}
-                      <TouchableOpacity
-                        onPress={() => setConsSelectedIds(new Set(gruposConsolidado.filter((g) => g.totalUsd > 0).map((g) => g.id)))}
-                        style={{ paddingHorizontal: spacing.sm + 2, paddingVertical: 5, borderRadius: radius.pill, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
-                      >
-                        <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>💵 Solo con monto</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        onPress={() => setConsSelectedIds(new Set())}
-                        style={{ paddingHorizontal: spacing.sm + 2, paddingVertical: 5, borderRadius: radius.pill, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
-                      >
-                        <Text style={{ color: colors.muted, fontWeight: '700', fontSize: 11.5 }}>✕ Limpiar</Text>
-                      </TouchableOpacity>
-                    </View>
+                    {esGtLic ? (
+                      <>
+                        {/* Vista Golden Touch / Compartidos / Liccione (los 3 informes combinados en uno) */}
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: spacing.xs }}>
+                          <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>
+                            2. ✅ Empresas a combinar en el informe
+                          </Text>
+                          {puedeTarifa ? (
+                            <TouchableOpacity
+                              onPress={() => {
+                                setGtLicEditorQuery('');
+                                setGtLicEditorOpen(true);
+                              }}
+                              style={{ paddingHorizontal: spacing.sm + 2, paddingVertical: 5, borderRadius: radius.pill, backgroundColor: colors.primary + '18', borderWidth: 1, borderColor: colors.primary }}
+                            >
+                              <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>✏️ Asignar personal</Text>
+                            </TouchableOpacity>
+                          ) : null}
+                        </View>
+                        <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, marginBottom: spacing.md, overflow: 'hidden' }}>
+                          {bucketsGtLicActual.map((b, idx) => {
+                            const on = gtLicEmpSel.has(b.key);
+                            const pctPrev = on && gtTotUsd > 0 ? ((b.totalUsd / gtTotUsd) * 100).toFixed(2) : null;
+                            return (
+                              <TouchableOpacity
+                                key={b.key}
+                                onPress={() => toggleGtLicEmp(b.key)}
+                                style={{
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: spacing.sm,
+                                  paddingHorizontal: spacing.sm + 2,
+                                  paddingVertical: 10,
+                                  backgroundColor: on ? colors.primary + '10' : colors.surface,
+                                  borderBottomWidth: idx < bucketsGtLicActual.length - 1 ? 1 : 0,
+                                  borderBottomColor: colors.border,
+                                }}
+                              >
+                                <View
+                                  style={{
+                                    width: 22,
+                                    height: 22,
+                                    borderRadius: 5,
+                                    borderWidth: 2,
+                                    borderColor: on ? colors.primary : colors.border,
+                                    backgroundColor: on ? colors.primary : 'transparent',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                  }}
+                                >
+                                  {on ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 13 }}>✓</Text> : null}
+                                </View>
+                                <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: b.color }} />
+                                <View style={{ flex: 1 }}>
+                                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }} numberOfLines={1}>
+                                    {b.icon} {b.label}
+                                  </Text>
+                                  <Text style={{ color: colors.muted, fontSize: 11 }}>
+                                    {b.personasUnicas} persona(s) con pago
+                                  </Text>
+                                </View>
+                                <View style={{ alignItems: 'flex-end' }}>
+                                  <Text style={{ color: b.totalUsd > 0 ? colors.success : colors.muted, fontWeight: '800', fontSize: 13, fontVariant: ['tabular-nums'] as any }}>
+                                    {usd(b.totalUsd)}
+                                  </Text>
+                                  {pctPrev !== null ? (
+                                    <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11 }}>{pctPrev}%</Text>
+                                  ) : null}
+                                </View>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
 
-                    <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, marginBottom: spacing.md, overflow: 'hidden' }}>
-                      {gruposConsolidado.map((g, idx) => {
-                        const on = consSelectedIds.has(g.id);
-                        const pctPrev = on && totConsUsd > 0 ? ((g.totalUsd / totConsUsd) * 100).toFixed(1) : null;
-                        return (
+                        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
+                          3. ⚙️ Opciones del informe combinado
+                        </Text>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.xs }}>
                           <TouchableOpacity
-                            key={g.id}
-                            onPress={() => toggleConsGrupo(g.id)}
+                            onPress={() => setGtLicProrrateo((v) => !v)}
                             style={{
                               flexDirection: 'row',
                               alignItems: 'center',
-                              gap: spacing.sm,
+                              gap: 6,
                               paddingHorizontal: spacing.sm + 2,
-                              paddingVertical: 9,
-                              backgroundColor: on ? colors.primary + '10' : colors.surface,
-                              borderBottomWidth: idx < gruposConsolidado.length - 1 ? 1 : 0,
-                              borderBottomColor: colors.border,
+                              paddingVertical: 6,
+                              borderRadius: radius.pill,
+                              borderWidth: 1,
+                              borderColor: gtLicProrrateo ? colors.primary : colors.border,
+                              backgroundColor: gtLicProrrateo ? colors.primary + '18' : colors.surfaceAlt,
                             }}
                           >
-                            <View
-                              style={{
-                                width: 22,
-                                height: 22,
-                                borderRadius: 5,
-                                borderWidth: 2,
-                                borderColor: on ? colors.primary : colors.border,
-                                backgroundColor: on ? colors.primary : 'transparent',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                              }}
+                            <Text style={{ fontSize: 13, color: gtLicProrrateo ? colors.primary : colors.muted }}>
+                              {gtLicProrrateo ? '☑' : '☐'}
+                            </Text>
+                            <Text style={{ color: gtLicProrrateo ? colors.text : colors.muted, fontWeight: '700', fontSize: 12 }}>
+                              ⚖️ Cuadro prorrateo 50/50 de Compartidos
+                            </Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            onPress={() => setGtLicMostrarPC((v) => !v)}
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 6,
+                              paddingHorizontal: spacing.sm + 2,
+                              paddingVertical: 6,
+                              borderRadius: radius.pill,
+                              borderWidth: 1,
+                              borderColor: gtLicMostrarPC ? colors.primary : colors.border,
+                              backgroundColor: gtLicMostrarPC ? colors.primary + '18' : colors.surfaceAlt,
+                            }}
+                          >
+                            <Text style={{ fontSize: 13, color: gtLicMostrarPC ? colors.primary : colors.muted }}>
+                              {gtLicMostrarPC ? '☑' : '☐'}
+                            </Text>
+                            <Text style={{ color: gtLicMostrarPC ? colors.text : colors.muted, fontWeight: '700', fontSize: 12 }}>
+                              💰 Mostrar Precio y Cant. en el Detallado
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                        <Text style={{ color: colors.muted, fontSize: 11, marginBottom: spacing.xs }}>
+                          💡 «PDF Resumido» genera 1 hoja ejecutiva con las 3 empresas y su %. «PDF Detallado» combina además los 3 listados completos por cargo (Golden Touch + Compartidos + Liccione) en un solo documento.
+                        </Text>
+                      </>
+                    ) : (
+                      <>
+                        {/* Selección de empresas / grupos */}
+                        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
+                          2. ✅ Empresas / grupos a incluir ({consSelectedIds.size} de {gruposConsolidado.length})
+                        </Text>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.xs }}>
+                          <TouchableOpacity
+                            onPress={() => setConsSelectedIds(new Set(gruposConsolidado.map((g) => g.id)))}
+                            style={{ paddingHorizontal: spacing.sm + 2, paddingVertical: 5, borderRadius: radius.pill, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                          >
+                            <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>☑ Seleccionar todas</Text>
+                          </TouchableOpacity>
+                          {consCriterio === 'grupos' ? (
+                            <TouchableOpacity
+                              onPress={() => setConsSelectedIds(new Set(gruposConsolidado.filter((g) => g.esGrupoApartado).map((g) => g.id)))}
+                              style={{ paddingHorizontal: spacing.sm + 2, paddingVertical: 5, borderRadius: radius.pill, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
                             >
-                              {on ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 13 }}>✓</Text> : null}
-                            </View>
-                            <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: g.color }} />
-                            <View style={{ flex: 1 }}>
-                              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }} numberOfLines={1}>
-                                {g.label}
-                              </Text>
-                              <Text style={{ color: colors.muted, fontSize: 11 }}>
-                                {g.personas} persona(s){g.conPago !== g.personas ? ` · ${g.conPago} con pago` : ''}
-                              </Text>
-                            </View>
-                            <View style={{ alignItems: 'flex-end' }}>
-                              <Text style={{ color: g.totalUsd > 0 ? colors.success : colors.muted, fontWeight: '800', fontSize: 13, fontVariant: ['tabular-nums'] as any }}>
-                                {usd(g.totalUsd)}
-                              </Text>
-                              {pctPrev !== null ? (
-                                <Text style={{ color: colors.brandText, fontWeight: '700', fontSize: 11 }}>
-                                  {pctPrev}%
-                                </Text>
-                              ) : null}
-                            </View>
+                              <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>🏷️ Solo grupos apartados</Text>
+                            </TouchableOpacity>
+                          ) : null}
+                          <TouchableOpacity
+                            onPress={() => setConsSelectedIds(new Set(gruposConsolidado.filter((g) => g.totalUsd > 0).map((g) => g.id)))}
+                            style={{ paddingHorizontal: spacing.sm + 2, paddingVertical: 5, borderRadius: radius.pill, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                          >
+                            <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>💵 Solo con monto</Text>
                           </TouchableOpacity>
-                        );
-                      })}
-                    </View>
-
-                    {/* Membrete */}
-                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
-                      3. 🏛️ Empresa en el membrete
-                    </Text>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.md }}>
-                      {EMPRESAS_MEMBRETE_PAGO.map((opt) => {
-                        const on = consEmpresaMembrete === opt.key;
-                        const label = opt.key === 'periodo' ? `🏛️ ${companyName(sel.company_id)} (por defecto)` : opt.chip;
-                        return (
-                          <TouchableOpacity key={opt.key} onPress={() => setConsEmpresaMembrete(opt.key)} style={chip(on)}>
-                            <Text style={chipTxt(on)}>{label}</Text>
+                          <TouchableOpacity
+                            onPress={() => setConsSelectedIds(new Set())}
+                            style={{ paddingHorizontal: spacing.sm + 2, paddingVertical: 5, borderRadius: radius.pill, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                          >
+                            <Text style={{ color: colors.muted, fontWeight: '700', fontSize: 11.5 }}>✕ Limpiar</Text>
                           </TouchableOpacity>
-                        );
-                      })}
-                    </View>
+                        </View>
 
-                    {/* Orden y opciones */}
-                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
-                      4. ⚙️ Orden y opciones
-                    </Text>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.xs }}>
-                      <TouchableOpacity
-                        onPress={() => setConsOrden('monto_desc')}
-                        style={chip(consOrden === 'monto_desc')}
-                      >
-                        <Text style={chipTxt(consOrden === 'monto_desc')}>📉 Mayor a menor monto</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        onPress={() => setConsOrden('alfabetico')}
-                        style={chip(consOrden === 'alfabetico')}
-                      >
-                        <Text style={chipTxt(consOrden === 'alfabetico')}>🔤 Orden alfabético (A → Z)</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        onPress={() => setConsOcultarEnCero((v) => !v)}
-                        style={{
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          gap: 6,
-                          paddingHorizontal: spacing.sm + 2,
-                          paddingVertical: 6,
-                          borderRadius: radius.pill,
-                          borderWidth: 1,
-                          borderColor: consOcultarEnCero ? colors.primary : colors.border,
-                          backgroundColor: consOcultarEnCero ? colors.primary + '18' : colors.surfaceAlt,
-                        }}
-                      >
-                        <Text style={{ fontSize: 13, color: consOcultarEnCero ? colors.primary : colors.muted }}>
-                          {consOcultarEnCero ? '☑' : '☐'}
+                        <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, marginBottom: spacing.md, overflow: 'hidden' }}>
+                          {gruposConsolidado.map((g, idx) => {
+                            const on = consSelectedIds.has(g.id);
+                            const pctPrev = on && totConsUsd > 0 ? ((g.totalUsd / totConsUsd) * 100).toFixed(1) : null;
+                            return (
+                              <TouchableOpacity
+                                key={g.id}
+                                onPress={() => toggleConsGrupo(g.id)}
+                                style={{
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: spacing.sm,
+                                  paddingHorizontal: spacing.sm + 2,
+                                  paddingVertical: 9,
+                                  backgroundColor: on ? colors.primary + '10' : colors.surface,
+                                  borderBottomWidth: idx < gruposConsolidado.length - 1 ? 1 : 0,
+                                  borderBottomColor: colors.border,
+                                }}
+                              >
+                                <View
+                                  style={{
+                                    width: 22,
+                                    height: 22,
+                                    borderRadius: 5,
+                                    borderWidth: 2,
+                                    borderColor: on ? colors.primary : colors.border,
+                                    backgroundColor: on ? colors.primary : 'transparent',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                  }}
+                                >
+                                  {on ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 13 }}>✓</Text> : null}
+                                </View>
+                                <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: g.color }} />
+                                <View style={{ flex: 1 }}>
+                                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }} numberOfLines={1}>
+                                    {g.label}
+                                  </Text>
+                                  <Text style={{ color: colors.muted, fontSize: 11 }}>
+                                    {g.personas} persona(s){g.conPago !== g.personas ? ` · ${g.conPago} con pago` : ''}
+                                  </Text>
+                                </View>
+                                <View style={{ alignItems: 'flex-end' }}>
+                                  <Text style={{ color: g.totalUsd > 0 ? colors.success : colors.muted, fontWeight: '800', fontSize: 13, fontVariant: ['tabular-nums'] as any }}>
+                                    {usd(g.totalUsd)}
+                                  </Text>
+                                  {pctPrev !== null ? (
+                                    <Text style={{ color: colors.brandText, fontWeight: '700', fontSize: 11 }}>
+                                      {pctPrev}%
+                                    </Text>
+                                  ) : null}
+                                </View>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+
+                        {/* Membrete */}
+                        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
+                          3. 🏛️ Empresa en el membrete
                         </Text>
-                        <Text style={{ color: consOcultarEnCero ? colors.text : colors.muted, fontWeight: '700', fontSize: 12 }}>
-                          Ocultar empresas en $0,00
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.md }}>
+                          {EMPRESAS_MEMBRETE_PAGO.map((opt) => {
+                            const on = consEmpresaMembrete === opt.key;
+                            const label = opt.key === 'periodo' ? `🏛️ ${companyName(sel.company_id)} (por defecto)` : opt.chip;
+                            return (
+                              <TouchableOpacity key={opt.key} onPress={() => setConsEmpresaMembrete(opt.key)} style={chip(on)}>
+                                <Text style={chipTxt(on)}>{label}</Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+
+                        {/* Orden y opciones */}
+                        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
+                          4. ⚙️ Orden y opciones
                         </Text>
-                      </TouchableOpacity>
-                    </View>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.xs }}>
+                          <TouchableOpacity
+                            onPress={() => setConsOrden('monto_desc')}
+                            style={chip(consOrden === 'monto_desc')}
+                          >
+                            <Text style={chipTxt(consOrden === 'monto_desc')}>📉 Mayor a menor monto</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            onPress={() => setConsOrden('alfabetico')}
+                            style={chip(consOrden === 'alfabetico')}
+                          >
+                            <Text style={chipTxt(consOrden === 'alfabetico')}>🔤 Orden alfabético (A → Z)</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            onPress={() => setConsOcultarEnCero((v) => !v)}
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 6,
+                              paddingHorizontal: spacing.sm + 2,
+                              paddingVertical: 6,
+                              borderRadius: radius.pill,
+                              borderWidth: 1,
+                              borderColor: consOcultarEnCero ? colors.primary : colors.border,
+                              backgroundColor: consOcultarEnCero ? colors.primary + '18' : colors.surfaceAlt,
+                            }}
+                          >
+                            <Text style={{ fontSize: 13, color: consOcultarEnCero ? colors.primary : colors.muted }}>
+                              {consOcultarEnCero ? '☑' : '☐'}
+                            </Text>
+                            <Text style={{ color: consOcultarEnCero ? colors.text : colors.muted, fontWeight: '700', fontSize: 12 }}>
+                              Ocultar empresas en $0,00
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      </>
+                    )}
                   </ScrollView>
 
                   {/* Botones de acción (Resumido y Detallado, igual que Distribución de Comida) */}
@@ -5033,20 +5444,20 @@ export default function PagoPersonalScreen() {
                     </TouchableOpacity>
                     <TouchableOpacity
                       onPress={() => consolidadoEmpresasPdf('resumido')}
-                      disabled={selList.length === 0}
-                      style={{ flexGrow: 1, flexBasis: 140, minHeight: 44, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.brand, opacity: selList.length === 0 ? 0.5 : 1 }}
+                      disabled={countBtn === 0}
+                      style={{ flexGrow: 1, flexBasis: 140, minHeight: 44, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.brand, opacity: countBtn === 0 ? 0.5 : 1 }}
                     >
                       <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12.5, textAlign: 'center' }}>
-                        📄 PDF Resumido ({selList.length})
+                        📄 PDF Resumido ({countBtn})
                       </Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       onPress={() => consolidadoEmpresasPdf('detallado')}
-                      disabled={selList.length === 0}
-                      style={{ flexGrow: 1, flexBasis: 145, minHeight: 44, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent, opacity: selList.length === 0 ? 0.5 : 1 }}
+                      disabled={countBtn === 0}
+                      style={{ flexGrow: 1, flexBasis: 145, minHeight: 44, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent, opacity: countBtn === 0 ? 0.5 : 1 }}
                     >
                       <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 12.5, textAlign: 'center' }}>
-                        📋 PDF Detallado ({selList.length})
+                        {esGtLic ? `📋 PDF Detallado (3 en 1)` : `📋 PDF Detallado (${countBtn})`}
                       </Text>
                     </TouchableOpacity>
                   </View>
@@ -5305,38 +5716,248 @@ export default function PagoPersonalScreen() {
                         </Text>
                       </TouchableOpacity>
                     </View>
+
+                    {/* Paso 5: Combinar los 3 informes Golden Touch / Compartidos / Liccione en un solo PDF */}
+                    <View style={{ marginTop: spacing.md, padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: consNomConGtLic ? colors.primary : colors.border, backgroundColor: consNomConGtLic ? colors.primary + '10' : colors.surfaceAlt }}>
+                      <TouchableOpacity
+                        onPress={() => setConsNomConGtLic((v) => !v)}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}
+                      >
+                        <View
+                          style={{
+                            width: 22,
+                            height: 22,
+                            borderRadius: 5,
+                            borderWidth: 2,
+                            borderColor: consNomConGtLic ? colors.primary : colors.border,
+                            backgroundColor: consNomConGtLic ? colors.primary : 'transparent',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          {consNomConGtLic ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 13 }}>✓</Text> : null}
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>
+                            5. 🤝 Combinar desglose Golden Touch · Compartidos · Liccione
+                          </Text>
+                          <Text style={{ color: colors.muted, fontSize: 11 }}>
+                            Trae el personal de las nóminas seleccionadas y combina en un solo PDF los 3 informes (Golden Touch, Compartidos y Liccione) con totales y %.
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+
+                      {consNomConGtLic ? (
+                        <View style={{ marginTop: spacing.sm, gap: spacing.xs }}>
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            {(['golden', 'compartidos', 'liccione'] as const).map((ek) => {
+                              const meta = EMPRESAS_DISTRIBUCION_META[ek];
+                              const on = gtLicEmpSel.has(ek);
+                              return (
+                                <TouchableOpacity
+                                  key={ek}
+                                  onPress={() => toggleGtLicEmp(ek)}
+                                  style={{
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 5,
+                                    paddingHorizontal: spacing.sm + 2,
+                                    paddingVertical: 5,
+                                    borderRadius: radius.pill,
+                                    borderWidth: 1,
+                                    borderColor: on ? meta.color : colors.border,
+                                    backgroundColor: on ? meta.color + '20' : colors.surface,
+                                  }}
+                                >
+                                  <Text style={{ fontSize: 12, color: on ? meta.color : colors.muted }}>{on ? '☑' : '☐'}</Text>
+                                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 11.5 }}>{meta.icon} {meta.shortLabel}</Text>
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </View>
+
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            <TouchableOpacity
+                              onPress={() => setConsNomGtLicDetalle((v) => !v)}
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 5,
+                                paddingHorizontal: spacing.sm + 2,
+                                paddingVertical: 5,
+                                borderRadius: radius.pill,
+                                borderWidth: 1,
+                                borderColor: consNomGtLicDetalle ? colors.primary : colors.border,
+                                backgroundColor: consNomGtLicDetalle ? colors.primary + '18' : colors.surface,
+                              }}
+                            >
+                              <Text style={{ fontSize: 12, color: consNomGtLicDetalle ? colors.primary : colors.muted }}>{consNomGtLicDetalle ? '☑' : '☐'}</Text>
+                              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 11.5 }}>📋 Incluir listado por cargo en Detallado</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              onPress={() => setGtLicProrrateo((v) => !v)}
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 5,
+                                paddingHorizontal: spacing.sm + 2,
+                                paddingVertical: 5,
+                                borderRadius: radius.pill,
+                                borderWidth: 1,
+                                borderColor: gtLicProrrateo ? colors.primary : colors.border,
+                                backgroundColor: gtLicProrrateo ? colors.primary + '18' : colors.surface,
+                              }}
+                            >
+                              <Text style={{ fontSize: 12, color: gtLicProrrateo ? colors.primary : colors.muted }}>{gtLicProrrateo ? '☑' : '☐'}</Text>
+                              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 11.5 }}>⚖️ Cuadro prorrateo 50/50</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              onPress={() => setGtLicMostrarPC((v) => !v)}
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 5,
+                                paddingHorizontal: spacing.sm + 2,
+                                paddingVertical: 5,
+                                borderRadius: radius.pill,
+                                borderWidth: 1,
+                                borderColor: gtLicMostrarPC ? colors.primary : colors.border,
+                                backgroundColor: gtLicMostrarPC ? colors.primary + '18' : colors.surface,
+                              }}
+                            >
+                              <Text style={{ fontSize: 12, color: gtLicMostrarPC ? colors.primary : colors.muted }}>{gtLicMostrarPC ? '☑' : '☐'}</Text>
+                              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 11.5 }}>💰 Precio y Cant.</Text>
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+                      ) : null}
+                    </View>
                   </ScrollView>
 
                   {/* Botones de acción (Resumido y Detallado) */}
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.md }}>
                     <TouchableOpacity
                       onPress={() => setConsNomModalOpen(false)}
+                      disabled={consNomBusy}
                       style={{ flexGrow: 1, flexBasis: 95, minHeight: 44, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
                     >
                       <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12.5 }}>Cancelar</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       onPress={() => generarConsolidadoNominasPdf('resumido')}
-                      disabled={resumenSel.cantidad === 0}
-                      style={{ flexGrow: 1, flexBasis: 140, minHeight: 44, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.brand, opacity: resumenSel.cantidad === 0 ? 0.5 : 1 }}
+                      disabled={resumenSel.cantidad === 0 || consNomBusy}
+                      style={{ flexGrow: 1, flexBasis: 140, minHeight: 44, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.brand, opacity: resumenSel.cantidad === 0 || consNomBusy ? 0.5 : 1 }}
                     >
                       <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12.5, textAlign: 'center' }}>
-                        📄 PDF Resumido ({resumenSel.cantidad})
+                        {consNomBusy ? 'Generando…' : `📄 PDF Resumido (${resumenSel.cantidad})`}
                       </Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       onPress={() => generarConsolidadoNominasPdf('detallado')}
-                      disabled={resumenSel.cantidad === 0}
-                      style={{ flexGrow: 1, flexBasis: 145, minHeight: 44, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent, opacity: resumenSel.cantidad === 0 ? 0.5 : 1 }}
+                      disabled={resumenSel.cantidad === 0 || consNomBusy}
+                      style={{ flexGrow: 1, flexBasis: 145, minHeight: 44, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent, opacity: resumenSel.cantidad === 0 || consNomBusy ? 0.5 : 1 }}
                     >
                       <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 12.5, textAlign: 'center' }}>
-                        📋 PDF Detallado ({resumenSel.cantidad})
+                        {consNomBusy ? 'Generando…' : consNomConGtLic ? `📋 PDF Combinado (${resumenSel.cantidad})` : `📋 PDF Detallado (${resumenSel.cantidad})`}
                       </Text>
                     </TouchableOpacity>
                   </View>
                 </>
               );
             })()}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal: asignar personal a Golden Touch / Compartidos / Liccione (sincronizado en Supabase) */}
+      <Modal visible={gtLicEditorOpen} transparent animationType="slide" onRequestClose={() => setGtLicEditorOpen(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' }}>
+          <View style={{ backgroundColor: colors.background, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, padding: spacing.lg, maxHeight: '90%' }}>
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 16, marginBottom: 4 }}>
+              ✏️ Clasificar personal: Golden Touch · Compartidos · Liccione
+            </Text>
+            <Text style={{ color: colors.muted, fontSize: 11.5, marginBottom: spacing.sm }}>
+              Los cambios se guardan en la nube para todas las nóminas futuras. Solo muestra personal con monto en este período.
+            </Text>
+            <TextInput
+              value={gtLicEditorQuery}
+              onChangeText={setGtLicEditorQuery}
+              placeholder="🔎 Buscar persona o cargo…"
+              placeholderTextColor={colors.muted}
+              style={{ ...input, marginBottom: spacing.sm, paddingVertical: 7 }}
+            />
+            {(() => {
+              const nq = norm(gtLicEditorQuery).trim();
+              const conMonto = items
+                .filter((it) => round2(Number(it.total) || 0) > 0)
+                .filter((it) => !nq || norm(`${it.person_name} ${it.cargo ?? ''}`).includes(nq))
+                .sort((a, b) => cmpText(a.person_name, b.person_name));
+              return (
+                <ScrollView style={{ maxHeight: 420 }} keyboardShouldPersistTaps="handled">
+                  {conMonto.map((it) => {
+                    const actual = resolverEmpresaDistribucion({
+                      employeeId: it.employee_id,
+                      personName: it.person_name,
+                      empresaFicha: it.employee_id ? itemEmployeeEmpresaNomina.get(it.employee_id) : null,
+                      mapaGuardado: mapaDistGtLic,
+                    });
+                    return (
+                      <View
+                        key={it.id}
+                        style={{
+                          paddingVertical: 8,
+                          borderBottomWidth: 1,
+                          borderBottomColor: colors.border,
+                          gap: 6,
+                        }}
+                      >
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12.5 }} numberOfLines={1}>{it.person_name}</Text>
+                            <Text style={{ color: colors.muted, fontSize: 11 }} numberOfLines={1}>{it.cargo || 'Sin cargo'}</Text>
+                          </View>
+                          <Text style={{ color: colors.success, fontWeight: '800', fontSize: 12 }}>{usd(Number(it.total) || 0)}</Text>
+                        </View>
+                        <View style={{ flexDirection: 'row', gap: 6 }}>
+                          {(['golden', 'compartidos', 'liccione'] as const).map((ek) => {
+                            const meta = EMPRESAS_DISTRIBUCION_META[ek];
+                            const on = actual === ek;
+                            return (
+                              <TouchableOpacity
+                                key={ek}
+                                disabled={gtLicSaving}
+                                onPress={() => asignarEmpresaGtLicPersona(it, ek)}
+                                style={{
+                                  flex: 1,
+                                  paddingVertical: 5,
+                                  borderRadius: radius.md,
+                                  borderWidth: 1,
+                                  borderColor: on ? meta.color : colors.border,
+                                  backgroundColor: on ? meta.color : colors.surfaceAlt,
+                                  alignItems: 'center',
+                                }}
+                              >
+                                <Text style={{ color: on ? '#fff' : colors.text, fontWeight: '800', fontSize: 11 }}>
+                                  {meta.icon} {ek === 'golden' ? 'Golden' : ek === 'liccione' ? 'Liccione' : 'Compartido'}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+                      </View>
+                    );
+                  })}
+                </ScrollView>
+              );
+            })()}
+            <TouchableOpacity
+              onPress={() => setGtLicEditorOpen(false)}
+              style={{ marginTop: spacing.md, padding: spacing.md, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.brand }}
+            >
+              <Text style={{ color: colors.brandContrast, fontWeight: '800' }}>
+                {gtLicSaving ? 'Guardando…' : '✓ Listo'}
+              </Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>
