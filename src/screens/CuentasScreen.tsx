@@ -837,10 +837,10 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   //    conectada (30-oct-2026), no el nombre: ver src/lib/permisosAprobacion.ts.
   const permisosAprob = usePermisosAprobacion(uid);
   const puedeVerConfigAprobacion = permisosAprob.puedeConfigurar;
-  const puedeAprobarPagos = permisosAprob.puedeAprobar;
+  const puedeAprobarPagos = role === 'admin' || permisosAprob.puedeAprobar;
 
   // El aprobador designado o un admin siempre puede operar y modificar peticiones en Por Pagar
-  const puedeOperarCxp = canWrite || puedeAprobarPagos || role === 'admin';
+  const puedeOperarCxp = canWrite || puedeAprobarPagos;
 
   const aprobadoresLabel = useMemo(
     () =>
@@ -1033,7 +1033,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   const [guardandoItemsCxp, setGuardandoItemsCxp] = useState(false);
 
   const abrirEditorItemsCxp = (c: CuentaCalc) => {
-    if (!puedeAprobarPagos && role !== 'admin' && !canWrite) {
+    if (!puedeAprobarPagos && !canWrite) {
       return toast.error(`Solo ${aprobadoresLabel} está autorizado para modificar los ítems en Por Pagar.`);
     }
     const reqVinc = c.traza.reqVinculado;
@@ -1889,7 +1889,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
 
   // ── Autorización Gerencial de Pago directamente en Por Pagar ───────────────
   const autorizarPagoCuenta = async (c: CuentaCalc) => {
-    if (!puedeAprobarPagos && role !== 'admin') {
+    if (!puedeAprobarPagos) {
       return toast.error(`Solo ${aprobadoresLabel} está autorizado para aprobar pagos.`);
     }
     const aprobadorNombre = miPerfil?.full_name || fullName || session?.user?.email || 'Gerente General';
@@ -2026,7 +2026,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
 
   const puedeGestionarCotizacionesCuentaCxp = (c: CuentaCalc): boolean => {
     if (!aplicaComparativaCotizacionesCxp(c)) return false;
-    if (!puedeAprobarPagos && role !== 'admin' && !puedeOperarCxp) return false;
+    if (!puedeAprobarPagos && !puedeOperarCxp) return false;
     if (c.situacion === 'pagada' || c.situacion === 'anulada') return false;
     return true;
   };
@@ -2268,7 +2268,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   };
 
   const autorizarPagoLote = async (cuentasParaAprobar: CuentaCalc[]) => {
-    if (!puedeAprobarPagos && role !== 'admin') {
+    if (!puedeAprobarPagos) {
       return toast.error(`Solo ${aprobadoresLabel} está autorizado para aprobar pagos en lote.`);
     }
     if (cuentasParaAprobar.length === 0) return;
@@ -6151,7 +6151,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
               ) : null}
             </>
           ) : null}
-          {tipo === 'por_pagar' && filtroEstadoCxp === 'por_revision' && lista.length > 0 && (puedeAprobarPagos || role === 'admin') ? (
+          {tipo === 'por_pagar' && filtroEstadoCxp === 'por_revision' && lista.length > 0 && puedeAprobarPagos ? (
             <TouchableOpacity
               onPress={() => autorizarPagoLote(lista.filter((c) => c.situacion === 'pagada' && Boolean(c.requiereAprobacionPendiente)))}
               style={{
@@ -6168,7 +6168,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
               </Text>
             </TouchableOpacity>
           ) : null}
-          {tipo === 'por_pagar' && nMarcadas > 0 && (puedeAprobarPagos || role === 'admin') ? (
+          {tipo === 'por_pagar' && nMarcadas > 0 && puedeAprobarPagos ? (
             (() => {
               const pendientesAprob = ordenadas.filter(
                 (c) =>
@@ -6331,7 +6331,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                             : `⚠️ Pagada sin aprobación previa · Pendiente de ${aprobadoresLabel}`}
                         </Text>
                       </View>
-                      {(puedeAprobarPagos || role === 'admin') ? (
+                      {puedeAprobarPagos ? (
                         <TouchableOpacity
                           onPress={() => autorizarPagoCuenta(c)}
                           style={{
@@ -6397,7 +6397,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                           </Text>
                         </View>
                       )}
-                      {c.aprobacionEstado === 'esperando_aprobacion' && (puedeAprobarPagos || role === 'admin') ? (
+                      {c.aprobacionEstado === 'esperando_aprobacion' && puedeAprobarPagos ? (
                         <TouchableOpacity
                           onPress={() => autorizarPagoCuenta(c)}
                           style={{
@@ -7766,7 +7766,7 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                     <View style={{ flexDirection: 'row', gap: spacing.xs, marginTop: spacing.sm, flexWrap: 'wrap' }}>
                       {abiertas ? (
                         <>
-                          {tipo === 'por_pagar' && c.aprobacionEstado === 'esperando_aprobacion' && (puedeAprobarPagos || role === 'admin') ? (
+                          {tipo === 'por_pagar' && c.aprobacionEstado === 'esperando_aprobacion' && puedeAprobarPagos ? (
                             <TouchableOpacity
                               onPress={() => autorizarPagoCuenta(c)}
                               style={{

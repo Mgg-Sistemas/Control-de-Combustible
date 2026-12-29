@@ -1815,9 +1815,9 @@ function ProveedoresTab({ canWrite }: { canWrite: boolean }) {
 // de pedido" (pedir sin precio → aprobar → orden): eso lo cubre la pestaña "Requerimiento".
 function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   const { colors } = useTheme();
-  const { session, fullName } = useAuth();
+  const { session, fullName, role } = useAuth();
   const permisosAprob = usePermisosAprobacion(session?.user?.id ?? null);
-  const puedeAprobarPagos = permisosAprob.puedeAprobar;
+  const puedeAprobarPagos = role === 'admin' || permisosAprob.puedeAprobar;
   const aprobadoresLabel = useMemo(() => {
     const cfgAp = obtenerConfigAprobacionMonto();
     return cfgAp.aprobadoresNombres && cfgAp.aprobadoresNombres.length > 0
@@ -5550,10 +5550,11 @@ const MOSTRAR_COBROS_SERVICIO = false;
 
 export default function ComprasScreen() {
   const { colors } = useTheme();
-  const { moduleLevel, fullName, session } = useAuth();
+  const { moduleLevel, fullName, session, role } = useAuth();
   // El aprobador designado ve Compras y Por pagar aunque no tenga el módulo: lo
   // decide la base por su cuenta (30-oct-2026), no su nombre.
-  const esLozada = usePermisosAprobacion(session?.user?.id).puedeAprobar;
+  const permisosAprobCompras = usePermisosAprobacion(session?.user?.id);
+  const esLozada = role === 'admin' || permisosAprobCompras.puedeAprobar;
   const canWrite = levelMeets(moduleLevel('compras'), 'escritura') || esLozada;
 
   // Cuentas por pagar / por cobrar viven ACÁ dentro (pedido del cliente,

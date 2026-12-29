@@ -922,7 +922,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
   //    no el nombre: ver src/lib/permisosAprobacion.ts.
   const permisosAprob = usePermisosAprobacion(uid);
   const puedeVerConfigAprobacion = permisosAprob.puedeConfigurar;
-  const puedeAprobarRequerimientos = permisosAprob.puedeAprobar;
+  const puedeAprobarRequerimientos = isAdmin || permisosAprob.puedeAprobar;
   const puedeConfigurarLimites = isAdmin || puedeVerConfigAprobacion;
 
   // 👁️ Visor de Factura / Recibo Modal
