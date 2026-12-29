@@ -52,5 +52,15 @@ check('AjustesScreen permite backup a todo role === admin',
 check('InspectionsSummary permite bulk toggle a todo role === admin (si enabled)',
   insp.includes("enabled && (role === 'admin' || whitelisted || extraIds.includes(uid))"));
 
+const permSrc = leer('src/lib/permisosAprobacion.ts');
+check('permisosAprobacion consulta es_dueno_config_aprobacion para gestionar visibles',
+  permSrc.includes("supabase.rpc('es_dueno_config_aprobacion')") &&
+  permSrc.includes('puedeGestionarVisibles: dueno.data === true'));
+check('CuentasScreen y RequerimientoTab muestran SeccionVisiblesConfigAprobacion solo con puedeGestionarVisibles',
+  cuentas.includes('<SeccionVisiblesConfigAprobacion') &&
+  cuentas.includes('visible={Boolean(permisosAprob.puedeGestionarVisibles)}') &&
+  req.includes('<SeccionVisiblesConfigAprobacion') &&
+  req.includes('visible={Boolean(permisosAprob.puedeGestionarVisibles)}'));
+
 console.log(`\nResultado: ${ok} OK · ${fail} FALLO(S)\n`);
 if (fail > 0) process.exit(1);

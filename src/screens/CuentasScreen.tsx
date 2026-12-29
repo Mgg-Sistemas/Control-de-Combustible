@@ -219,6 +219,7 @@ import {
 import { ReporteCuentasModal } from '../components/ReporteCuentasModal';
 import { resolverPagoCuenta, type MonedaRealPago } from '../lib/cuentaPagoResuelto';
 import { MensajeCuentaModal } from '../components/MensajeCuentaModal';
+import { SeccionVisiblesConfigAprobacion } from '../components/compras/SeccionVisiblesConfigAprobacion';
 import { PlanPagoModal } from '../components/PlanPagoModal';
 import { PLAN_PAGO_ACTIVO, PlanPago, normalizarPlan, estadoPartes, lineaParte, tituloParte, advertenciaPlanGuardado, actualizarPlanABcv } from '../lib/planPago';
 import { DatosMensajeCuenta, DesgloseProveedorMensaje, ModoMensajeCuenta } from '../lib/cuentaMensaje';
@@ -9675,6 +9676,12 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
                   })}
               </View>
             </Card>
+
+            <SeccionVisiblesConfigAprobacion
+              visible={Boolean(permisosAprob.puedeGestionarVisibles)}
+              uid={uid}
+              usuarios={usuariosSistema}
+            />
 
             <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
               <TouchableOpacity onPress={() => setConfigModalOpen(false)} style={{ flex: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingVertical: spacing.md, alignItems: 'center' }}>

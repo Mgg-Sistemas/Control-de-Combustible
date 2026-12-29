@@ -22,6 +22,7 @@ import { DateField } from '../components/DateField';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { usePermisosAprobacion } from '../lib/permisosAprobacion';
+import { SeccionVisiblesConfigAprobacion } from '../components/compras/SeccionVisiblesConfigAprobacion';
 import { useConfirm } from '../components/ConfirmProvider';
 import { useToast } from '../components/ToastProvider';
 import { useTable } from '../hooks/useTable';
@@ -9285,7 +9286,6 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       </Modal>
 
       {/* Visor modal de captura de pago de proveedor */}
-      <Modal visible={!!visorCapturaProv} transparent animationType="fade" onRequestClose={() => setVisorCapturaProv(null)}>
         <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.85)', justifyContent: 'center', alignItems: 'center', padding: spacing.md }}>
           <View style={{ width: '100%', maxWidth: 500, backgroundColor: colors.surface, borderRadius: radius.lg, overflow: 'hidden', maxHeight: '90%' }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: spacing.md, borderBottomWidth: 1, borderBottomColor: colors.border }}>
@@ -9920,6 +9920,12 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                   );
                 })}
               </View>
+
+              <SeccionVisiblesConfigAprobacion
+                visible={Boolean(permisosAprob.puedeGestionarVisibles)}
+                uid={uid}
+                usuarios={usuariosSistema}
+              />
             </ScrollView>
 
             <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs }}>
