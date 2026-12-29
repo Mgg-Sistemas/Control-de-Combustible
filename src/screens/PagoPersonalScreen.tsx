@@ -82,6 +82,13 @@ import {
   type EmpresaMembretePago,
 } from '../lib/pagoPersonalReportePdf';
 import {
+  construirGruposConsolidadoNomina,
+  construirReporteConsolidadoEmpresasPdf,
+  type CriterioAgrupacionConsolidado,
+  type ModoConsolidadoEmpresas,
+  type OrdenConsolidadoEmpresas,
+} from '../lib/pagoPersonalConsolidadoPdf';
+import {
   extraerCatalogoInactivos,
   filtrarCatalogoInactivos,
   nombreCompletoInactivo,
@@ -339,6 +346,19 @@ export default function PagoPersonalScreen() {
     setRepMostrarPct(preset.mostrarPorcentaje);
     setRepMostrarPagadoSaldo(preset.mostrarPagadoYSaldo);
   };
+  // Configurador del Reporte General Consolidado por Empresas / Grupos (modelo Distribución de Comida)
+  const [consolidadoModalOpen, setConsolidadoModalOpen] = useState(false);
+  const [consCriterio, setConsCriterio] = useState<CriterioAgrupacionConsolidado>('grupos');
+  const [consSelectedIds, setConsSelectedIds] = useState<Set<string>>(new Set());
+  const [consEmpresaMembrete, setConsEmpresaMembrete] = useState<EmpresaMembretePago>('periodo');
+  const [consOrden, setConsOrden] = useState<OrdenConsolidadoEmpresas>('monto_desc');
+  const [consOcultarEnCero, setConsOcultarEnCero] = useState<boolean>(false);
+  const toggleConsGrupo = (id: string) =>
+    setConsSelectedIds((prev) => {
+      const n = new Set(prev);
+      n.has(id) ? n.delete(id) : n.add(id);
+      return n;
+    });
   // Buscador por nombre + filtro por estado ACTUAL del empleado, dentro de la vista de detalle
   // del período (mismo patrón que PagoPorPersona). Default 'todos': un período ya cerrado tiene
   // sentido verlo completo, incluidos los desincorporados después de cargarlo.
@@ -1891,6 +1911,110 @@ export default function PagoPersonalScreen() {
     [enVistaApartadoInactivos, inactivosCatalogo, itemsPorEstado, empresaDe],
   );
 
+  // Buckets disjuntos para el Reporte General Consolidado por Empresas / Grupos
+  const gruposConsolidado = useMemo(() => {
+    if (!sel) return [];
+    return construirGruposConsolidadoNomina({
+      items,
+      mode: sel.mode,
+      status: sel.status,
+      criterio: consCriterio,
+      gruposConfig,
+      statusById: itemEmployeeStatus,
+      statusLoaded,
+      grupoById: itemEmployeeGrupo,
+      empresaDe,
+      cargoOf,
+    });
+  }, [sel, items, consCriterio, gruposConfig, itemEmployeeStatus, statusLoaded, itemEmployeeGrupo, empresaDe, cargoOf]);
+
+  const seleccionInicialConsolidado = useCallback(
+    (lista: ReturnType<typeof construirGruposConsolidadoNomina>, criterio: CriterioAgrupacionConsolidado) => {
+      if (criterio === 'grupos') {
+        const apartadosConGente = lista.filter((g) => g.esGrupoApartado && g.personas > 0);
+        if (apartadosConGente.length > 0) return new Set(apartadosConGente.map((g) => g.id));
+      }
+      const conGente = lista.filter((g) => g.personas > 0);
+      return new Set((conGente.length > 0 ? conGente : lista).map((g) => g.id));
+    },
+    [],
+  );
+
+  const abrirConsolidadoModal = () => {
+    if (!sel) return;
+    const criterioInicial: CriterioAgrupacionConsolidado = 'grupos';
+    setConsCriterio(criterioInicial);
+    const listaInit = construirGruposConsolidadoNomina({
+      items,
+      mode: sel.mode,
+      status: sel.status,
+      criterio: criterioInicial,
+      gruposConfig,
+      statusById: itemEmployeeStatus,
+      statusLoaded,
+      grupoById: itemEmployeeGrupo,
+      empresaDe,
+      cargoOf,
+    });
+    setConsSelectedIds(seleccionInicialConsolidado(listaInit, criterioInicial));
+    setConsOcultarEnCero(false);
+    setConsolidadoModalOpen(true);
+  };
+
+  const cambiarCriterioConsolidado = (nuevo: CriterioAgrupacionConsolidado) => {
+    if (!sel || nuevo === consCriterio) return;
+    setConsCriterio(nuevo);
+    const listaNueva = construirGruposConsolidadoNomina({
+      items,
+      mode: sel.mode,
+      status: sel.status,
+      criterio: nuevo,
+      gruposConfig,
+      statusById: itemEmployeeStatus,
+      statusLoaded,
+      grupoById: itemEmployeeGrupo,
+      empresaDe,
+      cargoOf,
+    });
+    setConsSelectedIds(seleccionInicialConsolidado(listaNueva, nuevo));
+  };
+
+  const consolidadoEmpresasPdf = async (modo: ModoConsolidadoEmpresas) => {
+    if (!sel) return;
+    if (consSelectedIds.size === 0) {
+      toast.info('Selecciona al menos una empresa o grupo para generar el reporte consolidado.');
+      return;
+    }
+    const doc = construirReporteConsolidadoEmpresasPdf({
+      periodo: sel,
+      empresaPeriodo: companyName(sel.company_id),
+      gruposDisponibles: gruposConsolidado,
+      selectedIds: consSelectedIds,
+      tasaPeriodo: tasaDePeriodo(sel),
+      totalPeriodoUsd: Number(sel.total_amount) || 0,
+      criterio: consCriterio,
+      opciones: {
+        modo,
+        empresaMembrete: consEmpresaMembrete,
+        orden: consOrden,
+        ocultarEnCero: consOcultarEnCero,
+      },
+    });
+    if (doc.gruposIncluidos.length === 0) {
+      toast.info('Ninguna de las empresas seleccionadas cumple el filtro actual (ej. todas están en $0,00).');
+      return;
+    }
+    const html = pdfDocument({
+      title: doc.title,
+      subtitle: doc.subtitle,
+      extraCss: doc.extraCss,
+      body: doc.body,
+      logos: doc.logos,
+    });
+    setConsolidadoModalOpen(false);
+    await exportPdf(html, doc.fileName);
+  };
+
   // Departamentos presentes en la pestaña activa del período, en el ORDEN de la jerarquía (no A→Z) para
   // que el filtro y el Excel se lean igual.
   const deptosDisponibles = useMemo(() => {
@@ -3010,65 +3134,142 @@ export default function PagoPersonalScreen() {
                 })()}
               </Card>
 
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.sm }}>
-                {sel.status === 'borrador' ? (
-                  <>
-                    {/* ⚠️ `() => recalcularAuto()` y no `recalcularAuto` pelado:
-                        `onPress` pasa el evento del toque como primer argumento,
-                        que caería en el parámetro del rango. */}
-                    <TouchableOpacity onPress={() => recalcularAuto()} disabled={busy} style={{ flexGrow: 1, flexBasis: 130, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}>
-                      <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>{busy ? '…' : '🔄 Recalcular jornadas'}</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity onPress={sincronizarConNomina} disabled={busy} style={{ flexGrow: 1, flexBasis: 145, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.primary + '22', borderWidth: 1, borderColor: colors.primary }}>
-                      <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12 }}>{busy ? '…' : '🔄 Sincronizar con Nómina'}</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity onPress={agregarFaltantes} disabled={busy} style={{ flexGrow: 1, flexBasis: 130, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}>
-                      <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>＋ Personal faltante</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity onPress={() => abrirAgregarPersona('todos')} disabled={busy} style={{ flexGrow: 1, flexBasis: 130, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}>
-                      <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>👤 Agregar persona</Text>
-                    </TouchableOpacity>
-                    {/* Cambiarle el nombre o las fechas. Solo con FULL: mover el
-                        rango cambia lo que se le paga a todo el mundo. */}
-                    {puedeEditarPeriodo ? (
-                      <TouchableOpacity onPress={abrirEditar} disabled={busy} style={{ flexGrow: 1, flexBasis: 130, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}>
-                        <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>✏️ Editar período</Text>
+              {/* Acciones del período organizadas en 2 filas simétricas con espacio uniforme */}
+              <View style={{ gap: spacing.sm, marginBottom: spacing.md }}>
+                {/* Fila 1: Gestión del período */}
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
+                  {sel.status === 'borrador' ? (
+                    <>
+                      {/* ⚠️ `() => recalcularAuto()` y no `recalcularAuto` pelado:
+                          `onPress` pasa el evento del toque como primer argumento,
+                          que caería en el parámetro del rango. */}
+                      <TouchableOpacity
+                        onPress={() => recalcularAuto()}
+                        disabled={busy}
+                        style={{ flexGrow: 1, flexBasis: 145, minWidth: 135, minHeight: 42, paddingHorizontal: spacing.sm + 2, paddingVertical: spacing.xs + 2, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                      >
+                        <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12, textAlign: 'center' }} numberOfLines={1}>
+                          {busy ? '…' : '🔄 Recalcular jornadas'}
+                        </Text>
                       </TouchableOpacity>
-                    ) : null}
-                    <TouchableOpacity onPress={() => setStatus('aprobada')} disabled={busy} style={{ flexGrow: 1, flexBasis: 100, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.accent }}>
-                      <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 12 }}>✅ Aprobar</Text>
+                      <TouchableOpacity
+                        onPress={sincronizarConNomina}
+                        disabled={busy}
+                        style={{ flexGrow: 1, flexBasis: 145, minWidth: 135, minHeight: 42, paddingHorizontal: spacing.sm + 2, paddingVertical: spacing.xs + 2, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primary + '22', borderWidth: 1, borderColor: colors.primary }}
+                      >
+                        <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 12, textAlign: 'center' }} numberOfLines={1}>
+                          {busy ? '…' : '🔄 Sincronizar nómina'}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={agregarFaltantes}
+                        disabled={busy}
+                        style={{ flexGrow: 1, flexBasis: 145, minWidth: 135, minHeight: 42, paddingHorizontal: spacing.sm + 2, paddingVertical: spacing.xs + 2, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                      >
+                        <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12, textAlign: 'center' }} numberOfLines={1}>
+                          ＋ Personal faltante
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => abrirAgregarPersona('todos')}
+                        disabled={busy}
+                        style={{ flexGrow: 1, flexBasis: 145, minWidth: 135, minHeight: 42, paddingHorizontal: spacing.sm + 2, paddingVertical: spacing.xs + 2, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                      >
+                        <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12, textAlign: 'center' }} numberOfLines={1}>
+                          👤 Agregar persona
+                        </Text>
+                      </TouchableOpacity>
+                      {/* Cambiarle el nombre o las fechas. Solo con FULL: mover el
+                          rango cambia lo que se le paga a todo el mundo. */}
+                      {puedeEditarPeriodo ? (
+                        <TouchableOpacity
+                          onPress={abrirEditar}
+                          disabled={busy}
+                          style={{ flexGrow: 1, flexBasis: 145, minWidth: 135, minHeight: 42, paddingHorizontal: spacing.sm + 2, paddingVertical: spacing.xs + 2, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                        >
+                          <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12, textAlign: 'center' }} numberOfLines={1}>
+                            ✏️ Editar período
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
+                      <TouchableOpacity
+                        onPress={() => setStatus('aprobada')}
+                        disabled={busy}
+                        style={{ flexGrow: 1, flexBasis: 145, minWidth: 135, minHeight: 42, paddingHorizontal: spacing.sm + 2, paddingVertical: spacing.xs + 2, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent }}
+                      >
+                        <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 12, textAlign: 'center' }} numberOfLines={1}>
+                          ✅ Aprobar
+                        </Text>
+                      </TouchableOpacity>
+                    </>
+                  ) : null}
+                  {sel.status === 'aprobada' ? (
+                    <TouchableOpacity
+                      onPress={() => setStatus('pagada')}
+                      disabled={busy}
+                      style={{ flexGrow: 1, flexBasis: 150, minWidth: 140, minHeight: 42, paddingHorizontal: spacing.sm + 2, paddingVertical: spacing.xs + 2, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.success }}
+                    >
+                      <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12, textAlign: 'center' }} numberOfLines={1}>
+                        💵 Marcar pagada
+                      </Text>
                     </TouchableOpacity>
-                  </>
-                ) : null}
-                {sel.status === 'aprobada' ? (
-                  <TouchableOpacity onPress={() => setStatus('pagada')} disabled={busy} style={{ flexGrow: 1, flexBasis: 100, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.success }}>
-                    <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>💵 Marcar pagada</Text>
+                  ) : null}
+                  {sel.status !== 'borrador' ? (
+                    <TouchableOpacity
+                      onPress={() => setStatus('borrador')}
+                      disabled={busy}
+                      style={{ flexGrow: 1, flexBasis: 150, minWidth: 140, minHeight: 42, paddingHorizontal: spacing.sm + 2, paddingVertical: spacing.xs + 2, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                    >
+                      <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12, textAlign: 'center' }} numberOfLines={1}>
+                        ↩ Reabrir período
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+
+                {/* Fila 2: Reportes y exportación (simétricos, espaciados y con Consolidado por Empresas) */}
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm }}>
+                  <TouchableOpacity
+                    onPress={exportarExcel}
+                    style={{ flexGrow: 1, flexBasis: 140, minWidth: 130, minHeight: 42, paddingHorizontal: spacing.sm + 2, paddingVertical: spacing.xs + 2, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.success }}
+                  >
+                    <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12, textAlign: 'center' }} numberOfLines={1}>
+                      📥 Excel{itemSelIds.size ? ` (${itemSelIds.size})` : ''}
+                    </Text>
                   </TouchableOpacity>
-                ) : null}
-                {sel.status !== 'borrador' ? (
-                  <TouchableOpacity onPress={() => setStatus('borrador')} disabled={busy} style={{ flexGrow: 1, flexBasis: 100, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}>
-                    <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>↩ Reabrir</Text>
+                  <TouchableOpacity
+                    onPress={() => setReporteModalOpen(true)}
+                    style={{ flexGrow: 1, flexBasis: 140, minWidth: 130, minHeight: 42, paddingHorizontal: spacing.sm + 2, paddingVertical: spacing.xs + 2, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.brand }}
+                  >
+                    <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12, textAlign: 'center' }} numberOfLines={1}>
+                      ⬇️ Reporte{itemSelIds.size ? ` (${itemSelIds.size})` : ''}
+                    </Text>
                   </TouchableOpacity>
-                ) : null}
-                <TouchableOpacity onPress={exportarExcel} style={{ flexGrow: 1, flexBasis: 100, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.success }}>
-                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>📥 Excel{itemSelIds.size ? ` (${itemSelIds.size})` : ''}</Text>
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => setReporteModalOpen(true)} style={{ flexGrow: 1, flexBasis: 100, paddingVertical: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: colors.brand }}>
-                  <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12 }}>⬇️ Reporte{itemSelIds.size ? ` (${itemSelIds.size})` : ''}</Text>
-                </TouchableOpacity>
-                <TouchableOpacity onPress={recibosLotePdf} style={{ flexGrow: 1, flexBasis: 155, paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', backgroundColor: '#0F766E' }}>
-                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
-                    🖨️ Todos los recibos ({itemSelIds.size || itemsShown.length})
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => setRecibosPorHoja((v) => (v === 1 ? 2 : 1))}
-                  style={{ paddingVertical: spacing.sm, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
-                >
-                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 11.5 }}>
-                    {recibosPorHoja === 1 ? '📄 1 recibo/hoja' : '✂️ 2 recibos/hoja'}
-                  </Text>
-                </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={abrirConsolidadoModal}
+                    style={{ flexGrow: 1, flexBasis: 165, minWidth: 150, minHeight: 42, paddingHorizontal: spacing.sm + 2, paddingVertical: spacing.xs + 2, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: '#4338CA' }}
+                  >
+                    <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12, textAlign: 'center' }} numberOfLines={1}>
+                      📊 Consolidado empresas
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={recibosLotePdf}
+                    style={{ flexGrow: 1, flexBasis: 160, minWidth: 145, minHeight: 42, paddingHorizontal: spacing.sm + 2, paddingVertical: spacing.xs + 2, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: '#0F766E' }}
+                  >
+                    <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12, textAlign: 'center' }} numberOfLines={1}>
+                      🖨️ Recibos ({itemSelIds.size || itemsShown.length})
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => setRecibosPorHoja((v) => (v === 1 ? 2 : 1))}
+                    style={{ flexGrow: 1, flexBasis: 135, minWidth: 125, minHeight: 42, paddingHorizontal: spacing.sm + 2, paddingVertical: spacing.xs + 2, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                  >
+                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12, textAlign: 'center' }} numberOfLines={1}>
+                      {recibosPorHoja === 1 ? '📄 1 recibo/hoja' : '✂️ 2 recibos/hoja'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
               </View>
 
               {/* EL EDITOR DEL PERÍODO. Va pegado a los botones, no en un modal
@@ -4484,6 +4685,237 @@ export default function PagoPersonalScreen() {
                 </Text>
               </TouchableOpacity>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal: Reporte General Consolidado por Empresas / Grupos (modelo Distribución de Comida) */}
+      <Modal visible={consolidadoModalOpen} transparent animationType="slide" onRequestClose={() => setConsolidadoModalOpen(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
+          <View style={{ backgroundColor: colors.background, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, padding: spacing.lg, maxHeight: '90%' }}>
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 17, marginBottom: 4 }}>
+              📊 Reporte General Consolidado por Empresas
+            </Text>
+            <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.sm }}>
+              Selecciona las empresas o grupos de nómina que deseas consolidar. El PDF mostrará KPIs, barra de distribución y tabla con totales USD/Bs y % de participación.
+            </Text>
+            {sel ? (() => {
+              const tasaCons = tasaDePeriodo(sel);
+              const selList = gruposConsolidado.filter(
+                (g) => consSelectedIds.has(g.id) && (!consOcultarEnCero || g.totalUsd > 0),
+              );
+              const totConsUsd = round2(selList.reduce((s, g) => s + g.totalUsd, 0));
+              const totConsPers = selList.reduce((s, g) => s + g.personas, 0);
+              return (
+                <>
+                  <ScrollView style={{ maxHeight: 470 }}>
+                    {/* Resumen en vivo de la selección */}
+                    <View style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: spacing.sm, marginBottom: spacing.md }}>
+                      <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }}>
+                        🏢 {selList.length} empresa(s) · 👥 {totConsPers} persona(s) · Total {usd(totConsUsd)}
+                        {tasaCons ? ` (${fmtMontoVes(calcularVesDesdeUsd(totConsUsd, tasaCons))})` : ''}
+                      </Text>
+                      <Text style={{ color: colors.muted, fontSize: 11.5, marginTop: 2 }}>
+                        Los porcentajes (%) se calculan sobre este Total General Consolidado ({usd(totConsUsd)} = 100,00%).
+                      </Text>
+                    </View>
+
+                    {/* Criterio de agrupación */}
+                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
+                      1. 🗂️ Agrupar consolidado por
+                    </Text>
+                    <View style={{ flexDirection: 'row', gap: spacing.xs, marginBottom: spacing.md }}>
+                      <TouchableOpacity
+                        onPress={() => cambiarCriterioConsolidado('grupos')}
+                        style={{ flex: 1, ...chip(consCriterio === 'grupos'), alignItems: 'center' }}
+                      >
+                        <Text style={chipTxt(consCriterio === 'grupos')}>🏷️ Grupos de nómina</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => cambiarCriterioConsolidado('empresa_ficha')}
+                        style={{ flex: 1, ...chip(consCriterio === 'empresa_ficha'), alignItems: 'center' }}
+                      >
+                        <Text style={chipTxt(consCriterio === 'empresa_ficha')}>🏢 Empresa de ficha</Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    {/* Selección de empresas / grupos */}
+                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
+                      2. ✅ Empresas / grupos a incluir ({consSelectedIds.size} de {gruposConsolidado.length})
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.xs }}>
+                      <TouchableOpacity
+                        onPress={() => setConsSelectedIds(new Set(gruposConsolidado.map((g) => g.id)))}
+                        style={{ paddingHorizontal: spacing.sm + 2, paddingVertical: 5, borderRadius: radius.pill, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                      >
+                        <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>☑ Seleccionar todas</Text>
+                      </TouchableOpacity>
+                      {consCriterio === 'grupos' ? (
+                        <TouchableOpacity
+                          onPress={() => setConsSelectedIds(new Set(gruposConsolidado.filter((g) => g.esGrupoApartado).map((g) => g.id)))}
+                          style={{ paddingHorizontal: spacing.sm + 2, paddingVertical: 5, borderRadius: radius.pill, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                        >
+                          <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>🏷️ Solo grupos apartados</Text>
+                        </TouchableOpacity>
+                      ) : null}
+                      <TouchableOpacity
+                        onPress={() => setConsSelectedIds(new Set(gruposConsolidado.filter((g) => g.totalUsd > 0).map((g) => g.id)))}
+                        style={{ paddingHorizontal: spacing.sm + 2, paddingVertical: 5, borderRadius: radius.pill, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                      >
+                        <Text style={{ color: colors.brandText, fontWeight: '800', fontSize: 11.5 }}>💵 Solo con monto</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => setConsSelectedIds(new Set())}
+                        style={{ paddingHorizontal: spacing.sm + 2, paddingVertical: 5, borderRadius: radius.pill, backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                      >
+                        <Text style={{ color: colors.muted, fontWeight: '700', fontSize: 11.5 }}>✕ Limpiar</Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, marginBottom: spacing.md, overflow: 'hidden' }}>
+                      {gruposConsolidado.map((g, idx) => {
+                        const on = consSelectedIds.has(g.id);
+                        const pctPrev = on && totConsUsd > 0 ? ((g.totalUsd / totConsUsd) * 100).toFixed(1) : null;
+                        return (
+                          <TouchableOpacity
+                            key={g.id}
+                            onPress={() => toggleConsGrupo(g.id)}
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: spacing.sm,
+                              paddingHorizontal: spacing.sm + 2,
+                              paddingVertical: 9,
+                              backgroundColor: on ? colors.primary + '10' : colors.surface,
+                              borderBottomWidth: idx < gruposConsolidado.length - 1 ? 1 : 0,
+                              borderBottomColor: colors.border,
+                            }}
+                          >
+                            <View
+                              style={{
+                                width: 22,
+                                height: 22,
+                                borderRadius: 5,
+                                borderWidth: 2,
+                                borderColor: on ? colors.primary : colors.border,
+                                backgroundColor: on ? colors.primary : 'transparent',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              {on ? <Text style={{ color: colors.primaryContrast, fontWeight: '900', fontSize: 13 }}>✓</Text> : null}
+                            </View>
+                            <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: g.color }} />
+                            <View style={{ flex: 1 }}>
+                              <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13 }} numberOfLines={1}>
+                                {g.label}
+                              </Text>
+                              <Text style={{ color: colors.muted, fontSize: 11 }}>
+                                {g.personas} persona(s){g.conPago !== g.personas ? ` · ${g.conPago} con pago` : ''}
+                              </Text>
+                            </View>
+                            <View style={{ alignItems: 'flex-end' }}>
+                              <Text style={{ color: g.totalUsd > 0 ? colors.success : colors.muted, fontWeight: '800', fontSize: 13, fontVariant: ['tabular-nums'] as any }}>
+                                {usd(g.totalUsd)}
+                              </Text>
+                              {pctPrev !== null ? (
+                                <Text style={{ color: colors.brandText, fontWeight: '700', fontSize: 11 }}>
+                                  {pctPrev}%
+                                </Text>
+                              ) : null}
+                            </View>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+
+                    {/* Membrete */}
+                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
+                      3. 🏛️ Empresa en el membrete
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.md }}>
+                      {EMPRESAS_MEMBRETE_PAGO.map((opt) => {
+                        const on = consEmpresaMembrete === opt.key;
+                        const label = opt.key === 'periodo' ? `🏛️ ${companyName(sel.company_id)} (por defecto)` : opt.chip;
+                        return (
+                          <TouchableOpacity key={opt.key} onPress={() => setConsEmpresaMembrete(opt.key)} style={chip(on)}>
+                            <Text style={chipTxt(on)}>{label}</Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+
+                    {/* Orden y opciones */}
+                    <Text style={{ color: colors.text, fontWeight: '800', fontSize: 13, marginBottom: spacing.xs }}>
+                      4. ⚙️ Orden y opciones
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.xs }}>
+                      <TouchableOpacity
+                        onPress={() => setConsOrden('monto_desc')}
+                        style={chip(consOrden === 'monto_desc')}
+                      >
+                        <Text style={chipTxt(consOrden === 'monto_desc')}>📉 Mayor a menor monto</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => setConsOrden('alfabetico')}
+                        style={chip(consOrden === 'alfabetico')}
+                      >
+                        <Text style={chipTxt(consOrden === 'alfabetico')}>🔤 Orden alfabético (A → Z)</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => setConsOcultarEnCero((v) => !v)}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                          paddingHorizontal: spacing.sm + 2,
+                          paddingVertical: 6,
+                          borderRadius: radius.pill,
+                          borderWidth: 1,
+                          borderColor: consOcultarEnCero ? colors.primary : colors.border,
+                          backgroundColor: consOcultarEnCero ? colors.primary + '18' : colors.surfaceAlt,
+                        }}
+                      >
+                        <Text style={{ fontSize: 13, color: consOcultarEnCero ? colors.primary : colors.muted }}>
+                          {consOcultarEnCero ? '☑' : '☐'}
+                        </Text>
+                        <Text style={{ color: consOcultarEnCero ? colors.text : colors.muted, fontWeight: '700', fontSize: 12 }}>
+                          Ocultar empresas en $0,00
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </ScrollView>
+
+                  {/* Botones de acción (Resumido y Detallado, igual que Distribución de Comida) */}
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.md }}>
+                    <TouchableOpacity
+                      onPress={() => setConsolidadoModalOpen(false)}
+                      style={{ flexGrow: 1, flexBasis: 95, minHeight: 44, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                    >
+                      <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12.5 }}>Cancelar</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => consolidadoEmpresasPdf('resumido')}
+                      disabled={selList.length === 0}
+                      style={{ flexGrow: 1, flexBasis: 140, minHeight: 44, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.brand, opacity: selList.length === 0 ? 0.5 : 1 }}
+                    >
+                      <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12.5, textAlign: 'center' }}>
+                        📄 PDF Resumido ({selList.length})
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => consolidadoEmpresasPdf('detallado')}
+                      disabled={selList.length === 0}
+                      style={{ flexGrow: 1, flexBasis: 145, minHeight: 44, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent, opacity: selList.length === 0 ? 0.5 : 1 }}
+                    >
+                      <Text style={{ color: colors.accentContrast, fontWeight: '800', fontSize: 12.5, textAlign: 'center' }}>
+                        📋 PDF Detallado ({selList.length})
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </>
+              );
+            })() : null}
           </View>
         </View>
       </Modal>
