@@ -837,10 +837,10 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
   //    conectada (30-oct-2026), no el nombre: ver src/lib/permisosAprobacion.ts.
   const permisosAprob = usePermisosAprobacion(uid);
   const puedeVerConfigAprobacion = permisosAprob.puedeConfigurar;
-  const puedeAprobarPagos = role === 'admin' || permisosAprob.puedeAprobar;
+  const puedeAprobarPagos = permisosAprob.puedeAprobar;
 
   // El aprobador designado o un admin siempre puede operar y modificar peticiones en Por Pagar
-  const puedeOperarCxp = canWrite || puedeAprobarPagos;
+  const puedeOperarCxp = canWrite || puedeAprobarPagos || role === 'admin';
 
   const aprobadoresLabel = useMemo(
     () =>

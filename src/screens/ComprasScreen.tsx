@@ -1821,7 +1821,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
   const { colors } = useTheme();
   const { session, fullName, role } = useAuth();
   const permisosAprob = usePermisosAprobacion(session?.user?.id ?? null);
-  const puedeAprobarPagos = role === 'admin' || permisosAprob.puedeAprobar;
+  const puedeAprobarPagos = permisosAprob.puedeAprobar;
   const aprobadoresLabel = useMemo(() => {
     const cfgAp = obtenerConfigAprobacionMonto();
     return cfgAp.aprobadoresNombres && cfgAp.aprobadoresNombres.length > 0
@@ -5559,7 +5559,7 @@ export default function ComprasScreen() {
   // El aprobador designado ve Compras y Por pagar aunque no tenga el módulo: lo
   // decide la base por su cuenta (30-oct-2026), no su nombre.
   const permisosAprobCompras = usePermisosAprobacion(session?.user?.id);
-  const esLozada = role === 'admin' || permisosAprobCompras.puedeAprobar;
+  const esLozada = permisosAprobCompras.puedeAprobar;
   const canWrite = levelMeets(moduleLevel('compras'), 'escritura') || esLozada;
 
   // Cuentas por pagar / por cobrar viven ACÁ dentro (pedido del cliente,

@@ -31,19 +31,22 @@ console.log('\n🔐 Verificando full acceso del rol admin:\n');
 
 check('AuthContext da full inmediato a role === admin', auth.includes("if (role === 'admin') return 'full';"));
 check('AuthContext da canAudit a todo role === admin', auth.includes("setCanAudit((data?.role as UserRole) === 'admin'"));
-check('CuentasScreen respalda puedeAprobarPagos con role === admin',
-  cuentas.includes("const puedeAprobarPagos = role === 'admin' || permisosAprob.puedeAprobar;"));
+check('CuentasScreen restringe puedeAprobarPagos estrictamente a la RPC (solo designados en compras_req_aprobacion)',
+  cuentas.includes('const puedeAprobarPagos = permisosAprob.puedeAprobar;'));
+check('CuentasScreen mantiene puedeOperarCxp para admin',
+  cuentas.includes("const puedeOperarCxp = canWrite || puedeAprobarPagos || role === 'admin';"));
 check('CuentasScreen mantiene puedeVerConfigAprobacion solo en RPC (Anthony / Angélica)',
   cuentas.includes('const puedeVerConfigAprobacion = permisosAprob.puedeConfigurar;'));
-check('RequerimientoTab respalda puedeAprobarRequerimientos con isAdmin',
-  req.includes('const puedeAprobarRequerimientos = isAdmin || permisosAprob.puedeAprobar;'));
+check('RequerimientoTab restringe puedeAprobarRequerimientos estrictamente a la RPC',
+  req.includes('const puedeAprobarRequerimientos = permisosAprob.puedeAprobar;') &&
+  !req.includes("if (status === 'aprobado' && (isAdmin || puedeAprobarRequerimientos))"));
 check('RequerimientoTab mantiene puedeVerConfigAprobacion solo en RPC (Anthony / Angélica)',
   req.includes('const puedeVerConfigAprobacion = permisosAprob.puedeConfigurar;'));
-check('ComprasScreen (Directas) respalda puedeAprobarPagos con role === admin',
-  compras.includes("const puedeAprobarPagos = role === 'admin' || permisosAprob.puedeAprobar;"));
-check('ComprasScreen (raíz) respalda esLozada con role === admin sin llamar hook condicional',
+check('ComprasScreen (Directas) restringe puedeAprobarPagos estrictamente a la RPC',
+  compras.includes('const puedeAprobarPagos = permisosAprob.puedeAprobar;'));
+check('ComprasScreen (raíz) mantiene esLozada en RPC (admins ya tienen full por moduleLevel)',
   compras.includes('const permisosAprobCompras = usePermisosAprobacion(session?.user?.id);') &&
-  compras.includes("const esLozada = role === 'admin' || permisosAprobCompras.puedeAprobar;"));
+  compras.includes('const esLozada = permisosAprobCompras.puedeAprobar;'));
 check('AjustesScreen permite backup a todo role === admin',
   ajustes.includes("const puedeBackup = role === 'admin' || esSuperadmin || esAntoniVargas;"));
 check('InspectionsSummary permite bulk toggle a todo role === admin (si enabled)',

@@ -923,7 +923,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
   //    no el nombre: ver src/lib/permisosAprobacion.ts.
   const permisosAprob = usePermisosAprobacion(uid);
   const puedeVerConfigAprobacion = permisosAprob.puedeConfigurar;
-  const puedeAprobarRequerimientos = isAdmin || permisosAprob.puedeAprobar;
+  const puedeAprobarRequerimientos = permisosAprob.puedeAprobar;
   const puedeConfigurarLimites = isAdmin || puedeVerConfigAprobacion;
 
   // 👁️ Visor de Factura / Recibo Modal
@@ -5011,7 +5011,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
       // Quitar recibo de pago anterior para que no vuelva a quedar pegado en «Pagado · Esperando Recepción»
       baseObsEst = inyectarReciboPagoEnObservaciones(baseObsEst, null);
     }
-    if (status === 'aprobado' && (isAdmin || puedeAprobarRequerimientos)) {
+    if (status === 'aprobado' && puedeAprobarRequerimientos) {
       const apActual = extraerAprobacionCxp(baseObsEst);
       if (apActual?.estado !== 'aprobado') {
         baseObsEst = inyectarAprobacionCxpEnNota(baseObsEst, {
@@ -5094,7 +5094,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
             await supabase.from('cuenta_abonos').delete().eq('cuenta_id', cta.id);
           }
           let notaBaseCta = inyectarReciboPagoEnNota(cta.nota ?? null, null);
-          if (status === 'aprobado' && (isAdmin || puedeAprobarRequerimientos)) {
+          if (status === 'aprobado' && puedeAprobarRequerimientos) {
             const apCta = extraerAprobacionCxp(notaBaseCta);
             if (apCta?.estado !== 'aprobado') {
               notaBaseCta = inyectarAprobacionCxpEnNota(notaBaseCta, {

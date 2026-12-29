@@ -2,7 +2,7 @@
 // Antes la pantalla lo decidía comparando el nombre, el usuario, la cédula o el
 // correo de la persona (se podía suplantar y dejaba datos personales en el código
 // público). Ahora lo decide la BASE por la cuenta conectada (auth.uid()):
-//   · es_aprobador_cxp()            → administradores y los designados en la configuración
+//   · es_aprobador_cxp()            → ÚNICAMENTE los designados activos en compras_req_aprobacion (aunque otro usuario sea admin)
 //   · es_admin_config_aprobacion()  → los responsables de sistemas
 // La base además RECHAZA poner la marca «aprobado» o cambiar la configuración a
 // quien no corresponda, así que esto solo sirve para mostrar u ocultar botones.
