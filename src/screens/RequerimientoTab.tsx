@@ -177,6 +177,7 @@ import {
   inyectarCondicionesPagoEnNota,
   extraerAprobacionCxp,
   inyectarAprobacionCxpEnNota,
+  autorAprobadoCxp,
   inyectarRevisionContadoCxpEnNota,
   inyectarIvaEnCuentaNota,
   resolverAlicuotaIvaRequerimiento,
@@ -6114,7 +6115,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
                               ) : (r.status === 'aprobado' || estDinamico.codigo === 'aprobado') ? (
                                 <View style={{ alignSelf: 'flex-start', marginTop: 4, backgroundColor: '#ECFDF5', borderColor: '#10B981', borderWidth: 1, borderRadius: radius.sm, paddingHorizontal: spacing.sm, paddingVertical: 2, maxWidth: '100%', flexShrink: 1 }}>
                                   <Text style={{ color: '#047857', fontWeight: '800', fontSize: 11, flexShrink: 1 }}>
-                                    ⏳ En Por Pagar · Esperando Pago{(syncCxpCard?.aprobacionCxp?.aprobadoPor || extraerAprobacionCxp(r.observaciones)?.aprobadoPor) ? ` (Autorizado por ${syncCxpCard?.aprobacionCxp?.aprobadoPor || extraerAprobacionCxp(r.observaciones)?.aprobadoPor})` : ''}
+                                    ⏳ En Por Pagar · Esperando Pago{(autorAprobadoCxp(syncCxpCard?.aprobacionCxp) || autorAprobadoCxp(extraerAprobacionCxp(r.observaciones))) ? ` (Autorizado por ${autorAprobadoCxp(syncCxpCard?.aprobacionCxp) || autorAprobadoCxp(extraerAprobacionCxp(r.observaciones))})` : ''}
                                   </Text>
                                 </View>
                               ) : null}

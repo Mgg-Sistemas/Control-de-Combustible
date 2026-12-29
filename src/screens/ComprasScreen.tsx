@@ -57,8 +57,12 @@ import {
   inyectarIvaEnCuentaNota,
   extraerAprobacionCxp,
   inyectarAprobacionCxpEnNota,
+  autorAprobadoCxp,
+  fechaAprobadaCxp,
   extraerRevisionContadoCxp,
   inyectarRevisionContadoCxpEnNota,
+  autorRevisadoContadoCxp,
+  fechaRevisadaContadoCxp,
   extraerFacturaCuenta,
   inyectarFacturaEnCuentaNota,
   extraerReciboPagoCuenta,
@@ -2856,7 +2860,8 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
       const apCta = ctaVinc ? extraerAprobacionCxp(ctaVinc.nota) : null;
       const revCta = ctaVinc ? extraerRevisionContadoCxp(ctaVinc.nota) : null;
       const estaAprobada = !esAnulPdf && (apCta?.estado === 'aprobado' || revCta?.estado === 'revisado');
-      const porNombre = String(apCta?.aprobadoPor || revCta?.revisadoPor || '').trim();
+      const porNombre = String(autorAprobadoCxp(apCta) || autorRevisadoContadoCxp(revCta) || '').trim();
+      const fechaAprobPdf = fechaAprobadaCxp(apCta) || fechaRevisadaContadoCxp(revCta);
       const firmanteCxp = estaAprobada ? (resolverFirmanteCompra(porNombre) ?? FIRMA_CHELY_INFO) : null;
       const metaPdf = extraerContadoMeta(c.note) || (ctaVinc ? extraerContadoMeta(ctaVinc.nota) : null);
       const recPdf = extraerReciboPagoCuenta({ nota: c.note }) || (ctaVinc ? extraerReciboPagoCuenta(ctaVinc) : null);
@@ -2948,7 +2953,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         decidedBy: estaAprobada
           ? (resolverFirmanteCompra(porNombre) ? porNombre : (porNombre ? `${porNombre} · JESÚS LOZADA` : 'JESÚS LOZADA'))
           : null,
-        aprobadoFecha: estaAprobada ? fmtFechaAprobacionLegible(apCta?.fecha || revCta?.fecha) : null,
+        aprobadoFecha: estaAprobada ? fmtFechaAprobacionLegible(fechaAprobPdf) : null,
         items: renglonesPdf.map((it) => ({
           name: it.description,
           unit: it.unit || 'und',

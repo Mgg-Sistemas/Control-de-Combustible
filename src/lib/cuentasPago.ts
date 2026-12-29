@@ -268,7 +268,8 @@ export function inyectarAprobacionCxpEnNota(
 ): string | null {
   const base = String(notaActual ?? '').replace(/\[APROBADO_CXP:[^\]]*\]/gi, '').trim();
   if (!info) return base || null;
-  const tag = `[APROBADO_CXP: Estado: ${info.estado} | Por: ${cleanField(info.aprobadoPor)} | Id: ${cleanField(info.aprobadoPorId)} | Fecha: ${cleanField(info.fecha || new Date().toISOString())}]`;
+  const esAprobado = info.estado === 'aprobado';
+  const tag = `[APROBADO_CXP: Estado: ${info.estado} | Por: ${esAprobado ? cleanField(info.aprobadoPor) : ''} | Id: ${esAprobado ? cleanField(info.aprobadoPorId) : ''} | Fecha: ${cleanField(info.fecha || new Date().toISOString())}]`;
   return base ? `${base}\n${tag}` : tag;
 }
 
@@ -328,6 +329,24 @@ export function esCuentaEspejoCompraContado(c: {
 }
 
 /**
+ * Devuelve el nombre de quien revisó la compra de contado SOLO cuando el estado es `revisado`.
+ */
+export function autorRevisadoContadoCxp(info: RevisionContadoCxpInfo | null | undefined): string | null {
+  if (!info || info.estado !== 'revisado') return null;
+  const nombre = String(info.revisadoPor ?? '').trim();
+  return nombre || null;
+}
+
+/**
+ * Devuelve la fecha de revisión de compra de contado SOLO cuando el estado es `revisado`.
+ */
+export function fechaRevisadaContadoCxp(info: RevisionContadoCxpInfo | null | undefined): string | null {
+  if (!info || info.estado !== 'revisado') return null;
+  const f = String(info.fecha ?? '').trim();
+  return f || null;
+}
+
+/**
  * Inyecta o actualiza la etiqueta de revisión post-pago de compras de contado en la nota.
  */
 export function inyectarRevisionContadoCxpEnNota(
@@ -336,7 +355,8 @@ export function inyectarRevisionContadoCxpEnNota(
 ): string | null {
   const base = String(notaActual ?? '').replace(/\[REVISION_CONTADO_CXP:[^\]]*\]/gi, '').trim();
   if (!info) return base || null;
-  const tag = `[REVISION_CONTADO_CXP: Estado: ${info.estado} | Por: ${cleanField(info.revisadoPor)} | Id: ${cleanField(info.revisadoPorId)} | Fecha: ${cleanField(info.fecha || new Date().toISOString())} | Obs: ${cleanField(info.observacion)}]`;
+  const esRevisado = info.estado === 'revisado';
+  const tag = `[REVISION_CONTADO_CXP: Estado: ${info.estado} | Por: ${esRevisado ? cleanField(info.revisadoPor) : ''} | Id: ${esRevisado ? cleanField(info.revisadoPorId) : ''} | Fecha: ${cleanField(info.fecha || new Date().toISOString())} | Obs: ${cleanField(info.observacion)}]`;
   return base ? `${base}\n${tag}` : tag;
 }
 

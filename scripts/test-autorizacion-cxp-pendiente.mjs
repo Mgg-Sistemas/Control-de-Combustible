@@ -36,7 +36,16 @@ function loadTs(relPath) {
   return mod.exports;
 }
 
-const { extraerAprobacionCxp, autorAprobadoCxp, fechaAprobadaCxp } = loadTs('src/lib/cuentasPago.ts');
+const {
+  extraerAprobacionCxp,
+  inyectarAprobacionCxpEnNota,
+  autorAprobadoCxp,
+  fechaAprobadaCxp,
+  extraerRevisionContadoCxp,
+  inyectarRevisionContadoCxpEnNota,
+  autorRevisadoContadoCxp,
+  fechaRevisadaContadoCxp,
+} = loadTs('src/lib/cuentasPago.ts');
 
 let okCount = 0;
 let failCount = 0;
@@ -86,6 +95,63 @@ ok(
 ok(
   'CuentasScreen ya no usa c.aprobacionInfo?.aprobadoPor directo sin chequear estado',
   !cuentasSrc.includes('c.aprobacionInfo?.aprobadoPor'),
+);
+
+// 5) Caso real CD-0210: ambos tags en pendiente con Por: Gabriela Gonzalez
+const notaPendienteCd0210 =
+  'CONVERTIDO DESDE REQ-0499\n[REVISION_CONTADO_CXP: Estado: pendiente | Por: Gabriela Gonzalez | Id: 73aa2109-955a-46c0-ab78-bddb37203ceb | Fecha: 2026-12-21T22:06:39.527Z | Obs: Compra de contado CD-0210]\n[APROBADO_CXP: Estado: pendiente | Por: Gabriela Gonzalez | Id: 73aa2109-955a-46c0-ab78-bddb37203ceb | Fecha: 2026-12-21T22:06:39.527Z]';
+const apCd0210 = extraerAprobacionCxp(notaPendienteCd0210);
+const revCd0210 = extraerRevisionContadoCxp(notaPendienteCd0210);
+ok('CD-0210: autorAprobadoCxp devuelve null en pendiente', autorAprobadoCxp(apCd0210) === null);
+ok('CD-0210: fechaAprobadaCxp devuelve null en pendiente', fechaAprobadaCxp(apCd0210) === null);
+ok('CD-0210: autorRevisadoContadoCxp devuelve null en pendiente', autorRevisadoContadoCxp(revCd0210) === null);
+ok('CD-0210: fechaRevisadaContadoCxp devuelve null en pendiente', fechaRevisadaContadoCxp(revCd0210) === null);
+
+// Caso revisado real sí devuelve autor y fecha
+const revOk = extraerRevisionContadoCxp(
+  '[REVISION_CONTADO_CXP: Estado: revisado | Por: JESUS LOZADA | Id: xyz | Fecha: 2026-12-29T15:00:00.000Z | Obs: OK]',
+);
+ok('autorRevisadoContadoCxp devuelve nombre en revisado', autorRevisadoContadoCxp(revOk) === 'JESUS LOZADA');
+ok('fechaRevisadaContadoCxp devuelve fecha en revisado', fechaRevisadaContadoCxp(revOk) === '2026-12-29T15:00:00.000Z');
+
+// 6) Inyectores jamás guardan nombre/Id cuando estado es pendiente
+const notaInyAp = inyectarAprobacionCxpEnNota('base', {
+  estado: 'pendiente',
+  aprobadoPor: 'Gabriela Gonzalez',
+  aprobadoPorId: '73aa2109',
+  fecha: '2026-12-29T15:00:00.000Z',
+});
+ok('inyectarAprobacionCxpEnNota limpia Por/Id cuando estado=pendiente', !notaInyAp.includes('Gabriela Gonzalez') && !notaInyAp.includes('73aa2109'));
+const notaInyRev = inyectarRevisionContadoCxpEnNota('base', {
+  estado: 'pendiente',
+  revisadoPor: 'Gabriela Gonzalez',
+  revisadoPorId: '73aa2109',
+  fecha: '2026-12-29T15:00:00.000Z',
+  observacion: 'CD',
+});
+ok('inyectarRevisionContadoCxpEnNota limpia Por/Id cuando estado=pendiente', !notaInyRev.includes('Gabriela Gonzalez') && !notaInyRev.includes('73aa2109'));
+
+// 7) CompraContadoAccionesBlock, ComprasScreen, ReporteCuentasModal, RequerimientoTab, requerimientoFlujo
+const blockSrc = fs.readFileSync(path.join(ROOT, 'src/components/compras/CompraContadoAccionesBlock.tsx'), 'utf8');
+ok(
+  'CompraContadoAccionesBlock usa autorAprobadoCxp/autorRevisadoContadoCxp y no lee apEspejo?.aprobadoPor crudo',
+  !blockSrc.includes('apEspejo?.aprobadoPor') &&
+    !blockSrc.includes('revEspejo?.revisadoPor') &&
+    !blockSrc.includes('apEspejo?.fecha') &&
+    !blockSrc.includes('revEspejo?.fecha'),
+);
+ok(
+  'ComprasScreen (exportarPdfCompraDirecta) no lee apCta?.aprobadoPor crudo',
+  !comprasSrc.includes('apCta?.aprobadoPor') && !comprasSrc.includes('revCta?.revisadoPor'),
+);
+const repModalSrc = fs.readFileSync(path.join(ROOT, 'src/components/ReporteCuentasModal.tsx'), 'utf8');
+ok('ReporteCuentasModal no lee refAp?.aprobadoPor crudo', !repModalSrc.includes('refAp?.aprobadoPor'));
+const reqTabSrc = fs.readFileSync(path.join(ROOT, 'src/screens/RequerimientoTab.tsx'), 'utf8');
+ok('RequerimientoTab no lee aprobacionCxp?.aprobadoPor crudo', !reqTabSrc.includes('aprobacionCxp?.aprobadoPor'));
+const reqFlujoSrc = fs.readFileSync(path.join(ROOT, 'src/lib/requerimientoFlujo.ts'), 'utf8');
+ok(
+  'requerimientoFlujo solo muestra Autorizado por cuando apCxp?.estado === aprobado',
+  reqFlujoSrc.includes("apCxp?.estado === 'aprobado' && apCxp?.aprobadoPor"),
 );
 
 console.log(`\nResultado: ${okCount} ok · ${failCount} fail`);

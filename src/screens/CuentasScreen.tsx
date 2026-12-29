@@ -1585,16 +1585,16 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
         }
         notaActualizada = inyectarRevisionContadoCxpEnNota(notaActualizada, {
           estado: yaAprobada ? 'revisado' : 'pendiente',
-          revisadoPor: autor,
-          revisadoPorId: uid,
+          revisadoPor: yaAprobada ? autor : null,
+          revisadoPorId: yaAprobada ? uid : null,
           fecha: nowISO(),
           observacion: 'Compra de contado con factura subida',
         }) || notaActualizada;
         if (!yaAprobada && facturaDe.aprobacionInfo?.estado !== 'aprobado') {
           notaActualizada = inyectarAprobacionCxpEnNota(notaActualizada, {
             estado: 'pendiente',
-            aprobadoPor: autor,
-            aprobadoPorId: uid,
+            aprobadoPor: null,
+            aprobadoPorId: null,
             fecha: nowISO(),
           }) || notaActualizada;
         } else if (yaAprobada && facturaDe.aprobacionInfo?.estado !== 'aprobado') {
@@ -2812,15 +2812,15 @@ export function CuentasTab({ tipo, canWrite }: { tipo: CuentaTipo; canWrite: boo
       const yaEsAprobador = Boolean(puedeAprobarPagos);
       notaFinal = inyectarRevisionContadoCxpEnNota(notaFinal, {
         estado: yaEsAprobador ? 'revisado' : 'pendiente',
-        revisadoPor: autorContado,
-        revisadoPorId: uid,
+        revisadoPor: yaEsAprobador ? autorContado : null,
+        revisadoPorId: yaEsAprobador ? uid : null,
         fecha: nowISO(),
         observacion: 'Compra de contado registrada con factura',
       }) || '';
       notaFinal = inyectarAprobacionCxpEnNota(notaFinal, {
         estado: yaEsAprobador ? 'aprobado' : 'pendiente',
-        aprobadoPor: autorContado,
-        aprobadoPorId: uid,
+        aprobadoPor: yaEsAprobador ? autorContado : null,
+        aprobadoPorId: yaEsAprobador ? uid : null,
         fecha: nowISO(),
       }) || '';
     }

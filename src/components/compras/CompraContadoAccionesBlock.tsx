@@ -54,8 +54,12 @@ import {
   inyectarFacturaEnCuentaNota,
   extraerAprobacionCxp,
   inyectarAprobacionCxpEnNota,
+  autorAprobadoCxp,
+  fechaAprobadaCxp,
   extraerRevisionContadoCxp,
   inyectarRevisionContadoCxpEnNota,
+  autorRevisadoContadoCxp,
+  fechaRevisadaContadoCxp,
   inyectarCondicionesPagoEnNota,
   extraerCondicionesPago,
   CONDICIONES_PAGO_CHIPS,
@@ -495,16 +499,16 @@ export function CompraContadoAccionesBlock({
     notaCta =
       inyectarRevisionContadoCxpEnNota(notaCta, {
         estado: yaApr ? 'revisado' : 'pendiente',
-        revisadoPor: autorActual,
-        revisadoPorId: uid,
+        revisadoPor: yaApr ? autorActual : null,
+        revisadoPorId: yaApr ? uid : null,
         fecha: ahora,
         observacion: `Compra de contado ${c.code || ''}`.trim(),
       }) || notaCta;
     notaCta =
       inyectarAprobacionCxpEnNota(notaCta, {
         estado: yaApr ? 'aprobado' : 'pendiente',
-        aprobadoPor: autorActual,
-        aprobadoPorId: uid,
+        aprobadoPor: yaApr ? autorActual : null,
+        aprobadoPorId: yaApr ? uid : null,
         fecha: ahora,
       }) || notaCta;
 
@@ -1231,7 +1235,8 @@ export function CompraContadoAccionesBlock({
   // ── 3B. Acción: Recibo de Pago PDF ───────────────────────────────────────────
   const generarReciboPago = async () => {
     try {
-      const porNombre = String(apEspejo?.aprobadoPor || revEspejo?.revisadoPor || '').trim();
+      const porNombre = String(autorAprobadoCxp(apEspejo) || autorRevisadoContadoCxp(revEspejo) || '').trim();
+      const fechaAprobReal = fechaAprobadaCxp(apEspejo) || fechaRevisadaContadoCxp(revEspejo);
       const fRes = revisadaChely ? (resolverFirmanteCompra(porNombre) ?? FIRMA_CHELY_INFO) : null;
       const firmaAutorizacion = fRes
         ? {
@@ -1242,7 +1247,7 @@ export function CompraContadoAccionesBlock({
               : porNombre
                 ? `${porNombre} · JESÚS LOZADA`
                 : 'JESÚS LOZADA',
-            fechaTexto: fmtFechaAprobacionLegible(apEspejo?.fecha || revEspejo?.fecha),
+            fechaTexto: fmtFechaAprobacionLegible(fechaAprobReal),
             flip: fRes.flip,
           }
         : null;
@@ -1709,7 +1714,8 @@ export function CompraContadoAccionesBlock({
       metaCard?.frente ? `Frente ${metaCard.frente}` : null,
     ].filter(Boolean);
 
-    const porNombre = String(apEspejo?.aprobadoPor || revEspejo?.revisadoPor || '').trim();
+    const porNombre = String(autorAprobadoCxp(apEspejo) || autorRevisadoContadoCxp(revEspejo) || '').trim();
+    const fechaAprobReal = fechaAprobadaCxp(apEspejo) || fechaRevisadaContadoCxp(revEspejo);
     const fRes = revisadaChely ? (resolverFirmanteCompra(porNombre) ?? FIRMA_CHELY_INFO) : null;
     const aprobEstadoMsg: DatosMensajeCuenta['aprobacionEstado'] =
       estadoLiq.situacion === 'pagada'
@@ -1748,7 +1754,7 @@ export function CompraContadoAccionesBlock({
       banco: bancoResuelto,
       empresa: companyName(c.company_id),
       fecha: (c.created_at || hoy).slice(0, 10),
-      fechaAprobacion: fmtFechaAprobacionLegible(apEspejo?.fecha || revEspejo?.fecha),
+      fechaAprobacion: fmtFechaAprobacionLegible(fechaAprobReal),
       aprobacionEstado: aprobEstadoMsg,
       firmaAutorizacion: fRes
         ? {
@@ -1759,7 +1765,7 @@ export function CompraContadoAccionesBlock({
               : porNombre
                 ? `${porNombre} · JESÚS LOZADA`
                 : 'JESÚS LOZADA',
-            fechaTexto: fmtFechaAprobacionLegible(apEspejo?.fecha || revEspejo?.fecha),
+            fechaTexto: fmtFechaAprobacionLegible(fechaAprobReal),
             flip: fRes.flip,
           }
         : null,

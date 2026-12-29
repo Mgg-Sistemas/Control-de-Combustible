@@ -1253,7 +1253,7 @@ export function calcularEstadoRequerimiento(
 
     return {
       codigo: 'aprobado',
-      label: apCxp?.aprobadoPor
+      label: apCxp?.estado === 'aprobado' && apCxp?.aprobadoPor
         ? `💸 En Por Pagar · ⏳ Esperando Pago (Autorizado por ${apCxp.aprobadoPor})`
         : superaLimiteGG && !exigirTodos
           ? `💸 En Por Pagar · ⏳ Esperando Pago (> $${textoMonto})`

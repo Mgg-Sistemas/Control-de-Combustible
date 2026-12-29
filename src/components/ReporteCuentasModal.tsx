@@ -20,6 +20,12 @@ import { pdfDocument, exportPdf } from '../lib/pdf';
 import { LOGOS_POR_DEFECTO, type LogosReporte } from '../lib/cubicaje';
 import { FIRMA_CHELY_INFO, resolverFirmanteCompra } from '../lib/requerimiento';
 import { fmtFechaAprobacionLegible } from '../lib/cuentasEmpresa';
+import {
+  autorAprobadoCxp,
+  fechaAprobadaCxp,
+  autorRevisadoContadoCxp,
+  fechaRevisadaContadoCxp,
+} from '../lib/cuentasPago';
 import { norm } from '../lib/text';
 import { resolverPagoCuenta, type MonedaRealPago } from '../lib/cuentaPagoResuelto';
 import {
@@ -252,13 +258,15 @@ export function ReporteCuentasModal({
       let firmaAutorizacion = null;
       if (todasAprobadasCxp) {
         const refAp = (noAnuladas[0] as any)?.aprobacionInfo;
-        const por = String(refAp?.aprobadoPor || '').trim();
+        const refRev = (noAnuladas[0] as any)?.revisionContadoInfo;
+        const por = String(autorAprobadoCxp(refAp) || autorRevisadoContadoCxp(refRev) || '').trim();
+        const refFecha = fechaAprobadaCxp(refAp) || fechaRevisadaContadoCxp(refRev);
         const fRes = resolverFirmanteCompra(por) ?? FIRMA_CHELY_INFO;
         firmaAutorizacion = {
           imgDataUri: fRes.img,
           cargoLabel: fRes.label,
           nombreFirmante: resolverFirmanteCompra(por) ? por : (por ? `${por} · JESÚS LOZADA` : 'JESÚS LOZADA'),
-          fechaTexto: noAnuladas.length === 1 ? fmtFechaAprobacionLegible(refAp?.fecha) : null,
+          fechaTexto: noAnuladas.length === 1 ? fmtFechaAprobacionLegible(refFecha) : null,
           flip: fRes.flip,
         };
       }
