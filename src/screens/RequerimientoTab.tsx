@@ -30,7 +30,7 @@ import { levelMeets } from '../lib/permissions';
 import { norm, onlyDecimal } from '../lib/text';
 import { leerNumero } from '../lib/numeros';
 import { limpiarBoilerplateNotaSolicitud } from '../lib/solicitudJustificacion';
-import { construirPayloadContadoDesdeRequerimiento, construirMotivoSalidaContado, inyectarContadoMetaEnNota, reconciliarMovimientosContado, ModoInventarioContado } from '../lib/comprasDirectas';
+import { construirPayloadContadoDesdeRequerimiento, construirMotivoSalidaContado, inyectarContadoMetaEnNota, inyectarPlanPagoContadoEnNota, reconciliarMovimientosContado, ModoInventarioContado } from '../lib/comprasDirectas';
 import {
   MODULO_DEVOLVER_REQ,
   validarMotivoDevolucionReq,
@@ -4750,6 +4750,11 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
         : 'CONTADO';
       if (condReqPrev) {
         payloadCd.note = inyectarCondicionesPagoEnNota(payloadCd.note, condContadoFinal);
+      }
+
+      const planReqContado = normalizarPlan((r as any).plan_pago);
+      if (PLAN_PAGO_ACTIVO && planReqContado) {
+        payloadCd.note = inyectarPlanPagoContadoEnNota(payloadCd.note, planReqContado);
       }
 
       const { data: filasCd, error: errCd } = await supabase

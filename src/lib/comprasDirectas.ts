@@ -9,6 +9,14 @@ import {
 } from './islrRetencion';
 import { extraerCapturaPago, limpiarNotasUsuario, type CapturaPagoInfo } from './proveedorPago';
 import type { CotizacionAlternativa } from './cotizaciones';
+import {
+  normalizarPlan,
+  lineaParte,
+  bloquesBancoDelPlan,
+  type PlanPago,
+  type PartePlan,
+  type EstadoParte,
+} from './planPago';
 
 export interface FotoProductoData {
   url: string;
@@ -155,10 +163,62 @@ export function inyectarCotizacionesContado(
   return [sinTag, tag].filter(Boolean).join('\n');
 }
 
+export function inyectarPlanPagoContadoEnNota(
+  nota: string | null | undefined,
+  plan: PlanPago | null,
+  opts?: { explicitoOff?: boolean },
+): string | null {
+  const sinTag = String(nota ?? '')
+    .replace(/\[\[CONTADO_PLAN_PAGO:[\s\S]*?:FIN_PLAN_PAGO\]\]/gi, '')
+    .trim();
+  const normPlan = plan ? normalizarPlan(plan) : null;
+  if (normPlan) {
+    const tag = `[[CONTADO_PLAN_PAGO:${encodeURIComponent(JSON.stringify(normPlan))}:FIN_PLAN_PAGO]]`;
+    return sinTag ? `${sinTag}\n${tag}` : tag;
+  }
+  if (opts?.explicitoOff) {
+    const tag = '[[CONTADO_PLAN_PAGO:OFF:FIN_PLAN_PAGO]]';
+    return sinTag ? `${sinTag}\n${tag}` : tag;
+  }
+  return sinTag || null;
+}
+
+export function extraerPlanPagoContado(nota?: string | null): { plan: PlanPago | null; desactivado: boolean } {
+  if (!nota) return { plan: null, desactivado: false };
+  const m = String(nota).match(/\[\[CONTADO_PLAN_PAGO:([\s\S]*?):FIN_PLAN_PAGO\]\]/i);
+  if (!m || !m[1]) return { plan: null, desactivado: false };
+  const raw = m[1].trim();
+  if (raw.toUpperCase() === 'OFF') return { plan: null, desactivado: true };
+  try {
+    const decoded = raw.startsWith('%7B') || raw.startsWith('%5B') ? decodeURIComponent(raw) : raw;
+    return { plan: normalizarPlan(JSON.parse(decoded)), desactivado: false };
+  } catch {
+    try {
+      return { plan: normalizarPlan(JSON.parse(raw)), desactivado: false };
+    } catch {
+      return { plan: null, desactivado: false };
+    }
+  }
+}
+
+export function resolverPlanPagoEfectivoContado(params: {
+  compraNote?: string | null;
+  cuentaPlanPago?: unknown;
+  reqPlanPago?: unknown;
+}): PlanPago | null {
+  const deNota = extraerPlanPagoContado(params.compraNote);
+  if (deNota.desactivado) return null;
+  const deCuenta = normalizarPlan(params.cuentaPlanPago);
+  if (deCuenta) return deCuenta;
+  if (deNota.plan) return deNota.plan;
+  return normalizarPlan(params.reqPlanPago);
+}
+
 export function limpiarNotaFotoProducto(nota?: string | null): string {
   if (!nota) return '';
   return nota
     .replace(/\[\[HISTORIAL_COMPRA:[\s\S]*?:FIN_HISTORIAL\]\]/gi, '')
+    .replace(/\[\[CONTADO_PLAN_PAGO:[\s\S]*?:FIN_PLAN_PAGO\]\]/gi, '')
     .replace(/\[FOTO PRODUCTO:[^\]]+\]/gi, '')
     .replace(/\[CONDICIONES_PAGO:[^\]]*\]/gi, '')
     .replace(/\[CONTADO_META:[^\]]*\]/gi, '')
@@ -1852,10 +1912,18 @@ function instrContadoEsSoloBancoBs(instr: string): boolean {
   return /\b(BANESCO|MERCANTIL|PROVINCIAL|BDV|BNC|BANCAMIGA|TESORO|VENEZUELA|EXTERIOR|BANCARIBE|CARONI|PAGO\s*MOVIL|CUENTA\s*(CORRIENTE|AHORRO)|01\d{2})\b/.test(normI);
 }
 
-function lineasBancoCopiablesContado(d: DatosProveedorPagoContado, condicionesPago?: string | null): string[] {
+function lineasBancoCopiablesContado(
+  d: DatosProveedorPagoContado,
+  condicionesPago?: string | null,
+  plan?: { partes: PartePlan[] } | null,
+): string[] {
+  const tienePlan = !!(plan && plan.partes.length > 0);
   const mod = detectarModalidadPagoContado(condicionesPago);
+  const usa = tienePlan
+    ? bloquesBancoDelPlan(plan!.partes)
+    : { transferencia: mod.transferencia, pagoMovil: mod.pagoMovil, binance: mod.binance };
   const out: string[] = [];
-  if (mod.transferencia && (d.banco || d.numeroCuenta)) {
+  if (usa.transferencia && (d.banco || d.numeroCuenta)) {
     const partes = [
       d.titular || d.proveedorNombre ? `Titular: ${d.titular || d.proveedorNombre}` : '',
       d.rifTitular || d.proveedorRif ? `CI/RIF: ${d.rifTitular || d.proveedorRif}` : '',
@@ -1864,22 +1932,22 @@ function lineasBancoCopiablesContado(d: DatosProveedorPagoContado, condicionesPa
     ].filter(Boolean);
     out.push(`💳 Transferencia: ${partes.join(' · ')}`);
   }
-  if (mod.pagoMovil && (d.pagoMovilTelefono || d.pagoMovilBanco)) {
+  if (usa.pagoMovil && (d.pagoMovilTelefono || d.pagoMovilBanco)) {
     const partes = [
       d.pagoMovilBanco ? `Banco: ${d.pagoMovilBanco}` : '',
       d.pagoMovilTelefono ? `Teléfono: ${d.pagoMovilTelefono}` : '',
       d.pagoMovilCedulaRif || d.proveedorRif ? `CI/RIF: ${d.pagoMovilCedulaRif || d.proveedorRif}` : '',
     ].filter(Boolean);
     out.push(`📲 Pago móvil: ${partes.join(' · ')}`);
-  } else if (mod.explicito && mod.pagoMovil && !mod.transferencia && !mod.binance) {
+  } else if (!tienePlan && mod.explicito && mod.pagoMovil && !mod.transferencia && !mod.binance) {
     out.push('📲 Pago móvil: Sin Pago móvil registrado en la ficha del proveedor');
   }
-  if (mod.binance && d.binanceId) {
+  if (usa.binance && d.binanceId) {
     out.push(`🪙 Binance / USDT: ${d.binanceId}`);
-  } else if (mod.explicito && mod.binance && !mod.transferencia && !mod.pagoMovil) {
+  } else if ((tienePlan ? usa.binance && !usa.transferencia && !usa.pagoMovil : mod.explicito && mod.binance && !mod.transferencia && !mod.pagoMovil)) {
     out.push('🪙 Binance / USDT: Sin ID / wallet registrado en la ficha del proveedor');
   }
-  if (d.instruccionesPago && (!mod.soloDivisas || !instrContadoEsSoloBancoBs(d.instruccionesPago))) {
+  if (d.instruccionesPago && ((tienePlan || !mod.soloDivisas) || !instrContadoEsSoloBancoBs(d.instruccionesPago))) {
     out.push(`📝 Datos de pago: ${d.instruccionesPago}`);
   }
   return out;
@@ -1897,8 +1965,10 @@ export function construirTextoCopiablePagoContado(params: {
   notaLimpia?: string | null;
   desglose: ResultadoDesgloseProveedoresContado;
   saldoPendienteUsd?: number | null;
+  plan?: { partes: PartePlan[]; alicuotaIva?: number | null; estados?: EstadoParte[] } | null;
 }): string {
-  const { orden, empresaNombre, condicionesPago, notaLimpia, desglose } = params;
+  const { orden, empresaNombre, condicionesPago, notaLimpia, desglose, plan } = params;
+  const tienePlan = !!(plan && plan.partes.length > 0);
   const grupos = desglose.grupos;
   const varios = grupos.length > 1;
   const objetivoUsd = desglose.totalAPagarUsd;
@@ -1936,13 +2006,21 @@ export function construirTextoCopiablePagoContado(params: {
     L.push(`💵 *TOTAL A PAGAR:* $${fmtMontoEsContado(saldo)}`);
   }
   const modContado = detectarModalidadPagoContado(condicionesPago);
-  const bsTotal = Math.round(desglose.totalAPagarBs * factor * 100) / 100;
-  if (bsTotal > 0 && !modContado.soloDivisas) {
-    const tasaTxt =
-      desglose.tasaEfectiva && desglose.tasaEfectiva > 0
-        ? ` (TASA ${fmtMontoEsContado(desglose.tasaEfectiva)})`
-        : '';
-    L.push(`💱 *EN BS:* Bs ${fmtMontoEsContado(bsTotal)}${tasaTxt}`);
+  if (tienePlan) {
+    L.push('💳 *FORMA DE PAGO:*');
+    plan!.partes.forEach((p, i) => {
+      const est = plan!.estados?.find((e) => e.parte.id === p.id) ?? null;
+      L.push(`${i + 1}) ${lineaParte(p, plan!.alicuotaIva, est)}`);
+    });
+  } else {
+    const bsTotal = Math.round(desglose.totalAPagarBs * factor * 100) / 100;
+    if (bsTotal > 0 && !modContado.soloDivisas) {
+      const tasaTxt =
+        desglose.tasaEfectiva && desglose.tasaEfectiva > 0
+          ? ` (TASA ${fmtMontoEsContado(desglose.tasaEfectiva)})`
+          : '';
+      L.push(`💱 *EN BS:* Bs ${fmtMontoEsContado(bsTotal)}${tasaTxt}`);
+    }
   }
 
   if (varios) {
@@ -1954,14 +2032,14 @@ export function construirTextoCopiablePagoContado(params: {
       const gBs = Math.round(g.totalBs * factor * 100) / 100;
       const condProv = g.metodoPago || condicionesPago;
       const modProv = detectarModalidadPagoContado(condProv);
-      const bsSub = gBs > 0 && !modContado.soloDivisas && !modProv.soloDivisas ? ` · Bs ${fmtMontoEsContado(gBs)}` : '';
+      const bsSub = gBs > 0 && !tienePlan && !modContado.soloDivisas && !modProv.soloDivisas ? ` · Bs ${fmtMontoEsContado(gBs)}` : '';
       L.push(`${idx + 1}) 🏭 *${g.proveedor}* — *A pagar: $${fmtMontoEsContado(gUsd)}*${bsSub}`);
       for (const it of g.items) {
         L.push(
           `   📦 ${it.name} (${fmtMontoEsContado(it.qty)} ${it.unit || 'UND'} × $${fmtMontoEsContado(it.uUsd)} = $${fmtMontoEsContado(it.lineUsd)})`,
         );
       }
-      const lineasB = lineasBancoCopiablesContado(g.datosResumen, condProv);
+      const lineasB = lineasBancoCopiablesContado(g.datosResumen, condProv, plan);
       if (lineasB.length > 0) {
         for (const lb of lineasB) L.push(`   ${lb}`);
       } else if (g.metodoPago) {
@@ -1981,7 +2059,7 @@ export function construirTextoCopiablePagoContado(params: {
         );
       }
     }
-    const lineasB = lineasBancoCopiablesContado(unico.datosResumen, condicionesPago);
+    const lineasB = lineasBancoCopiablesContado(unico.datosResumen, condicionesPago, plan);
     if (lineasB.length > 0) {
       L.push('');
       for (const lb of lineasB) L.push(lb);

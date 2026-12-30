@@ -110,6 +110,8 @@ import {
   construirTextoCopiablePagoContado,
   inyectarMetodosProveedorContadoEnNota,
   extraerMetodosProveedorContado,
+  inyectarPlanPagoContadoEnNota,
+  resolverPlanPagoEfectivoContado,
   type GrupoDesgloseProveedorContado,
 } from '../../lib/comprasDirectas';
 import { fechaBcvLegible } from '../../lib/bcvTasas';
@@ -371,11 +373,15 @@ export function CompraContadoAccionesBlock({
     return [];
   }, [recInfo]);
 
-  // 📋 Plan de Pago
+  // 📋 Plan de Pago (hereda automáticamente de cuenta espejo, nota CD o REQ original)
   const planActual = useMemo<PlanPago | null>(() => {
-    if (!PLAN_PAGO_ACTIVO || !ctaProp) return null;
-    return normalizarPlan(ctaProp.plan_pago);
-  }, [ctaProp]);
+    if (!PLAN_PAGO_ACTIVO) return null;
+    return resolverPlanPagoEfectivoContado({
+      compraNote: c.note,
+      cuentaPlanPago: ctaProp?.plan_pago ?? null,
+      reqPlanPago: (reqOrigen as any)?.plan_pago ?? null,
+    });
+  }, [c.note, ctaProp?.plan_pago, (reqOrigen as any)?.plan_pago]);
   const estadosPlan = useMemo(
     () => (planActual ? estadoPartes(planActual.partes, abonosCuenta) : []),
     [planActual, abonosCuenta],
@@ -537,6 +543,7 @@ export function CompraContadoAccionesBlock({
       settled_by: estadoDefecto === 'pagada' ? uid : null,
       settled_at: estadoDefecto === 'pagada' ? ahora : null,
       created_by: uid,
+      ...(PLAN_PAGO_ACTIVO && planActual ? { plan_pago: planActual } : {}),
     };
 
     const { data, error } = await supabase.from('cuentas').insert(filaInsert).select('*');
@@ -565,8 +572,6 @@ export function CompraContadoAccionesBlock({
   const [planOpen, setPlanOpen] = useState(false);
 
   const guardarPlan = async (nuevoPlan: PlanPago | null): Promise<boolean> => {
-    const cta = await asegurarCuentaEspejo(estaAbierta ? 'pendiente' : 'pagada');
-    if (!cta) return false;
     const ahora = new Date().toISOString();
     const valor = nuevoPlan
       ? { ...nuevoPlan, actualizado_por: autorActual, actualizado_at: ahora }
@@ -583,23 +588,39 @@ export function CompraContadoAccionesBlock({
       titulo: nuevoPlan ? '📋 Plan de pago actualizado' : 'Plan de pago eliminado',
       detalle: detallePlan,
     };
-    const notaCta = anexarEventoHistorial(cta.nota, ev);
-    const notaCd = anexarEventoHistorial(c.note, ev);
+    const explicitoOff = !valor && Boolean(normalizarPlan((reqOrigen as any)?.plan_pago));
+    const notaCd = inyectarPlanPagoContadoEnNota(anexarEventoHistorial(c.note, ev), valor, { explicitoOff });
 
-    const { data, error } = await supabase
-      .from('cuentas')
-      .update({ plan_pago: valor, nota: notaCta, updated_at: ahora })
-      .eq('id', cta.id)
+    const { data: dataCd, error: errorCd } = await supabase
+      .from('direct_purchases')
+      .update({ note: notaCd })
+      .eq('id', c.id)
       .select('id');
-    if (error) {
-      toast.error(error.message);
+    if (errorCd) {
+      toast.error(errorCd.message);
       return false;
     }
-    if (!data || data.length === 0) {
-      toast.error('No tienes permiso para guardar el plan de pago en Cuentas.');
+    if (!dataCd || dataCd.length === 0) {
+      toast.error('No tienes permiso para guardar el plan de pago en Compras de Contado.');
       return false;
     }
-    await supabase.from('direct_purchases').update({ note: notaCd }).eq('id', c.id);
+
+    if (ctaProp) {
+      const notaCta = anexarEventoHistorial(ctaProp.nota, ev);
+      const { data, error } = await supabase
+        .from('cuentas')
+        .update({ plan_pago: valor, nota: notaCta, updated_at: ahora })
+        .eq('id', ctaProp.id)
+        .select('id');
+      if (error) {
+        toast.error('Se guardó en la compra, pero falló la sincronización con Por Pagar: ' + error.message);
+        return false;
+      }
+      if (!data || data.length === 0) {
+        toast.error('Se guardó en la compra, pero no tienes permiso para actualizar Por Pagar.');
+        return false;
+      }
+    }
     toast.success(nuevoPlan ? '📋 Plan de pago guardado.' : 'Plan de pago quitado.');
     refrescar();
     return true;
@@ -1355,8 +1376,9 @@ export function CompraContadoAccionesBlock({
         notaLimpia: limpiarNotaFotoProducto(c.note) || null,
         desglose: desgloseContado,
         saldoPendienteUsd: estadoLiq.situacion === 'abonada' ? estadoLiq.saldoUsd : null,
+        plan: planActual ? { partes: planActual.partes, alicuotaIva: alicuotaNum, estados: estadosPlan } : null,
       }),
-    [c.code, c.company_id, c.note, condicionesPagoActual, desgloseContado, estadoLiq.situacion, estadoLiq.saldoUsd, companies],
+    [c.code, c.company_id, c.note, condicionesPagoActual, desgloseContado, estadoLiq.situacion, estadoLiq.saldoUsd, companies, planActual, alicuotaNum, estadosPlan],
   );
 
   const copiarTextoConAviso = async (texto: string, aviso = '📋 Datos de pago copiados al portapapeles.') => {

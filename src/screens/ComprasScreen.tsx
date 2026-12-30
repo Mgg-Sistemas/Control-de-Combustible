@@ -128,7 +128,11 @@ import {
   desgloseProveedoresDeCompraContado,
   extraerCotizacionesContado,
   inyectarCotizacionesContado,
+  extraerPlanPagoContado,
+  inyectarPlanPagoContadoEnNota,
+  resolverPlanPagoEfectivoContado,
 } from '../lib/comprasDirectas';
+import { PLAN_PAGO_ACTIVO, lineaParte } from '../lib/planPago';
 import {
   anexarEventoHistorial,
   preservarHistorialYEnvioEnTexto,
@@ -1859,7 +1863,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         : 'status.eq.enviado_contado';
     supabase
       .from('inventory_requirements')
-      .select('id, code, company_id, supplier_id, iva_alicuota, items, observaciones, note')
+      .select('id, code, company_id, supplier_id, iva_alicuota, items, observaciones, note, plan_pago, solicitante_nombre')
       .or(filtroOr)
       .then(
         (res) => {
@@ -2546,6 +2550,14 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
         ? { activo: false, explicito: true }
         : null;
     notaGuardar = aplicarIslrEnNota(notaGuardar, cfgIslrGuardarCd) || null;
+    if (compraAnterior?.note) {
+      const planPrevCd = extraerPlanPagoContado(compraAnterior.note);
+      if (planPrevCd.desactivado) {
+        notaGuardar = inyectarPlanPagoContadoEnNota(notaGuardar, null, { explicitoOff: true });
+      } else if (planPrevCd.plan) {
+        notaGuardar = inyectarPlanPagoContadoEnNota(notaGuardar, planPrevCd.plan);
+      }
+    }
     const payload = {
       company_id: company, supplier_id: supplier, category,
       items: clean, total: totalCalculado,
@@ -3596,6 +3608,13 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
             fechaCompra: c.created_at,
           });
           const bsMostrar = tasaCardRes.totalBs;
+          const planCard = PLAN_PAGO_ACTIVO
+            ? resolverPlanPagoEfectivoContado({
+                compraNote: c.note,
+                cuentaPlanPago: ctaEspejo?.plan_pago ?? null,
+                reqPlanPago: (reqOrigenCard as any)?.plan_pago ?? null,
+              })
+            : null;
           return (
             <ExpandableCard
               key={c.id}
@@ -3714,12 +3733,20 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                         </Text>
                       </View>
                     ) : null}
-                    {condPago || notaLimpia ? (
-                      <View style={{ marginTop: 5, paddingHorizontal: 8, paddingVertical: 4, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt, borderLeftWidth: 3, borderLeftColor: condPago ? colors.accent : colors.brand, gap: 2 }}>
+                    {condPago || planCard || notaLimpia ? (
+                      <View style={{ marginTop: 5, paddingHorizontal: 8, paddingVertical: 4, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt, borderLeftWidth: 3, borderLeftColor: planCard ? colors.brand : (condPago ? colors.accent : colors.brand), gap: 2 }}>
                         {condPago ? (
                           <Text style={{ color: colors.text, fontSize: 11.5 }}>
                             <Text style={{ color: colors.brandText, fontWeight: '800' }}>💳 Condiciones de pago: </Text>
                             <Text style={{ fontWeight: '700' }}>{condPago}</Text>
+                          </Text>
+                        ) : null}
+                        {planCard && planCard.partes.length > 0 ? (
+                          <Text style={{ color: colors.text, fontSize: 11.5 }}>
+                            <Text style={{ color: colors.brandText, fontWeight: '800' }}>📋 Plan de pago: </Text>
+                            <Text style={{ fontWeight: '700' }}>
+                              {planCard.partes.map((p, idx) => `${idx + 1}) ${lineaParte(p, Number(c.alicuota_iva ?? ctaEspejo?.alicuota_iva ?? 0) || 0, null)}`).join(' · ')}
+                            </Text>
                           </Text>
                         ) : null}
                         {notaLimpia ? (

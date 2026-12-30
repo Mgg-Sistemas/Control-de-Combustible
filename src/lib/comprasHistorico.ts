@@ -401,6 +401,7 @@ export function limpiarTextoCompraSinEtiquetas(texto?: string | null): string {
   if (!texto) return '';
   return String(texto)
     .replace(/\[\[HISTORIAL_COMPRA:[\s\S]*?:FIN_HISTORIAL\]\]/gi, '')
+    .replace(/\[\[CONTADO_PLAN_PAGO:[\s\S]*?:FIN_PLAN_PAGO\]\]/gi, '')
     .replace(/\[\[FORMATOS_ADJUNTOS:[\s\S]*?:FIN_FORMATOS\]\]/gi, '')
     .replace(/\[\[COTIZACIONES_COMPLETAS:[\s\S]*?:FIN_COTIZACIONES\]\]/gi, '')
     .replace(/\[RECIBO_PAGO:[^\]]*\]/gi, '')
