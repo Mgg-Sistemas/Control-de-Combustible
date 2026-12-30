@@ -26,20 +26,10 @@ fila de abajo trae su consulta de comprobación.
 
 ---
 
-## 🟠 Único pendiente técnico vigente (NO es SQL)
+## 🟢 Pendientes técnicos vigentes
 
-### Despliegue de la Edge Function `admin-create-user`
-
-El enum `user_role` ya incluye los 8 roles desde el 28/08/2026 (`rol_coordinador_inspectores_enum.sql`
-verificado), pero la Edge Function `admin-create-user` sigue en **`v12` (junio 2026)** sin
-`coordinador_inspectores`, y **el CI no la publica**:
-
-```bash
-supabase functions deploy admin-create-user --project-ref ddcwqmuqdqnsrtpticpx
-```
-
-> **No es bloqueante:** la pantalla ya reenvía el rol después de crear al usuario, así que el bug
-> está tapado aunque la función desplegada siga siendo la vieja. Desplegarla cierra la causa de raíz.
+**Ninguno.** Todos los SQL requeridos y la Edge Function `admin-create-user` quedaron verificados en
+producción al **30/12/2026**.
 
 ---
 
@@ -108,6 +98,7 @@ lo reconoce).
 
 | Archivo | Cuándo |
 |---|---|
+| `supabase/functions/admin-create-user/index.ts` *(Edge Function)* | **30/12/2026** — desplegada en producción (`ddcwqmuqdqnsrtpticpx`): **`status: ACTIVE`**, **`version: 13`** (antes `v12` de junio 2026), **`verify_jwt: true`**, `updated_at: 1798638066336`. Incluye los 8 roles (`coordinador_inspectores` incluido) y devuelve `warn` / `warn_role` si algo falla al asignar el rol |
 | `machine_rounds_jornada_marked_by.sql` | **30/12/2026** (era 🔴 bloqueante) — verificado `machine_rounds.jornada_marked_by: uuid` y `upsert_machine_round` actualizado con `jornada_marked_by` |
 | `quitar_adopcion_automatica_placeholder.sql` | **30/12/2026** — verificado **`0` crons `*placeholder*`** en `cron.job` y **`0` máquinas** en `MAQUINAS FALTANTES` |
 | `auto_close_jornadas.sql` (y `reconciliar_horas_ronda`) | **30/12/2026** — verificado `least(12, ...)`, versión del **26/09/2026** con `jornadas_cierre_config.cierre_automatico` y 4 crons de jornadas `active = true` (`auto-close-jornadas`, `clear-stale-declarations`, `expire-paradas-no-trabajo`, `reconciliar-horas-ronda`). **NO re-correr el archivo viejo** |
