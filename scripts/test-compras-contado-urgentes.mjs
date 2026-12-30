@@ -161,7 +161,7 @@ ok('construirPayloadContadoDesdeRequerimiento convierte Bs, equipo, frente y aut
   conv.total === 320 &&
   conv.factura_url === 'https://x/fac.pdf' &&
   conv.meta.autorizadoPor === 'MOISÉS' &&
-  conv.meta.pagadoPor === 'LENISKA' &&
+  conv.meta.pagadoPor === null &&
   conv.meta.frente === 'CDT' &&
   conv.meta.totalBs === 16000
 ));

@@ -4739,7 +4739,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
         facturaUrl: facUrl,
         facturaKind: facKind,
         facturaName: facName,
-        pagadoPor: r.solicitante_nombre || fullName || null,
+        pagadoPor: null,
         notaLimpia: limpiarBoilerplateNotaSolicitud(r.note),
         salidaInmediata: modoInvContado === 'consumo_directo',
       });
@@ -4807,7 +4807,7 @@ export function RequerimientoTab({ canWrite }: { canWrite: boolean }) {
               code: savedCd.code,
               frente: r.area || null,
               autorizadoPor: r.autorizado_nombre || null,
-              pagadoPor: r.solicitante_nombre || fullName || null,
+              pagadoPor: null,
               esReverso: d.esReverso,
             });
             const reason = d.etiqueta === 'entrada_compra'

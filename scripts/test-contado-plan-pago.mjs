@@ -43,6 +43,7 @@ const {
   resolverPlanPagoEfectivoContado,
   limpiarNotaFotoProducto,
   construirTextoCopiablePagoContado,
+  construirPayloadContadoDesdeRequerimiento,
 } = loadTs('src/lib/comprasDirectas.ts');
 const { limpiarTextoCompraSinEtiquetas } = loadTs('src/lib/comprasHistorico.ts');
 const { limpiarNotaCuentasVisual } = loadTs('src/lib/cuentasPago.ts');
@@ -225,7 +226,20 @@ ok('Texto copiable muestra FORMA DE PAGO con USDT + Transferencia Bs y sin EN BS
   txtCopiar,
 );
 
-// 6) Candados estáticos en pantallas
+// 6) Candados: no copiar solicitante a pagadoPor y no imprimir "Pagado por"
+const { meta: metaSinPagado } = construirPayloadContadoDesdeRequerimiento({
+  id: 'req-0549',
+  code: 'REQ-0549',
+  title: 'FILTROS JUMBO 330',
+  solicitante_nombre: 'OSMAR ZAMBRANO',
+  area: 'AREA DE MAQUINARIA',
+  items: [{ name: 'FILTRO', qty: 1, unit: 'UND', unit_price: 100 }],
+});
+ok('construirPayloadContadoDesdeRequerimiento sin opts.pagadoPor deja pagadoPor en null', metaSinPagado.pagadoPor === null, JSON.stringify(metaSinPagado));
+ok('Mensaje largo NO muestra "Pagado por" aunque venga en datos', !msgLargo.includes('Pagado por'), msgLargo);
+ok('Mensaje corto NO muestra "Pagado por" aunque venga en datos', !msgCorto.includes('Pagado por'), msgCorto);
+
+// 7) Candados estáticos en pantallas
 const comprasSrc = fs.readFileSync(path.join(ROOT, 'src/screens/ComprasScreen.tsx'), 'utf8');
 const reqTabSrc = fs.readFileSync(path.join(ROOT, 'src/screens/RequerimientoTab.tsx'), 'utf8');
 const blockSrc = fs.readFileSync(path.join(ROOT, 'src/components/compras/CompraContadoAccionesBlock.tsx'), 'utf8');
@@ -236,12 +250,20 @@ ok('ComprasScreen preserva CONTADO_PLAN_PAGO al editar compra',
   comprasSrc.includes('extraerPlanPagoContado(compraAnterior.note)'));
 ok('ComprasScreen muestra Plan de pago en tarjeta colapsada',
   comprasSrc.includes('📋 Plan de pago: '));
+ok('ComprasScreen no muestra "Pagó:" en tarjeta colapsada',
+  !comprasSrc.includes('>Pagó:</Text>'));
+ok('ComprasScreen muestra "Solicitó:" con reqOrigenCard en tarjeta colapsada',
+  comprasSrc.includes('>Solicitó:</Text>') && comprasSrc.includes('reqOrigenCard.solicitante_nombre'));
 ok('RequerimientoTab inyecta plan_pago al convertir REQ a Contado',
   reqTabSrc.includes('inyectarPlanPagoContadoEnNota(payloadCd.note, planReqContado)'));
+ok('RequerimientoTab no copia solicitante_nombre a pagadoPor al convertir REQ a Contado',
+  !reqTabSrc.includes('pagadoPor: r.solicitante_nombre'));
 ok('CompraContadoAccionesBlock resuelve planActual con fallback al REQ y guarda sin exigir cuenta espejo',
   blockSrc.includes('resolverPlanPagoEfectivoContado({') &&
   blockSrc.includes('inyectarPlanPagoContadoEnNota(anexarEventoHistorial(c.note, ev), valor') &&
   blockSrc.includes('...(PLAN_PAGO_ACTIVO && planActual ? { plan_pago: planActual } : {})'));
+ok('CompraContadoAccionesBlock no envía pagadoPor al mensaje de pago',
+  blockSrc.includes('pagadoPor: null,'));
 
 console.log(`\nResultado: ${okCount} ok · ${failCount} fail`);
 if (failCount > 0) process.exit(1);

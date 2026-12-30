@@ -848,7 +848,7 @@ export function construirPayloadContadoDesdeRequerimiento(
   const meta: ContadoUrgenteMeta = {
     autorizadoPor: req.autorizado_nombre?.trim().toUpperCase() || null,
     autorizadoEmployeeId: req.autorizado_employee_id ?? null,
-    pagadoPor: opts?.pagadoPor?.trim().toUpperCase() || req.solicitante_nombre?.trim().toUpperCase() || null,
+    pagadoPor: opts?.pagadoPor?.trim().toUpperCase() || null,
     frente: req.area?.trim().toUpperCase() || null,
     moneda: monedaForm,
     totalBs: res.totalBs > 0 ? res.totalBs : null,

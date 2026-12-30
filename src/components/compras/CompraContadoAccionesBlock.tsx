@@ -1752,7 +1752,7 @@ export function CompraContadoAccionesBlock({
       prioridad: 'alta',
       proveedor: etiquetaProveedoresCompra,
       detalle: itemsDesc || ctaProp?.concepto || 'Compra de contado / urgente',
-      pagadoPor: metaCard?.pagadoPor || null,
+      pagadoPor: null,
       nota: limpiarNotaFotoProducto(c.note) || null,
       solicita: solicitaPartes.length > 0 ? solicitaPartes.join(' · ') : null,
       analista: null,

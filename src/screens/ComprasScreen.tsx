@@ -2896,7 +2896,6 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
               : 'Pagada (Contado · Por revisión)';
       const obsExtra = [
         esAnulPdf && infoAnulPdf?.motivo ? `ANULADA: ${infoAnulPdf.motivo} (por ${infoAnulPdf.por})` : '',
-        metaPdf?.pagadoPor ? `Pagado por: ${metaPdf.pagadoPor}` : '',
         recPdf?.referencia ? `Ref. pago: ${recPdf.referencia}` : '',
         metaPdf?.moneda === 'VES' && metaPdf?.totalBs
           ? `Monto pagado en Bs: ${fmtBs(metaPdf.totalBs)}${metaPdf.tasaBcv ? ` (Tasa Bs ${metaPdf.tasaBcv.toLocaleString('es-VE')}/$)` : ''}`
@@ -2954,7 +2953,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
             : (desgPdf.grupos[0]?.proveedor ?? supObj?.name ?? null),
         proveedoresPago: desgPdf.proveedoresPagoMapa,
         autorizadoPor: metaPdf?.autorizadoPor ?? null,
-        solicitante: metaPdf?.pagadoPor ? `Pagó: ${metaPdf.pagadoPor}` : null,
+        solicitante: reqOrigPdf?.solicitante_nombre || null,
         destino: destinoTxt,
         area: metaPdf?.frente ?? null,
         statusLabel: statusPdf,
@@ -3686,7 +3685,7 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                         </Text>
                       );
                     })()}
-                    {(equipoTxt || metaCard?.frente || metaCard?.autorizadoPor || metaCard?.pagadoPor || reciboCard?.url || tieneFacturaCard || sinFacCard) ? (
+                    {(equipoTxt || metaCard?.frente || metaCard?.autorizadoPor || reqOrigenCard?.solicitante_nombre || reciboCard?.url || tieneFacturaCard || sinFacCard) ? (
                       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 5 }}>
                         {equipoTxt ? (
                           <Text style={{ color: colors.brandText, fontSize: 11.5, fontWeight: '800' }}>🚜 {equipoTxt}</Text>
@@ -3700,10 +3699,10 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                             <Text style={{ fontWeight: '800' }}>{metaCard.autorizadoPor}</Text>
                           </Text>
                         ) : null}
-                        {metaCard?.pagadoPor ? (
+                        {reqOrigenCard?.solicitante_nombre ? (
                           <Text style={{ color: colors.text, fontSize: 11.5 }}>
-                            💳 <Text style={{ color: colors.muted, fontWeight: '700' }}>Pagó:</Text>{' '}
-                            <Text style={{ fontWeight: '800' }}>{metaCard.pagadoPor}</Text>
+                            🙋 <Text style={{ color: colors.muted, fontWeight: '700' }}>Solicitó:</Text>{' '}
+                            <Text style={{ fontWeight: '800' }}>{reqOrigenCard.solicitante_nombre}</Text>
                           </Text>
                         ) : null}
                         {tieneFacturaCard ? (
@@ -3811,12 +3810,8 @@ function ComprasDirectasTab({ canWrite }: { canWrite: boolean }) {
                     {equipoTxt ? <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '800', marginTop: 2 }}>🚜 Equipo destino: {equipoTxt}</Text> : null}
                     {metaCard?.frente ? <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700', marginTop: 2 }}>📍 Frente / Ubicación: {metaCard.frente}</Text> : null}
                     {metaCard?.autorizadoPor ? <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700', marginTop: 2 }}>✅ Autorizado por: {metaCard.autorizadoPor}</Text> : null}
-                    {metaCard?.pagadoPor ? (
-                      <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700', marginTop: 2 }}>
-                        💳 Pagado por: {metaCard.pagadoPor}{reciboCard?.referencia ? ` · Ref: ${reciboCard.referencia}` : ''}
-                      </Text>
-                    ) : reciboCard?.referencia ? (
-                      <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700', marginTop: 2 }}>💳 Ref. pago: {reciboCard.referencia}</Text>
+                    {reciboCard?.referencia ? (
+                      <Text style={{ color: colors.text, fontSize: 12, fontWeight: '700', marginTop: 2 }}>🧾 Ref. pago: {reciboCard.referencia}</Text>
                     ) : null}
                     {condPago ? <Text style={{ color: colors.brandText, fontSize: 12, fontWeight: '700', marginTop: 2 }}>💳 Condiciones de pago: {condPago}</Text> : null}
                     {notaLimpia ? <Text style={{ color: colors.muted, fontSize: 12, marginTop: 2 }}>📝 Nota: {notaLimpia}</Text> : null}
