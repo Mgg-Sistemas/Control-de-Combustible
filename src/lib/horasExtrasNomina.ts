@@ -56,6 +56,92 @@ const r6 = (n: number) => Math.round((Number(n) + Number.EPSILON) * 1000000) / 1
 const pos = (v: unknown) => Math.max(0, leerNumero(v));
 
 const RE_TOTAL_EXACTO = /\[TOTAL_EXACTO:\s*([^\]]+)\]/i;
+const RE_QUINCENA_FIJA = /\[QUINCENA_FIJA:\s*([^\]]+)\]/i;
+
+export interface QuincenaFijaNomina {
+  /** Tarifa fija de 1 quincena completa (ej. $300 si el sueldo mensual es $600). */
+  precioQuincena: number;
+  /** Cantidad de quincenas a pagar en este período (por defecto 1; acepta decimales como 0.5). */
+  quincenas: number;
+}
+
+/** Extrae la configuración de «Quincena fija» (`[QUINCENA_FIJA: precio|cantidad]`) si está activa en el renglón. */
+export function extraerQuincenaFijaNomina(nota: string | null | undefined): QuincenaFijaNomina | null {
+  if (!nota) return null;
+  const m = String(nota).match(RE_QUINCENA_FIJA);
+  if (!m) return null;
+  const partes = m[1].split('|').map((s) => s.trim());
+  const precioQuincena = r6(pos(partes[0]));
+  const quincenas = partes.length >= 2 && partes[1] !== '' ? r2(pos(partes[1])) : 1;
+  if (!Number.isFinite(precioQuincena) || !Number.isFinite(quincenas)) return null;
+  return { precioQuincena, quincenas };
+}
+
+/** Quita únicamente la etiqueta `[QUINCENA_FIJA: ...]` conservando el resto de la nota (incl. `[TOTAL_EXACTO]`). */
+export function quitarQuincenaFijaDeNota(nota: string | null | undefined): string {
+  return String(nota ?? '')
+    .replace(/\n?\[QUINCENA_FIJA:\s*[^\]]*\]/gi, '')
+    .trim();
+}
+
+/** Inserta o reemplaza `[QUINCENA_FIJA: precio|quincenas]` dentro de la nota del renglón. */
+export function inyectarQuincenaFijaEnNota(
+  nota: string | null | undefined,
+  precioQuincena: number,
+  quincenas = 1,
+): string {
+  const base = quitarQuincenaFijaDeNota(nota);
+  const p = r6(Math.max(0, Number(precioQuincena) || 0));
+  const q = r2(Math.max(0, Number(quincenas) || 0));
+  const pTxt = Number.isInteger(p) ? p.toFixed(2) : String(p);
+  const tag = `[QUINCENA_FIJA: ${pTxt}|${q}]`;
+  return base ? `${base}\n${tag}` : tag;
+}
+
+/** Limpia TODAS las etiquetas internas (`[TOTAL_EXACTO]` y `[QUINCENA_FIJA]`) dejando solo el texto visible. */
+export function notaVisibleNomina(nota: string | null | undefined): string {
+  return quitarQuincenaFijaDeNota(notaSinTotalExacto(nota));
+}
+
+/** Compone la nota final del renglón combinando texto libre + `[QUINCENA_FIJA]` + `[TOTAL_EXACTO]` sin duplicados. */
+export function armarNotaNomina(params: {
+  textoLibre?: string | null;
+  totalExacto?: number | null;
+  quincenaFija?: QuincenaFijaNomina | null;
+}): string | null {
+  let res = notaVisibleNomina(params.textoLibre);
+  if (params.quincenaFija) {
+    res = inyectarQuincenaFijaEnNota(res, params.quincenaFija.precioQuincena, params.quincenaFija.quincenas);
+  }
+  if (params.totalExacto !== undefined && params.totalExacto !== null && Number.isFinite(params.totalExacto)) {
+    res = inyectarTotalExactoEnNota(res, params.totalExacto);
+  }
+  return res || null;
+}
+
+/**
+ * Sugiere la tarifa fija de 1 quincena a partir de los precios existentes del trabajador:
+ * 1) `precio_quincena` de la ficha si ya está cargado (> 0)
+ * 2) `precio_mes / 2` (ej. $600 mensual → $300 quincenal)
+ * 3) `precio_semana * 2` (ej. $150 semanal → $300 quincenal)
+ * 4) `precio_dia * 15` como respaldo si solo tiene tarifa diaria
+ */
+export function sugerirPrecioQuincenaNomina(params: {
+  precioQuincenaFicha?: unknown;
+  precioMesFicha?: unknown;
+  precioSemana?: unknown;
+  precioDia?: unknown;
+}): number {
+  const pq = r2(pos(params.precioQuincenaFicha));
+  if (pq > 0) return pq;
+  const pm = r2(pos(params.precioMesFicha));
+  if (pm > 0) return r2(pm / 2);
+  const ps = r2(pos(params.precioSemana));
+  if (ps > 0) return r2(ps * 2);
+  const pd = pos(params.precioDia);
+  if (pd > 0) return r2(pd * 15);
+  return 0;
+}
 
 /** Redondea una tarifa unitaria conservando hasta 6 decimales (evita desfases de céntimos al multiplicar por días). */
 export function redondearTarifaNomina(v: unknown): number {
@@ -112,8 +198,12 @@ export function sumarLineasNomina(lines?: LineaMontoNomina[] | null): number {
   return r2((lines || []).reduce((s, x) => s + leerNumero(x?.amount), 0));
 }
 
-/** Devengado únicamente de la modalidad base del período (sin horas extras adicionales). */
+/** Devengado únicamente de la modalidad base del período (o «Quincena fija» si el renglón la tiene activa). */
 export function devengadoBaseOf(it: ItemCalculoNomina, mode: ModeNomina): number {
+  const qf = extraerQuincenaFijaNomina(it.nota);
+  if (qf) {
+    return r2(qf.quincenas * qf.precioQuincena);
+  }
   if (mode === 'dia') {
     return r2(pos(it.dias) * pos(it.precio_dia) + pos(it.dias_noche) * pos(it.precio_noche));
   }
@@ -223,6 +313,10 @@ export function desgloseBaseTexto(
   mode: ModeNomina,
   fmtUsd: (n: number) => string = fmtUsdDefault,
 ): string {
+  const qf = extraerQuincenaFijaNomina(it.nota);
+  if (qf) {
+    return `📅 ${r2(qf.quincenas)} quinc. × ${fmtUsd(qf.precioQuincena)}`;
+  }
   if (mode === 'dia') {
     return `☀️ ${r2(pos(it.dias))} × ${fmtUsd(pos(it.precio_dia))} · 🌙 ${r2(pos(it.dias_noche))} × ${fmtUsd(pos(it.precio_noche))}`;
   }

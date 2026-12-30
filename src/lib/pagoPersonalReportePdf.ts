@@ -13,6 +13,7 @@ import { StaffPayItem, StaffPayPeriod } from '../types/database';
 import {
   devengadoTotalOf,
   escHtmlNomina,
+  extraerQuincenaFijaNomina,
   horasExtrasEfectivas,
   montoHorasExtrasOf,
   precioHoraExtraOf,
@@ -258,12 +259,17 @@ export function construirReportePagoPersonalPdf(d: DatosReportePagoPersonalPdf):
     const pExt = precioHoraExtraOf(it);
     const mExt = montoHorasExtrasOf(it, mode, status);
     const dev = devengadoTotalOf(it, mode, status);
-    const basePrecioCell = mode === 'dia'
-      ? `☀️ ${usd(Number(it.precio_dia) || 0)}<br/>🌙 ${usd(nightPrice(it))}`
-      : usd(priceOf(it));
-    const baseCantCell = mode === 'dia'
-      ? `☀️ ${Number(it.dias) || 0}<br/>🌙 ${nightQty(it)}`
-      : `${qtyOf(it)} ${UNIT[mode] ?? ''}`;
+    const qf = extraerQuincenaFijaNomina(it.nota);
+    const basePrecioCell = qf
+      ? `📅 ${usd(qf.precioQuincena)}<br/><span style="font-size:8px;color:#475569">Quinc. fija</span>`
+      : mode === 'dia'
+        ? `☀️ ${usd(Number(it.precio_dia) || 0)}<br/>🌙 ${usd(nightPrice(it))}`
+        : usd(priceOf(it));
+    const baseCantCell = qf
+      ? `📅 ${qf.quincenas} quinc.`
+      : mode === 'dia'
+        ? `☀️ ${Number(it.dias) || 0}<br/>🌙 ${nightQty(it)}`
+        : `${qtyOf(it)} ${UNIT[mode] ?? ''}`;
     const precioCell = mExt > 0
       ? `${basePrecioCell}<br/><span style="color:#0369A1;font-weight:700">⏱️ H.Ext: ${usd(pExt)}</span>`
       : basePrecioCell;

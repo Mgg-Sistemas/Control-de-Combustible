@@ -11,6 +11,7 @@ import { StaffPayItem, StaffPayPeriod } from '../types/database';
 import {
   devengadoTotalOf,
   escHtmlNomina,
+  extraerQuincenaFijaNomina,
   horasExtrasEfectivas,
   montoHorasExtrasOf,
   precioHoraExtraOf,
@@ -679,14 +680,19 @@ export function renderBloqueDistribucionGtLic(params: {
                 const hExt = horasExtrasEfectivas(it, mode, entry.status);
                 const pExt = precioHoraExtraOf(it);
                 const mExt = montoHorasExtrasOf(it, mode, entry.status);
+                const qf = extraerQuincenaFijaNomina(it.nota);
                 const qtySimple = Number(mode === 'hora' ? it.horas : mode === 'semana' ? it.semanas : it.dias) || 0;
                 const priceSimple = Number(mode === 'hora' ? it.precio_hora : mode === 'semana' ? it.precio_semana : it.precio_dia) || 0;
-                const basePrecio = mode === 'dia'
-                  ? `☀️ ${usd(Number(it.precio_dia) || 0)}<br/>🌙 ${usd(Number(it.precio_noche) || 0)}`
-                  : usd(priceSimple);
-                const baseCant = mode === 'dia'
-                  ? `☀️ ${Number(it.dias) || 0}<br/>🌙 ${Number(it.dias_noche) || 0}`
-                  : `${qtySimple} ${UNIT[mode] ?? ''}`;
+                const basePrecio = qf
+                  ? `📅 ${usd(qf.precioQuincena)}<br/><span style="font-size:7.5px;color:#475569">Quinc. fija</span>`
+                  : mode === 'dia'
+                    ? `☀️ ${usd(Number(it.precio_dia) || 0)}<br/>🌙 ${usd(Number(it.precio_noche) || 0)}`
+                    : usd(priceSimple);
+                const baseCant = qf
+                  ? `📅 ${qf.quincenas} quinc.`
+                  : mode === 'dia'
+                    ? `☀️ ${Number(it.dias) || 0}<br/>🌙 ${Number(it.dias_noche) || 0}`
+                    : `${qtySimple} ${UNIT[mode] ?? ''}`;
                 const precioCell = mExt > 0 ? `${basePrecio}<br/><span style="color:#0369A1;font-weight:700">⏱️ ${usd(pExt)}</span>` : basePrecio;
                 const cantCell = mExt > 0 ? `${baseCant}<br/><span style="color:#0369A1;font-weight:700">⏱️ ${hExt}h</span>` : baseCant;
 

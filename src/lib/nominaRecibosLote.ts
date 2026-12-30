@@ -232,6 +232,7 @@ export interface ItemReciboPagoPersonal {
   diasNocheEfectivos: number;
   precioModoSimple: number;
   cantidadModoSimple: number;
+  quincenaFija?: { precio: number; cantidad: number } | null;
   pagado: number;
   saldo: number;
   abonos: readonly AbonoReciboStaff[];
@@ -307,14 +308,17 @@ export function armarRecibosLotePagoPersonal(opts: OpcionesLotePagoPersonal): st
         <tr><td>Cédula</td><td style="text-align:right">${escReciboHtml(it.cedula || '—')}</td></tr>
         <tr><td>Empresa</td><td style="text-align:right">${escReciboHtml(empresaNombre)}</td></tr>
         <tr><td>Período</td><td style="text-align:right">${escReciboHtml(periodoTipoLabel)} · ${escReciboHtml(fmtFechaDMYRecibo(fechaDesde))} → ${escReciboHtml(fmtFechaDMYRecibo(fechaHasta))}</td></tr>
-        <tr><td>Pago</td><td style="text-align:right">${escReciboHtml(modoLabel)}</td></tr>
+        <tr><td>Pago</td><td style="text-align:right">${escReciboHtml(it.quincenaFija ? 'Quincena fija' : modoLabel)}</td></tr>
         ${tasa ? `<tr><td>Tasa de cambio aplicada</td><td style="text-align:right"><b>${escReciboHtml(fmtTasaCambio(tasa))}</b></td></tr>` : ''}
         ${
-          modoPago === 'dia'
-            ? `<tr><td>Precio ☀️ día / 🌙 noche</td><td style="text-align:right">${fmtUsdRecibo(Number(it.precio_dia) || 0)} / ${fmtUsdRecibo(it.precioNocheEfectivo)}</td></tr>
-               <tr><td>Jornadas ☀️ día / 🌙 noche</td><td style="text-align:right">${Number(it.dias) || 0} / ${it.diasNocheEfectivos}</td></tr>`
-            : `<tr><td>Precio (${escReciboHtml(modoLabel.toLowerCase())})</td><td style="text-align:right">${fmtUsdRecibo(it.precioModoSimple)}</td></tr>
-               <tr><td>Cantidad</td><td style="text-align:right">${it.cantidadModoSimple} ${escReciboHtml(unidadModo)}</td></tr>`
+          it.quincenaFija
+            ? `<tr><td>Precio 📅 quincena fija</td><td style="text-align:right">${fmtUsdRecibo(it.quincenaFija.precio)}</td></tr>
+               <tr><td>Cantidad</td><td style="text-align:right">${it.quincenaFija.cantidad} quinc.</td></tr>`
+            : modoPago === 'dia'
+              ? `<tr><td>Precio ☀️ día / 🌙 noche</td><td style="text-align:right">${fmtUsdRecibo(Number(it.precio_dia) || 0)} / ${fmtUsdRecibo(it.precioNocheEfectivo)}</td></tr>
+                 <tr><td>Jornadas ☀️ día / 🌙 noche</td><td style="text-align:right">${Number(it.dias) || 0} / ${it.diasNocheEfectivos}</td></tr>`
+              : `<tr><td>Precio (${escReciboHtml(modoLabel.toLowerCase())})</td><td style="text-align:right">${fmtUsdRecibo(it.precioModoSimple)}</td></tr>
+                 <tr><td>Cantidad</td><td style="text-align:right">${it.cantidadModoSimple} ${escReciboHtml(unidadModo)}</td></tr>`
         }
         ${
           it.horasExtrasMonto > 0

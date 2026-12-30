@@ -140,6 +140,12 @@ import {
   extraerTotalExactoNomina,
   inyectarTotalExactoEnNota,
   notaSinTotalExacto,
+  extraerQuincenaFijaNomina,
+  inyectarQuincenaFijaEnNota,
+  quitarQuincenaFijaDeNota,
+  notaVisibleNomina,
+  armarNotaNomina,
+  sugerirPrecioQuincenaNomina,
   precioHoraExtraOf,
   montoHorasExtrasOf,
   horasInicialesEditor,
@@ -525,6 +531,10 @@ export default function PagoPersonalScreen() {
 
   // Editor de renglón
   const [editItem, setEditItem] = useState<StaffPayItem | null>(null);
+  const [eModoQuincena, setEModoQuincena] = useState(false);
+  const [ePQuincena, setEPQuincena] = useState('');
+  const [eQuincenas, setEQuincenas] = useState('1');
+  const [eMensualCalc, setEMensualCalc] = useState('');
   const [ePHora, setEPHora] = useState('');
   const [ePDia, setEPDia] = useState('');
   const [ePNoche, setEPNoche] = useState('');   // precio por jornada de NOCHE
@@ -542,6 +552,12 @@ export default function PagoPersonalScreen() {
   const [prorrateoOpen, setProrrateoOpen] = useState(false);
   const [prorrateoMonto, setProrrateoMonto] = useState('');
   const [prorrateoDias, setProrrateoDias] = useState('180');
+  // 📅 Modal masivo / copia paralela / reversión de Quincena Fija (borradores)
+  const [qfBatchOpen, setQfBatchOpen] = useState(false);
+  const [qfScope, setQfScope] = useState<'con_monto' | 'vista' | 'seleccion'>('con_monto');
+  const [qfQuery, setQfQuery] = useState('');
+  const [qfPrices, setQfPrices] = useState<Record<string, string>>({});
+  const [qfBusy, setQfBusy] = useState(false);
 
   // Abono
   const [payFor, setPayFor] = useState<StaffPayItem | null>(null);
@@ -597,7 +613,7 @@ export default function PagoPersonalScreen() {
     // resolver el GRUPO APARTADO y el DEPARTAMENTO de cada quien en la misma
     // consulta, sin un viaje extra.
     const { data: empStatus } = empIds.length
-      ? await supabase.from('employees').select('id, status, cargo, department, payroll_company_id, grupo, first_name, last_name, cedula, phone, hire_date, ficha_number, bank_name, bank_account, bank_holder, bank_cedula, precio_hora, precio_dia, precio_noche, precio_semana, payroll_company:payroll_company_id(name)').in('id', empIds)
+      ? await supabase.from('employees').select('id, status, cargo, department, payroll_company_id, grupo, first_name, last_name, cedula, phone, hire_date, ficha_number, bank_name, bank_account, bank_holder, bank_cedula, precio_hora, precio_dia, precio_noche, precio_semana, precio_quincena, precio_mes, payroll_company:payroll_company_id(name)').in('id', empIds)
       : { data: [] as any[] };
     const empMap = new Map<string, any>((empStatus ?? []).map((e: any) => [e.id, e]));
     setItemEmployeeRecord(new Map<string, Employee>((empStatus ?? []).map((e: any) => [e.id, e as Employee])));
@@ -999,6 +1015,18 @@ export default function PagoPersonalScreen() {
   // ── Editor de renglón ───────────────────────────────────────────────────────
   const openItem = (it: StaffPayItem) => {
     setEditItem(it);
+    const emp = it.employee_id ? itemEmployeeRecord.get(it.employee_id) : undefined;
+    const qf = extraerQuincenaFijaNomina(it.nota);
+    const sugeridoQ = sugerirPrecioQuincenaNomina({
+      precioQuincenaFicha: emp?.precio_quincena,
+      precioMesFicha: emp?.precio_mes,
+      precioSemana: it.precio_semana,
+      precioDia: it.precio_dia,
+    });
+    setEModoQuincena(Boolean(qf));
+    setEPQuincena(String(qf ? qf.precioQuincena : sugeridoQ));
+    setEQuincenas(String(qf ? qf.quincenas : 1));
+    setEMensualCalc(emp?.precio_mes && Number(emp.precio_mes) > 0 ? String(emp.precio_mes) : '');
     setEPHora(String(it.precio_hora ?? 0));
     setEPDia(String(it.precio_dia ?? 0));
     setEPNoche(String(it.precio_noche ?? 0));
@@ -1019,7 +1047,7 @@ export default function PagoPersonalScreen() {
     setEDedRaw(textosInicialesLineasNomina(dedInit));
     const exactoInit = extraerTotalExactoNomina(it.nota);
     setETotalExacto(exactoInit !== null ? String(exactoInit) : '');
-    setENote(notaSinTotalExacto(it.nota));
+    setENote(notaVisibleNomina(it.nota));
     setProrrateoOpen(false);
     setProrrateoMonto('');
     setProrrateoDias('180');
@@ -1030,14 +1058,20 @@ export default function PagoPersonalScreen() {
     const precio_dia = puedeTarifa ? redondearTarifaNomina(parseNum(ePDia)) : Number(editItem.precio_dia) || 0;
     const precio_noche = puedeTarifa ? redondearTarifaNomina(parseNum(ePNoche)) : Number(editItem.precio_noche) || 0;
     const precio_semana = puedeTarifa ? redondearTarifaNomina(parseNum(ePSemana)) : Number(editItem.precio_semana) || 0;
+    const precio_quincena = puedeTarifa ? redondearTarifaNomina(parseNum(ePQuincena)) : (extraerQuincenaFijaNomina(editItem.nota)?.precioQuincena ?? 0);
+    const quincenas = round2(Math.max(0, parseNum(eQuincenas)));
     const dias = parseNum(eDias); const dias_noche = parseNum(eDiasNoche); const horas = parseNum(eHoras); const semanas = parseNum(eSemanas);
     const bonos = normalizarLineasParaGuardar(eBonos);
     const ded = normalizarLineasParaGuardar(eDed);
     const tieneExacto = eTotalExacto.trim().length > 0;
-    const notaFinal = tieneExacto
-      ? inyectarTotalExactoEnNota(eNote.trim() || null, round2(Math.max(0, parseNum(eTotalExacto))))
-      : (notaSinTotalExacto(eNote.trim()) || null);
-    const overridden = editItem.overridden || tieneExacto || dias !== Number(editItem.dias) || dias_noche !== Number(editItem.dias_noche) || (sel.mode !== 'hora' && horas > 0) || horas !== Number(editItem.horas) || semanas !== Number(editItem.semanas);
+    const notaFinal = armarNotaNomina({
+      textoLibre: eNote.trim() || null,
+      quincenaFija: eModoQuincena ? { precioQuincena: precio_quincena, quincenas } : null,
+      totalExacto: tieneExacto ? round2(Math.max(0, parseNum(eTotalExacto))) : null,
+    });
+    const qfAntes = extraerQuincenaFijaNomina(editItem.nota);
+    const cambiaQf = Boolean(qfAntes) !== eModoQuincena || (eModoQuincena && (qfAntes?.precioQuincena !== precio_quincena || qfAntes?.quincenas !== quincenas));
+    const overridden = editItem.overridden || tieneExacto || cambiaQf || dias !== Number(editItem.dias) || dias_noche !== Number(editItem.dias_noche) || (sel.mode !== 'hora' && horas > 0) || horas !== Number(editItem.horas) || semanas !== Number(editItem.semanas);
     const merged: StaffPayItem = { ...editItem, overridden, precio_hora, precio_dia, precio_noche, precio_semana, dias, dias_noche, horas, semanas, bonos, deducciones: ded, nota: notaFinal };
     const dev = devengadoOf(merged, sel.mode, 'borrador');
     const tot = totalOf(merged, sel.mode, 'borrador');
@@ -1046,15 +1080,41 @@ export default function PagoPersonalScreen() {
       bonos, deducciones: ded, devengado: dev, total: tot, nota: notaFinal,
     }).eq('id', editItem.id);
     if (error) return toast.error(error.message);
-    // Los precios se guardan también en la ficha del trabajador (persisten para el próximo período).
+    // Los precios (incluido precio_quincena) se guardan también en la ficha del trabajador para próximos períodos.
     if (puedeTarifa && editItem.employee_id) {
-      await supabase.from('employees').update({ precio_hora, precio_dia, precio_noche, precio_semana }).eq('id', editItem.employee_id);
+      const empPatch: Record<string, any> = { precio_hora, precio_dia, precio_noche, precio_semana };
+      if (precio_quincena > 0) empPatch.precio_quincena = precio_quincena;
+      await supabase.from('employees').update(empPatch).eq('id', editItem.employee_id);
+      if (precio_quincena > 0) {
+        setItemEmployeeRecord((prev) => {
+          const next = new Map(prev);
+          const cur = next.get(editItem.employee_id!);
+          if (cur) next.set(editItem.employee_id!, { ...cur, precio_hora, precio_dia, precio_noche, precio_semana, precio_quincena });
+          return next;
+        });
+      }
     }
     const newItems = items.map((it) => (it.id === editItem.id ? { ...merged, overridden, devengado: dev, total: tot, nota: notaFinal } : it));
     setItems(newItems);
     await recomputeTotal(sel.id, newItems, sel.mode);
     setEditItem(null);
   };
+
+  // ── 📅 Quincena Fija masiva / copia paralela / reversión (100% reversible) ──
+  const precioQuincenaSugeridoDe = useCallback(
+    (it: StaffPayItem): number => {
+      const qf = extraerQuincenaFijaNomina(it.nota);
+      if (qf && qf.precioQuincena > 0) return qf.precioQuincena;
+      const emp = it.employee_id ? itemEmployeeRecord.get(it.employee_id) : undefined;
+      return sugerirPrecioQuincenaNomina({
+        precioQuincenaFicha: emp?.precio_quincena,
+        precioMesFicha: emp?.precio_mes,
+        precioSemana: it.precio_semana,
+        precioDia: it.precio_dia,
+      });
+    },
+    [itemEmployeeRecord],
+  );
 
   const eliminarItem = async (it: StaffPayItem) => {
     if (!sel) return;
@@ -1247,6 +1307,7 @@ export default function PagoPersonalScreen() {
     const pExt = precioHoraExtraOf(it);
     const mExt = montoHorasExtrasOf(it, sel.mode, sel.status);
     const dev = devengadoOf(it, sel.mode, sel.status);
+    const qf = extraerQuincenaFijaNomina(it.nota);
     const html = pdfDocument({
       title: 'Recibo de pago a personal',
       subtitle: `${escHtmlNomina(it.person_name)} · ${escHtmlNomina(companyName(sel.company_id))} · ${escHtmlNomina(sel.name)}${tasaP ? ` · Tasa: ${fmtTasaCambio(tasaP)}/US$` : ''}`,
@@ -1264,13 +1325,16 @@ export default function PagoPersonalScreen() {
           <tr><td>Cédula</td><td style="text-align:right">${escHtmlNomina(it.cedula || '—')}</td></tr>
           <tr><td>Empresa</td><td style="text-align:right">${escHtmlNomina(companyName(sel.company_id))}</td></tr>
           <tr><td>Período</td><td style="text-align:right">${TYPE_LABEL[sel.period_type]} · ${fmtDMY(sel.date_from)} → ${fmtDMY(sel.date_to)}</td></tr>
-          <tr><td>Pago</td><td style="text-align:right">${MODE_LABEL[sel.mode]}</td></tr>
+          <tr><td>Pago</td><td style="text-align:right">${qf ? 'Quincena fija' : MODE_LABEL[sel.mode]}</td></tr>
           ${tasaP ? `<tr><td>Tasa de cambio aplicada</td><td style="text-align:right"><b>${fmtTasaCambio(tasaP)} / US$</b></td></tr>` : ''}
-          ${sel.mode === 'dia'
-          ? `<tr><td>Precio ☀️ día / 🌙 noche</td><td style="text-align:right">${usd(Number(it.precio_dia) || 0)} / ${usd(nightPrice(it))}</td></tr>
-               <tr><td>Jornadas ☀️ día / 🌙 noche</td><td style="text-align:right">${Number(it.dias) || 0} / ${nightQty(it)}</td></tr>`
-          : `<tr><td>Precio (${MODE_LABEL[sel.mode].toLowerCase()})</td><td style="text-align:right">${usd(priceOf(it, sel.mode))}</td></tr>
-               <tr><td>Cantidad</td><td style="text-align:right">${qtyOf(it, sel.mode)} ${UNIT[sel.mode]}</td></tr>`}
+          ${qf
+          ? `<tr><td>Precio 📅 quincena fija</td><td style="text-align:right">${usd(qf.precioQuincena)}</td></tr>
+             <tr><td>Cantidad</td><td style="text-align:right">${qf.quincenas} quinc.</td></tr>`
+          : sel.mode === 'dia'
+            ? `<tr><td>Precio ☀️ día / 🌙 noche</td><td style="text-align:right">${usd(Number(it.precio_dia) || 0)} / ${usd(nightPrice(it))}</td></tr>
+                 <tr><td>Jornadas ☀️ día / 🌙 noche</td><td style="text-align:right">${Number(it.dias) || 0} / ${nightQty(it)}</td></tr>`
+            : `<tr><td>Precio (${MODE_LABEL[sel.mode].toLowerCase()})</td><td style="text-align:right">${usd(priceOf(it, sel.mode))}</td></tr>
+                 <tr><td>Cantidad</td><td style="text-align:right">${qtyOf(it, sel.mode)} ${UNIT[sel.mode]}</td></tr>`}
           ${mExt > 0 ? `<tr><td>Precio ⏱️ hora extra</td><td style="text-align:right">${usd(pExt)}</td></tr>
             <tr><td>Cantidad ⏱️ horas extras</td><td style="text-align:right">${hExt} h</td></tr>` : ''}
           ${it.source === 'auto' ? `<tr><td>Jornadas validadas / pendientes</td><td style="text-align:right">${it.jornadas_validadas} / ${it.jornadas_pendientes}</td></tr>` : ''}
@@ -1335,6 +1399,10 @@ export default function PagoPersonalScreen() {
       diasNocheEfectivos: nightQty(it),
       precioModoSimple: priceOf(it, modo),
       cantidadModoSimple: qtyOf(it, modo),
+      quincenaFija: (() => {
+        const qf = extraerQuincenaFijaNomina(it.nota);
+        return qf ? { precio: qf.precioQuincena, cantidad: qf.quincenas } : null;
+      })(),
       pagado: paidOf(it.id),
       saldo: saldoOf(it),
       abonos,
@@ -2414,6 +2482,217 @@ export default function PagoPersonalScreen() {
     [itemsShown, sel],
   );
 
+  // ── 📅 Modal masivo / copia paralela / reversión de Quincena Fija ───────────
+  const abrirQfBatchModal = () => {
+    if (!sel) return;
+    const scopeIni: 'con_monto' | 'vista' | 'seleccion' =
+      itemSelIds.size > 0
+        ? 'seleccion'
+        : items.some((it) => round2(Number(it.total) || 0) > 0)
+          ? 'con_monto'
+          : 'vista';
+    setQfScope(scopeIni);
+    setQfQuery('');
+    const preciosInit: Record<string, string> = {};
+    items.forEach((it) => {
+      const sug = precioQuincenaSugeridoDe(it);
+      preciosInit[it.id] = sug > 0 ? String(sug) : '';
+    });
+    setQfPrices(preciosInit);
+    setQfBatchOpen(true);
+  };
+
+  const qfItemsBase = useMemo(() => {
+    if (qfScope === 'seleccion' && itemSelIds.size > 0) {
+      return items.filter((it) => itemSelIds.has(it.id));
+    }
+    if (qfScope === 'con_monto') {
+      return items.filter((it) => round2(Number(it.total) || 0) > 0 || Boolean(extraerQuincenaFijaNomina(it.nota)));
+    }
+    return itemsShown;
+  }, [qfScope, items, itemSelIds, itemsShown]);
+
+  const aplicarQfEnPeriodoActual = async () => {
+    if (!sel || sel.status !== 'borrador') return;
+    const targets = qfItemsBase.filter((it) => parseNum(qfPrices[it.id] ?? '') > 0);
+    if (targets.length === 0) {
+      toast.info('Define al menos una tarifa de quincena fija mayor a $0 para aplicar.');
+      return;
+    }
+    setQfBusy(true);
+    try {
+      const updatedById = new Map<string, StaffPayItem>();
+      const empUpdates: { id: string; precio_quincena: number }[] = [];
+      for (const it of targets) {
+        const precioQ = redondearTarifaNomina(parseNum(qfPrices[it.id] ?? ''));
+        const qfPrev = extraerQuincenaFijaNomina(it.nota);
+        const cantQ = qfPrev ? qfPrev.quincenas : 1;
+        const notaNueva = inyectarQuincenaFijaEnNota(it.nota, precioQ, cantQ);
+        const merged: StaffPayItem = { ...it, overridden: true, nota: notaNueva };
+        const dev = devengadoOf(merged, sel.mode, 'borrador');
+        const tot = totalOf(merged, sel.mode, 'borrador');
+        const { error } = await supabase
+          .from('staff_pay_items')
+          .update({ nota: notaNueva, overridden: true, devengado: dev, total: tot })
+          .eq('id', it.id);
+        if (error) {
+          toast.error(`Error al actualizar ${it.person_name}: ${error.message}`);
+          return;
+        }
+        updatedById.set(it.id, { ...merged, devengado: dev, total: tot });
+        if (it.employee_id && precioQ > 0) empUpdates.push({ id: it.employee_id, precio_quincena: precioQ });
+      }
+      // Guardar precio_quincena en la ficha de los empleados para futuras quincenas
+      if (puedeTarifa && empUpdates.length > 0) {
+        await Promise.all(
+          empUpdates.map((u) =>
+            supabase.from('employees').update({ precio_quincena: u.precio_quincena }).eq('id', u.id),
+          ),
+        );
+        setItemEmployeeRecord((prev) => {
+          const next = new Map(prev);
+          empUpdates.forEach((u) => {
+            const cur = next.get(u.id);
+            if (cur) next.set(u.id, { ...cur, precio_quincena: u.precio_quincena });
+          });
+          return next;
+        });
+      }
+      const nextItems = items.map((it) => updatedById.get(it.id) ?? it);
+      setItems(nextItems);
+      await recomputeTotal(sel.id, nextItems, sel.mode);
+      setQfBatchOpen(false);
+      toast.success(`📅 Quincena fija aplicada a ${targets.length} trabajador(es). Tus días y tarifas por día siguen guardados.`);
+    } finally {
+      setQfBusy(false);
+    }
+  };
+
+  const revertirQfEnPeriodoActual = async () => {
+    if (!sel || sel.status !== 'borrador') return;
+    const targets = qfItemsBase.filter((it) => Boolean(extraerQuincenaFijaNomina(it.nota)));
+    if (targets.length === 0) {
+      toast.info('Ningún trabajador en el alcance actual está en Quincena fija.');
+      return;
+    }
+    setQfBusy(true);
+    try {
+      const updatedById = new Map<string, StaffPayItem>();
+      for (const it of targets) {
+        const notaLimpia = quitarQuincenaFijaDeNota(it.nota) || null;
+        const merged: StaffPayItem = { ...it, nota: notaLimpia };
+        const dev = devengadoOf(merged, sel.mode, 'borrador');
+        const tot = totalOf(merged, sel.mode, 'borrador');
+        const { error } = await supabase
+          .from('staff_pay_items')
+          .update({ nota: notaLimpia, devengado: dev, total: tot })
+          .eq('id', it.id);
+        if (error) {
+          toast.error(`Error al revertir ${it.person_name}: ${error.message}`);
+          return;
+        }
+        updatedById.set(it.id, { ...merged, devengado: dev, total: tot });
+      }
+      const nextItems = items.map((it) => updatedById.get(it.id) ?? it);
+      setItems(nextItems);
+      await recomputeTotal(sel.id, nextItems, sel.mode);
+      setQfBatchOpen(false);
+      toast.success(`↩ ${targets.length} trabajador(es) volvieron a ${MODE_LABEL[sel.mode]} con sus jornadas intactas.`);
+    } finally {
+      setQfBusy(false);
+    }
+  };
+
+  const crearCopiaParalelaQuincenaFija = async () => {
+    if (!sel) return;
+    const targetIds = new Set(qfItemsBase.filter((it) => parseNum(qfPrices[it.id] ?? '') > 0).map((it) => it.id));
+    if (targetIds.size === 0) {
+      toast.info('Define al menos una tarifa de quincena fija mayor a $0 para crear la copia.');
+      return;
+    }
+    setQfBusy(true);
+    try {
+      const nombreCopia = sel.name.toUpperCase().includes('QUINCENA FIJA')
+        ? `${sel.name} (COPIA)`
+        : `${sel.name} (QUINCENA FIJA)`;
+      const payloadPer: Record<string, any> = {
+        company_id: sel.company_id,
+        folder_id: sel.folder_id ?? null,
+        name: nombreCopia,
+        period_type: sel.period_type,
+        date_from: sel.date_from,
+        date_to: sel.date_to,
+        mode: sel.mode,
+        only_validated: sel.only_validated,
+        status: 'borrador',
+        total_amount: 0,
+        exchange_rate: sel.exchange_rate ?? null,
+        created_by: session?.user?.id ?? null,
+      };
+      const { data: nuevoPer, error: errPer } = await supabase
+        .from('staff_pay_periods')
+        .insert(payloadPer)
+        .select('*')
+        .single();
+      if (errPer || !nuevoPer) {
+        toast.error('No se pudo crear la copia paralela: ' + (errPer?.message || 'error'));
+        return;
+      }
+      const rowsInsert = items.map((it) => {
+        let notaFinal = it.nota;
+        let overridden = it.overridden;
+        if (targetIds.has(it.id)) {
+          const precioQ = redondearTarifaNomina(parseNum(qfPrices[it.id] ?? ''));
+          const qfPrev = extraerQuincenaFijaNomina(it.nota);
+          notaFinal = inyectarQuincenaFijaEnNota(it.nota, precioQ, qfPrev ? qfPrev.quincenas : 1);
+          overridden = true;
+        }
+        const merged: StaffPayItem = { ...it, nota: notaFinal, overridden };
+        const dev = devengadoOf(merged, sel.mode, 'borrador');
+        const tot = totalOf(merged, sel.mode, 'borrador');
+        return {
+          period_id: nuevoPer.id,
+          employee_id: it.employee_id,
+          cedula: it.cedula,
+          person_name: it.person_name,
+          cargo: it.cargo,
+          source: it.source,
+          precio_hora: it.precio_hora,
+          precio_dia: it.precio_dia,
+          precio_noche: it.precio_noche,
+          precio_semana: it.precio_semana,
+          dias: it.dias,
+          dias_noche: it.dias_noche,
+          horas: it.horas,
+          semanas: it.semanas,
+          jornadas_validadas: it.jornadas_validadas,
+          jornadas_pendientes: it.jornadas_pendientes,
+          overridden,
+          devengado: dev,
+          bonos: it.bonos ?? [],
+          deducciones: it.deducciones ?? [],
+          total: tot,
+          nota: notaFinal,
+        };
+      });
+      if (rowsInsert.length > 0) {
+        const { error: errIns } = await supabase.from('staff_pay_items').insert(rowsInsert);
+        if (errIns) {
+          toast.error('Período creado pero falló la carga del personal: ' + errIns.message);
+          return;
+        }
+      }
+      const totalCopia = round2(rowsInsert.reduce((s, r) => s + (Number(r.total) || 0), 0));
+      await supabase.from('staff_pay_periods').update({ total_amount: totalCopia }).eq('id', nuevoPer.id);
+      await refetch();
+      setQfBatchOpen(false);
+      toast.success(`📋 Copia "${nombreCopia}" creada (${targetIds.size} en quincena fija · ${usd(totalCopia)}). El período original quedó intacto.`);
+      openDetail({ ...(nuevoPer as StaffPayPeriod), total_amount: totalCopia });
+    } finally {
+      setQfBusy(false);
+    }
+  };
+
   // Personal que sale en los DOCUMENTOS (Excel, reporte PDF y lote de recibos): si hay selección manual
   // (checkbox), solo esos; si no, lo que dejen pasar el filtro de estado/grupo, empresa,
   // departamento, cargo y carga familiar/hijos, que se combinan con Y.
@@ -2532,13 +2811,19 @@ export default function PagoPersonalScreen() {
   // Vista previa del renglón en edición.
   const previewItem: StaffPayItem | null = editItem && sel ? {
     ...editItem,
-    overridden: editItem.overridden || parseNum(eDias) !== Number(editItem.dias) || parseNum(eDiasNoche) !== Number(editItem.dias_noche) || (sel.mode !== 'hora' && parseNum(eHoras) > 0) || parseNum(eHoras) !== Number(editItem.horas) || parseNum(eSemanas) !== Number(editItem.semanas),
+    overridden: editItem.overridden || eModoQuincena || parseNum(eDias) !== Number(editItem.dias) || parseNum(eDiasNoche) !== Number(editItem.dias_noche) || (sel.mode !== 'hora' && parseNum(eHoras) > 0) || parseNum(eHoras) !== Number(editItem.horas) || parseNum(eSemanas) !== Number(editItem.semanas),
     precio_hora: puedeTarifa ? parseNum(ePHora) : editItem.precio_hora,
     precio_dia: puedeTarifa ? parseNum(ePDia) : editItem.precio_dia,
     precio_noche: puedeTarifa ? parseNum(ePNoche) : editItem.precio_noche,
     precio_semana: puedeTarifa ? parseNum(ePSemana) : editItem.precio_semana,
     dias: parseNum(eDias), dias_noche: parseNum(eDiasNoche), horas: parseNum(eHoras), semanas: parseNum(eSemanas), bonos: eBonos, deducciones: eDed,
-    nota: eTotalExacto.trim() ? inyectarTotalExactoEnNota(eNote, round2(Math.max(0, parseNum(eTotalExacto)))) : notaSinTotalExacto(eNote),
+    nota: armarNotaNomina({
+      textoLibre: eNote,
+      quincenaFija: eModoQuincena
+        ? { precioQuincena: redondearTarifaNomina(parseNum(ePQuincena)), quincenas: round2(Math.max(0, parseNum(eQuincenas))) }
+        : null,
+      totalExacto: eTotalExacto.trim() ? round2(Math.max(0, parseNum(eTotalExacto))) : null,
+    }),
   } : null;
 
   // Renderiza una tarjeta de período (tanto dentro de una carpeta como en "Períodos sueltos").
@@ -3598,6 +3883,17 @@ export default function PagoPersonalScreen() {
                           </Text>
                         </TouchableOpacity>
                       ) : null}
+                      {puedeTarifa ? (
+                        <TouchableOpacity
+                          onPress={abrirQfBatchModal}
+                          disabled={busy}
+                          style={{ flexGrow: 1, flexBasis: 145, minWidth: 135, minHeight: 42, paddingHorizontal: spacing.sm + 2, paddingVertical: spacing.xs + 2, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: '#4F46E51A', borderWidth: 1, borderColor: '#4F46E5' }}
+                        >
+                          <Text style={{ color: '#4F46E5', fontWeight: '800', fontSize: 12, textAlign: 'center' }} numberOfLines={1}>
+                            📅 Quincena fija
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
                       <TouchableOpacity
                         onPress={() => setStatus('aprobada')}
                         disabled={busy}
@@ -4118,6 +4414,11 @@ export default function PagoPersonalScreen() {
                           <View style={{ flex: 1 }}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                               <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15 }}>{it.person_name}</Text>
+                              {extraerQuincenaFijaNomina(it.nota) ? (
+                                <View style={{ backgroundColor: '#4F46E520', borderWidth: 1, borderColor: '#4F46E5', borderRadius: radius.pill, paddingHorizontal: 7, paddingVertical: 1.5 }}>
+                                  <Text style={{ color: '#4F46E5', fontSize: 10, fontWeight: '800' }}>📅 QUINCENA FIJA</Text>
+                                </View>
+                              ) : null}
                               {desincorporado ? <Badge label="Desincorporado" tone="danger" /> : null}
                             </View>
                             <Text style={{ color: colors.muted, fontSize: 12 }}>
@@ -4362,33 +4663,146 @@ export default function PagoPersonalScreen() {
                   {[editItem.cargo, editItem.source === 'auto' ? 'operador (auto)' : 'manual'].filter(Boolean).join(' · ')}
                 </Text>
 
+                {/* Selector de modalidad en el mismo cuadro: Por día/semana (del período) vs Quincena fija (100% reversible) */}
+                <View style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: eModoQuincena ? '#4F46E5' : colors.border, borderRadius: radius.md, padding: spacing.sm, marginBottom: spacing.sm }}>
+                  <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12, marginBottom: 6 }}>
+                    ⚡ Modalidad de pago en este período
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: spacing.xs }}>
+                    <TouchableOpacity
+                      disabled={readOnly}
+                      onPress={() => setEModoQuincena(false)}
+                      style={{
+                        flex: 1,
+                        paddingVertical: 8,
+                        paddingHorizontal: 8,
+                        borderRadius: radius.md,
+                        alignItems: 'center',
+                        borderWidth: 1,
+                        borderColor: !eModoQuincena ? colors.primary : colors.border,
+                        backgroundColor: !eModoQuincena ? colors.primary : colors.surface,
+                      }}
+                    >
+                      <Text style={{ color: !eModoQuincena ? colors.primaryContrast : colors.text, fontWeight: '800', fontSize: 12 }}>
+                        ☀️ {MODE_LABEL[sel.mode]} (período)
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      disabled={readOnly}
+                      onPress={() => {
+                        setEModoQuincena(true);
+                        if (!parseNum(eQuincenas)) setEQuincenas('1');
+                        if (!parseNum(ePQuincena)) {
+                          const emp = editItem.employee_id ? itemEmployeeRecord.get(editItem.employee_id) : undefined;
+                          const sug = sugerirPrecioQuincenaNomina({
+                            precioQuincenaFicha: emp?.precio_quincena,
+                            precioMesFicha: emp?.precio_mes,
+                            precioSemana: parseNum(ePSemana),
+                            precioDia: parseNum(ePDia),
+                          });
+                          if (sug > 0) setEPQuincena(String(sug));
+                        }
+                      }}
+                      style={{
+                        flex: 1,
+                        paddingVertical: 8,
+                        paddingHorizontal: 8,
+                        borderRadius: radius.md,
+                        alignItems: 'center',
+                        borderWidth: 1,
+                        borderColor: eModoQuincena ? '#4F46E5' : colors.border,
+                        backgroundColor: eModoQuincena ? '#4F46E5' : colors.surface,
+                      }}
+                    >
+                      <Text style={{ color: eModoQuincena ? '#fff' : colors.text, fontWeight: '800', fontSize: 12 }}>
+                        📅 Quincena fija
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                  <Text style={{ color: colors.muted, fontSize: 11, marginTop: 5 }}>
+                    {eModoQuincena
+                      ? 'Cobra quincena completa fija (aunque tenga 15 o 16 días) + horas extras y bonos. Tus jornadas y tarifas por día se conservan intactas por si vuelves a Por día.'
+                      : 'Calcula según el modo del período. Puedes cambiar a «📅 Quincena fija» cuando quieras sin perder tus días cargados.'}
+                  </Text>
+                </View>
+
                 <Text style={{ color: colors.muted, fontSize: 12 }}>
                   Precios del trabajador{!puedeTarifa ? ' — solo lectura' : ''}
-                  {sel.mode === 'dia' ? ' · en "Por día" suman ☀️ Día, 🌙 Noche y ⏱️ Horas extras' : sel.mode === 'semana' ? ' · en "Por semana" suman Semana y ⏱️ Horas extras' : ''}
+                  {eModoQuincena
+                    ? ' · en «Quincena fija» manda 📅 Precio quincena + ⏱️ Horas extras'
+                    : sel.mode === 'dia'
+                      ? ' · en "Por día" suman ☀️ Día, 🌙 Noche y ⏱️ Horas extras'
+                      : sel.mode === 'semana'
+                        ? ' · en "Por semana" suman Semana y ⏱️ Horas extras'
+                        : ''}
                 </Text>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.xs }}>
+                  <View style={{ flexGrow: 1, flexBasis: '100%' }}>
+                    <Text style={{ color: eModoQuincena ? '#4F46E5' : colors.muted, fontSize: 11, fontWeight: eModoQuincena ? '800' : '400' }}>
+                      📅 Precio quincena fija ($){eModoQuincena ? ' ✓' : ''}
+                    </Text>
+                    <View style={{ flexDirection: 'row', gap: spacing.xs, alignItems: 'center' }}>
+                      <TextInput
+                        value={ePQuincena}
+                        onChangeText={(t) => setEPQuincena(onlyDecimal(t))}
+                        keyboardType="decimal-pad"
+                        inputMode="decimal"
+                        placeholder="Ej. 300 (si gana 600/mes)"
+                        placeholderTextColor={colors.muted}
+                        editable={!readOnly && puedeTarifa}
+                        style={{
+                          ...input,
+                          flex: 1,
+                          borderColor: eModoQuincena ? '#4F46E5' : colors.border,
+                          opacity: puedeTarifa ? 1 : 0.6,
+                        }}
+                      />
+                      {!readOnly && puedeTarifa ? (
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                          <TextInput
+                            value={eMensualCalc}
+                            onChangeText={(t) => setEMensualCalc(onlyDecimal(t))}
+                            keyboardType="decimal-pad"
+                            inputMode="decimal"
+                            placeholder="Mensual $"
+                            placeholderTextColor={colors.muted}
+                            style={{ ...input, width: 92, paddingVertical: spacing.sm }}
+                          />
+                          <TouchableOpacity
+                            onPress={() => {
+                              const m = parseNum(eMensualCalc);
+                              if (m > 0) setEPQuincena(String(round2(m / 2)));
+                            }}
+                            style={{ backgroundColor: '#4F46E5', paddingHorizontal: 10, paddingVertical: 10, borderRadius: radius.md }}
+                          >
+                            <Text style={{ color: '#fff', fontWeight: '800', fontSize: 11 }}>÷ 2</Text>
+                          </TouchableOpacity>
+                        </View>
+                      ) : null}
+                    </View>
+                  </View>
                   <View style={{ flexGrow: 1, flexBasis: '47%' }}>
                     <Text style={{ color: colors.muted, fontSize: 11 }}>
-                      {sel.mode === 'hora'
+                      {sel.mode === 'hora' && !eModoQuincena
                         ? 'Precio hora ($) ✓'
                         : `⏱️ Precio hora extra ($)${parseNum(ePHora) > 0 && parseNum(eHoras) > 0 ? ' ✓' : ''}`}
                     </Text>
                     <TextInput value={ePHora} onChangeText={(t) => setEPHora(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly && puedeTarifa} style={{ ...input, opacity: puedeTarifa ? 1 : 0.6 }} />
                   </View>
                   <View style={{ flexGrow: 1, flexBasis: '47%' }}>
-                    <Text style={{ color: colors.muted, fontSize: 11 }}>Precio semana ($){sel.mode === 'semana' ? ' ✓' : ''}</Text>
+                    <Text style={{ color: colors.muted, fontSize: 11 }}>Precio semana ($){!eModoQuincena && sel.mode === 'semana' ? ' ✓' : ''}</Text>
                     <TextInput value={ePSemana} onChangeText={(t) => setEPSemana(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly && puedeTarifa} style={{ ...input, opacity: puedeTarifa ? 1 : 0.6 }} />
                   </View>
                   <View style={{ flexGrow: 1, flexBasis: '47%' }}>
-                    <Text style={{ color: colors.muted, fontSize: 11 }}>☀️ Precio día ($){sel.mode === 'dia' ? ' ✓' : ''}</Text>
+                    <Text style={{ color: colors.muted, fontSize: 11 }}>☀️ Precio día ($){!eModoQuincena && sel.mode === 'dia' ? ' ✓' : ''}</Text>
                     <TextInput value={ePDia} onChangeText={(t) => setEPDia(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly && puedeTarifa} style={{ ...input, opacity: puedeTarifa ? 1 : 0.6 }} />
                   </View>
                   <View style={{ flexGrow: 1, flexBasis: '47%' }}>
-                    <Text style={{ color: colors.muted, fontSize: 11 }}>🌙 Precio noche ($){sel.mode === 'dia' ? ' ✓' : ''}</Text>
+                    <Text style={{ color: colors.muted, fontSize: 11 }}>🌙 Precio noche ($){!eModoQuincena && sel.mode === 'dia' ? ' ✓' : ''}</Text>
                     <TextInput value={ePNoche} onChangeText={(t) => setEPNoche(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly && puedeTarifa} style={{ ...input, opacity: puedeTarifa ? 1 : 0.6 }} />
                   </View>
                 </View>
-                <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>Los precios aceptan hasta 6 decimales y se guardan en la ficha del trabajador para el próximo período.</Text>
+                <Text style={{ color: colors.muted, fontSize: 11, marginTop: 2 }}>Los precios (incluido quincena fija) se guardan en la ficha del trabajador para el próximo período.</Text>
                 {!readOnly && puedeTarifa && sel.mode === 'dia' ? (
                   <View style={{ marginTop: spacing.xs }}>
                     <TouchableOpacity onPress={() => setProrrateoOpen((v) => !v)}>
@@ -4425,26 +4839,61 @@ export default function PagoPersonalScreen() {
                 ) : null}
 
                 <Text style={{ color: colors.muted, fontSize: 12, marginTop: spacing.sm }}>Cantidad trabajada</Text>
+                {eModoQuincena ? (
+                  <View style={{ marginTop: spacing.xs, marginBottom: spacing.xs, padding: spacing.sm, borderRadius: radius.md, borderWidth: 1, borderColor: '#4F46E5', backgroundColor: '#4F46E512', gap: 6 }}>
+                    <Text style={{ color: '#4F46E5', fontSize: 11.5, fontWeight: '800' }}>📅 Quincenas a pagar ✓</Text>
+                    <View style={{ flexDirection: 'row', gap: spacing.xs, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <TextInput
+                        value={eQuincenas}
+                        onChangeText={(t) => setEQuincenas(onlyDecimal(t))}
+                        keyboardType="decimal-pad"
+                        inputMode="decimal"
+                        editable={!readOnly}
+                        style={{ ...input, flex: 1, minWidth: 90, borderColor: '#4F46E5' }}
+                      />
+                      {!readOnly ? (
+                        (['1', '0.5', '0'] as const).map((qVal) => (
+                          <TouchableOpacity
+                            key={qVal}
+                            onPress={() => setEQuincenas(qVal)}
+                            style={{
+                              paddingHorizontal: 10,
+                              paddingVertical: 8,
+                              borderRadius: radius.md,
+                              borderWidth: 1,
+                              borderColor: eQuincenas === qVal ? '#4F46E5' : colors.border,
+                              backgroundColor: eQuincenas === qVal ? '#4F46E5' : colors.surface,
+                            }}
+                          >
+                            <Text style={{ color: eQuincenas === qVal ? '#fff' : colors.text, fontWeight: '800', fontSize: 11.5 }}>
+                              {qVal === '1' ? '1 completa' : qVal === '0.5' ? '½ media' : '0'}
+                            </Text>
+                          </TouchableOpacity>
+                        ))
+                      ) : null}
+                    </View>
+                  </View>
+                ) : null}
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.xs }}>
                   <View style={{ flexGrow: 1, flexBasis: '47%' }}>
                     <Text style={{ color: colors.muted, fontSize: 11 }}>
-                      {sel.mode === 'hora'
+                      {sel.mode === 'hora' && !eModoQuincena
                         ? 'Horas ✓'
                         : `⏱️ Horas extras${parseNum(eHoras) > 0 ? ' ✓' : ''}`}
                     </Text>
                     <TextInput value={eHoras} onChangeText={(t) => setEHoras(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly} style={input} />
                   </View>
                   <View style={{ flexGrow: 1, flexBasis: '47%' }}>
-                    <Text style={{ color: colors.muted, fontSize: 11 }}>Semanas{sel.mode === 'semana' ? ' ✓' : ''}</Text>
-                    <TextInput value={eSemanas} onChangeText={(t) => setESemanas(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly} style={input} />
+                    <Text style={{ color: colors.muted, fontSize: 11 }}>Semanas{!eModoQuincena && sel.mode === 'semana' ? ' ✓' : ''}</Text>
+                    <TextInput value={eSemanas} onChangeText={(t) => setESemanas(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly} style={{ ...input, opacity: eModoQuincena ? 0.55 : 1 }} />
                   </View>
                   <View style={{ flexGrow: 1, flexBasis: '47%' }}>
-                    <Text style={{ color: colors.muted, fontSize: 11 }}>☀️ Jornadas día{sel.mode === 'dia' ? ' ✓' : ''}</Text>
-                    <TextInput value={eDias} onChangeText={(t) => setEDias(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly} style={input} />
+                    <Text style={{ color: colors.muted, fontSize: 11 }}>☀️ Jornadas día{!eModoQuincena && sel.mode === 'dia' ? ' ✓' : ''}</Text>
+                    <TextInput value={eDias} onChangeText={(t) => setEDias(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly} style={{ ...input, opacity: eModoQuincena ? 0.55 : 1 }} />
                   </View>
                   <View style={{ flexGrow: 1, flexBasis: '47%' }}>
-                    <Text style={{ color: colors.muted, fontSize: 11 }}>🌙 Jornadas noche{sel.mode === 'dia' ? ' ✓' : ''}</Text>
-                    <TextInput value={eDiasNoche} onChangeText={(t) => setEDiasNoche(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly} style={input} />
+                    <Text style={{ color: colors.muted, fontSize: 11 }}>🌙 Jornadas noche{!eModoQuincena && sel.mode === 'dia' ? ' ✓' : ''}</Text>
+                    <TextInput value={eDiasNoche} onChangeText={(t) => setEDiasNoche(onlyDecimal(t))} keyboardType="decimal-pad" inputMode="decimal" editable={!readOnly} style={{ ...input, opacity: eModoQuincena ? 0.55 : 1 }} />
                   </View>
                 </View>
                 {sel.mode !== 'hora' && parseNum(eHoras) > 0 && parseNum(ePHora) <= 0 ? (
@@ -5958,6 +6407,198 @@ export default function PagoPersonalScreen() {
                 {gtLicSaving ? 'Guardando…' : '✓ Listo'}
               </Text>
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal: Quincena Fija masiva / Copia paralela / Reversión (100% reversible, sin borrar días) */}
+      <Modal visible={qfBatchOpen} transparent animationType="slide" onRequestClose={() => setQfBatchOpen(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' }}>
+          <View style={{ backgroundColor: colors.background, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, padding: spacing.lg, maxHeight: '92%' }}>
+            <Text style={{ color: colors.text, fontWeight: '800', fontSize: 17, marginBottom: 4 }}>
+              📅 Pago por Quincena Fija (Reversible)
+            </Text>
+            <Text style={{ color: colors.muted, fontSize: 12, marginBottom: spacing.sm }}>
+              Paga quincena completa fija (ej. $600 mensual = $300 quincenal), sin importar si tiene 15 o 16 días. Conserva intactos tus días y tarifas por día por si decides volver atrás, o crea una copia paralela para tener ambos montados.
+            </Text>
+            {sel ? (() => {
+              const tasaQ = tasaDePeriodo(sel);
+              const nq = norm(qfQuery).trim();
+              const listaFiltrada = qfItemsBase
+                .filter((it) => !nq || norm(`${it.person_name} ${it.cargo ?? ''}`).includes(nq))
+                .slice()
+                .sort((a, b) => cmpText(a.person_name, b.person_name));
+              const totalActualAlcance = round2(qfItemsBase.reduce((s, it) => s + (Number(it.total) || 0), 0));
+              let totalConQf = 0;
+              let conTarifaQ = 0;
+              let yaEnQf = 0;
+              qfItemsBase.forEach((it) => {
+                const qfAct = extraerQuincenaFijaNomina(it.nota);
+                if (qfAct) yaEnQf++;
+                const pQ = redondearTarifaNomina(parseNum(qfPrices[it.id] ?? ''));
+                if (pQ > 0) {
+                  conTarifaQ++;
+                  const notaSim = inyectarQuincenaFijaEnNota(it.nota, pQ, qfAct ? qfAct.quincenas : 1);
+                  totalConQf += totalOf({ ...it, nota: notaSim, overridden: true }, sel.mode, 'borrador');
+                } else {
+                  totalConQf += Number(it.total) || 0;
+                }
+              });
+              totalConQf = round2(totalConQf);
+              const diffUsd = round2(totalConQf - totalActualAlcance);
+
+              return (
+                <>
+                  {/* Comparativo en vivo Antes vs Después */}
+                  <View style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: '#4F46E5', borderRadius: radius.md, padding: spacing.sm, marginBottom: spacing.sm }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                      <View>
+                        <Text style={{ color: colors.muted, fontSize: 10.5, fontWeight: '800' }}>ACTUAL ({qfItemsBase.length} PERS.)</Text>
+                        <Text style={{ color: colors.text, fontWeight: '800', fontSize: 15, fontVariant: ['tabular-nums'] as any }}>
+                          {usd(totalActualAlcance)}
+                        </Text>
+                      </View>
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text style={{ color: '#4F46E5', fontSize: 10.5, fontWeight: '800' }}>CON QUINCENA FIJA ({conTarifaQ} CON TARIFA)</Text>
+                        <Text style={{ color: colors.success, fontWeight: '900', fontSize: 16, fontVariant: ['tabular-nums'] as any }}>
+                          {usd(totalConQf)}
+                          {diffUsd !== 0 ? ` (${diffUsd > 0 ? '+' : ''}${usd(diffUsd)})` : ''}
+                        </Text>
+                        {tasaQ ? (
+                          <Text style={{ color: '#0F766E', fontSize: 11, fontWeight: '700' }}>
+                            ≈ {fmtMontoVes(calcularVesDesdeUsd(totalConQf, tasaQ))}
+                          </Text>
+                        ) : null}
+                      </View>
+                    </View>
+                  </View>
+
+                  {/* Selector de alcance */}
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.xs }}>
+                    <TouchableOpacity onPress={() => setQfScope('con_monto')} style={chip(qfScope === 'con_monto')}>
+                      <Text style={chipTxt(qfScope === 'con_monto')}>
+                        💵 Con monto ({items.filter((i) => round2(Number(i.total) || 0) > 0 || Boolean(extraerQuincenaFijaNomina(i.nota))).length})
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity onPress={() => setQfScope('vista')} style={chip(qfScope === 'vista')}>
+                      <Text style={chipTxt(qfScope === 'vista')}>👁️ Vista actual ({itemsShown.length})</Text>
+                    </TouchableOpacity>
+                    {itemSelIds.size > 0 ? (
+                      <TouchableOpacity onPress={() => setQfScope('seleccion')} style={chip(qfScope === 'seleccion')}>
+                        <Text style={chipTxt(qfScope === 'seleccion')}>☑️ Seleccionados ({itemSelIds.size})</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+
+                  <TextInput
+                    value={qfQuery}
+                    onChangeText={setQfQuery}
+                    placeholder="🔎 Buscar trabajador o cargo para ajustar su quincena…"
+                    placeholderTextColor={colors.muted}
+                    style={{ ...input, marginBottom: spacing.xs, paddingVertical: 7 }}
+                  />
+
+                  <ScrollView style={{ maxHeight: 330 }} keyboardShouldPersistTaps="handled">
+                    {listaFiltrada.length === 0 ? (
+                      <Text style={{ color: colors.muted, fontSize: 12, textAlign: 'center', padding: spacing.md }}>
+                        No hay trabajadores en este alcance.
+                      </Text>
+                    ) : (
+                      listaFiltrada.map((it) => {
+                        const qfCur = extraerQuincenaFijaNomina(it.nota);
+                        const pTxt = qfPrices[it.id] ?? '';
+                        const pNum = redondearTarifaNomina(parseNum(pTxt));
+                        return (
+                          <View
+                            key={it.id}
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: spacing.sm,
+                              paddingVertical: 7,
+                              borderBottomWidth: 1,
+                              borderBottomColor: colors.border,
+                            }}
+                          >
+                            <View style={{ flex: 1 }}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>
+                                <Text style={{ color: colors.text, fontWeight: '800', fontSize: 12.5 }} numberOfLines={1}>
+                                  {it.person_name}
+                                </Text>
+                                {qfCur ? (
+                                  <Text style={{ color: '#4F46E5', fontWeight: '800', fontSize: 10 }}>· 📅 Quinc. fija</Text>
+                                ) : null}
+                              </View>
+                              <Text style={{ color: colors.muted, fontSize: 10.5 }} numberOfLines={1}>
+                                Actual: {usd(Number(it.total) || 0)}
+                                {Number(it.precio_semana) > 0 ? ` · Sem ${usd(Number(it.precio_semana))}` : ''}
+                                {Number(it.dias) > 0 ? ` · ${it.dias}d` : ''}
+                              </Text>
+                            </View>
+                            <View style={{ width: 108 }}>
+                              <Text style={{ color: '#4F46E5', fontSize: 9.5, fontWeight: '800' }}>📅 Quincena ($)</Text>
+                              <TextInput
+                                value={pTxt}
+                                onChangeText={(t) => setQfPrices((prev) => ({ ...prev, [it.id]: onlyDecimal(t) }))}
+                                keyboardType="decimal-pad"
+                                inputMode="decimal"
+                                placeholder="0.00"
+                                placeholderTextColor={colors.muted}
+                                style={{ ...input, paddingVertical: 5, textAlign: 'right', fontWeight: '800', borderColor: pNum > 0 ? '#4F46E5' : colors.border }}
+                              />
+                            </View>
+                          </View>
+                        );
+                      })
+                    )}
+                  </ScrollView>
+
+                  {/* Botones de acción: Aplicar en este período, Crear copia paralela, Revertir */}
+                  <View style={{ gap: spacing.xs, marginTop: spacing.md }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                      <TouchableOpacity
+                        disabled={qfBusy || conTarifaQ === 0}
+                        onPress={aplicarQfEnPeriodoActual}
+                        style={{ flexGrow: 1, flexBasis: 170, minHeight: 42, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: '#4F46E5', opacity: qfBusy || conTarifaQ === 0 ? 0.5 : 1 }}
+                      >
+                        <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12, textAlign: 'center' }}>
+                          {qfBusy ? 'Aplicando…' : `✅ Aplicar aquí (${conTarifaQ})`}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        disabled={qfBusy || conTarifaQ === 0}
+                        onPress={crearCopiaParalelaQuincenaFija}
+                        style={{ flexGrow: 1, flexBasis: 180, minHeight: 42, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.brand, opacity: qfBusy || conTarifaQ === 0 ? 0.5 : 1 }}
+                      >
+                        <Text style={{ color: colors.brandContrast, fontWeight: '800', fontSize: 12, textAlign: 'center' }}>
+                          {qfBusy ? 'Creando…' : '📋 Crear copia paralela'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs }}>
+                      {yaEnQf > 0 ? (
+                        <TouchableOpacity
+                          disabled={qfBusy}
+                          onPress={revertirQfEnPeriodoActual}
+                          style={{ flexGrow: 1, flexBasis: 170, minHeight: 40, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.warningSoftBg, borderWidth: 1, borderColor: colors.warningSoftBorder }}
+                        >
+                          <Text style={{ color: colors.warningSoftText, fontWeight: '800', fontSize: 12, textAlign: 'center' }}>
+                            ↩ Volver a {MODE_LABEL[sel.mode]} ({yaEnQf})
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
+                      <TouchableOpacity
+                        disabled={qfBusy}
+                        onPress={() => setQfBatchOpen(false)}
+                        style={{ flexGrow: 1, flexBasis: 110, minHeight: 40, paddingHorizontal: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border }}
+                      >
+                        <Text style={{ color: colors.text, fontWeight: '700', fontSize: 12 }}>Cerrar</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                </>
+              );
+            })() : null}
           </View>
         </View>
       </Modal>
