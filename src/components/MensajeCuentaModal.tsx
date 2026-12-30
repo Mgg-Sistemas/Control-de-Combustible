@@ -92,7 +92,7 @@ export function MensajeCuentaModal({
 }) {
   const { colors } = useTheme();
   const [modo, setModo] = useState<ModoMensajeCuenta>(modoInicial ?? 'ficha');
-  const [versionFicha, setVersionFicha] = useState<VersionMensajeFicha>(versionInicial ?? 'larga');
+  const [versionFicha, setVersionFicha] = useState<VersionMensajeFicha>(versionInicial ?? 'corta');
   const [op, setOp] = useState<OpcionesMensajeCuenta>(OPCIONES_MENSAJE_DEFECTO);
   const [opTes, setOpTes] = useState<OpcionesListaTesoreria>({
     ...OPCIONES_TESORERIA_DEFECTO,
@@ -195,8 +195,8 @@ export function MensajeCuentaModal({
   }, [modoInicial]);
 
   useEffect(() => {
-    if (versionInicial) setVersionFicha(versionInicial);
-  }, [versionInicial]);
+    if (visible) setVersionFicha(versionInicial ?? 'corta');
+  }, [visible, versionInicial]);
 
   useEffect(() => {
     let vivo = true;
@@ -384,7 +384,7 @@ export function MensajeCuentaModal({
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: spacing.xs }}>
             {(
               [
-                ['ficha', '🏦 Ficha de Pago (Completa)'],
+                ['ficha', '🏦 Ficha de Pago'],
                 ['tesoreria', '🧾 Lista Tesorería (1 línea)'],
                 ['decision', '⚖️ Resumen ¿Se pagará?'],
               ] as const
@@ -419,8 +419,8 @@ export function MensajeCuentaModal({
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                 {(
                   [
-                    ['larga', '📄 Versión larga (completa)'],
                     ['corta', '⚡ Versión corta'],
+                    ['larga', '📄 Versión larga (completa)'],
                   ] as const
                 ).map(([k, lbl]) => {
                   const on = versionFicha === k;

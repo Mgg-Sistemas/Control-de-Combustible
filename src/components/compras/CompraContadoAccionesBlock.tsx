@@ -1748,6 +1748,7 @@ export function CompraContadoAccionesBlock({
 
     return {
       id: ctaProp?.id || c.id,
+      solicitud: reqOrigen?.code || null,
       orden: c.code || 'CONTADO',
       prioridad: 'alta',
       proveedor: etiquetaProveedoresCompra,
@@ -1797,6 +1798,7 @@ export function CompraContadoAccionesBlock({
     };
   }, [
     c,
+    reqOrigen,
     ctaProp,
     supplierObj,
     etiquetaProveedoresCompra,

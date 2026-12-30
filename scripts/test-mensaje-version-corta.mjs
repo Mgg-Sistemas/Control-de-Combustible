@@ -211,6 +211,66 @@ ok('PDF corto usa título ORDEN PARA PAGAR y omite tabla de productos',
 ok('PDF largo mantiene título SOLICITUD DE PAGO y tabla de productos',
   htmlLarga.includes('<h1>SOLICITUD DE PAGO</h1>') && htmlLarga.includes('PALANCA PITMAN ASTRA'));
 
+// 11. Caso real CD-0250 convertido desde REQ-0545 (sin materiales, detalle, pagado por ni condiciones)
+const cd0250Corta = M.construirMensajeCuentasCorto([{
+  solicitud: 'REQ-0545',
+  orden: 'CD-0250',
+  prioridad: 'alta',
+  proveedor: 'NASELF DISTRIBUIDORA',
+  detalle: '3 UND FILTRO DE ACEITE DE MOTOR / CODIGO 1R-1808',
+  nota: 'CONVERTIDO DESDE REQ-0545 · COMPRA PREVENTIVA PARA MAQUINAS NUEVAS',
+  solicita: 'OSMAR ZAMBRANO · Frente PARA MAQUINARIA NUEVA (GOLDEN TOUCH) JUMBO 349D2 CODIGO 1718',
+  pagadoPor: 'OSMAR ZAMBRANO',
+  condiciones: 'CONTADO · TRANSFERENCIA BANCARIA · BINANCE / USDT',
+  totalUsd: 635.68,
+  saldoUsd: 635.68,
+  empresa: 'GOLDEN TOUCH 1127 CA',
+  banco: {
+    titular: 'NASELF DISTRIBUIDORA',
+    rifTitular: 'j-406407836',
+    banco: 'banesco',
+    tipoCuenta: 'Corriente',
+    numeroCuenta: '01340437244373018902',
+  },
+  desgloseProveedores: [
+    {
+      proveedor: 'NASELF DISTRIBUIDORA',
+      totalUsd: 635.68,
+      items: [{ name: 'FILTRO DE ACEITE DE MOTOR / CODIGO 1R-1808', qty: 3, unit: 'UND', uUsd: 27, lineUsd: 81 }],
+    },
+  ],
+}], OP);
+ok('CD-0250 corta incluye ORDEN PARA PAGAR, Solicitud REQ-0545 y ORDEN CD-0250',
+  cd0250Corta.includes('💸 *ORDEN PARA PAGAR*') &&
+  cd0250Corta.includes('📄 *Solicitud:* REQ-0545') &&
+  cd0250Corta.includes('🔹 *ORDEN:* CD-0250'));
+ok('CD-0250 corta incluye Solicitado por, Nota, Transferencia y empresa',
+  cd0250Corta.includes('👤 *Solicitado por:* OSMAR ZAMBRANO') &&
+  cd0250Corta.includes('📌 *Nota:* CONVERTIDO DESDE REQ-0545') &&
+  cd0250Corta.includes('💳 Transferencia:') &&
+  cd0250Corta.includes('🏢 *GOLDEN TOUCH 1127 CA*'));
+ok('CD-0250 corta omite Detalle, Productos, Pagado por y Condiciones',
+  !cd0250Corta.includes('📝 *Detalle:*') &&
+  !cd0250Corta.includes('📦 *Productos') &&
+  !cd0250Corta.includes('Pagado por:') &&
+  !cd0250Corta.includes('🤝 *Condiciones:*'));
+
+// 12. Candados estáticos en MensajeCuentaModal y CompraContadoAccionesBlock
+const modalSrc = fs.readFileSync(path.join(ROOT, 'src/components/MensajeCuentaModal.tsx'), 'utf8');
+const contadoSrc = fs.readFileSync(path.join(ROOT, 'src/components/compras/CompraContadoAccionesBlock.tsx'), 'utf8');
+ok('MensajeCuentaModal usa versionInicial ?? \'corta\' en useState',
+  modalSrc.includes("useState<VersionMensajeFicha>(versionInicial ?? 'corta')"));
+ok('MensajeCuentaModal reinicia a versionInicial ?? \'corta\' al abrir (visible)',
+  modalSrc.includes("if (visible) setVersionFicha(versionInicial ?? 'corta');"));
+const idxCorta = modalSrc.indexOf("['corta', '⚡ Versión corta']");
+const idxLarga = modalSrc.indexOf("['larga', '📄 Versión larga (completa)']");
+ok('MensajeCuentaModal ordena Versión corta antes de Versión larga',
+  idxCorta > -1 && idxLarga > -1 && idxCorta < idxLarga);
+ok('MensajeCuentaModal conserva modos tesoreria y decision',
+  modalSrc.includes("['tesoreria',") && modalSrc.includes("['decision',"));
+ok('CompraContadoAccionesBlock pasa solicitud: reqOrigen?.code || null en datosMensaje',
+  contadoSrc.includes('solicitud: reqOrigen?.code || null,'));
+
 fs.rmSync(TMP, { recursive: true, force: true });
 console.log(`\nResultado: ${okCount} OK · ${failCount} FALLO(S)\n`);
 if (failCount > 0) process.exit(1);
