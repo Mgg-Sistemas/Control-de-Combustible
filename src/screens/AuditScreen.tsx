@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { View, Text, TouchableOpacity, TextInput, ScrollView, FlatList, SectionList, Modal, Pressable } from 'react-native';
+import { View, Text, TouchableOpacity, TextInput, ScrollView, FlatList, SectionList, Modal, Pressable, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Screen, Card, SectionTitle, EmptyState, Loading } from '../components/ui';
 import { ConfigBanner } from '../components/ConfigBanner';
@@ -19,6 +19,7 @@ import {
 // Un serial, código o placa que la máquina YA NO tiene (24-oct-2026): ver el archivo.
 import { filtroNombresAnteriores, mezclarPorFecha } from '../lib/auditNombresAnteriores';
 import { machineLabel } from '../lib/machineLabel';
+import { obtenerVersionEnVivo } from '../lib/version';
 import { useAuth } from '../context/AuthContext';
 import { AuditLog } from '../types/database';
 import { useTheme } from '../theme/ThemeContext';
@@ -380,8 +381,9 @@ const AuditRowCard = React.memo(function AuditRowCard({ r, colors, onPress }: { 
  * trigger en la BD; aquí solo se leen (RLS deja leer solo a can_audit).
  */
 export default function AuditScreen() {
-  const { colors } = useTheme();
+  const { colors, scheme } = useTheme();
   const { canAudit } = useAuth();
+  const versionEnVivo = useMemo(() => obtenerVersionEnVivo(), []);
   const [rows, setRows] = useState<AuditLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [from, setFrom] = useState(caracasToday()); // inicio del rango
@@ -1137,6 +1139,65 @@ export default function AuditScreen() {
     </TouchableOpacity>
   );
 
+  // 🚀 Banner de última actualización publicada (solo visible dentro de Auditoría).
+  const versionEnVivoBanner = versionEnVivo ? (
+    <View
+      style={{
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: spacing.xs,
+        backgroundColor: colors.surface,
+        borderWidth: 1,
+        borderColor: colors.border,
+        borderRadius: radius.md,
+        paddingHorizontal: spacing.md,
+        paddingVertical: 8,
+      }}
+    >
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.xs, flexShrink: 1 }}>
+        <View
+          style={{
+            backgroundColor: colors.surfaceAlt,
+            borderWidth: 1,
+            borderColor: colors.border,
+            borderRadius: radius.pill,
+            paddingHorizontal: spacing.sm,
+            paddingVertical: 3,
+          }}
+        >
+          <Text style={{ fontWeight: '800', fontSize: 11.5, color: colors.text }}>🚀 Versión en vivo</Text>
+        </View>
+        {versionEnVivo.hash ? (
+          <Text
+            style={{
+              fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+              fontWeight: '800',
+              fontSize: 12,
+              color: scheme === 'dark' ? '#FBBF24' : '#B45309',
+            }}
+          >
+            {versionEnVivo.hash}
+          </Text>
+        ) : null}
+        {versionEnVivo.titulo ? (
+          <Text style={{ fontWeight: '700', fontSize: 12.5, color: colors.text, flexShrink: 1 }}>
+            {versionEnVivo.titulo}
+          </Text>
+        ) : null}
+      </View>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.sm }}>
+        {versionEnVivo.autor ? (
+          <Text style={{ color: colors.muted, fontSize: 11.5, fontWeight: '600' }}>👤 {versionEnVivo.autor}</Text>
+        ) : null}
+        {versionEnVivo.fechaFmt ? (
+          <Text style={{ color: colors.muted, fontSize: 11.5, fontWeight: '600' }}>🕒 {versionEnVivo.fechaFmt}</Text>
+        ) : null}
+      </View>
+    </View>
+  ) : null;
+
   // 👥 Las dos vistas de la Auditoría.
   const pestanasVista = (
     <View style={{ flexDirection: 'row', gap: spacing.xs }}>
@@ -1153,6 +1214,7 @@ export default function AuditScreen() {
         <View style={{ gap: spacing.md }}>
           <SectionTitle>🛡️ Auditoría de usuarios</SectionTitle>
           {pestanasVista}
+          {versionEnVivoBanner}
           <UsuariosActividad />
         </View>
       </Screen>
@@ -1166,6 +1228,7 @@ export default function AuditScreen() {
       <ConfigBanner />
       <SectionTitle>🕵️ Auditoría — quién hace qué</SectionTitle>
       {pestanasVista}
+      {versionEnVivoBanner}
 
       {/* La consulta falló: se avisa. Sin esto se veía igual que "no hay nada". */}
       {loadError ? (

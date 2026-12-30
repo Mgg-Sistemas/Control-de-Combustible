@@ -36,6 +36,20 @@ try {
   // publicada en producción sin forma de arreglarse con un simple reload.
   const buildId = out('git rev-parse HEAD');
 
+  // Metadatos del último commit real (salta commits automáticos del bot de dist)
+  try {
+    const logLines = out('git log --format=%H%x09%an%x09%s -n 10').split(/\r?\n/);
+    const realLine = logLines.find((l) => {
+      const [, autor = '', titulo = ''] = l.split('\t');
+      return autor !== 'github-actions[bot]' && !/^build\(web\): dist/.test(titulo);
+    });
+    const targetRef = realLine ? realLine.split('\t')[0] : 'HEAD';
+    process.env.EXPO_PUBLIC_COMMIT_HASH = out(`git rev-parse --short=8 ${targetRef}`);
+    process.env.EXPO_PUBLIC_COMMIT_AUTHOR = out(`git log -1 --format=%an ${targetRef}`);
+    process.env.EXPO_PUBLIC_COMMIT_TITLE = out(`git log -1 --format=%s ${targetRef}`);
+    process.env.EXPO_PUBLIC_COMMIT_DATE = out(`git log -1 --format=%cI ${targetRef}`);
+  } catch { /* sin git extendido: se usa solo BUILD_ID */ }
+
   console.log('\n⏳ Compilando la web (expo export)…');
   process.env.EXPO_PUBLIC_BUILD_ID = buildId;
   run('npx expo export -p web');

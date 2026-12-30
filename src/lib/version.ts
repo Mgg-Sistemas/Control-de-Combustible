@@ -7,6 +7,84 @@ import { Platform } from 'react-native';
  */
 export const BUILD_ID: string = process.env.EXPO_PUBLIC_BUILD_ID || 'dev';
 
+// Metadatos del último commit real (inyectados en el build por CI / deploy.mjs).
+// Acceso LITERAL a process.env.EXPO_PUBLIC_* para que Expo/Metro los hornee en el bundle.
+export const COMMIT_HASH: string = String(process.env.EXPO_PUBLIC_COMMIT_HASH || '').trim();
+export const COMMIT_AUTHOR: string = String(process.env.EXPO_PUBLIC_COMMIT_AUTHOR || '').trim();
+export const COMMIT_TITLE: string = String(process.env.EXPO_PUBLIC_COMMIT_TITLE || '').trim();
+export const COMMIT_DATE: string = String(process.env.EXPO_PUBLIC_COMMIT_DATE || '').trim();
+
+export type LiveVersionInfo = {
+  hash: string;
+  autor: string;
+  titulo: string;
+  fechaIso: string;
+  fechaFmt: string;
+};
+
+/**
+ * Formatea una fecha ISO en hora de Caracas como `DD-MM-AAAA HH:mm` (24 h),
+ * idéntico al banner «🚀 Versión en vivo» de Golden Touch / Mineral.
+ * Nunca lanza excepciones: ante fecha vacía o inválida devuelve `''`.
+ */
+export function formatearFechaVersionCaracas(iso: string): string {
+  const raw = String(iso ?? '').trim();
+  if (!raw) return '';
+  try {
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return '';
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'America/Caracas',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    })
+      .formatToParts(d)
+      .reduce<Record<string, string>>((acc, p) => {
+        if (p.type !== 'literal') acc[p.type] = p.value;
+        return acc;
+      }, {});
+    const hh = parts.hour === '24' ? '00' : (parts.hour ?? '00');
+    if (!parts.day || !parts.month || !parts.year || !parts.minute) return '';
+    return `${parts.day}-${parts.month}-${parts.year} ${hh}:${parts.minute}`;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Devuelve la información de la versión desplegada en vivo (hash corto, autor,
+ * título del último cambio real y fecha/hora en Caracas), o `null` en desarrollo
+ * si no hay hash ni título.
+ */
+export function obtenerVersionEnVivo(overrides?: {
+  buildId?: string;
+  hash?: string;
+  autor?: string;
+  titulo?: string;
+  fechaIso?: string;
+}): LiveVersionInfo | null {
+  const rawBuild = String(overrides?.buildId ?? BUILD_ID ?? '').trim();
+  let hash = String(overrides?.hash ?? COMMIT_HASH ?? '').trim().slice(0, 12);
+  if (!hash && rawBuild && rawBuild !== 'dev') {
+    hash = rawBuild.slice(0, 8);
+  }
+  const autor = String(overrides?.autor ?? COMMIT_AUTHOR ?? '').trim();
+  const titulo = String(overrides?.titulo ?? COMMIT_TITLE ?? '').trim();
+  const fechaIso = String(overrides?.fechaIso ?? COMMIT_DATE ?? '').trim();
+  if (!hash && !titulo) return null;
+  return {
+    hash,
+    autor,
+    titulo,
+    fechaIso,
+    fechaFmt: formatearFechaVersionCaracas(fechaIso),
+  };
+}
+
 /** Nombre del bundle JS que está CARGADO ahora mismo (index-<hash>.js) — cambia en
  *  cada build. Se lee de los <script> del documento. Sirve de huella de la versión. */
 function currentBundle(): string | null {

@@ -30,6 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 10
 
       - uses: actions/setup-node@v4
         with:
@@ -38,6 +40,26 @@ jobs:
 
       - name: Instalar dependencias
         run: npm ci
+
+      - name: Extraer metadatos del último commit real
+        run: |
+          TARGET_REF=$(git log --format='%H%x09%an%x09%s' -n 10 | awk -F'\t' '$2 != "github-actions[bot]" && $3 !~ /^build\(web\): dist/ { print $1; exit }')
+          TARGET_REF="${TARGET_REF:-HEAD}"
+          COMMIT_HASH=$(git rev-parse --short=8 "$TARGET_REF")
+          COMMIT_AUTHOR=$(git log -1 --format='%an' "$TARGET_REF")
+          COMMIT_TITLE=$(git log -1 --format='%s' "$TARGET_REF")
+          COMMIT_DATE=$(git log -1 --format='%cI' "$TARGET_REF")
+          {
+            echo "EXPO_PUBLIC_COMMIT_HASH=${COMMIT_HASH}"
+            echo "EXPO_PUBLIC_COMMIT_AUTHOR<<EOF_COMMIT_AUTHOR"
+            echo "${COMMIT_AUTHOR}"
+            echo "EOF_COMMIT_AUTHOR"
+            echo "EXPO_PUBLIC_COMMIT_TITLE<<EOF_COMMIT_TITLE"
+            echo "${COMMIT_TITLE}"
+            echo "EOF_COMMIT_TITLE"
+            echo "EXPO_PUBLIC_COMMIT_DATE=${COMMIT_DATE}"
+          } >> "$GITHUB_ENV"
+          echo "Versión en vivo → ${COMMIT_HASH} · ${COMMIT_AUTHOR} · ${COMMIT_DATE} · ${COMMIT_TITLE}"
 
       - name: Compilar la web
         env:
